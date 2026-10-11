@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
+import '../utils/cp1251.dart';
 import 'cashier_help_screen.dart';
 import 'pd_extra_screen.dart';
 
@@ -2455,52 +2456,59 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     );
   }
 
-  /// QR виджет из CP1251 байтов (если есть) или fallback на UTF-8 строку.
-  Widget _buildQrWidget(String? qrBytesB64, String? qrString, double size) {
+  /// Байты для QR: от бэкенда или своим кодированием CP1251.
+  ///
+  /// ПУТИ UTF-8 ЗДЕСЬ НЕТ — ЭТО НАМЕРЕННО.
+  ///     `QrImageView(data: строка)` прогоняет её через `utf8.encode`,
+  ///     и в код попадают UTF-8 байты вопреки маркеру ST00011. Банк
+  ///     читает байты и показывает каракули («Р”Р°РіРµСЃС‚Р°РЅ»).
+  ///     Раньше это был «безобидный» fallback на случай старого
+  ///     бэкенда — и именно он срабатывал, рисуя нерабочий QR молча.
+  ///
+  ///     Теперь при пустом `qr_bytes` строка кодируется в CP1251
+  ///     самостоятельно (`cp1251Encode`): QR верный и со старым
+  ///     сервером.
+  Uint8List? _qrPayload(String? qrBytesB64, String? qrString) {
     if (qrBytesB64 != null && qrBytesB64.isNotEmpty) {
       try {
-        final bytes = base64Decode(qrBytesB64);
-        final qr = QrCode.fromUint8List(data: bytes, errorCorrectLevel: QrErrorCorrectLevel.M);
-        return QrImageView.withQr(
-          qr: qr,
-          size: size,
-          backgroundColor: Colors.white,
-        );
-      } catch (_) {}
+        return base64Decode(qrBytesB64);
+      } catch (_) {
+        // Поле испорчено — кодируем строку сами, ниже.
+      }
     }
-    // Fallback: UTF-8 строка (старый бэкенд без qr_bytes).
-    return QrImageView(
-      data: qrString ?? '',
-      version: QrVersions.auto,
+    if (qrString != null && qrString.isNotEmpty) {
+      return cp1251Encode(qrString);
+    }
+    return null;
+  }
+
+  /// QR виджет из байтов CP1251.
+  Widget _buildQrWidget(String? qrBytesB64, String? qrString, double size) {
+    final bytes = _qrPayload(qrBytesB64, qrString);
+    if (bytes == null) return const SizedBox.shrink();
+    final qr = QrCode.fromUint8List(
+      data: bytes,
+      errorCorrectLevel: QrErrorCorrectLevel.M,
+    );
+    return QrImageView.withQr(
+      qr: qr,
       size: size,
       backgroundColor: Colors.white,
-      errorCorrectionLevel: QrErrorCorrectLevel.M,
     );
   }
 
-  /// Генерация QR-кода как PNG байтов (для вставки в PDF)
+  /// Генерация QR-кода как PNG байтов (для вставки в PDF). Те же байты.
   Future<Uint8List> _generateQrPng(String? qrBytesB64, String? qrString, {double size = 200}) async {
-    QrPainter qrPainter;
-    if (qrBytesB64 != null && qrBytesB64.isNotEmpty) {
-      try {
-        final bytes = base64Decode(qrBytesB64);
-        final qr = QrCode.fromUint8List(data: bytes, errorCorrectLevel: QrErrorCorrectLevel.M);
-        qrPainter = QrPainter.withQr(
-          qr: qr,
-          gapless: true,
-        );
-        final imageData = await qrPainter.toImageData(size);
-        return imageData!.buffer.asUint8List();
-      } catch (_) {}
+    final bytes = _qrPayload(qrBytesB64, qrString);
+    if (bytes == null) {
+      throw StateError('Нет данных для QR-кода');
     }
-    // Fallback: UTF-8
-    qrPainter = QrPainter(
-      data: qrString ?? '',
-      version: QrVersions.auto,
-      errorCorrectionLevel: QrErrorCorrectLevel.M,
-      gapless: true,
+    final qr = QrCode.fromUint8List(
+      data: bytes,
+      errorCorrectLevel: QrErrorCorrectLevel.M,
     );
-    final imageData = await qrPainter.toImageData(size);
+    final painter = QrPainter.withQr(qr: qr, gapless: true);
+    final imageData = await painter.toImageData(size);
     return imageData!.buffer.asUint8List();
   }
 
