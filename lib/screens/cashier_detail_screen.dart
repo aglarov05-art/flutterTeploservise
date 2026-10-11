@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:dio/dio.dart';
@@ -2125,6 +2126,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     final totalDebt = (receiptData?['total_debt'] as num?)?.toDouble() ??
         services.fold<double>(0, (sum, s) => sum + ((s['debt_end'] as num?)?.toDouble() ?? 0));
     final qrString = receiptData?['qr_string'] as String?;
+    // CP1251 байты QR-строки в base64 — передаются в QR-генератор
+    // напрямую, чтобы банки (Сбербанк и др.) читали кириллицу.
+    final qrBytesB64 = receiptData?['qr_bytes'] as String?;
     // Почему QR не сформирован — текстом кассиру. Локальный fallback убран:
     // он собирал строку без получателя (Name/PersonalAcc/BankName/BIC/
     // CorrespAcc по ГОСТ Р 56042-2014), жилец её сканировал, и оплата не
@@ -2336,13 +2340,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                       Text('Отсканируйте для оплаты', style: TextStyle(fontSize: 10, color: Colors.grey.shade600)),
                       const SizedBox(height: 8),
                       Center(
-                        child: QrImageView(
-                          data: qrString,
-                          version: QrVersions.auto,
-                          size: 160,
-                          backgroundColor: Colors.white,
-                          errorCorrectionLevel: QrErrorCorrectLevel.M,
-                        ),
+                        child: _buildQrWidget(qrBytesB64, qrString, 160),
                       ),
                       const SizedBox(height: 4),
                       Text('Сумма: ${_fmt(qrAmount)} ₽', style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
@@ -2394,7 +2392,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                         child: ElevatedButton.icon(
                           onPressed: () => _generateAndSharePdf(
                             receiptData ?? d, services, totalPaid, dateStr, timeStr,
-                            qrString: qrString, qrAmount: qrAmount, qrError: qrError,
+                            qrString: qrString, qrBytesB64: qrBytesB64,
+                            qrAmount: qrAmount, qrError: qrError,
                             totalDebt: effectiveDebt, overpayment: overpayment, org: org,
                             // Те же строки, что в диалоге: PDF и экран обязаны
                             // показывать жильцу один и тот же период.
@@ -2456,10 +2455,47 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     );
   }
 
+  /// QR виджет из CP1251 байтов (если есть) или fallback на UTF-8 строку.
+  Widget _buildQrWidget(String? qrBytesB64, String? qrString, double size) {
+    if (qrBytesB64 != null && qrBytesB64.isNotEmpty) {
+      try {
+        final bytes = base64Decode(qrBytesB64);
+        final qr = QrCode.fromUint8List(data: bytes, errorCorrectLevel: QrErrorCorrectLevel.M);
+        return QrImageView.withQr(
+          qr: qr,
+          size: size,
+          backgroundColor: Colors.white,
+        );
+      } catch (_) {}
+    }
+    // Fallback: UTF-8 строка (старый бэкенд без qr_bytes).
+    return QrImageView(
+      data: qrString ?? '',
+      version: QrVersions.auto,
+      size: size,
+      backgroundColor: Colors.white,
+      errorCorrectionLevel: QrErrorCorrectLevel.M,
+    );
+  }
+
   /// Генерация QR-кода как PNG байтов (для вставки в PDF)
-  Future<Uint8List> _generateQrPng(String data, {double size = 200}) async {
-    final qrPainter = QrPainter(
-      data: data,
+  Future<Uint8List> _generateQrPng(String? qrBytesB64, String? qrString, {double size = 200}) async {
+    QrPainter qrPainter;
+    if (qrBytesB64 != null && qrBytesB64.isNotEmpty) {
+      try {
+        final bytes = base64Decode(qrBytesB64);
+        final qr = QrCode.fromUint8List(data: bytes, errorCorrectLevel: QrErrorCorrectLevel.M);
+        qrPainter = QrPainter.withQr(
+          qr: qr,
+          gapless: true,
+        );
+        final imageData = await qrPainter.toImageData(size);
+        return imageData!.buffer.asUint8List();
+      } catch (_) {}
+    }
+    // Fallback: UTF-8
+    qrPainter = QrPainter(
+      data: qrString ?? '',
       version: QrVersions.auto,
       errorCorrectionLevel: QrErrorCorrectLevel.M,
       gapless: true,
@@ -2470,7 +2506,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
 
   Future<void> _generateAndSharePdf(
     Map<String, dynamic> d, List services, double totalPaid, String date, String time, {
-    String? qrString, double? qrAmount, String? qrError, double totalDebt = 0,
+    String? qrString, String? qrBytesB64, double? qrAmount, String? qrError, double totalDebt = 0,
     double overpayment = 0, Map<String, dynamic>? org,
     // Период оплаты и долга приходят готовыми строками с бэкенда, чтобы PDF и
     // диалог не пересчитывали их по-разному.
@@ -2494,7 +2530,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       pw.MemoryImage? qrImage;
       if (qrString != null && qrString.isNotEmpty && debtEnd > 0.01) {
         try {
-          final qrPng = await _generateQrPng(qrString, size: 300);
+          final qrPng = await _generateQrPng(qrBytesB64, qrString, size: 300);
           qrImage = pw.MemoryImage(qrPng);
         } catch (_) {}
       }
