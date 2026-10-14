@@ -8,7 +8,9 @@ import '../database/database.dart';
 import '../utils/address_search_helper.dart';
 
 class HouseSelectionDialog extends ConsumerStatefulWidget {
-  const HouseSelectionDialog({super.key});
+  final bool unassignedOnly;
+
+  const HouseSelectionDialog({super.key, this.unassignedOnly = false});
 
   @override
   ConsumerState<HouseSelectionDialog> createState() => _HouseSelectionDialogState();
@@ -70,6 +72,7 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
         skip: _skip,
         limit: _query.isNotEmpty ? 500 : _limit,
         q: _query,
+        unassignedOnly: widget.unassignedOnly,
       );
 
       setState(() {

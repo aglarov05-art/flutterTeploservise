@@ -26,6 +26,8 @@ class CashierDetailScreen extends ConsumerStatefulWidget {
 
 class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   Map<String, dynamic>? _details;
+  /// Строки из второго XLS по этому лицевому счёту (может быть пусто).
+  List<Map<String, dynamic>> _xlsDetails = const [];
   bool _isLoading = true;
   String? _error;
   /// id документов, у которых раскрыта расшифровка баланса в истории
@@ -47,8 +49,29 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       final dio = ref.read(dioProvider);
       final resp = await dio.get('/payment-documents/${widget.docId}/details');
       setState(() { _details = resp.data; _isLoading = false; });
+      _loadXlsDetails();
     } catch (e) {
       setState(() { _error = e.toString(); _isLoading = false; });
+    }
+  }
+
+  /// Детализация из второго XLS (2BD9GISTOODN): площадь, жильцы, тариф,
+  /// период и суммы оплат, ОДН отдельно.
+  ///
+  /// Загружается отдельным запросом и молча пропускается при ошибке:
+  /// у большинства документов этих строк нет (второй файл
+  /// необязателен), и падать из-за их отсутствия экран не должен.
+  Future<void> _loadXlsDetails() async {
+    final accountId = _details?['account_id'];
+    if (accountId == null) return;
+    try {
+      final dio = ref.read(dioProvider);
+      final resp = await dio.get('/import/xls-details/$accountId');
+      if (!mounted) return;
+      final rows = (resp.data as List?)?.cast<Map<String, dynamic>>() ?? [];
+      setState(() => _xlsDetails = rows);
+    } catch (_) {
+      // нет прав или нет данных — блок просто не показываем
     }
   }
 
@@ -116,6 +139,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       final tableCard = _buildServiceTable(theme, services, totals, isWide);
       final actionsCard = _buildActions(theme, isWide);
       final periodHistoryCard = _buildPeriodHistory(theme, d);
+      final xlsCard = _buildXlsDetailsCard(theme);
 
       if (isWide) {
         // ═══ Desktop: 2 колонки ═══
@@ -133,6 +157,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                   // Левая — таблица + история
                   Expanded(flex: 3, child: Column(children: [
                     tableCard,
+                    if (xlsCard != null) ...[
+                      const SizedBox(height: 16),
+                      xlsCard,
+                    ],
                     const SizedBox(height: 16),
                     periodHistoryCard,
                   ])),
@@ -155,6 +183,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
               residentCard,
               const SizedBox(height: 12),
               tableCard,
+              if (xlsCard != null) ...[
+                const SizedBox(height: 12),
+                xlsCard,
+              ],
               const SizedBox(height: 12),
               actionsCard,
               const SizedBox(height: 12),
@@ -2908,6 +2940,168 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     final n = (val is num) ? val.toDouble() : double.tryParse(val.toString()) ?? 0;
     if (n == 0) return '0';
     return n.toStringAsFixed(2).replaceAll(RegExp(r'\.?0+$'), '');
+  }
+
+  // ═══════ Детализация из второго XLS ═══════
+
+  /// Карточка со строками второго файла (2BD9GISTOODN) по этому ЛС.
+  ///
+  /// `null`, когда строк нет: второй файл необязателен, и пустой блок
+  /// только занимал бы место. Строк на один счёт бывает несколько —
+  /// по периодам оплаты, поэтому каждая показывается отдельно.
+  Widget? _buildXlsDetailsCard(ThemeData theme) {
+    if (_xlsDetails.isEmpty) return null;
+    return Card(
+      elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              Icon(Icons.receipt_long, size: 20, color: theme.colorScheme.primary),
+              const SizedBox(width: 8),
+              Text(
+                'Детализация оплат',
+                style: theme.textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.bold),
+              ),
+              const Spacer(),
+              Text(
+                '${_xlsDetails.length} ${_xlsDetails.length == 1 ? "запись" : "записи"}',
+                style: TextStyle(fontSize: 12, color: Colors.grey.shade500),
+              ),
+            ]),
+            const SizedBox(height: 4),
+            Text(
+              'Из файла детализации, загруженного в «Импорт XLS»',
+              style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
+            ),
+            const Divider(height: 20),
+            ..._xlsDetails.map((r) => _xlsDetailRow(theme, r)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Одна строка детализации: период, суммы, ОДН.
+  Widget _xlsDetailRow(ThemeData theme, Map<String, dynamic> r) {
+    final from = _shortPeriod(r['period_start']);
+    final to = _shortPeriod(r['period_end']);
+    final periodLabel = (from == to) ? from : '$from — $to';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Icon(Icons.date_range, size: 15, color: Colors.grey.shade500),
+            const SizedBox(width: 6),
+            Text(periodLabel,
+                style: const TextStyle(
+                    fontSize: 13, fontWeight: FontWeight.bold)),
+            const Spacer(),
+            if (r['payment_date'] != null)
+              Text('оплата ${_shortDate(r['payment_date'])}',
+                  style: TextStyle(fontSize: 11, color: Colors.grey.shade500)),
+          ]),
+          const SizedBox(height: 6),
+          // Площадь, жильцы и тариф — то, из чего получилось начисление.
+          Wrap(spacing: 14, runSpacing: 4, children: [
+            if (r['plosh'] != null) _xlsChip('${_fmt(r['plosh'])} м²'),
+            if (r['zhilc'] != null) _xlsChip('${r['zhilc']} чел.'),
+            if (r['tarif'] != null) _xlsChip('${_fmt(r['tarif'])} ₽/м²'),
+          ]),
+          const SizedBox(height: 8),
+          _xlsMoney('Начислено за месяц', r['nachmes'], theme),
+          _xlsMoney('Оплачено за период', r['sumopl'], theme),
+          if (r['nachmes_odn'] != null || r['opl_odn'] != null)
+            _xlsMoney('ОДН электричество: начислено / оплачено',
+                null, theme,
+                pair: [r['nachmes_odn'], r['opl_odn']],
+                hint: r['tarif_odn'] != null
+                    ? '${_fmt(r['tarif_odn'])} ₽/м²'
+                    : null),
+          if (r['nachmes_odn_voda'] != null || r['opl_odn_voda'] != null)
+            _xlsMoney('ОДН вода: начислено / оплачено', null, theme,
+                pair: [r['nachmes_odn_voda'], r['opl_odn_voda']]),
+          if (r['opl_vsego'] != null)
+            _xlsMoney('Оплачено всего', r['opl_vsego'], theme, bold: true),
+        ],
+      ),
+    );
+  }
+
+  Widget _xlsChip(String text) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: Colors.grey.withAlpha(30),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Text(text, style: const TextStyle(fontSize: 12)),
+      );
+
+  /// Строка «подпись — сумма». `pair` — два числа через «/»
+  /// (начислено / оплачено), `hint` — тариф мелким шрифтом.
+  Widget _xlsMoney(
+    String label,
+    dynamic value,
+    ThemeData theme, {
+    bool bold = false,
+    List<dynamic>? pair,
+    String? hint,
+  }) {
+    final text = pair != null
+        ? '${_fmt(pair[0])} / ${_fmt(pair[1])} ₽'
+        : '${_fmt(value)} ₽';
+    return Padding(
+      padding: const EdgeInsets.only(top: 3),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Text(
+              hint == null ? label : '$label  ($hint)',
+              style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            text,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: bold ? FontWeight.bold : FontWeight.w500,
+              color: bold ? theme.colorScheme.primary : null,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// «04.2026» из ISO-даты: в файле период задан месяцем.
+  String _shortPeriod(dynamic iso) {
+    if (iso == null) return '—';
+    try {
+      final d = DateTime.parse(iso.toString());
+      return '${d.month.toString().padLeft(2, '0')}.${d.year}';
+    } catch (_) {
+      return iso.toString();
+    }
+  }
+
+  /// «01.08.2026» — дата оплаты.
+  String _shortDate(dynamic iso) {
+    if (iso == null) return '—';
+    try {
+      final d = DateTime.parse(iso.toString());
+      return '${d.day.toString().padLeft(2, '0')}.'
+          '${d.month.toString().padLeft(2, '0')}.${d.year}';
+    } catch (_) {
+      return iso.toString();
+    }
   }
 
   String _formatPeriod(String? date) {

@@ -16,6 +16,8 @@ class ImportXlsScreen extends ConsumerStatefulWidget {
 class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
   String? _selectedFilePath;
   String? _selectedFileName;
+  String? _selectedFile2Path;
+  String? _selectedFile2Name;
   DateTime _selectedDate = DateTime(DateTime.now().year, DateTime.now().month, 1);
   bool _isImporting = false;
   Map<String, dynamic>? _importResult;
@@ -38,6 +40,26 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
       }
     } catch (e) {
       setState(() => _error = 'Ошибка выбора файла: $e');
+    }
+  }
+
+  Future<void> _pickFile2() async {
+    try {
+      FilePickerResult? result = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['xls', 'xlsx'],
+      );
+
+      if (result != null && result.files.single.path != null) {
+        setState(() {
+          _selectedFile2Path = result.files.single.path;
+          _selectedFile2Name = result.files.single.name;
+          _importResult = null;
+          _error = null;
+        });
+      }
+    } catch (e) {
+      setState(() => _error = 'Ошибка выбора второго файла: $e');
     }
   }
 
@@ -75,13 +97,24 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
       final file = File(_selectedFilePath!);
       final periodStr = '${_selectedDate.year}-${_selectedDate.month.toString().padLeft(2, '0')}-01';
       
-      final formData = FormData.fromMap({
+      final formMap = <String, dynamic>{
         'file': await MultipartFile.fromFile(
           file.path,
           filename: _selectedFileName ?? 'import.xls',
         ),
         'period_date': periodStr,
-      });
+      };
+
+      // Второй файл (необязательный)
+      if (_selectedFile2Path != null) {
+        final file2 = File(_selectedFile2Path!);
+        formMap['file2'] = await MultipartFile.fromFile(
+          file2.path,
+          filename: _selectedFile2Name ?? 'import2.xlsx',
+        );
+      }
+
+      final formData = FormData.fromMap(formMap);
 
       final response = await dio.post(
         '/import/xls',
@@ -295,6 +328,71 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
             ),
             const SizedBox(height: 16),
 
+            // Шаг 1.5: Второй файл (необязательный)
+            Card(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              elevation: 1,
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.file_copy_outlined, color: Colors.deepPurple, size: 28),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Text('Второй файл (необязательно)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Файл детализации оплат (2BD9GISTOODN.xlsx). '
+                      'Содержит тарифы, периоды, суммы оплат и ОДН.',
+                      style: TextStyle(fontSize: 13, color: Colors.grey),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _isImporting ? null : _pickFile2,
+                      icon: const Icon(Icons.folder_open),
+                      label: Text(_selectedFile2Name ?? 'Выбрать файл'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(44),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                    if (_selectedFile2Name != null) ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          const Icon(Icons.check_circle, color: Colors.deepPurple, size: 16),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _selectedFile2Name!,
+                              style: const TextStyle(color: Colors.deepPurple, fontWeight: FontWeight.w500),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close, size: 16),
+                            onPressed: () => setState(() {
+                              _selectedFile2Path = null;
+                              _selectedFile2Name = null;
+                            }),
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+
             // Шаг 2: Выбор периода
             Card(
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -376,6 +474,10 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
             if (_importResult != null) ...[
               const SizedBox(height: 16),
               _buildResultCard(),
+              if (_importResult!['statistics_2bd9'] != null) ...[
+                const SizedBox(height: 12),
+                _build2bd9ResultCard(),
+              ],
             ],
           ],
         ),
@@ -421,6 +523,53 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
                 children: errors.take(20).map((e) => Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
                   child: Text(e, style: const TextStyle(fontSize: 12, color: Colors.red)),
+                )).toList(),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _build2bd9ResultCard() {
+    final stats = _importResult!['statistics_2bd9'] as Map<String, dynamic>;
+    final errors = (stats['errors'] as List?)?.cast<String>() ?? [];
+
+    return Card(
+      color: Colors.deepPurple.shade50,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      elevation: 2,
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.file_copy, color: Colors.deepPurple, size: 28),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Text(
+                    'Второй файл (детализация)',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.deepPurple),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            _buildStatRow('Всего строк', stats['total_rows']),
+            _buildStatRow('Импортировано', stats['imported'], color: Colors.blue),
+            _buildStatRow('Обновлено', stats['updated'], color: Colors.orange),
+            _buildStatRow('Без счёта', stats['skipped_no_account'], color: Colors.red),
+
+            if (errors.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              ExpansionTile(
+                title: Text('Ошибки (${errors.length})', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.w500, fontSize: 13)),
+                children: errors.take(20).map((e) => Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+                  child: Text(e, style: const TextStyle(fontSize: 11, color: Colors.red)),
                 )).toList(),
               ),
             ],

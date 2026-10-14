@@ -3,7 +3,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../models/boiler_house_models.dart';
 import '../models/permission_key.dart';
+import '../services/boiler_house_service.dart';
 import '../services/file_export_helper.dart';
 import '../services/gis_service.dart';
 import '../services/permission_service.dart';
@@ -12,6 +14,20 @@ import '../utils/app_theme.dart';
 final gisTemplatesProvider = FutureProvider<List<GisTemplateInfo>>((ref) async {
   return ref.watch(gisServiceProvider).getTemplates();
 });
+
+/// Котельные для выбора при загрузке шаблонов МКД и ЛС.
+final gisBoilerHousesProvider =
+    FutureProvider<List<BoilerHouseResponse>>((ref) async {
+  return ref.watch(boilerHouseServiceProvider).getAllBoilerHouses();
+});
+
+/// Ответ диалога загрузки: режим заполнения и выбранная котельная.
+class _ImportOptions {
+  final bool fillEmptyOnly;
+  final int? boilerHouseId;
+
+  const _ImportOptions(this.fillEmptyOnly, this.boilerHouseId);
+}
 
 /// Интеграция с ГИС ЖКХ: выгрузка данных в официальные шаблоны и загрузка
 /// заполненных файлов обратно.
@@ -157,14 +173,21 @@ class _GisScreenState extends ConsumerState<GisScreen> {
 
     // Режим спрашиваем ПОСЛЕ выбора файла: до него вопрос непонятен, а
     // отменить выбор файла всё равно можно кнопкой «Отмена».
-    final fillEmptyOnly = await _askImportMode(title);
-    if (fillEmptyOnly == null) return;
+    // Котельную — только у шаблонов, которые создают дома.
+    final options = await _askImportMode(
+      title,
+      withBoilerHouse: kind == 'mkd' || kind == 'ls',
+    );
+    if (options == null) return;
 
     setState(() => _busyKind = 'import_$kind');
     try {
-      final result = await ref
-          .read(gisServiceProvider)
-          .import(kind, path, fillEmptyOnly: fillEmptyOnly);
+      final result = await ref.read(gisServiceProvider).import(
+            kind,
+            path,
+            fillEmptyOnly: options.fillEmptyOnly,
+            boilerHouseId: options.boilerHouseId,
+          );
       if (mounted) await _showResult(title, result);
     } catch (e) {
       _toast(_errorText(e), AppTheme.errorRed);
@@ -181,17 +204,86 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   /// По умолчанию выбрано обновление: шаблон правят именно для того,
   /// чтобы массово поменять данные, и «дополнять пустые» в этом случае
   /// выглядело бы как будто загрузка ничего не сделала.
-  Future<bool?> _askImportMode(String title) async {
+  /// [withBoilerHouse] — показать выбор котельной: он нужен шаблонам
+  /// МКД и ЛС, которые могут создавать дома. Для ПД и квитирования
+  /// домов не появляется, и поле было бы лишним.
+  Future<_ImportOptions?> _askImportMode(
+    String title, {
+    bool withBoilerHouse = false,
+  }) async {
     var fillEmptyOnly = false;
-    return showDialog<bool>(
+    int? boilerHouseId;
+    return showDialog<_ImportOptions>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialog) => AlertDialog(
           title: Text(title),
-          content: Column(
+          content: SingleChildScrollView(
+            child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (withBoilerHouse) ...[
+                const Text(
+                  'В какую котельную добавить дома из файла?',
+                  style: TextStyle(fontSize: 13),
+                ),
+                const SizedBox(height: 8),
+                // Дом из файла, которого ещё нет в приложении, без
+                // котельной не попадёт ни в её список, ни в выгрузку
+                // для портала — поэтому выбор здесь, а не потом в
+                // карточке каждого дома.
+                Consumer(
+                  builder: (ctx, ref2, _) {
+                    final houses = ref2.watch(gisBoilerHousesProvider);
+                    return houses.when(
+                      loading: () => const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8),
+                        child: LinearProgressIndicator(),
+                      ),
+                      error: (e, _) => Text(
+                        'Не удалось загрузить котельные: $e',
+                        style: const TextStyle(
+                            fontSize: 12, color: AppTheme.errorRed),
+                      ),
+                      data: (list) => DropdownButtonFormField<int?>(
+                        initialValue: boilerHouseId,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Котельная',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: [
+                          const DropdownMenuItem<int?>(
+                            value: null,
+                            child: Text('Не привязывать',
+                                style: TextStyle(fontSize: 13)),
+                          ),
+                          for (final h in list)
+                            DropdownMenuItem<int?>(
+                              value: h.id,
+                              child: Text(h.address,
+                                  style: const TextStyle(fontSize: 13),
+                                  overflow: TextOverflow.ellipsis),
+                            ),
+                        ],
+                        onChanged: (v) => setDialog(() => boilerHouseId = v),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Новый дом создаётся с координатами по умолчанию — '
+                  'поправьте его место на карте.',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: Theme.of(ctx).colorScheme.onSurface.withAlpha(140),
+                  ),
+                ),
+                const Divider(height: 20),
+              ],
               const Text(
                 'Как поступить с полями, которые уже заполнены в приложении?',
                 style: TextStyle(fontSize: 13),
@@ -233,6 +325,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                 ),
               ),
             ],
+            ),
           ),
           actions: [
             TextButton(
@@ -240,7 +333,8 @@ class _GisScreenState extends ConsumerState<GisScreen> {
               child: const Text('Отмена'),
             ),
             FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(fillEmptyOnly),
+              onPressed: () => Navigator.of(ctx)
+                  .pop(_ImportOptions(fillEmptyOnly, boilerHouseId)),
               child: const Text('Загрузить'),
             ),
           ],

@@ -193,10 +193,14 @@ class GisService {
   /// `fillEmptyOnly` — только дополнять пустые поля. По умолчанию файл
   /// перезаписывает значения в приложении: так работает массовое
   /// обновление данных из шаблона.
+  /// [boilerHouseId] — котельная для домов из файла (шаблоны МКД и ЛС).
+  /// Дом, которого ещё нет в приложении, создаётся и привязывается к
+  /// ней; без неё дома лишь пополняют базу и не попадают в выгрузку.
   Future<GisImportResult> import(
     String kind,
     String filePath, {
     bool fillEmptyOnly = false,
+    int? boilerHouseId,
   }) async {
     final endpoint = {
       'mkd': '/gis/import/houses',
@@ -214,7 +218,12 @@ class GisService {
     final response = await _dio.post(
       endpoint,
       data: form,
-      queryParameters: {'fill_empty_only': fillEmptyOnly},
+      queryParameters: {
+        'fill_empty_only': fillEmptyOnly,
+        // `?` — элемент опускается, когда значение null: котельную
+        // передаём только если оператор её выбрал.
+        'boiler_house_id': ?boilerHouseId,
+      },
       // Разбор большого файла на сервере может занять минуту.
       options: Options(receiveTimeout: const Duration(minutes: 3)),
     );

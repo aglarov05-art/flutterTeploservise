@@ -388,60 +388,22 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   }
 
   Future<void> _selectFromDatabase() async {
+    // Показываем только справочник (дома без котельной).
+    // «Копировать из» = «из справочника в объект котельной».
     final result = await showDialog<SavedLocationResponse>(
       context: context,
-      builder: (context) => const HouseSelectionDialog(),
+      builder: (context) => const HouseSelectionDialog(unassignedOnly: true),
     );
 
-    if (result == null) return;
-
-    // Диалог показывает дома, УЖЕ заведённые в организации. Если
-    // скопировать всё, включая ФИАС и кадастровый номер, и сменить
-    // только название, в базе окажутся ДВА дома с одним ФИАС. Для
-    // портала ГИС это не два дома, а одна запись дважды.
-    //
-    // Выгрузка такие дубли теперь отсекает, но лучше не создавать их
-    // вовсе: спрашиваем, нужна правка того же дома или новый дом с
-    // похожими характеристиками.
-    if (!mounted) return;
-    final mode = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Что сделать с выбранным домом?'),
-        content: Text(
-          '«${result.name}» уже есть в базе.\n\n'
-          'Если это тот же дом — откройте его карточку и измените там: '
-          'иначе появится второй дом с теми же ФИАС и кадастровым '
-          'номером.',
-          style: const TextStyle(fontSize: 13),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop('cancel'),
-            child: const Text('Отмена'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop('copy'),
-            child: const Text('Только характеристики'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop('edit'),
-            child: const Text('Открыть этот дом'),
-          ),
-        ],
-      ),
-    );
-    if (mode == null || mode == 'cancel') return;
-
-    if (mode == 'edit') {
-      // Закрываем форму создания и отдаём выбранный дом наружу —
-      // вызывающий экран откроет его карточку на правку.
-      if (mounted) Navigator.of(context).pop(result);
-      return;
-    }
+    if (result == null || !mounted) return;
 
     setState(() {
-      // Характеристики, общие для похожих домов, копируем.
+      // ── Копируем ВСЕ данные, включая ФИАС и кадастровый ──
+      // Справочная запись остаётся в справочнике. В котельной создаётся
+      // НОВЫЙ объект с теми же данными. Дублей ФИАС в выгрузке не будет:
+      // экспорт отдаёт только привязанные дома, справочная запись туда
+      // не попадает.
+      _nameController.text = result.name;
       _areaController.text = result.totalArea?.toString() ?? '';
       _floorsController.text = result.floors?.toString() ?? '';
       _yearController.text = result.yearBuilt?.toString() ?? '';
@@ -457,29 +419,37 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
       _stoveType = result.stoveType;
       _housingType = result.housingType;
       _commissioningDateController.text = result.commissioningDate ?? '';
-      // ОКТМО и часовая зона относятся к населённому пункту, а не к
-      // зданию — их копировать можно.
+
+      // ФИАС, кадастровый, ОКТМО — копируем
+      _fiasHouseController.text = result.fiasHouseGuid ?? '';
+      _fiasAOController.text = result.fiasAOGuid ?? '';
+      _cadastralController.text = result.cadastralNumber ?? '';
       _gisOktmoController.text = result.gisOktmo ?? '';
       _gisTimezoneController.text = result.gisTimezone ?? '';
 
-      // НЕ копируем: название, координаты, ФИАС, кадастровый номер.
-      // Это удостоверение конкретного здания, у нового дома оно своё.
-      _nameController.clear();
-      _latController.clear();
-      _lngController.clear();
-      _fiasHouseController.clear();
-      _fiasAOController.clear();
-      _cadastralController.clear();
+      // ГИС-характеристики
+      _gisStateController.text = result.gisState ?? '';
+      _gisLifecycleController.text = result.gisLifecycleStage ?? '';
+      _gisUndergroundController.text = result.undergroundFloors?.toString() ?? '';
+      _gisHostelTypeController.text = result.gisHostelType ?? '';
+      _gisCulturalHeritage = result.gisCulturalHeritage;
+      _gisFederalProperty = result.gisFederalProperty;
+      _gisMunicipalProperty = result.gisMunicipalProperty;
+
+      // Координаты НЕ копируем — берём точку долгого нажатия на карте.
+      // У всех домов из ГИС координаты одинаковые (в шаблонах ГИС
+      // координат нет), и копирование сложило бы их в одну точку.
+      // Оставляем те, что уже стоят (из widget.position).
     });
 
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'Характеристики скопированы. Укажите адрес, координаты, '
-            'ФИАС и кадастровый номер нового дома.',
+            'Данные скопированы из справочника. Координаты взяты '
+            'из точки на карте.',
           ),
-          duration: Duration(seconds: 5),
+          duration: Duration(seconds: 4),
         ),
       );
     }
