@@ -59,7 +59,7 @@ class GisDetailsService {
   ///
   /// Сервер удаляет параметры, которых нет в запросе: иначе снятое в
   /// форме значение осталось бы в базе и уехало в портал.
-  Future<List<GisParamValue>> saveParams({
+  Future<GisParamSaveResult> saveParams({
     required String groupKey,
     required String ownerType,
     required int ownerId,
@@ -71,9 +71,15 @@ class GisDetailsService {
       'owner_id': ownerId,
       'params': params.map((e) => e.toJson()).toList(),
     });
-    return (response.data as List)
-        .map((e) => GisParamValue.fromJson(e as Map<String, dynamic>))
-        .toList();
+    return GisParamSaveResult.fromJson(
+        response.data as Map<String, dynamic>);
+  }
+
+  /// Сводка заполненности разделов дома — для счётчиков в карточке.
+  Future<GisHouseSummary> getHouseSummary(int locationId) async {
+    final response = await _dio.get('/gis/details/house-summary',
+        queryParameters: {'location_id': locationId});
+    return GisHouseSummary.fromJson(response.data as Map<String, dynamic>);
   }
 
   // ─────────────────────────── подъезды ───────────────────────────

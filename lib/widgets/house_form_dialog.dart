@@ -3,8 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import '../models/gis_details_models.dart';
 import '../models/location_models.dart';
 import '../models/user_role.dart';
+import '../services/gis_details_service.dart';
 import '../services/location_service.dart';
 import '../services/user_service.dart';
 import '../services/base_api_service.dart';
@@ -75,6 +77,14 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   List<Map<String, dynamic>> _documents = [];
   bool _isUploadingDoc = false;
 
+  /// Сводка заполненности разделов «Сведения для ГИС ЖКХ».
+  ///
+  /// Считается на сервере: каталог параметров живёт там, и считать
+  /// заполненность на клиенте значило бы повторять подсчёт в двух
+  /// местах. null в результате — сводка недоступна, карточка работает
+  /// без счётчиков.
+  Future<GisHouseSummary?>? _gisSummary;
+
   @override
   void initState() {
     super.initState();
@@ -121,6 +131,12 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     _selectedManagementCompanyName = initial?.managementCompanyName;
     if (initial != null) {
       _loadDocuments(initial.id);
+      // ref.read в initState допустим: провайдер здесь только читается.
+      _gisSummary = ref
+          .read(gisDetailsServiceProvider)
+          .getHouseSummary(initial.id)
+          .then<GisHouseSummary?>((value) => value)
+          .catchError((_) => null);
     }
   }
 
@@ -764,41 +780,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                             ],
                           ),
                         ),
-                      _buildSection([
-                        _buildLinkRow(
-                          Icons.door_front_door,
-                          Colors.brown,
-                          'Подъезды и лифты',
-                          'номера, этажность, заводские номера',
-                          _openStructure,
-                        ),
-                        _buildDivider(),
-                        _buildLinkRow(
-                          Icons.info_outline,
-                          Colors.blue,
-                          'Информация о доме',
-                          'износ, площади, паркинг',
-                          () => _openParams('house_info', 'Информация о доме'),
-                        ),
-                        _buildDivider(),
-                        _buildLinkRow(
-                          Icons.foundation,
-                          Colors.deepOrange,
-                          'Конструктивные элементы',
-                          'фундамент, стены, крыша, окна',
-                          () => _openParams(
-                              'house_structure', 'Конструктивные элементы'),
-                        ),
-                        _buildDivider(),
-                        _buildLinkRow(
-                          Icons.plumbing,
-                          Colors.cyan,
-                          'Внутридомовые сети',
-                          'отопление, ГВС, ХВС, газ, электричество',
-                          () => _openParams(
-                              'house_networks', 'Внутридомовые сети'),
-                        ),
-                      ]),
+                      _buildGisDetailsSection(),
 
 
                        _SectionHeader('Управление и связи'),
@@ -906,6 +888,74 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     return filled;
   }
 
+  /// Четыре раздела сведений для ГИС со счётчиками заполненности.
+  ///
+  /// Счётчики приходят одним запросом с сервера: пока он не ответил,
+  /// строки показываются без них — раздел должен открываться сразу, а
+  /// не ждать сводку.
+  Widget _buildGisDetailsSection() {
+    return FutureBuilder<GisHouseSummary?>(
+      future: _gisSummary,
+      builder: (context, snapshot) {
+        final summary = snapshot.data;
+        return _buildSection([
+          _buildLinkRow(
+            Icons.door_front_door,
+            Colors.brown,
+            'Подъезды и лифты',
+            'номера, этажность, заводские номера',
+            _openStructure,
+            badge: summary == null
+                ? null
+                : 'подъездов ${summary.entrances} · лифтов ${summary.lifts}',
+            warning: summary != null && summary.liftsWithoutEntrance > 0
+                ? 'лифтов без подъезда: ${summary.liftsWithoutEntrance}'
+                : null,
+          ),
+          _buildDivider(),
+          _buildLinkRow(
+            Icons.info_outline,
+            Colors.blue,
+            'Информация о доме',
+            'износ, площади, паркинг',
+            () => _openParams('house_info', 'Информация о доме'),
+            badge: _progressLabel(summary, 'house_info'),
+            complete: _isComplete(summary, 'house_info'),
+          ),
+          _buildDivider(),
+          _buildLinkRow(
+            Icons.foundation,
+            Colors.deepOrange,
+            'Конструктивные элементы',
+            'фундамент, стены, крыша, окна',
+            () => _openParams('house_structure', 'Конструктивные элементы'),
+            badge: _progressLabel(summary, 'house_structure'),
+            complete: _isComplete(summary, 'house_structure'),
+          ),
+          _buildDivider(),
+          _buildLinkRow(
+            Icons.plumbing,
+            Colors.cyan,
+            'Внутридомовые сети',
+            'отопление, ГВС, ХВС, газ, электричество',
+            () => _openParams('house_networks', 'Внутридомовые сети'),
+            badge: _progressLabel(summary, 'house_networks'),
+            complete: _isComplete(summary, 'house_networks'),
+          ),
+        ]);
+      },
+    );
+  }
+
+  String? _progressLabel(GisHouseSummary? summary, String groupKey) {
+    final group = summary?.group(groupKey);
+    if (group == null) return null;
+    return 'заполнено ${group.filled} из ${group.total}';
+  }
+
+  bool _isComplete(GisHouseSummary? summary, String groupKey) =>
+      summary?.group(groupKey)?.complete ?? false;
+
   /// Переход на отдельный экран: название, пояснение и стрелка.
   ///
   /// Отдельно от `_buildActionRow`, потому что здесь нет «значения» —
@@ -915,13 +965,19 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   /// У нового дома переход недоступен: экранам нужен его id. Строка при
   /// этом остаётся видимой (приглушённой), чтобы было понятно, что
   /// раздел существует.
+  /// [badge] — счётчик заполненности раздела, [warning] — то, что
+  /// портал не примет (например, лифт без подъезда). Оба необязательны:
+  /// пока сводка не пришла, строка выглядит как раньше.
   Widget _buildLinkRow(
     IconData icon,
     Color iconColor,
     String label,
     String description,
-    VoidCallback onTap,
-  ) {
+    VoidCallback onTap, {
+    String? badge,
+    String? warning,
+    bool complete = false,
+  }) {
     final enabled = widget.initialLocation?.id != null;
     final scheme = Theme.of(context).colorScheme;
     return InkWell(
@@ -946,9 +1002,46 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(label,
-                        style: TextStyle(
-                            color: scheme.onSurface, fontSize: 16)),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(label,
+                              style: TextStyle(
+                                  color: scheme.onSurface, fontSize: 16)),
+                        ),
+                        if (badge != null)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: complete
+                                  ? Colors.green.withValues(alpha: 0.15)
+                                  : scheme.onSurface.withAlpha(18),
+                              borderRadius: BorderRadius.circular(9),
+                            ),
+                            child: Row(
+                              children: [
+                                if (complete)
+                                  const Padding(
+                                    padding: EdgeInsets.only(right: 3),
+                                    child: Icon(Icons.check,
+                                        size: 10, color: Colors.green),
+                                  ),
+                                Text(
+                                  badge,
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                    color: complete
+                                        ? Colors.green.shade700
+                                        : scheme.onSurface.withAlpha(150),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
                     const SizedBox(height: 2),
                     Text(
                       description,
@@ -957,6 +1050,25 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                         fontSize: 12,
                       ),
                     ),
+                    if (warning != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Row(
+                          children: [
+                            Icon(Icons.warning_amber,
+                                size: 12, color: Colors.orange.shade800),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                warning,
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.orange.shade800),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -994,13 +1106,22 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   /// Вместо SimpleDialog — лист снизу: в справочниках ГИС до 22
   /// значений («Состояние», «Часовая зона»), в диалоге они не
   /// помещались на экран телефона и список нельзя было прокрутить.
+  /// [allowCustom] добавляет пункт «Свой вариант»: справочник в
+  /// приложении — копия из шаблона на сервере, и если портал добавил
+  /// значение в новой версии, без ручного ввода оператор был бы заперт.
   Future<String?> _pickOne({
     required String title,
     required String current,
     required List<_Option> options,
     String emptyLabel = 'Не указано',
+    bool allowCustom = false,
   }) {
     final scheme = Theme.of(context).colorScheme;
+    // Значение, которого в справочнике нет (его мог записать импорт из
+    // портала), показываем отдельным пунктом: иначе оператор не увидел
+    // бы, что именно сейчас выбрано, и легко затёр бы его.
+    final unknown = current.isNotEmpty &&
+        !options.any((o) => o.value == current);
     return showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -1039,6 +1160,17 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                     onTap: () => Navigator.pop(ctx, ''),
                   ),
                   const Divider(height: 1),
+                  if (unknown)
+                    ListTile(
+                      leading:
+                          Icon(Icons.radio_button_checked, color: scheme.primary),
+                      title: Text(current),
+                      subtitle: const Text(
+                        'значение вне справочника шаблона',
+                        style: TextStyle(fontSize: 11),
+                      ),
+                      onTap: () => Navigator.pop(ctx, current),
+                    ),
                   for (final option in options)
                     ListTile(
                       leading: Icon(
@@ -1051,6 +1183,14 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                       subtitle: option.hint == null ? null : Text(option.hint!),
                       onTap: () => Navigator.pop(ctx, option.value),
                     ),
+                  if (allowCustom) ...[
+                    const Divider(height: 1),
+                    ListTile(
+                      leading: const Icon(Icons.edit),
+                      title: const Text('Свой вариант (ввести вручную)…'),
+                      onTap: () => Navigator.pop(ctx, _customSentinel),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1058,6 +1198,47 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
         ),
       ),
     );
+  }
+
+  /// Признак «оператор выбрал ручной ввод».
+  ///
+  /// Отдельная строка-метка, а не null: null означает «закрыл лист без
+  /// выбора», и спутать это было бы ошибкой — поле сбрасывалось бы.
+  static const _customSentinel = '\u0000custom';
+
+  /// Диалог ручного ввода значения справочника.
+  Future<String?> _promptCustomValue(String title, String current) async {
+    final controller = TextEditingController(text: current);
+    try {
+      return await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(title),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: 'Своё значение',
+              helperText: 'Портал сверяет текст дословно — проверьте '
+                  'формулировку в описании полей',
+              helperMaxLines: 3,
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Отмена')),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.pop(ctx, controller.text.trim()),
+              child: const Text('Применить'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      controller.dispose();
+    }
   }
 
   Widget _buildGisPicker(
@@ -1081,8 +1262,17 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           current: current,
           emptyLabel: emptyLabel,
           options: [for (final o in options) _Option(o, o)],
+          allowCustom: true,
         );
-        if (result != null) onChanged(result);
+        if (result == null) return;
+        if (result == _customSentinel) {
+          final custom = await _promptCustomValue(label, current);
+          // Пустую строку трактуем как «снять значение», null — как
+          // «оператор отменил ввод», и тогда поле не меняется.
+          if (custom != null) onChanged(custom);
+          return;
+        }
+        onChanged(result);
       },
     );
   }
@@ -1229,22 +1419,29 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   }
 
   /// Подъезды и лифты дома — отдельный экран.
-  void _openStructure() {
+  ///
+  /// Год и этажность дома передаются, чтобы экран мог предупредить о
+  /// годе подъезда меньше года дома (портал отклоняет такую строку,
+  /// SRV004047) и подставить этажность новому подъезду.
+  Future<void> _openStructure() async {
     final id = widget.initialLocation?.id;
     if (id == null) return;
-    Navigator.of(context).push(MaterialPageRoute(
+    await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => HouseStructureScreen(
         locationId: id,
         houseName: widget.initialLocation?.name ?? 'Дом',
+        houseFloors: int.tryParse(_floorsController.text.trim()),
+        houseYearBuilt: int.tryParse(_yearController.text.trim()),
       ),
     ));
+    _reloadGisSummary();
   }
 
   /// Расширенные сведения ГИС: форма строится по каталогу с сервера.
-  void _openParams(String groupKey, String title) {
+  Future<void> _openParams(String groupKey, String title) async {
     final id = widget.initialLocation?.id;
     if (id == null) return;
-    Navigator.of(context).push(MaterialPageRoute(
+    await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => GisParamsScreen(
         groupKey: groupKey,
         ownerType: 'house',
@@ -1252,6 +1449,24 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
         ownerTitle: widget.initialLocation?.name ?? title,
       ),
     ));
+    // Счётчики на карточке должны отражать то, что оператор только что
+    // заполнил, иначе кажется, что сохранение не сработало.
+    _reloadGisSummary();
+  }
+
+  /// Перечитать сводку заполненности разделов ГИС.
+  void _reloadGisSummary() {
+    final id = widget.initialLocation?.id;
+    if (id == null || !mounted) return;
+    setState(() {
+      _gisSummary = ref
+          .read(gisDetailsServiceProvider)
+          .getHouseSummary(id)
+          .then<GisHouseSummary?>((value) => value)
+          // Сводка — только подсказка. Если запрос не удался, карточка
+          // обязана работать дальше, без счётчиков.
+          .catchError((_) => null);
+    });
   }
 
   /// Строка со значением, которое выбирают (не вводят с клавиатуры).

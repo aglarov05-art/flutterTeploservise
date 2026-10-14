@@ -4,8 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/incident_models.dart';
 import '../../models/permission_key.dart';
+import '../../services/gis_executor_service.dart';
 import '../../services/incident_service.dart';
 import '../../services/permission_service.dart';
+import '../../utils/app_theme.dart';
 
 /// Обращение ГИС ЖКХ и ответ оператора.
 ///
@@ -225,29 +227,11 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           ),
         ),
         const SizedBox(height: 10),
-        // Исполнитель. В шаблон уезжает GUID (колонка E), ФИО нужно
-        // только для показа здесь: по 36 символам не понять, кто это.
-        TextField(
-          controller: _execName,
-          decoration: const InputDecoration(
-            labelText: 'Исполнитель (ФИО)',
-            hintText: 'кто отвечает по обращению',
-            border: OutlineInputBorder(),
-            isDense: true,
-          ),
-        ),
-        const SizedBox(height: 8),
-        TextField(
-          controller: _execGuid,
-          decoration: const InputDecoration(
-            labelText: 'Идентификатор исполнителя в ГИС ЖКХ',
-            hintText: 'GUID, 36 символов — необязательно',
-            helperText: 'Пусто — ответ уйдёт от текущего пользователя портала',
-            helperMaxLines: 2,
-            border: OutlineInputBorder(),
-            isDense: true,
-          ),
-        ),
+        // Исполнитель выбирается из справочника организации, а GUID
+        // подставляется сам: в шаблон уезжает только он (колонка E), а
+        // вбивать 36 символов руками в каждое обращение — верный способ
+        // получить отказ портала уже после загрузки файла.
+        _executorPicker(theme),
         const SizedBox(height: 4),
         CheckboxListTile(
           contentPadding: EdgeInsets.zero,
@@ -297,6 +281,125 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
         ),
       ],
+    );
+  }
+
+  /// Выбор исполнителя из справочника организации.
+  ///
+  /// Справочник у каждой компании свой (tenant), поэтому список приходит
+  /// с сервера как есть — фильтровать на клиенте нечего.
+  Widget _executorPicker(ThemeData theme) {
+    final async = ref.watch(gisExecutorsProvider);
+    return async.when(
+      loading: () => const Padding(
+        padding: EdgeInsets.symmetric(vertical: 8),
+        child: LinearProgressIndicator(),
+      ),
+      error: (e, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Не удалось загрузить исполнителей: $e',
+              style: const TextStyle(fontSize: 12, color: AppTheme.errorRed)),
+          const SizedBox(height: 4),
+          // Запас на случай недоступного справочника: ответ всё равно
+          // можно отправить от текущего пользователя портала.
+          Text('Ответ уйдёт от текущего пользователя портала',
+              style: TextStyle(fontSize: 11, color: Colors.grey.shade500)),
+        ],
+      ),
+      data: (list) {
+        if (list.isEmpty) {
+          return Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.orange.withAlpha(25),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Справочник исполнителей пуст',
+                    style: TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 2),
+                Text(
+                  'Добавьте исполнителей в «Настройки → ГИС ЖКХ → '
+                  'Исполнители»: их идентификаторы берутся из личного '
+                  'кабинета портала. Без исполнителя ответ уйдёт от '
+                  'текущего пользователя портала — это допустимо.',
+                  style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                ),
+              ],
+            ),
+          );
+        }
+
+        // Если в обращении лежит GUID, которого нет в справочнике
+        // (исполнителя удалили или ответ пришёл из прошлой выгрузки),
+        // показываем его отдельным пунктом, а не теряем молча.
+        final known = list.any((x) => x.gisGuid == _execGuid.text);
+        final current = _execGuid.text.isEmpty ? null : _execGuid.text;
+
+        return DropdownButtonFormField<String?>(
+          initialValue: known ? current : (current == null ? null : '__kept__'),
+          isExpanded: true,
+          decoration: const InputDecoration(
+            labelText: 'Исполнитель',
+            helperText: 'Пусто — ответ уйдёт от текущего пользователя портала',
+            helperMaxLines: 2,
+            border: OutlineInputBorder(),
+            isDense: true,
+          ),
+          items: [
+            const DropdownMenuItem<String?>(
+              value: null,
+              child: Text('Не указывать', style: TextStyle(fontSize: 13)),
+            ),
+            if (current != null && !known)
+              DropdownMenuItem<String?>(
+                value: '__kept__',
+                child: Text(
+                  '${_execName.text.isEmpty ? "Прежний исполнитель" : _execName.text}'
+                  ' (нет в справочнике)',
+                  style: const TextStyle(fontSize: 13),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            for (final ex in list)
+              DropdownMenuItem<String?>(
+                value: ex.gisGuid,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(ex.fullName,
+                        style: const TextStyle(fontSize: 13),
+                        overflow: TextOverflow.ellipsis),
+                    if (ex.subtitle.isNotEmpty)
+                      Text(ex.subtitle,
+                          style: TextStyle(
+                              fontSize: 10, color: Colors.grey.shade600),
+                          overflow: TextOverflow.ellipsis),
+                  ],
+                ),
+              ),
+          ],
+          onChanged: (value) {
+            if (value == '__kept__') return;
+            setState(() {
+              if (value == null) {
+                _execGuid.text = '';
+                _execName.text = '';
+              } else {
+                final picked = list.firstWhere((x) => x.gisGuid == value);
+                _execGuid.text = picked.gisGuid;
+                _execName.text = picked.fullName;
+              }
+              _dirty = true;
+            });
+          },
+        );
+      },
     );
   }
 

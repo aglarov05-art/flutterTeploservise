@@ -101,6 +101,91 @@ class GisParamValue {
       };
 }
 
+/// Ответ сервера на сохранение группы параметров.
+///
+/// Кроме сохранённых значений несёт предупреждения: значение вне
+/// справочника шаблона сохранить можно (оператор мог получить его
+/// импортом из портала), но портал способен его отклонить — оператор
+/// должен узнать об этом сразу, а не из файла-результата.
+class GisParamSaveResult {
+  final List<GisParamValue> params;
+  final List<String> warnings;
+
+  const GisParamSaveResult({required this.params, required this.warnings});
+
+  factory GisParamSaveResult.fromJson(Map<String, dynamic> json) =>
+      GisParamSaveResult(
+        params: (json['params'] as List? ?? [])
+            .map((e) => GisParamValue.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        warnings: (json['warnings'] as List? ?? [])
+            .map((e) => e.toString())
+            .toList(),
+      );
+}
+
+/// Заполненность одного раздела сведений дома.
+class GisGroupProgress {
+  final String groupKey;
+  final String title;
+  final int filled;
+  final int total;
+
+  const GisGroupProgress({
+    required this.groupKey,
+    required this.title,
+    required this.filled,
+    required this.total,
+  });
+
+  factory GisGroupProgress.fromJson(Map<String, dynamic> json) =>
+      GisGroupProgress(
+        groupKey: json['group_key'] as String,
+        title: json['title'] as String? ?? '',
+        filled: json['filled'] as int? ?? 0,
+        total: json['total'] as int? ?? 0,
+      );
+
+  bool get complete => total > 0 && filled == total;
+}
+
+/// Сводка по дому для счётчиков в карточке: сколько заполнено в каждом
+/// разделе, сколько подъездов и лифтов.
+///
+/// Считается на сервере: каталог параметров живёт там же, и повторять
+/// подсчёт на клиенте значило бы держать два источника правды.
+class GisHouseSummary {
+  final int locationId;
+  final int entrances;
+  final int lifts;
+
+  /// Лифты без подъезда — портал требует номер подъезда.
+  final int liftsWithoutEntrance;
+  final List<GisGroupProgress> groups;
+
+  const GisHouseSummary({
+    required this.locationId,
+    required this.entrances,
+    required this.lifts,
+    required this.liftsWithoutEntrance,
+    required this.groups,
+  });
+
+  factory GisHouseSummary.fromJson(Map<String, dynamic> json) =>
+      GisHouseSummary(
+        locationId: json['location_id'] as int,
+        entrances: json['entrances'] as int? ?? 0,
+        lifts: json['lifts'] as int? ?? 0,
+        liftsWithoutEntrance: json['lifts_without_entrance'] as int? ?? 0,
+        groups: (json['groups'] as List? ?? [])
+            .map((e) => GisGroupProgress.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
+
+  GisGroupProgress? group(String key) =>
+      groups.where((g) => g.groupKey == key).firstOrNull;
+}
+
 class Entrance {
   final int? id;
   final int locationId;

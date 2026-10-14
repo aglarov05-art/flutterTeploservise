@@ -10,6 +10,7 @@ import '../services/file_export_helper.dart';
 import '../services/gis_service.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
+import 'gis_executors_screen.dart';
 
 final gisTemplatesProvider = FutureProvider<List<GisTemplateInfo>>((ref) async {
   return ref.watch(gisServiceProvider).getTemplates();
@@ -587,6 +588,16 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       appBar: AppBar(
         title: const Text('ГИС ЖКХ'),
         actions: [
+          // Справочник исполнителей: от кого уходят ответы на обращения.
+          IconButton(
+            icon: const Icon(Icons.people_outline),
+            tooltip: 'Исполнители ГИС ЖКХ',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                  builder: (_) => const GisExecutorsScreen()),
+            ),
+          ),
           IconButton(
             icon: const Icon(Icons.refresh),
             onPressed: _busy ? null : () => ref.invalidate(gisTemplatesProvider),

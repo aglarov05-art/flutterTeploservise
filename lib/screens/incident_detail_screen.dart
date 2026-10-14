@@ -12,6 +12,7 @@ import '../widgets/incident_detail/boiler_house_info_card.dart';
 import '../widgets/incident_detail/affected_houses_card.dart';
 import '../widgets/incident_detail/incident_description_card.dart';
 import '../widgets/incident_detail/gis_appeal_card.dart';
+import '../widgets/incident_detail/incident_attachments_card.dart';
 import '../widgets/incident_detail/incident_chat_card.dart';
 import '../widgets/incident_detail/incident_activity_card.dart';
 import '../widgets/incident_detail/incident_photos_card.dart';
@@ -180,6 +181,10 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                   const SizedBox(height: 16),
                 ],
                 IncidentChatCard(incidentId: widget.incidentId),
+                const SizedBox(height: 16),
+                // Документы инцидента — рядом с фото: для оператора это
+                // один раздел вложений. Уезжают в ZIP ответа ГИС.
+                IncidentAttachmentsCard(incidentId: widget.incidentId),
                 const SizedBox(height: 16),
                 IncidentPhotosCard(
                   incidentId: widget.incidentId,
