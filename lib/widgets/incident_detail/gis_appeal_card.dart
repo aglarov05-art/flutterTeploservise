@@ -27,6 +27,8 @@ class GisAppealCard extends ConsumerStatefulWidget {
 
 class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   late TextEditingController _answer;
+  late TextEditingController _execName;
+  late TextEditingController _execGuid;
   late bool _markDone;
   late bool _autoSend;
   bool _saving = false;
@@ -36,6 +38,15 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   void initState() {
     super.initState();
     _answer = TextEditingController(text: widget.incident.gisAnswerText ?? '');
+    _execName = TextEditingController(
+        text: widget.incident.gisAnswerExecutorName ?? '');
+    _execGuid = TextEditingController(
+        text: widget.incident.gisAnswerExecutorGuid ?? '');
+    for (final c in [_execName, _execGuid]) {
+      c.addListener(() {
+        if (!_dirty) setState(() => _dirty = true);
+      });
+    }
     _markDone = widget.incident.gisAnswerMarkDone ?? false;
     _autoSend = widget.incident.gisAnswerAutoSend ?? true;
     _answer.addListener(() {
@@ -47,6 +58,8 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   @override
   void dispose() {
     _answer.dispose();
+    _execName.dispose();
+    _execGuid.dispose();
     super.dispose();
   }
 
@@ -63,6 +76,8 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
             IncidentUpdate(
               id: widget.incident.id,
               gisAnswerText: _answer.text.trim(),
+              gisAnswerExecutorName: _execName.text.trim(),
+              gisAnswerExecutorGuid: _execGuid.text.trim(),
               gisAnswerMarkDone: _markDone,
               gisAnswerAutoSend: _autoSend,
             ),
@@ -209,6 +224,31 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
             isDense: true,
           ),
         ),
+        const SizedBox(height: 10),
+        // Исполнитель. В шаблон уезжает GUID (колонка E), ФИО нужно
+        // только для показа здесь: по 36 символам не понять, кто это.
+        TextField(
+          controller: _execName,
+          decoration: const InputDecoration(
+            labelText: 'Исполнитель (ФИО)',
+            hintText: 'кто отвечает по обращению',
+            border: OutlineInputBorder(),
+            isDense: true,
+          ),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _execGuid,
+          decoration: const InputDecoration(
+            labelText: 'Идентификатор исполнителя в ГИС ЖКХ',
+            hintText: 'GUID, 36 символов — необязательно',
+            helperText: 'Пусто — ответ уйдёт от текущего пользователя портала',
+            helperMaxLines: 2,
+            border: OutlineInputBorder(),
+            isDense: true,
+          ),
+        ),
+        const SizedBox(height: 4),
         CheckboxListTile(
           contentPadding: EdgeInsets.zero,
           dense: true,

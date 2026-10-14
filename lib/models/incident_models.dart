@@ -233,6 +233,8 @@ class IncidentResponse {
   final String? gisDueDate;
   final String? gisCollective;
   final String? gisAnswerText;
+  final String? gisAnswerExecutorGuid;
+  final String? gisAnswerExecutorName;
   final bool? gisAnswerMarkDone;
   final bool? gisAnswerAutoSend;
   final String? gisAnswerAt;
@@ -296,6 +298,8 @@ class IncidentResponse {
     this.gisDueDate,
     this.gisCollective,
     this.gisAnswerText,
+    this.gisAnswerExecutorGuid,
+    this.gisAnswerExecutorName,
     this.gisAnswerMarkDone,
     this.gisAnswerAutoSend,
     this.gisAnswerAt,
@@ -439,6 +443,8 @@ class IncidentUpdate {
   // и правке не подлежат. Благодаря `includeIfNull: false` они не
   // уезжают на сервер при обычном обновлении инцидента.
   final String? gisAnswerText;
+  final String? gisAnswerExecutorGuid;
+  final String? gisAnswerExecutorName;
   final bool? gisAnswerMarkDone;
   final bool? gisAnswerAutoSend;
 
@@ -463,6 +469,8 @@ class IncidentUpdate {
     this.finishedAt,
     this.autoResolveOnFinish,
     this.gisAnswerText,
+    this.gisAnswerExecutorGuid,
+    this.gisAnswerExecutorName,
     this.gisAnswerMarkDone,
     this.gisAnswerAutoSend,
   });
