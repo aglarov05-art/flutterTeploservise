@@ -8513,6 +8513,270 @@ class $IncidentsTable extends Incidents
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _gisAppealGuidMeta = const VerificationMeta(
+    'gisAppealGuid',
+  );
+  @override
+  late final GeneratedColumn<String> gisAppealGuid = GeneratedColumn<String>(
+    'gis_appeal_guid',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _gisAppealNumberMeta = const VerificationMeta(
+    'gisAppealNumber',
+  );
+  @override
+  late final GeneratedColumn<String> gisAppealNumber = GeneratedColumn<String>(
+    'gis_appeal_number',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _gisAppealDateMeta = const VerificationMeta(
+    'gisAppealDate',
+  );
+  @override
+  late final GeneratedColumn<String> gisAppealDate = GeneratedColumn<String>(
+    'gis_appeal_date',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _gisThemeCodeMeta = const VerificationMeta(
+    'gisThemeCode',
+  );
+  @override
+  late final GeneratedColumn<String> gisThemeCode = GeneratedColumn<String>(
+    'gis_theme_code',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _gisThemeNameMeta = const VerificationMeta(
+    'gisThemeName',
+  );
+  @override
+  late final GeneratedColumn<String> gisThemeName = GeneratedColumn<String>(
+    'gis_theme_name',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _gisAddressMeta = const VerificationMeta(
+    'gisAddress',
+  );
+  @override
+  late final GeneratedColumn<String> gisAddress = GeneratedColumn<String>(
+    'gis_address',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _gisPremisesNumberMeta = const VerificationMeta(
+    'gisPremisesNumber',
+  );
+  @override
+  late final GeneratedColumn<String> gisPremisesNumber =
+      GeneratedColumn<String>(
+        'gis_premises_number',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisApplicantLastNameMeta =
+      const VerificationMeta('gisApplicantLastName');
+  @override
+  late final GeneratedColumn<String> gisApplicantLastName =
+      GeneratedColumn<String>(
+        'gis_applicant_last_name',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisApplicantFirstNameMeta =
+      const VerificationMeta('gisApplicantFirstName');
+  @override
+  late final GeneratedColumn<String> gisApplicantFirstName =
+      GeneratedColumn<String>(
+        'gis_applicant_first_name',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisApplicantMiddleNameMeta =
+      const VerificationMeta('gisApplicantMiddleName');
+  @override
+  late final GeneratedColumn<String> gisApplicantMiddleName =
+      GeneratedColumn<String>(
+        'gis_applicant_middle_name',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisApplicantOrgMeta = const VerificationMeta(
+    'gisApplicantOrg',
+  );
+  @override
+  late final GeneratedColumn<String> gisApplicantOrg = GeneratedColumn<String>(
+    'gis_applicant_org',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _gisApplicantEmailMeta = const VerificationMeta(
+    'gisApplicantEmail',
+  );
+  @override
+  late final GeneratedColumn<String> gisApplicantEmail =
+      GeneratedColumn<String>(
+        'gis_applicant_email',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisApplicantPhoneMeta = const VerificationMeta(
+    'gisApplicantPhone',
+  );
+  @override
+  late final GeneratedColumn<String> gisApplicantPhone =
+      GeneratedColumn<String>(
+        'gis_applicant_phone',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisAppealStatusMeta = const VerificationMeta(
+    'gisAppealStatus',
+  );
+  @override
+  late final GeneratedColumn<String> gisAppealStatus = GeneratedColumn<String>(
+    'gis_appeal_status',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _gisTextMeta = const VerificationMeta(
+    'gisText',
+  );
+  @override
+  late final GeneratedColumn<String> gisText = GeneratedColumn<String>(
+    'gis_text',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _gisDueDateMeta = const VerificationMeta(
+    'gisDueDate',
+  );
+  @override
+  late final GeneratedColumn<String> gisDueDate = GeneratedColumn<String>(
+    'gis_due_date',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _gisCollectiveMeta = const VerificationMeta(
+    'gisCollective',
+  );
+  @override
+  late final GeneratedColumn<String> gisCollective = GeneratedColumn<String>(
+    'gis_collective',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _gisAnswerTextMeta = const VerificationMeta(
+    'gisAnswerText',
+  );
+  @override
+  late final GeneratedColumn<String> gisAnswerText = GeneratedColumn<String>(
+    'gis_answer_text',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _gisAnswerExecutorGuidMeta =
+      const VerificationMeta('gisAnswerExecutorGuid');
+  @override
+  late final GeneratedColumn<String> gisAnswerExecutorGuid =
+      GeneratedColumn<String>(
+        'gis_answer_executor_guid',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisAnswerExecutorNameMeta =
+      const VerificationMeta('gisAnswerExecutorName');
+  @override
+  late final GeneratedColumn<String> gisAnswerExecutorName =
+      GeneratedColumn<String>(
+        'gis_answer_executor_name',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisAnswerMarkDoneMeta = const VerificationMeta(
+    'gisAnswerMarkDone',
+  );
+  @override
+  late final GeneratedColumn<bool> gisAnswerMarkDone = GeneratedColumn<bool>(
+    'gis_answer_mark_done',
+    aliasedName,
+    true,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("gis_answer_mark_done" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _gisAnswerAutoSendMeta = const VerificationMeta(
+    'gisAnswerAutoSend',
+  );
+  @override
+  late final GeneratedColumn<bool> gisAnswerAutoSend = GeneratedColumn<bool>(
+    'gis_answer_auto_send',
+    aliasedName,
+    true,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("gis_answer_auto_send" IN (0, 1))',
+    ),
+    defaultValue: const Constant(true),
+  );
+  static const VerificationMeta _gisAnswerAtMeta = const VerificationMeta(
+    'gisAnswerAt',
+  );
+  @override
+  late final GeneratedColumn<String> gisAnswerAt = GeneratedColumn<String>(
+    'gis_answer_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _boilerHouseIdMeta = const VerificationMeta(
     'boilerHouseId',
   );
@@ -8552,6 +8816,29 @@ class $IncidentsTable extends Incidents
     inactiveBoilerNumbers,
     supplyFullyStopped,
     colorStatus,
+    gisAppealGuid,
+    gisAppealNumber,
+    gisAppealDate,
+    gisThemeCode,
+    gisThemeName,
+    gisAddress,
+    gisPremisesNumber,
+    gisApplicantLastName,
+    gisApplicantFirstName,
+    gisApplicantMiddleName,
+    gisApplicantOrg,
+    gisApplicantEmail,
+    gisApplicantPhone,
+    gisAppealStatus,
+    gisText,
+    gisDueDate,
+    gisCollective,
+    gisAnswerText,
+    gisAnswerExecutorGuid,
+    gisAnswerExecutorName,
+    gisAnswerMarkDone,
+    gisAnswerAutoSend,
+    gisAnswerAt,
     boilerHouseId,
   ];
   @override
@@ -8743,6 +9030,207 @@ class $IncidentsTable extends Incidents
         ),
       );
     }
+    if (data.containsKey('gis_appeal_guid')) {
+      context.handle(
+        _gisAppealGuidMeta,
+        gisAppealGuid.isAcceptableOrUnknown(
+          data['gis_appeal_guid']!,
+          _gisAppealGuidMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_appeal_number')) {
+      context.handle(
+        _gisAppealNumberMeta,
+        gisAppealNumber.isAcceptableOrUnknown(
+          data['gis_appeal_number']!,
+          _gisAppealNumberMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_appeal_date')) {
+      context.handle(
+        _gisAppealDateMeta,
+        gisAppealDate.isAcceptableOrUnknown(
+          data['gis_appeal_date']!,
+          _gisAppealDateMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_theme_code')) {
+      context.handle(
+        _gisThemeCodeMeta,
+        gisThemeCode.isAcceptableOrUnknown(
+          data['gis_theme_code']!,
+          _gisThemeCodeMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_theme_name')) {
+      context.handle(
+        _gisThemeNameMeta,
+        gisThemeName.isAcceptableOrUnknown(
+          data['gis_theme_name']!,
+          _gisThemeNameMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_address')) {
+      context.handle(
+        _gisAddressMeta,
+        gisAddress.isAcceptableOrUnknown(data['gis_address']!, _gisAddressMeta),
+      );
+    }
+    if (data.containsKey('gis_premises_number')) {
+      context.handle(
+        _gisPremisesNumberMeta,
+        gisPremisesNumber.isAcceptableOrUnknown(
+          data['gis_premises_number']!,
+          _gisPremisesNumberMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_applicant_last_name')) {
+      context.handle(
+        _gisApplicantLastNameMeta,
+        gisApplicantLastName.isAcceptableOrUnknown(
+          data['gis_applicant_last_name']!,
+          _gisApplicantLastNameMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_applicant_first_name')) {
+      context.handle(
+        _gisApplicantFirstNameMeta,
+        gisApplicantFirstName.isAcceptableOrUnknown(
+          data['gis_applicant_first_name']!,
+          _gisApplicantFirstNameMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_applicant_middle_name')) {
+      context.handle(
+        _gisApplicantMiddleNameMeta,
+        gisApplicantMiddleName.isAcceptableOrUnknown(
+          data['gis_applicant_middle_name']!,
+          _gisApplicantMiddleNameMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_applicant_org')) {
+      context.handle(
+        _gisApplicantOrgMeta,
+        gisApplicantOrg.isAcceptableOrUnknown(
+          data['gis_applicant_org']!,
+          _gisApplicantOrgMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_applicant_email')) {
+      context.handle(
+        _gisApplicantEmailMeta,
+        gisApplicantEmail.isAcceptableOrUnknown(
+          data['gis_applicant_email']!,
+          _gisApplicantEmailMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_applicant_phone')) {
+      context.handle(
+        _gisApplicantPhoneMeta,
+        gisApplicantPhone.isAcceptableOrUnknown(
+          data['gis_applicant_phone']!,
+          _gisApplicantPhoneMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_appeal_status')) {
+      context.handle(
+        _gisAppealStatusMeta,
+        gisAppealStatus.isAcceptableOrUnknown(
+          data['gis_appeal_status']!,
+          _gisAppealStatusMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_text')) {
+      context.handle(
+        _gisTextMeta,
+        gisText.isAcceptableOrUnknown(data['gis_text']!, _gisTextMeta),
+      );
+    }
+    if (data.containsKey('gis_due_date')) {
+      context.handle(
+        _gisDueDateMeta,
+        gisDueDate.isAcceptableOrUnknown(
+          data['gis_due_date']!,
+          _gisDueDateMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_collective')) {
+      context.handle(
+        _gisCollectiveMeta,
+        gisCollective.isAcceptableOrUnknown(
+          data['gis_collective']!,
+          _gisCollectiveMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_text')) {
+      context.handle(
+        _gisAnswerTextMeta,
+        gisAnswerText.isAcceptableOrUnknown(
+          data['gis_answer_text']!,
+          _gisAnswerTextMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_executor_guid')) {
+      context.handle(
+        _gisAnswerExecutorGuidMeta,
+        gisAnswerExecutorGuid.isAcceptableOrUnknown(
+          data['gis_answer_executor_guid']!,
+          _gisAnswerExecutorGuidMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_executor_name')) {
+      context.handle(
+        _gisAnswerExecutorNameMeta,
+        gisAnswerExecutorName.isAcceptableOrUnknown(
+          data['gis_answer_executor_name']!,
+          _gisAnswerExecutorNameMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_mark_done')) {
+      context.handle(
+        _gisAnswerMarkDoneMeta,
+        gisAnswerMarkDone.isAcceptableOrUnknown(
+          data['gis_answer_mark_done']!,
+          _gisAnswerMarkDoneMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_auto_send')) {
+      context.handle(
+        _gisAnswerAutoSendMeta,
+        gisAnswerAutoSend.isAcceptableOrUnknown(
+          data['gis_answer_auto_send']!,
+          _gisAnswerAutoSendMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_at')) {
+      context.handle(
+        _gisAnswerAtMeta,
+        gisAnswerAt.isAcceptableOrUnknown(
+          data['gis_answer_at']!,
+          _gisAnswerAtMeta,
+        ),
+      );
+    }
     if (data.containsKey('boiler_house_id')) {
       context.handle(
         _boilerHouseIdMeta,
@@ -8853,6 +9341,98 @@ class $IncidentsTable extends Incidents
         DriftSqlType.string,
         data['${effectivePrefix}color_status'],
       ),
+      gisAppealGuid: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_appeal_guid'],
+      ),
+      gisAppealNumber: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_appeal_number'],
+      ),
+      gisAppealDate: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_appeal_date'],
+      ),
+      gisThemeCode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_theme_code'],
+      ),
+      gisThemeName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_theme_name'],
+      ),
+      gisAddress: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_address'],
+      ),
+      gisPremisesNumber: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_premises_number'],
+      ),
+      gisApplicantLastName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_applicant_last_name'],
+      ),
+      gisApplicantFirstName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_applicant_first_name'],
+      ),
+      gisApplicantMiddleName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_applicant_middle_name'],
+      ),
+      gisApplicantOrg: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_applicant_org'],
+      ),
+      gisApplicantEmail: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_applicant_email'],
+      ),
+      gisApplicantPhone: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_applicant_phone'],
+      ),
+      gisAppealStatus: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_appeal_status'],
+      ),
+      gisText: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_text'],
+      ),
+      gisDueDate: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_due_date'],
+      ),
+      gisCollective: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_collective'],
+      ),
+      gisAnswerText: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_answer_text'],
+      ),
+      gisAnswerExecutorGuid: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_answer_executor_guid'],
+      ),
+      gisAnswerExecutorName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_answer_executor_name'],
+      ),
+      gisAnswerMarkDone: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}gis_answer_mark_done'],
+      ),
+      gisAnswerAutoSend: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}gis_answer_auto_send'],
+      ),
+      gisAnswerAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_answer_at'],
+      ),
       boilerHouseId: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}boiler_house_id'],
@@ -8890,6 +9470,29 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
   final String? inactiveBoilerNumbers;
   final bool? supplyFullyStopped;
   final String? colorStatus;
+  final String? gisAppealGuid;
+  final String? gisAppealNumber;
+  final String? gisAppealDate;
+  final String? gisThemeCode;
+  final String? gisThemeName;
+  final String? gisAddress;
+  final String? gisPremisesNumber;
+  final String? gisApplicantLastName;
+  final String? gisApplicantFirstName;
+  final String? gisApplicantMiddleName;
+  final String? gisApplicantOrg;
+  final String? gisApplicantEmail;
+  final String? gisApplicantPhone;
+  final String? gisAppealStatus;
+  final String? gisText;
+  final String? gisDueDate;
+  final String? gisCollective;
+  final String? gisAnswerText;
+  final String? gisAnswerExecutorGuid;
+  final String? gisAnswerExecutorName;
+  final bool? gisAnswerMarkDone;
+  final bool? gisAnswerAutoSend;
+  final String? gisAnswerAt;
   final int? boilerHouseId;
   const IncidentDb({
     required this.backendId,
@@ -8915,6 +9518,29 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     this.inactiveBoilerNumbers,
     this.supplyFullyStopped,
     this.colorStatus,
+    this.gisAppealGuid,
+    this.gisAppealNumber,
+    this.gisAppealDate,
+    this.gisThemeCode,
+    this.gisThemeName,
+    this.gisAddress,
+    this.gisPremisesNumber,
+    this.gisApplicantLastName,
+    this.gisApplicantFirstName,
+    this.gisApplicantMiddleName,
+    this.gisApplicantOrg,
+    this.gisApplicantEmail,
+    this.gisApplicantPhone,
+    this.gisAppealStatus,
+    this.gisText,
+    this.gisDueDate,
+    this.gisCollective,
+    this.gisAnswerText,
+    this.gisAnswerExecutorGuid,
+    this.gisAnswerExecutorName,
+    this.gisAnswerMarkDone,
+    this.gisAnswerAutoSend,
+    this.gisAnswerAt,
     this.boilerHouseId,
   });
   @override
@@ -8995,6 +9621,77 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     if (!nullToAbsent || colorStatus != null) {
       map['color_status'] = Variable<String>(colorStatus);
     }
+    if (!nullToAbsent || gisAppealGuid != null) {
+      map['gis_appeal_guid'] = Variable<String>(gisAppealGuid);
+    }
+    if (!nullToAbsent || gisAppealNumber != null) {
+      map['gis_appeal_number'] = Variable<String>(gisAppealNumber);
+    }
+    if (!nullToAbsent || gisAppealDate != null) {
+      map['gis_appeal_date'] = Variable<String>(gisAppealDate);
+    }
+    if (!nullToAbsent || gisThemeCode != null) {
+      map['gis_theme_code'] = Variable<String>(gisThemeCode);
+    }
+    if (!nullToAbsent || gisThemeName != null) {
+      map['gis_theme_name'] = Variable<String>(gisThemeName);
+    }
+    if (!nullToAbsent || gisAddress != null) {
+      map['gis_address'] = Variable<String>(gisAddress);
+    }
+    if (!nullToAbsent || gisPremisesNumber != null) {
+      map['gis_premises_number'] = Variable<String>(gisPremisesNumber);
+    }
+    if (!nullToAbsent || gisApplicantLastName != null) {
+      map['gis_applicant_last_name'] = Variable<String>(gisApplicantLastName);
+    }
+    if (!nullToAbsent || gisApplicantFirstName != null) {
+      map['gis_applicant_first_name'] = Variable<String>(gisApplicantFirstName);
+    }
+    if (!nullToAbsent || gisApplicantMiddleName != null) {
+      map['gis_applicant_middle_name'] = Variable<String>(
+        gisApplicantMiddleName,
+      );
+    }
+    if (!nullToAbsent || gisApplicantOrg != null) {
+      map['gis_applicant_org'] = Variable<String>(gisApplicantOrg);
+    }
+    if (!nullToAbsent || gisApplicantEmail != null) {
+      map['gis_applicant_email'] = Variable<String>(gisApplicantEmail);
+    }
+    if (!nullToAbsent || gisApplicantPhone != null) {
+      map['gis_applicant_phone'] = Variable<String>(gisApplicantPhone);
+    }
+    if (!nullToAbsent || gisAppealStatus != null) {
+      map['gis_appeal_status'] = Variable<String>(gisAppealStatus);
+    }
+    if (!nullToAbsent || gisText != null) {
+      map['gis_text'] = Variable<String>(gisText);
+    }
+    if (!nullToAbsent || gisDueDate != null) {
+      map['gis_due_date'] = Variable<String>(gisDueDate);
+    }
+    if (!nullToAbsent || gisCollective != null) {
+      map['gis_collective'] = Variable<String>(gisCollective);
+    }
+    if (!nullToAbsent || gisAnswerText != null) {
+      map['gis_answer_text'] = Variable<String>(gisAnswerText);
+    }
+    if (!nullToAbsent || gisAnswerExecutorGuid != null) {
+      map['gis_answer_executor_guid'] = Variable<String>(gisAnswerExecutorGuid);
+    }
+    if (!nullToAbsent || gisAnswerExecutorName != null) {
+      map['gis_answer_executor_name'] = Variable<String>(gisAnswerExecutorName);
+    }
+    if (!nullToAbsent || gisAnswerMarkDone != null) {
+      map['gis_answer_mark_done'] = Variable<bool>(gisAnswerMarkDone);
+    }
+    if (!nullToAbsent || gisAnswerAutoSend != null) {
+      map['gis_answer_auto_send'] = Variable<bool>(gisAnswerAutoSend);
+    }
+    if (!nullToAbsent || gisAnswerAt != null) {
+      map['gis_answer_at'] = Variable<String>(gisAnswerAt);
+    }
     if (!nullToAbsent || boilerHouseId != null) {
       map['boiler_house_id'] = Variable<int>(boilerHouseId);
     }
@@ -9070,6 +9767,75 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       colorStatus: colorStatus == null && nullToAbsent
           ? const Value.absent()
           : Value(colorStatus),
+      gisAppealGuid: gisAppealGuid == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAppealGuid),
+      gisAppealNumber: gisAppealNumber == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAppealNumber),
+      gisAppealDate: gisAppealDate == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAppealDate),
+      gisThemeCode: gisThemeCode == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisThemeCode),
+      gisThemeName: gisThemeName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisThemeName),
+      gisAddress: gisAddress == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAddress),
+      gisPremisesNumber: gisPremisesNumber == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisPremisesNumber),
+      gisApplicantLastName: gisApplicantLastName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisApplicantLastName),
+      gisApplicantFirstName: gisApplicantFirstName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisApplicantFirstName),
+      gisApplicantMiddleName: gisApplicantMiddleName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisApplicantMiddleName),
+      gisApplicantOrg: gisApplicantOrg == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisApplicantOrg),
+      gisApplicantEmail: gisApplicantEmail == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisApplicantEmail),
+      gisApplicantPhone: gisApplicantPhone == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisApplicantPhone),
+      gisAppealStatus: gisAppealStatus == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAppealStatus),
+      gisText: gisText == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisText),
+      gisDueDate: gisDueDate == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisDueDate),
+      gisCollective: gisCollective == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisCollective),
+      gisAnswerText: gisAnswerText == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAnswerText),
+      gisAnswerExecutorGuid: gisAnswerExecutorGuid == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAnswerExecutorGuid),
+      gisAnswerExecutorName: gisAnswerExecutorName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAnswerExecutorName),
+      gisAnswerMarkDone: gisAnswerMarkDone == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAnswerMarkDone),
+      gisAnswerAutoSend: gisAnswerAutoSend == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAnswerAutoSend),
+      gisAnswerAt: gisAnswerAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAnswerAt),
       boilerHouseId: boilerHouseId == null && nullToAbsent
           ? const Value.absent()
           : Value(boilerHouseId),
@@ -9123,6 +9889,45 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
         json['supplyFullyStopped'],
       ),
       colorStatus: serializer.fromJson<String?>(json['colorStatus']),
+      gisAppealGuid: serializer.fromJson<String?>(json['gisAppealGuid']),
+      gisAppealNumber: serializer.fromJson<String?>(json['gisAppealNumber']),
+      gisAppealDate: serializer.fromJson<String?>(json['gisAppealDate']),
+      gisThemeCode: serializer.fromJson<String?>(json['gisThemeCode']),
+      gisThemeName: serializer.fromJson<String?>(json['gisThemeName']),
+      gisAddress: serializer.fromJson<String?>(json['gisAddress']),
+      gisPremisesNumber: serializer.fromJson<String?>(
+        json['gisPremisesNumber'],
+      ),
+      gisApplicantLastName: serializer.fromJson<String?>(
+        json['gisApplicantLastName'],
+      ),
+      gisApplicantFirstName: serializer.fromJson<String?>(
+        json['gisApplicantFirstName'],
+      ),
+      gisApplicantMiddleName: serializer.fromJson<String?>(
+        json['gisApplicantMiddleName'],
+      ),
+      gisApplicantOrg: serializer.fromJson<String?>(json['gisApplicantOrg']),
+      gisApplicantEmail: serializer.fromJson<String?>(
+        json['gisApplicantEmail'],
+      ),
+      gisApplicantPhone: serializer.fromJson<String?>(
+        json['gisApplicantPhone'],
+      ),
+      gisAppealStatus: serializer.fromJson<String?>(json['gisAppealStatus']),
+      gisText: serializer.fromJson<String?>(json['gisText']),
+      gisDueDate: serializer.fromJson<String?>(json['gisDueDate']),
+      gisCollective: serializer.fromJson<String?>(json['gisCollective']),
+      gisAnswerText: serializer.fromJson<String?>(json['gisAnswerText']),
+      gisAnswerExecutorGuid: serializer.fromJson<String?>(
+        json['gisAnswerExecutorGuid'],
+      ),
+      gisAnswerExecutorName: serializer.fromJson<String?>(
+        json['gisAnswerExecutorName'],
+      ),
+      gisAnswerMarkDone: serializer.fromJson<bool?>(json['gisAnswerMarkDone']),
+      gisAnswerAutoSend: serializer.fromJson<bool?>(json['gisAnswerAutoSend']),
+      gisAnswerAt: serializer.fromJson<String?>(json['gisAnswerAt']),
       boilerHouseId: serializer.fromJson<int?>(json['boilerHouseId']),
     );
   }
@@ -9165,6 +9970,37 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       ),
       'supplyFullyStopped': serializer.toJson<bool?>(supplyFullyStopped),
       'colorStatus': serializer.toJson<String?>(colorStatus),
+      'gisAppealGuid': serializer.toJson<String?>(gisAppealGuid),
+      'gisAppealNumber': serializer.toJson<String?>(gisAppealNumber),
+      'gisAppealDate': serializer.toJson<String?>(gisAppealDate),
+      'gisThemeCode': serializer.toJson<String?>(gisThemeCode),
+      'gisThemeName': serializer.toJson<String?>(gisThemeName),
+      'gisAddress': serializer.toJson<String?>(gisAddress),
+      'gisPremisesNumber': serializer.toJson<String?>(gisPremisesNumber),
+      'gisApplicantLastName': serializer.toJson<String?>(gisApplicantLastName),
+      'gisApplicantFirstName': serializer.toJson<String?>(
+        gisApplicantFirstName,
+      ),
+      'gisApplicantMiddleName': serializer.toJson<String?>(
+        gisApplicantMiddleName,
+      ),
+      'gisApplicantOrg': serializer.toJson<String?>(gisApplicantOrg),
+      'gisApplicantEmail': serializer.toJson<String?>(gisApplicantEmail),
+      'gisApplicantPhone': serializer.toJson<String?>(gisApplicantPhone),
+      'gisAppealStatus': serializer.toJson<String?>(gisAppealStatus),
+      'gisText': serializer.toJson<String?>(gisText),
+      'gisDueDate': serializer.toJson<String?>(gisDueDate),
+      'gisCollective': serializer.toJson<String?>(gisCollective),
+      'gisAnswerText': serializer.toJson<String?>(gisAnswerText),
+      'gisAnswerExecutorGuid': serializer.toJson<String?>(
+        gisAnswerExecutorGuid,
+      ),
+      'gisAnswerExecutorName': serializer.toJson<String?>(
+        gisAnswerExecutorName,
+      ),
+      'gisAnswerMarkDone': serializer.toJson<bool?>(gisAnswerMarkDone),
+      'gisAnswerAutoSend': serializer.toJson<bool?>(gisAnswerAutoSend),
+      'gisAnswerAt': serializer.toJson<String?>(gisAnswerAt),
       'boilerHouseId': serializer.toJson<int?>(boilerHouseId),
     };
   }
@@ -9193,6 +10029,29 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     Value<String?> inactiveBoilerNumbers = const Value.absent(),
     Value<bool?> supplyFullyStopped = const Value.absent(),
     Value<String?> colorStatus = const Value.absent(),
+    Value<String?> gisAppealGuid = const Value.absent(),
+    Value<String?> gisAppealNumber = const Value.absent(),
+    Value<String?> gisAppealDate = const Value.absent(),
+    Value<String?> gisThemeCode = const Value.absent(),
+    Value<String?> gisThemeName = const Value.absent(),
+    Value<String?> gisAddress = const Value.absent(),
+    Value<String?> gisPremisesNumber = const Value.absent(),
+    Value<String?> gisApplicantLastName = const Value.absent(),
+    Value<String?> gisApplicantFirstName = const Value.absent(),
+    Value<String?> gisApplicantMiddleName = const Value.absent(),
+    Value<String?> gisApplicantOrg = const Value.absent(),
+    Value<String?> gisApplicantEmail = const Value.absent(),
+    Value<String?> gisApplicantPhone = const Value.absent(),
+    Value<String?> gisAppealStatus = const Value.absent(),
+    Value<String?> gisText = const Value.absent(),
+    Value<String?> gisDueDate = const Value.absent(),
+    Value<String?> gisCollective = const Value.absent(),
+    Value<String?> gisAnswerText = const Value.absent(),
+    Value<String?> gisAnswerExecutorGuid = const Value.absent(),
+    Value<String?> gisAnswerExecutorName = const Value.absent(),
+    Value<bool?> gisAnswerMarkDone = const Value.absent(),
+    Value<bool?> gisAnswerAutoSend = const Value.absent(),
+    Value<String?> gisAnswerAt = const Value.absent(),
     Value<int?> boilerHouseId = const Value.absent(),
   }) => IncidentDb(
     backendId: backendId ?? this.backendId,
@@ -9240,6 +10099,63 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
         ? supplyFullyStopped.value
         : this.supplyFullyStopped,
     colorStatus: colorStatus.present ? colorStatus.value : this.colorStatus,
+    gisAppealGuid: gisAppealGuid.present
+        ? gisAppealGuid.value
+        : this.gisAppealGuid,
+    gisAppealNumber: gisAppealNumber.present
+        ? gisAppealNumber.value
+        : this.gisAppealNumber,
+    gisAppealDate: gisAppealDate.present
+        ? gisAppealDate.value
+        : this.gisAppealDate,
+    gisThemeCode: gisThemeCode.present ? gisThemeCode.value : this.gisThemeCode,
+    gisThemeName: gisThemeName.present ? gisThemeName.value : this.gisThemeName,
+    gisAddress: gisAddress.present ? gisAddress.value : this.gisAddress,
+    gisPremisesNumber: gisPremisesNumber.present
+        ? gisPremisesNumber.value
+        : this.gisPremisesNumber,
+    gisApplicantLastName: gisApplicantLastName.present
+        ? gisApplicantLastName.value
+        : this.gisApplicantLastName,
+    gisApplicantFirstName: gisApplicantFirstName.present
+        ? gisApplicantFirstName.value
+        : this.gisApplicantFirstName,
+    gisApplicantMiddleName: gisApplicantMiddleName.present
+        ? gisApplicantMiddleName.value
+        : this.gisApplicantMiddleName,
+    gisApplicantOrg: gisApplicantOrg.present
+        ? gisApplicantOrg.value
+        : this.gisApplicantOrg,
+    gisApplicantEmail: gisApplicantEmail.present
+        ? gisApplicantEmail.value
+        : this.gisApplicantEmail,
+    gisApplicantPhone: gisApplicantPhone.present
+        ? gisApplicantPhone.value
+        : this.gisApplicantPhone,
+    gisAppealStatus: gisAppealStatus.present
+        ? gisAppealStatus.value
+        : this.gisAppealStatus,
+    gisText: gisText.present ? gisText.value : this.gisText,
+    gisDueDate: gisDueDate.present ? gisDueDate.value : this.gisDueDate,
+    gisCollective: gisCollective.present
+        ? gisCollective.value
+        : this.gisCollective,
+    gisAnswerText: gisAnswerText.present
+        ? gisAnswerText.value
+        : this.gisAnswerText,
+    gisAnswerExecutorGuid: gisAnswerExecutorGuid.present
+        ? gisAnswerExecutorGuid.value
+        : this.gisAnswerExecutorGuid,
+    gisAnswerExecutorName: gisAnswerExecutorName.present
+        ? gisAnswerExecutorName.value
+        : this.gisAnswerExecutorName,
+    gisAnswerMarkDone: gisAnswerMarkDone.present
+        ? gisAnswerMarkDone.value
+        : this.gisAnswerMarkDone,
+    gisAnswerAutoSend: gisAnswerAutoSend.present
+        ? gisAnswerAutoSend.value
+        : this.gisAnswerAutoSend,
+    gisAnswerAt: gisAnswerAt.present ? gisAnswerAt.value : this.gisAnswerAt,
     boilerHouseId: boilerHouseId.present
         ? boilerHouseId.value
         : this.boilerHouseId,
@@ -9301,6 +10217,73 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       colorStatus: data.colorStatus.present
           ? data.colorStatus.value
           : this.colorStatus,
+      gisAppealGuid: data.gisAppealGuid.present
+          ? data.gisAppealGuid.value
+          : this.gisAppealGuid,
+      gisAppealNumber: data.gisAppealNumber.present
+          ? data.gisAppealNumber.value
+          : this.gisAppealNumber,
+      gisAppealDate: data.gisAppealDate.present
+          ? data.gisAppealDate.value
+          : this.gisAppealDate,
+      gisThemeCode: data.gisThemeCode.present
+          ? data.gisThemeCode.value
+          : this.gisThemeCode,
+      gisThemeName: data.gisThemeName.present
+          ? data.gisThemeName.value
+          : this.gisThemeName,
+      gisAddress: data.gisAddress.present
+          ? data.gisAddress.value
+          : this.gisAddress,
+      gisPremisesNumber: data.gisPremisesNumber.present
+          ? data.gisPremisesNumber.value
+          : this.gisPremisesNumber,
+      gisApplicantLastName: data.gisApplicantLastName.present
+          ? data.gisApplicantLastName.value
+          : this.gisApplicantLastName,
+      gisApplicantFirstName: data.gisApplicantFirstName.present
+          ? data.gisApplicantFirstName.value
+          : this.gisApplicantFirstName,
+      gisApplicantMiddleName: data.gisApplicantMiddleName.present
+          ? data.gisApplicantMiddleName.value
+          : this.gisApplicantMiddleName,
+      gisApplicantOrg: data.gisApplicantOrg.present
+          ? data.gisApplicantOrg.value
+          : this.gisApplicantOrg,
+      gisApplicantEmail: data.gisApplicantEmail.present
+          ? data.gisApplicantEmail.value
+          : this.gisApplicantEmail,
+      gisApplicantPhone: data.gisApplicantPhone.present
+          ? data.gisApplicantPhone.value
+          : this.gisApplicantPhone,
+      gisAppealStatus: data.gisAppealStatus.present
+          ? data.gisAppealStatus.value
+          : this.gisAppealStatus,
+      gisText: data.gisText.present ? data.gisText.value : this.gisText,
+      gisDueDate: data.gisDueDate.present
+          ? data.gisDueDate.value
+          : this.gisDueDate,
+      gisCollective: data.gisCollective.present
+          ? data.gisCollective.value
+          : this.gisCollective,
+      gisAnswerText: data.gisAnswerText.present
+          ? data.gisAnswerText.value
+          : this.gisAnswerText,
+      gisAnswerExecutorGuid: data.gisAnswerExecutorGuid.present
+          ? data.gisAnswerExecutorGuid.value
+          : this.gisAnswerExecutorGuid,
+      gisAnswerExecutorName: data.gisAnswerExecutorName.present
+          ? data.gisAnswerExecutorName.value
+          : this.gisAnswerExecutorName,
+      gisAnswerMarkDone: data.gisAnswerMarkDone.present
+          ? data.gisAnswerMarkDone.value
+          : this.gisAnswerMarkDone,
+      gisAnswerAutoSend: data.gisAnswerAutoSend.present
+          ? data.gisAnswerAutoSend.value
+          : this.gisAnswerAutoSend,
+      gisAnswerAt: data.gisAnswerAt.present
+          ? data.gisAnswerAt.value
+          : this.gisAnswerAt,
       boilerHouseId: data.boilerHouseId.present
           ? data.boilerHouseId.value
           : this.boilerHouseId,
@@ -9333,6 +10316,29 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
           ..write('inactiveBoilerNumbers: $inactiveBoilerNumbers, ')
           ..write('supplyFullyStopped: $supplyFullyStopped, ')
           ..write('colorStatus: $colorStatus, ')
+          ..write('gisAppealGuid: $gisAppealGuid, ')
+          ..write('gisAppealNumber: $gisAppealNumber, ')
+          ..write('gisAppealDate: $gisAppealDate, ')
+          ..write('gisThemeCode: $gisThemeCode, ')
+          ..write('gisThemeName: $gisThemeName, ')
+          ..write('gisAddress: $gisAddress, ')
+          ..write('gisPremisesNumber: $gisPremisesNumber, ')
+          ..write('gisApplicantLastName: $gisApplicantLastName, ')
+          ..write('gisApplicantFirstName: $gisApplicantFirstName, ')
+          ..write('gisApplicantMiddleName: $gisApplicantMiddleName, ')
+          ..write('gisApplicantOrg: $gisApplicantOrg, ')
+          ..write('gisApplicantEmail: $gisApplicantEmail, ')
+          ..write('gisApplicantPhone: $gisApplicantPhone, ')
+          ..write('gisAppealStatus: $gisAppealStatus, ')
+          ..write('gisText: $gisText, ')
+          ..write('gisDueDate: $gisDueDate, ')
+          ..write('gisCollective: $gisCollective, ')
+          ..write('gisAnswerText: $gisAnswerText, ')
+          ..write('gisAnswerExecutorGuid: $gisAnswerExecutorGuid, ')
+          ..write('gisAnswerExecutorName: $gisAnswerExecutorName, ')
+          ..write('gisAnswerMarkDone: $gisAnswerMarkDone, ')
+          ..write('gisAnswerAutoSend: $gisAnswerAutoSend, ')
+          ..write('gisAnswerAt: $gisAnswerAt, ')
           ..write('boilerHouseId: $boilerHouseId')
           ..write(')'))
         .toString();
@@ -9363,6 +10369,29 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     inactiveBoilerNumbers,
     supplyFullyStopped,
     colorStatus,
+    gisAppealGuid,
+    gisAppealNumber,
+    gisAppealDate,
+    gisThemeCode,
+    gisThemeName,
+    gisAddress,
+    gisPremisesNumber,
+    gisApplicantLastName,
+    gisApplicantFirstName,
+    gisApplicantMiddleName,
+    gisApplicantOrg,
+    gisApplicantEmail,
+    gisApplicantPhone,
+    gisAppealStatus,
+    gisText,
+    gisDueDate,
+    gisCollective,
+    gisAnswerText,
+    gisAnswerExecutorGuid,
+    gisAnswerExecutorName,
+    gisAnswerMarkDone,
+    gisAnswerAutoSend,
+    gisAnswerAt,
     boilerHouseId,
   ]);
   @override
@@ -9392,6 +10421,29 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
           other.inactiveBoilerNumbers == this.inactiveBoilerNumbers &&
           other.supplyFullyStopped == this.supplyFullyStopped &&
           other.colorStatus == this.colorStatus &&
+          other.gisAppealGuid == this.gisAppealGuid &&
+          other.gisAppealNumber == this.gisAppealNumber &&
+          other.gisAppealDate == this.gisAppealDate &&
+          other.gisThemeCode == this.gisThemeCode &&
+          other.gisThemeName == this.gisThemeName &&
+          other.gisAddress == this.gisAddress &&
+          other.gisPremisesNumber == this.gisPremisesNumber &&
+          other.gisApplicantLastName == this.gisApplicantLastName &&
+          other.gisApplicantFirstName == this.gisApplicantFirstName &&
+          other.gisApplicantMiddleName == this.gisApplicantMiddleName &&
+          other.gisApplicantOrg == this.gisApplicantOrg &&
+          other.gisApplicantEmail == this.gisApplicantEmail &&
+          other.gisApplicantPhone == this.gisApplicantPhone &&
+          other.gisAppealStatus == this.gisAppealStatus &&
+          other.gisText == this.gisText &&
+          other.gisDueDate == this.gisDueDate &&
+          other.gisCollective == this.gisCollective &&
+          other.gisAnswerText == this.gisAnswerText &&
+          other.gisAnswerExecutorGuid == this.gisAnswerExecutorGuid &&
+          other.gisAnswerExecutorName == this.gisAnswerExecutorName &&
+          other.gisAnswerMarkDone == this.gisAnswerMarkDone &&
+          other.gisAnswerAutoSend == this.gisAnswerAutoSend &&
+          other.gisAnswerAt == this.gisAnswerAt &&
           other.boilerHouseId == this.boilerHouseId);
 }
 
@@ -9419,6 +10471,29 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
   final Value<String?> inactiveBoilerNumbers;
   final Value<bool?> supplyFullyStopped;
   final Value<String?> colorStatus;
+  final Value<String?> gisAppealGuid;
+  final Value<String?> gisAppealNumber;
+  final Value<String?> gisAppealDate;
+  final Value<String?> gisThemeCode;
+  final Value<String?> gisThemeName;
+  final Value<String?> gisAddress;
+  final Value<String?> gisPremisesNumber;
+  final Value<String?> gisApplicantLastName;
+  final Value<String?> gisApplicantFirstName;
+  final Value<String?> gisApplicantMiddleName;
+  final Value<String?> gisApplicantOrg;
+  final Value<String?> gisApplicantEmail;
+  final Value<String?> gisApplicantPhone;
+  final Value<String?> gisAppealStatus;
+  final Value<String?> gisText;
+  final Value<String?> gisDueDate;
+  final Value<String?> gisCollective;
+  final Value<String?> gisAnswerText;
+  final Value<String?> gisAnswerExecutorGuid;
+  final Value<String?> gisAnswerExecutorName;
+  final Value<bool?> gisAnswerMarkDone;
+  final Value<bool?> gisAnswerAutoSend;
+  final Value<String?> gisAnswerAt;
   final Value<int?> boilerHouseId;
   const IncidentsCompanion({
     this.backendId = const Value.absent(),
@@ -9444,6 +10519,29 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     this.inactiveBoilerNumbers = const Value.absent(),
     this.supplyFullyStopped = const Value.absent(),
     this.colorStatus = const Value.absent(),
+    this.gisAppealGuid = const Value.absent(),
+    this.gisAppealNumber = const Value.absent(),
+    this.gisAppealDate = const Value.absent(),
+    this.gisThemeCode = const Value.absent(),
+    this.gisThemeName = const Value.absent(),
+    this.gisAddress = const Value.absent(),
+    this.gisPremisesNumber = const Value.absent(),
+    this.gisApplicantLastName = const Value.absent(),
+    this.gisApplicantFirstName = const Value.absent(),
+    this.gisApplicantMiddleName = const Value.absent(),
+    this.gisApplicantOrg = const Value.absent(),
+    this.gisApplicantEmail = const Value.absent(),
+    this.gisApplicantPhone = const Value.absent(),
+    this.gisAppealStatus = const Value.absent(),
+    this.gisText = const Value.absent(),
+    this.gisDueDate = const Value.absent(),
+    this.gisCollective = const Value.absent(),
+    this.gisAnswerText = const Value.absent(),
+    this.gisAnswerExecutorGuid = const Value.absent(),
+    this.gisAnswerExecutorName = const Value.absent(),
+    this.gisAnswerMarkDone = const Value.absent(),
+    this.gisAnswerAutoSend = const Value.absent(),
+    this.gisAnswerAt = const Value.absent(),
     this.boilerHouseId = const Value.absent(),
   });
   IncidentsCompanion.insert({
@@ -9470,6 +10568,29 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     this.inactiveBoilerNumbers = const Value.absent(),
     this.supplyFullyStopped = const Value.absent(),
     this.colorStatus = const Value.absent(),
+    this.gisAppealGuid = const Value.absent(),
+    this.gisAppealNumber = const Value.absent(),
+    this.gisAppealDate = const Value.absent(),
+    this.gisThemeCode = const Value.absent(),
+    this.gisThemeName = const Value.absent(),
+    this.gisAddress = const Value.absent(),
+    this.gisPremisesNumber = const Value.absent(),
+    this.gisApplicantLastName = const Value.absent(),
+    this.gisApplicantFirstName = const Value.absent(),
+    this.gisApplicantMiddleName = const Value.absent(),
+    this.gisApplicantOrg = const Value.absent(),
+    this.gisApplicantEmail = const Value.absent(),
+    this.gisApplicantPhone = const Value.absent(),
+    this.gisAppealStatus = const Value.absent(),
+    this.gisText = const Value.absent(),
+    this.gisDueDate = const Value.absent(),
+    this.gisCollective = const Value.absent(),
+    this.gisAnswerText = const Value.absent(),
+    this.gisAnswerExecutorGuid = const Value.absent(),
+    this.gisAnswerExecutorName = const Value.absent(),
+    this.gisAnswerMarkDone = const Value.absent(),
+    this.gisAnswerAutoSend = const Value.absent(),
+    this.gisAnswerAt = const Value.absent(),
     this.boilerHouseId = const Value.absent(),
   });
   static Insertable<IncidentDb> custom({
@@ -9496,6 +10617,29 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     Expression<String>? inactiveBoilerNumbers,
     Expression<bool>? supplyFullyStopped,
     Expression<String>? colorStatus,
+    Expression<String>? gisAppealGuid,
+    Expression<String>? gisAppealNumber,
+    Expression<String>? gisAppealDate,
+    Expression<String>? gisThemeCode,
+    Expression<String>? gisThemeName,
+    Expression<String>? gisAddress,
+    Expression<String>? gisPremisesNumber,
+    Expression<String>? gisApplicantLastName,
+    Expression<String>? gisApplicantFirstName,
+    Expression<String>? gisApplicantMiddleName,
+    Expression<String>? gisApplicantOrg,
+    Expression<String>? gisApplicantEmail,
+    Expression<String>? gisApplicantPhone,
+    Expression<String>? gisAppealStatus,
+    Expression<String>? gisText,
+    Expression<String>? gisDueDate,
+    Expression<String>? gisCollective,
+    Expression<String>? gisAnswerText,
+    Expression<String>? gisAnswerExecutorGuid,
+    Expression<String>? gisAnswerExecutorName,
+    Expression<bool>? gisAnswerMarkDone,
+    Expression<bool>? gisAnswerAutoSend,
+    Expression<String>? gisAnswerAt,
     Expression<int>? boilerHouseId,
   }) {
     return RawValuesInsertable({
@@ -9531,6 +10675,34 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
       if (supplyFullyStopped != null)
         'supply_fully_stopped': supplyFullyStopped,
       if (colorStatus != null) 'color_status': colorStatus,
+      if (gisAppealGuid != null) 'gis_appeal_guid': gisAppealGuid,
+      if (gisAppealNumber != null) 'gis_appeal_number': gisAppealNumber,
+      if (gisAppealDate != null) 'gis_appeal_date': gisAppealDate,
+      if (gisThemeCode != null) 'gis_theme_code': gisThemeCode,
+      if (gisThemeName != null) 'gis_theme_name': gisThemeName,
+      if (gisAddress != null) 'gis_address': gisAddress,
+      if (gisPremisesNumber != null) 'gis_premises_number': gisPremisesNumber,
+      if (gisApplicantLastName != null)
+        'gis_applicant_last_name': gisApplicantLastName,
+      if (gisApplicantFirstName != null)
+        'gis_applicant_first_name': gisApplicantFirstName,
+      if (gisApplicantMiddleName != null)
+        'gis_applicant_middle_name': gisApplicantMiddleName,
+      if (gisApplicantOrg != null) 'gis_applicant_org': gisApplicantOrg,
+      if (gisApplicantEmail != null) 'gis_applicant_email': gisApplicantEmail,
+      if (gisApplicantPhone != null) 'gis_applicant_phone': gisApplicantPhone,
+      if (gisAppealStatus != null) 'gis_appeal_status': gisAppealStatus,
+      if (gisText != null) 'gis_text': gisText,
+      if (gisDueDate != null) 'gis_due_date': gisDueDate,
+      if (gisCollective != null) 'gis_collective': gisCollective,
+      if (gisAnswerText != null) 'gis_answer_text': gisAnswerText,
+      if (gisAnswerExecutorGuid != null)
+        'gis_answer_executor_guid': gisAnswerExecutorGuid,
+      if (gisAnswerExecutorName != null)
+        'gis_answer_executor_name': gisAnswerExecutorName,
+      if (gisAnswerMarkDone != null) 'gis_answer_mark_done': gisAnswerMarkDone,
+      if (gisAnswerAutoSend != null) 'gis_answer_auto_send': gisAnswerAutoSend,
+      if (gisAnswerAt != null) 'gis_answer_at': gisAnswerAt,
       if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
     });
   }
@@ -9559,6 +10731,29 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     Value<String?>? inactiveBoilerNumbers,
     Value<bool?>? supplyFullyStopped,
     Value<String?>? colorStatus,
+    Value<String?>? gisAppealGuid,
+    Value<String?>? gisAppealNumber,
+    Value<String?>? gisAppealDate,
+    Value<String?>? gisThemeCode,
+    Value<String?>? gisThemeName,
+    Value<String?>? gisAddress,
+    Value<String?>? gisPremisesNumber,
+    Value<String?>? gisApplicantLastName,
+    Value<String?>? gisApplicantFirstName,
+    Value<String?>? gisApplicantMiddleName,
+    Value<String?>? gisApplicantOrg,
+    Value<String?>? gisApplicantEmail,
+    Value<String?>? gisApplicantPhone,
+    Value<String?>? gisAppealStatus,
+    Value<String?>? gisText,
+    Value<String?>? gisDueDate,
+    Value<String?>? gisCollective,
+    Value<String?>? gisAnswerText,
+    Value<String?>? gisAnswerExecutorGuid,
+    Value<String?>? gisAnswerExecutorName,
+    Value<bool?>? gisAnswerMarkDone,
+    Value<bool?>? gisAnswerAutoSend,
+    Value<String?>? gisAnswerAt,
     Value<int?>? boilerHouseId,
   }) {
     return IncidentsCompanion(
@@ -9591,6 +10786,33 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
           inactiveBoilerNumbers ?? this.inactiveBoilerNumbers,
       supplyFullyStopped: supplyFullyStopped ?? this.supplyFullyStopped,
       colorStatus: colorStatus ?? this.colorStatus,
+      gisAppealGuid: gisAppealGuid ?? this.gisAppealGuid,
+      gisAppealNumber: gisAppealNumber ?? this.gisAppealNumber,
+      gisAppealDate: gisAppealDate ?? this.gisAppealDate,
+      gisThemeCode: gisThemeCode ?? this.gisThemeCode,
+      gisThemeName: gisThemeName ?? this.gisThemeName,
+      gisAddress: gisAddress ?? this.gisAddress,
+      gisPremisesNumber: gisPremisesNumber ?? this.gisPremisesNumber,
+      gisApplicantLastName: gisApplicantLastName ?? this.gisApplicantLastName,
+      gisApplicantFirstName:
+          gisApplicantFirstName ?? this.gisApplicantFirstName,
+      gisApplicantMiddleName:
+          gisApplicantMiddleName ?? this.gisApplicantMiddleName,
+      gisApplicantOrg: gisApplicantOrg ?? this.gisApplicantOrg,
+      gisApplicantEmail: gisApplicantEmail ?? this.gisApplicantEmail,
+      gisApplicantPhone: gisApplicantPhone ?? this.gisApplicantPhone,
+      gisAppealStatus: gisAppealStatus ?? this.gisAppealStatus,
+      gisText: gisText ?? this.gisText,
+      gisDueDate: gisDueDate ?? this.gisDueDate,
+      gisCollective: gisCollective ?? this.gisCollective,
+      gisAnswerText: gisAnswerText ?? this.gisAnswerText,
+      gisAnswerExecutorGuid:
+          gisAnswerExecutorGuid ?? this.gisAnswerExecutorGuid,
+      gisAnswerExecutorName:
+          gisAnswerExecutorName ?? this.gisAnswerExecutorName,
+      gisAnswerMarkDone: gisAnswerMarkDone ?? this.gisAnswerMarkDone,
+      gisAnswerAutoSend: gisAnswerAutoSend ?? this.gisAnswerAutoSend,
+      gisAnswerAt: gisAnswerAt ?? this.gisAnswerAt,
       boilerHouseId: boilerHouseId ?? this.boilerHouseId,
     );
   }
@@ -9681,6 +10903,85 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     if (colorStatus.present) {
       map['color_status'] = Variable<String>(colorStatus.value);
     }
+    if (gisAppealGuid.present) {
+      map['gis_appeal_guid'] = Variable<String>(gisAppealGuid.value);
+    }
+    if (gisAppealNumber.present) {
+      map['gis_appeal_number'] = Variable<String>(gisAppealNumber.value);
+    }
+    if (gisAppealDate.present) {
+      map['gis_appeal_date'] = Variable<String>(gisAppealDate.value);
+    }
+    if (gisThemeCode.present) {
+      map['gis_theme_code'] = Variable<String>(gisThemeCode.value);
+    }
+    if (gisThemeName.present) {
+      map['gis_theme_name'] = Variable<String>(gisThemeName.value);
+    }
+    if (gisAddress.present) {
+      map['gis_address'] = Variable<String>(gisAddress.value);
+    }
+    if (gisPremisesNumber.present) {
+      map['gis_premises_number'] = Variable<String>(gisPremisesNumber.value);
+    }
+    if (gisApplicantLastName.present) {
+      map['gis_applicant_last_name'] = Variable<String>(
+        gisApplicantLastName.value,
+      );
+    }
+    if (gisApplicantFirstName.present) {
+      map['gis_applicant_first_name'] = Variable<String>(
+        gisApplicantFirstName.value,
+      );
+    }
+    if (gisApplicantMiddleName.present) {
+      map['gis_applicant_middle_name'] = Variable<String>(
+        gisApplicantMiddleName.value,
+      );
+    }
+    if (gisApplicantOrg.present) {
+      map['gis_applicant_org'] = Variable<String>(gisApplicantOrg.value);
+    }
+    if (gisApplicantEmail.present) {
+      map['gis_applicant_email'] = Variable<String>(gisApplicantEmail.value);
+    }
+    if (gisApplicantPhone.present) {
+      map['gis_applicant_phone'] = Variable<String>(gisApplicantPhone.value);
+    }
+    if (gisAppealStatus.present) {
+      map['gis_appeal_status'] = Variable<String>(gisAppealStatus.value);
+    }
+    if (gisText.present) {
+      map['gis_text'] = Variable<String>(gisText.value);
+    }
+    if (gisDueDate.present) {
+      map['gis_due_date'] = Variable<String>(gisDueDate.value);
+    }
+    if (gisCollective.present) {
+      map['gis_collective'] = Variable<String>(gisCollective.value);
+    }
+    if (gisAnswerText.present) {
+      map['gis_answer_text'] = Variable<String>(gisAnswerText.value);
+    }
+    if (gisAnswerExecutorGuid.present) {
+      map['gis_answer_executor_guid'] = Variable<String>(
+        gisAnswerExecutorGuid.value,
+      );
+    }
+    if (gisAnswerExecutorName.present) {
+      map['gis_answer_executor_name'] = Variable<String>(
+        gisAnswerExecutorName.value,
+      );
+    }
+    if (gisAnswerMarkDone.present) {
+      map['gis_answer_mark_done'] = Variable<bool>(gisAnswerMarkDone.value);
+    }
+    if (gisAnswerAutoSend.present) {
+      map['gis_answer_auto_send'] = Variable<bool>(gisAnswerAutoSend.value);
+    }
+    if (gisAnswerAt.present) {
+      map['gis_answer_at'] = Variable<String>(gisAnswerAt.value);
+    }
     if (boilerHouseId.present) {
       map['boiler_house_id'] = Variable<int>(boilerHouseId.value);
     }
@@ -9713,6 +11014,29 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
           ..write('inactiveBoilerNumbers: $inactiveBoilerNumbers, ')
           ..write('supplyFullyStopped: $supplyFullyStopped, ')
           ..write('colorStatus: $colorStatus, ')
+          ..write('gisAppealGuid: $gisAppealGuid, ')
+          ..write('gisAppealNumber: $gisAppealNumber, ')
+          ..write('gisAppealDate: $gisAppealDate, ')
+          ..write('gisThemeCode: $gisThemeCode, ')
+          ..write('gisThemeName: $gisThemeName, ')
+          ..write('gisAddress: $gisAddress, ')
+          ..write('gisPremisesNumber: $gisPremisesNumber, ')
+          ..write('gisApplicantLastName: $gisApplicantLastName, ')
+          ..write('gisApplicantFirstName: $gisApplicantFirstName, ')
+          ..write('gisApplicantMiddleName: $gisApplicantMiddleName, ')
+          ..write('gisApplicantOrg: $gisApplicantOrg, ')
+          ..write('gisApplicantEmail: $gisApplicantEmail, ')
+          ..write('gisApplicantPhone: $gisApplicantPhone, ')
+          ..write('gisAppealStatus: $gisAppealStatus, ')
+          ..write('gisText: $gisText, ')
+          ..write('gisDueDate: $gisDueDate, ')
+          ..write('gisCollective: $gisCollective, ')
+          ..write('gisAnswerText: $gisAnswerText, ')
+          ..write('gisAnswerExecutorGuid: $gisAnswerExecutorGuid, ')
+          ..write('gisAnswerExecutorName: $gisAnswerExecutorName, ')
+          ..write('gisAnswerMarkDone: $gisAnswerMarkDone, ')
+          ..write('gisAnswerAutoSend: $gisAnswerAutoSend, ')
+          ..write('gisAnswerAt: $gisAnswerAt, ')
           ..write('boilerHouseId: $boilerHouseId')
           ..write(')'))
         .toString();
@@ -21930,6 +23254,29 @@ typedef $$IncidentsTableCreateCompanionBuilder =
       Value<String?> inactiveBoilerNumbers,
       Value<bool?> supplyFullyStopped,
       Value<String?> colorStatus,
+      Value<String?> gisAppealGuid,
+      Value<String?> gisAppealNumber,
+      Value<String?> gisAppealDate,
+      Value<String?> gisThemeCode,
+      Value<String?> gisThemeName,
+      Value<String?> gisAddress,
+      Value<String?> gisPremisesNumber,
+      Value<String?> gisApplicantLastName,
+      Value<String?> gisApplicantFirstName,
+      Value<String?> gisApplicantMiddleName,
+      Value<String?> gisApplicantOrg,
+      Value<String?> gisApplicantEmail,
+      Value<String?> gisApplicantPhone,
+      Value<String?> gisAppealStatus,
+      Value<String?> gisText,
+      Value<String?> gisDueDate,
+      Value<String?> gisCollective,
+      Value<String?> gisAnswerText,
+      Value<String?> gisAnswerExecutorGuid,
+      Value<String?> gisAnswerExecutorName,
+      Value<bool?> gisAnswerMarkDone,
+      Value<bool?> gisAnswerAutoSend,
+      Value<String?> gisAnswerAt,
       Value<int?> boilerHouseId,
     });
 typedef $$IncidentsTableUpdateCompanionBuilder =
@@ -21957,6 +23304,29 @@ typedef $$IncidentsTableUpdateCompanionBuilder =
       Value<String?> inactiveBoilerNumbers,
       Value<bool?> supplyFullyStopped,
       Value<String?> colorStatus,
+      Value<String?> gisAppealGuid,
+      Value<String?> gisAppealNumber,
+      Value<String?> gisAppealDate,
+      Value<String?> gisThemeCode,
+      Value<String?> gisThemeName,
+      Value<String?> gisAddress,
+      Value<String?> gisPremisesNumber,
+      Value<String?> gisApplicantLastName,
+      Value<String?> gisApplicantFirstName,
+      Value<String?> gisApplicantMiddleName,
+      Value<String?> gisApplicantOrg,
+      Value<String?> gisApplicantEmail,
+      Value<String?> gisApplicantPhone,
+      Value<String?> gisAppealStatus,
+      Value<String?> gisText,
+      Value<String?> gisDueDate,
+      Value<String?> gisCollective,
+      Value<String?> gisAnswerText,
+      Value<String?> gisAnswerExecutorGuid,
+      Value<String?> gisAnswerExecutorName,
+      Value<bool?> gisAnswerMarkDone,
+      Value<bool?> gisAnswerAutoSend,
+      Value<String?> gisAnswerAt,
       Value<int?> boilerHouseId,
     });
 
@@ -22179,6 +23549,121 @@ class $$IncidentsTableFilterComposer
 
   ColumnFilters<String> get colorStatus => $composableBuilder(
     column: $table.colorStatus,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisAppealGuid => $composableBuilder(
+    column: $table.gisAppealGuid,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisAppealNumber => $composableBuilder(
+    column: $table.gisAppealNumber,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisAppealDate => $composableBuilder(
+    column: $table.gisAppealDate,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisThemeCode => $composableBuilder(
+    column: $table.gisThemeCode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisThemeName => $composableBuilder(
+    column: $table.gisThemeName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisAddress => $composableBuilder(
+    column: $table.gisAddress,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisPremisesNumber => $composableBuilder(
+    column: $table.gisPremisesNumber,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisApplicantLastName => $composableBuilder(
+    column: $table.gisApplicantLastName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisApplicantFirstName => $composableBuilder(
+    column: $table.gisApplicantFirstName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisApplicantMiddleName => $composableBuilder(
+    column: $table.gisApplicantMiddleName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisApplicantOrg => $composableBuilder(
+    column: $table.gisApplicantOrg,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisApplicantEmail => $composableBuilder(
+    column: $table.gisApplicantEmail,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisApplicantPhone => $composableBuilder(
+    column: $table.gisApplicantPhone,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisAppealStatus => $composableBuilder(
+    column: $table.gisAppealStatus,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisText => $composableBuilder(
+    column: $table.gisText,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisDueDate => $composableBuilder(
+    column: $table.gisDueDate,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisCollective => $composableBuilder(
+    column: $table.gisCollective,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisAnswerText => $composableBuilder(
+    column: $table.gisAnswerText,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisAnswerExecutorGuid => $composableBuilder(
+    column: $table.gisAnswerExecutorGuid,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisAnswerExecutorName => $composableBuilder(
+    column: $table.gisAnswerExecutorName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get gisAnswerMarkDone => $composableBuilder(
+    column: $table.gisAnswerMarkDone,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get gisAnswerAutoSend => $composableBuilder(
+    column: $table.gisAnswerAutoSend,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisAnswerAt => $composableBuilder(
+    column: $table.gisAnswerAt,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -22405,6 +23890,121 @@ class $$IncidentsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get gisAppealGuid => $composableBuilder(
+    column: $table.gisAppealGuid,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisAppealNumber => $composableBuilder(
+    column: $table.gisAppealNumber,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisAppealDate => $composableBuilder(
+    column: $table.gisAppealDate,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisThemeCode => $composableBuilder(
+    column: $table.gisThemeCode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisThemeName => $composableBuilder(
+    column: $table.gisThemeName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisAddress => $composableBuilder(
+    column: $table.gisAddress,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisPremisesNumber => $composableBuilder(
+    column: $table.gisPremisesNumber,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisApplicantLastName => $composableBuilder(
+    column: $table.gisApplicantLastName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisApplicantFirstName => $composableBuilder(
+    column: $table.gisApplicantFirstName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisApplicantMiddleName => $composableBuilder(
+    column: $table.gisApplicantMiddleName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisApplicantOrg => $composableBuilder(
+    column: $table.gisApplicantOrg,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisApplicantEmail => $composableBuilder(
+    column: $table.gisApplicantEmail,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisApplicantPhone => $composableBuilder(
+    column: $table.gisApplicantPhone,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisAppealStatus => $composableBuilder(
+    column: $table.gisAppealStatus,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisText => $composableBuilder(
+    column: $table.gisText,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisDueDate => $composableBuilder(
+    column: $table.gisDueDate,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisCollective => $composableBuilder(
+    column: $table.gisCollective,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisAnswerText => $composableBuilder(
+    column: $table.gisAnswerText,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisAnswerExecutorGuid => $composableBuilder(
+    column: $table.gisAnswerExecutorGuid,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisAnswerExecutorName => $composableBuilder(
+    column: $table.gisAnswerExecutorName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get gisAnswerMarkDone => $composableBuilder(
+    column: $table.gisAnswerMarkDone,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get gisAnswerAutoSend => $composableBuilder(
+    column: $table.gisAnswerAutoSend,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisAnswerAt => $composableBuilder(
+    column: $table.gisAnswerAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   $$BoilerHousesTableOrderingComposer get boilerHouseId {
     final $$BoilerHousesTableOrderingComposer composer = $composerBuilder(
       composer: this,
@@ -22536,6 +24136,119 @@ class $$IncidentsTableAnnotationComposer
 
   GeneratedColumn<String> get colorStatus => $composableBuilder(
     column: $table.colorStatus,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisAppealGuid => $composableBuilder(
+    column: $table.gisAppealGuid,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisAppealNumber => $composableBuilder(
+    column: $table.gisAppealNumber,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisAppealDate => $composableBuilder(
+    column: $table.gisAppealDate,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisThemeCode => $composableBuilder(
+    column: $table.gisThemeCode,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisThemeName => $composableBuilder(
+    column: $table.gisThemeName,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisAddress => $composableBuilder(
+    column: $table.gisAddress,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisPremisesNumber => $composableBuilder(
+    column: $table.gisPremisesNumber,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisApplicantLastName => $composableBuilder(
+    column: $table.gisApplicantLastName,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisApplicantFirstName => $composableBuilder(
+    column: $table.gisApplicantFirstName,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisApplicantMiddleName => $composableBuilder(
+    column: $table.gisApplicantMiddleName,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisApplicantOrg => $composableBuilder(
+    column: $table.gisApplicantOrg,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisApplicantEmail => $composableBuilder(
+    column: $table.gisApplicantEmail,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisApplicantPhone => $composableBuilder(
+    column: $table.gisApplicantPhone,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisAppealStatus => $composableBuilder(
+    column: $table.gisAppealStatus,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisText =>
+      $composableBuilder(column: $table.gisText, builder: (column) => column);
+
+  GeneratedColumn<String> get gisDueDate => $composableBuilder(
+    column: $table.gisDueDate,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisCollective => $composableBuilder(
+    column: $table.gisCollective,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisAnswerText => $composableBuilder(
+    column: $table.gisAnswerText,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisAnswerExecutorGuid => $composableBuilder(
+    column: $table.gisAnswerExecutorGuid,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisAnswerExecutorName => $composableBuilder(
+    column: $table.gisAnswerExecutorName,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get gisAnswerMarkDone => $composableBuilder(
+    column: $table.gisAnswerMarkDone,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get gisAnswerAutoSend => $composableBuilder(
+    column: $table.gisAnswerAutoSend,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisAnswerAt => $composableBuilder(
+    column: $table.gisAnswerAt,
     builder: (column) => column,
   );
 
@@ -22694,6 +24407,29 @@ class $$IncidentsTableTableManager
                 Value<String?> inactiveBoilerNumbers = const Value.absent(),
                 Value<bool?> supplyFullyStopped = const Value.absent(),
                 Value<String?> colorStatus = const Value.absent(),
+                Value<String?> gisAppealGuid = const Value.absent(),
+                Value<String?> gisAppealNumber = const Value.absent(),
+                Value<String?> gisAppealDate = const Value.absent(),
+                Value<String?> gisThemeCode = const Value.absent(),
+                Value<String?> gisThemeName = const Value.absent(),
+                Value<String?> gisAddress = const Value.absent(),
+                Value<String?> gisPremisesNumber = const Value.absent(),
+                Value<String?> gisApplicantLastName = const Value.absent(),
+                Value<String?> gisApplicantFirstName = const Value.absent(),
+                Value<String?> gisApplicantMiddleName = const Value.absent(),
+                Value<String?> gisApplicantOrg = const Value.absent(),
+                Value<String?> gisApplicantEmail = const Value.absent(),
+                Value<String?> gisApplicantPhone = const Value.absent(),
+                Value<String?> gisAppealStatus = const Value.absent(),
+                Value<String?> gisText = const Value.absent(),
+                Value<String?> gisDueDate = const Value.absent(),
+                Value<String?> gisCollective = const Value.absent(),
+                Value<String?> gisAnswerText = const Value.absent(),
+                Value<String?> gisAnswerExecutorGuid = const Value.absent(),
+                Value<String?> gisAnswerExecutorName = const Value.absent(),
+                Value<bool?> gisAnswerMarkDone = const Value.absent(),
+                Value<bool?> gisAnswerAutoSend = const Value.absent(),
+                Value<String?> gisAnswerAt = const Value.absent(),
                 Value<int?> boilerHouseId = const Value.absent(),
               }) => IncidentsCompanion(
                 backendId: backendId,
@@ -22719,6 +24455,29 @@ class $$IncidentsTableTableManager
                 inactiveBoilerNumbers: inactiveBoilerNumbers,
                 supplyFullyStopped: supplyFullyStopped,
                 colorStatus: colorStatus,
+                gisAppealGuid: gisAppealGuid,
+                gisAppealNumber: gisAppealNumber,
+                gisAppealDate: gisAppealDate,
+                gisThemeCode: gisThemeCode,
+                gisThemeName: gisThemeName,
+                gisAddress: gisAddress,
+                gisPremisesNumber: gisPremisesNumber,
+                gisApplicantLastName: gisApplicantLastName,
+                gisApplicantFirstName: gisApplicantFirstName,
+                gisApplicantMiddleName: gisApplicantMiddleName,
+                gisApplicantOrg: gisApplicantOrg,
+                gisApplicantEmail: gisApplicantEmail,
+                gisApplicantPhone: gisApplicantPhone,
+                gisAppealStatus: gisAppealStatus,
+                gisText: gisText,
+                gisDueDate: gisDueDate,
+                gisCollective: gisCollective,
+                gisAnswerText: gisAnswerText,
+                gisAnswerExecutorGuid: gisAnswerExecutorGuid,
+                gisAnswerExecutorName: gisAnswerExecutorName,
+                gisAnswerMarkDone: gisAnswerMarkDone,
+                gisAnswerAutoSend: gisAnswerAutoSend,
+                gisAnswerAt: gisAnswerAt,
                 boilerHouseId: boilerHouseId,
               ),
           createCompanionCallback:
@@ -22746,6 +24505,29 @@ class $$IncidentsTableTableManager
                 Value<String?> inactiveBoilerNumbers = const Value.absent(),
                 Value<bool?> supplyFullyStopped = const Value.absent(),
                 Value<String?> colorStatus = const Value.absent(),
+                Value<String?> gisAppealGuid = const Value.absent(),
+                Value<String?> gisAppealNumber = const Value.absent(),
+                Value<String?> gisAppealDate = const Value.absent(),
+                Value<String?> gisThemeCode = const Value.absent(),
+                Value<String?> gisThemeName = const Value.absent(),
+                Value<String?> gisAddress = const Value.absent(),
+                Value<String?> gisPremisesNumber = const Value.absent(),
+                Value<String?> gisApplicantLastName = const Value.absent(),
+                Value<String?> gisApplicantFirstName = const Value.absent(),
+                Value<String?> gisApplicantMiddleName = const Value.absent(),
+                Value<String?> gisApplicantOrg = const Value.absent(),
+                Value<String?> gisApplicantEmail = const Value.absent(),
+                Value<String?> gisApplicantPhone = const Value.absent(),
+                Value<String?> gisAppealStatus = const Value.absent(),
+                Value<String?> gisText = const Value.absent(),
+                Value<String?> gisDueDate = const Value.absent(),
+                Value<String?> gisCollective = const Value.absent(),
+                Value<String?> gisAnswerText = const Value.absent(),
+                Value<String?> gisAnswerExecutorGuid = const Value.absent(),
+                Value<String?> gisAnswerExecutorName = const Value.absent(),
+                Value<bool?> gisAnswerMarkDone = const Value.absent(),
+                Value<bool?> gisAnswerAutoSend = const Value.absent(),
+                Value<String?> gisAnswerAt = const Value.absent(),
                 Value<int?> boilerHouseId = const Value.absent(),
               }) => IncidentsCompanion.insert(
                 backendId: backendId,
@@ -22771,6 +24553,29 @@ class $$IncidentsTableTableManager
                 inactiveBoilerNumbers: inactiveBoilerNumbers,
                 supplyFullyStopped: supplyFullyStopped,
                 colorStatus: colorStatus,
+                gisAppealGuid: gisAppealGuid,
+                gisAppealNumber: gisAppealNumber,
+                gisAppealDate: gisAppealDate,
+                gisThemeCode: gisThemeCode,
+                gisThemeName: gisThemeName,
+                gisAddress: gisAddress,
+                gisPremisesNumber: gisPremisesNumber,
+                gisApplicantLastName: gisApplicantLastName,
+                gisApplicantFirstName: gisApplicantFirstName,
+                gisApplicantMiddleName: gisApplicantMiddleName,
+                gisApplicantOrg: gisApplicantOrg,
+                gisApplicantEmail: gisApplicantEmail,
+                gisApplicantPhone: gisApplicantPhone,
+                gisAppealStatus: gisAppealStatus,
+                gisText: gisText,
+                gisDueDate: gisDueDate,
+                gisCollective: gisCollective,
+                gisAnswerText: gisAnswerText,
+                gisAnswerExecutorGuid: gisAnswerExecutorGuid,
+                gisAnswerExecutorName: gisAnswerExecutorName,
+                gisAnswerMarkDone: gisAnswerMarkDone,
+                gisAnswerAutoSend: gisAnswerAutoSend,
+                gisAnswerAt: gisAnswerAt,
                 boilerHouseId: boilerHouseId,
               ),
           withReferenceMapper: (p0) => p0

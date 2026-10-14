@@ -177,7 +177,33 @@ class Incidents extends Table {
   BoolColumn get supplyFullyStopped => boolean().nullable().withDefault(const Constant(false))();
   // Вычисленный цветовой статус: "normal" | "partial" | "full"
   TextColumn get colorStatus => text().nullable()();
-  
+
+  // ─── ГИС ЖКХ: обращение с портала ───
+  TextColumn get gisAppealGuid => text().nullable()();
+  TextColumn get gisAppealNumber => text().nullable()();
+  TextColumn get gisAppealDate => text().nullable()();
+  TextColumn get gisThemeCode => text().nullable()();
+  TextColumn get gisThemeName => text().nullable()();
+  TextColumn get gisAddress => text().nullable()();
+  TextColumn get gisPremisesNumber => text().nullable()();
+  TextColumn get gisApplicantLastName => text().nullable()();
+  TextColumn get gisApplicantFirstName => text().nullable()();
+  TextColumn get gisApplicantMiddleName => text().nullable()();
+  TextColumn get gisApplicantOrg => text().nullable()();
+  TextColumn get gisApplicantEmail => text().nullable()();
+  TextColumn get gisApplicantPhone => text().nullable()();
+  TextColumn get gisAppealStatus => text().nullable()();
+  TextColumn get gisText => text().nullable()();
+  TextColumn get gisDueDate => text().nullable()();
+  TextColumn get gisCollective => text().nullable()();
+  // Ответ оператора
+  TextColumn get gisAnswerText => text().nullable()();
+  TextColumn get gisAnswerExecutorGuid => text().nullable()();
+  TextColumn get gisAnswerExecutorName => text().nullable()();
+  BoolColumn get gisAnswerMarkDone => boolean().nullable().withDefault(const Constant(false))();
+  BoolColumn get gisAnswerAutoSend => boolean().nullable().withDefault(const Constant(true))();
+  TextColumn get gisAnswerAt => text().nullable()();
+
   // Relationship
   IntColumn get boilerHouseId => integer().nullable().references(BoilerHouses, #backendId)();
 
@@ -509,7 +535,8 @@ class AppDatabase extends _$AppDatabase {
   // общее имущество, признак подтверждения).
   // 18: у дома — количество и площадь НЕЖИЛЫХ помещений (поле rooms
   // означает квартиры, нежилые в него не входят).
-  int get schemaVersion => 18;
+  // 19: ГИС ЖКХ: 23 колонки обращения и ответа оператора в таблице incidents.
+  int get schemaVersion => 19;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
