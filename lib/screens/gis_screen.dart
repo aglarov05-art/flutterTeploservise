@@ -629,6 +629,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           children: [
             _intro(),
             const SizedBox(height: 16),
+            // Справочник исполнителей — заметной карточкой, а не только
+            // иконкой в заголовке: его заполняют ДО первого ответа на
+            // обращение, и в иконке его просто не находят.
+            _executorsEntry(),
+            const SizedBox(height: 16),
             for (final t in list)
               _TemplateCard(
                 info: t,
@@ -645,6 +650,34 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                 onBlank: () => _downloadBlank(t.kind, t.title),
               ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// Вход в справочник исполнителей ГИС ЖКХ.
+  Widget _executorsEntry() {
+    final cs = Theme.of(context).colorScheme;
+    return Card(
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor: AppTheme.primaryBlue.withAlpha(35),
+          child: const Icon(Icons.badge_outlined,
+              color: AppTheme.primaryBlue, size: 20),
+        ),
+        title: const Text('Исполнители ГИС ЖКХ',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        subtitle: Text(
+          'От кого уходят ответы на обращения. Заполните до первого '
+          'ответа — дальше исполнитель выбирается из списка.',
+          style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const GisExecutorsScreen()),
         ),
       ),
     );

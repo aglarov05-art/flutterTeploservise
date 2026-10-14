@@ -36,6 +36,8 @@ class HouseFormDialog extends ConsumerStatefulWidget {
 
 class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   final _formKey = GlobalKey<FormState>();
+  /// Снимок полей на момент открытия — см. `_snapshot`.
+  String _initialSnapshot = '';
   late final TextEditingController _nameController;
   late final TextEditingController _floorsController;
   late final TextEditingController _residentsController;
@@ -129,6 +131,9 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     _providesHotWater = initial?.providesHotWater ?? false;
     _selectedManagementCompanyId = initial?.managementCompanyId;
     _selectedManagementCompanyName = initial?.managementCompanyName;
+    // Снимок всех полей сразу после заполнения — с ним сравниваем при
+    // выходе, чтобы не спрашивать подтверждение, когда ничего не менялось.
+    _initialSnapshot = _snapshot();
     if (initial != null) {
       _loadDocuments(initial.id);
       // ref.read в initState допустим: провайдер здесь только читается.
@@ -471,9 +476,100 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     }
   }
 
+  /// Состояние всех полей одной строкой — для сравнения при выходе.
+  ///
+  /// Строкой, а не поэлементно: полей больше тридцати, и перечислять их
+  /// в проверке пришлось бы дважды — в снимке и в сравнении.
+  String _snapshot() => [
+        _nameController.text,
+        _floorsController.text,
+        _residentsController.text,
+        _areaController.text,
+        _yearController.text,
+        _roomsController.text,
+        _latController.text,
+        _lngController.text,
+        _fiasHouseController.text,
+        _fiasAOController.text,
+        _cadastralController.text,
+        _commissioningDateController.text,
+        _entrancesController.text,
+        _nonlivingCountController.text,
+        _nonlivingAreaController.text,
+        _gisOktmoController.text,
+        _gisStateController.text,
+        _gisLifecycleController.text,
+        _gisUndergroundController.text,
+        _gisTimezoneController.text,
+        _gisHostelTypeController.text,
+        '$_gisCulturalHeritage',
+        '$_gisFederalProperty',
+        '$_gisMunicipalProperty',
+        '$_gisStatus',
+        '$_stoveType',
+        '$_housingType',
+        '$_providesHeating',
+        '$_providesHotWater',
+        '$_selectedManagementCompanyId',
+      ].join('\u0001');
+
+  /// Есть ли несохранённые изменения.
+  bool get _isDirty => _snapshot() != _initialSnapshot;
+
+  /// Подтверждение выхода, если что-то введено или изменено.
+  Future<bool> _confirmLeave() async {
+    if (!_isDirty) return true;
+    final isEdit = widget.initialLocation != null;
+    final answer = await showDialog<bool>(
+      context: context,
+      // Это окно закрывать тапом по фону нельзя: оно само про
+      // случайное закрытие.
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Выйти без сохранения?'),
+        content: Text(
+          isEdit
+              ? 'Изменения дома не сохранятся.'
+              : 'Дом не будет добавлен.',
+          style: const TextStyle(fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Продолжить правку'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Выйти'),
+          ),
+        ],
+      ),
+    );
+    return answer == true;
+  }
+
   @override
   Widget build(BuildContext context) {
     final screenHeight = MediaQuery.of(context).size.height;
+    return PopScope(
+      // Тап по фону и кнопка «назад» больше не выбрасывают введённое
+      // молча: раньше случайное касание мимо карточки закрывало форму
+      // вместе со всеми правками.
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        // Navigator берём ДО await: после него этот context может быть
+        // уже не действителен, а проверка `mounted` относится к State,
+        // а не к нему.
+        final navigator = Navigator.of(context);
+        if (await _confirmLeave()) navigator.pop();
+      },
+      child: _buildDialog(context, screenHeight),
+    );
+  }
+
+  Widget _buildDialog(BuildContext context, double screenHeight) {
     return Dialog(
       backgroundColor: Colors.transparent,
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),

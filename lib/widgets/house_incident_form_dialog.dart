@@ -9,6 +9,8 @@ import '../providers/incident_form_controller.dart';
 import '../providers/map_providers.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/incident_types.dart';
+import 'incident_type_picker.dart';
 import 'package:image_picker/image_picker.dart';
 
 class HouseIncidentFormDialog extends ConsumerStatefulWidget {
@@ -47,6 +49,60 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
     final controller = ref.read(incidentFormControllerProvider(null).notifier);
     final usersAsync = ref.watch(usersProvider);
 
+    return PopScope(
+      // Тап по фону и «назад» не выбрасывают введённое молча.
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        final navigator = Navigator.of(context);
+        if (await _confirmLeave(state)) navigator.pop();
+      },
+      child: _buildDialog(context, state, controller, usersAsync),
+    );
+  }
+
+  /// Подтверждение выхода, если оператор что-то ввёл.
+  ///
+  /// Заголовок и тумблеры ресурсов форма подставляет сама при открытии,
+  /// поэтому «введено» — это изменённый тип, описание или назначенный
+  /// исполнитель. Иначе подтверждение выскакивало бы на каждом закрытии
+  /// пустой формы.
+  Future<bool> _confirmLeave(IncidentFormState state) async {
+    final preset = 'Инцидент по дому: ${widget.house.name}';
+    final dirty = state.description.trim().isNotEmpty ||
+        (state.title.isNotEmpty && state.title != preset) ||
+        state.assignedTo != null;
+    if (!dirty) return true;
+
+    final answer = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Выйти без сохранения?'),
+        content: const Text('Инцидент не будет создан.',
+            style: TextStyle(fontSize: 13)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Продолжить'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Выйти'),
+          ),
+        ],
+      ),
+    );
+    return answer == true;
+  }
+
+  Widget _buildDialog(
+    BuildContext context,
+    IncidentFormState state,
+    IncidentFormController controller,
+    AsyncValue usersAsync,
+  ) {
     return Dialog(
       backgroundColor: Colors.transparent,
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
@@ -497,122 +553,31 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
     );
   }
 
-  void _showTypeSelector(BuildContext context, IncidentFormState state, IncidentFormController controller) {
-    final List<String> incidentTypes = [
-      // Основные (частые)
-      'Авария котла',
-      'Ремонт труб',
-      'Плановые работы',
-      'Отключение электричества',
-      'Отключение газоснабжения',
-      // Аварийные
-      'Прорыв трубопровода',
-      'Утечка газа',
-      'Замерзание трубопровода',
-      'Авария на теплотрассе',
-      'Авария насосного оборудования',
-      // Отключения ресурсов
-      'Отключение водоснабжения',
-      'Отключение канализации',
-      'Низкое давление в сети',
-      'Перебои с водоснабжением',
-      // Техническое обслуживание
-      'Замена оборудования',
-      'Промывка системы отопления',
-      'Опрессовка системы',
-      'Ремонт запорной арматуры',
-      // Внешние факторы
-      'Долг за коммунальные услуги',
-      'Предписание надзорного органа',
-      'Стихийное бедствие',
-      // Всегда последним
-      'Другое (свой вариант)',
-    ];
-
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (context) {
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: EdgeInsets.all(16.0),
-                child: Text('Тип', style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16, fontWeight: FontWeight.bold)),
-              ),
-              Expanded(
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: incidentTypes.length,
-                  itemBuilder: (context, index) {
-                    final type = incidentTypes[index];
-                    final isSelected = state.title == type || (state.title.isNotEmpty && !incidentTypes.contains(state.title) && type == 'Другое (свой вариант)');
-                    return ListTile(
-                      title: Text(
-                        type,
-                        style: TextStyle(color: isSelected ? AppTheme.primaryBlue : Theme.of(context).colorScheme.onSurface),
-                        textAlign: TextAlign.center,
-                      ),
-                      onTap: () {
-                        if (type == 'Другое (свой вариант)') {
-                          Navigator.pop(context);
-                          _showCustomIncidentInput(context, controller, state);
-                        } else {
-                          controller.updateTitle(type);
-                          Navigator.pop(context);
-                        }
-                      },
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  void _showCustomIncidentInput(
+  /// Выбор типа: две колонки (ресурсоснабжение / УК) с поиском.
+  ///
+  /// Раньше здесь лежал плоский список из 22 типов, целиком про
+  /// ресурсоснабжение — типы УК приходилось писать руками. Каталог
+  /// теперь общий с формой инцидента: `IncidentTypePicker`.
+  Future<void> _showTypeSelector(
     BuildContext context,
-    IncidentFormController controller,
     IncidentFormState state,
-  ) {
-    final textCtrl = TextEditingController();
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Свой тип инцидента'),
-        content: TextField(
-          controller: textCtrl,
-          autofocus: true,
-          maxLines: 3,
-          decoration: const InputDecoration(
-            hintText: 'Опишите тип инцидента...',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final text = textCtrl.text.trim();
-              if (text.isNotEmpty) {
-                controller.updateTitle(text);
-              }
-              Navigator.pop(ctx);
-            },
-            child: const Text('Сохранить'),
-          ),
-        ],
-      ),
+    IncidentFormController controller,
+  ) async {
+    final picked = await IncidentTypePicker.show(
+      context,
+      selected: state.title.isEmpty ? null : state.title,
     );
+    if (picked == null) return;
+    controller.updateTitle(picked);
+
+    // Серьёзность и остановленные ресурсы подставляем по типу: диспетчер
+    // ставил их наугад, а от серьёзности зависит цвет в журнале и
+    // приоритет в работе. Значения остаются правимыми.
+    final severity = IncidentTypeCatalog.suggestedSeverity(picked);
+    if (severity != null) controller.updateSeverity(severity);
+    final (heating, hotWater) = IncidentTypeCatalog.suggestedResources(picked);
+    if (heating) controller.updateStopHeating(true);
+    if (hotWater) controller.updateStopHotWater(true);
   }
 
   void _showUserSelector(

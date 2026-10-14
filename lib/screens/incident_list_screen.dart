@@ -10,6 +10,7 @@ import '../services/incident_service.dart';
 import '../services/permission_service.dart';
 import 'incident_detail_screen.dart';
 import 'incident_form_screen.dart';
+import '../widgets/incident_type_picker.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 import '../widgets/incident_filter_sheet.dart';
 import '../widgets/incident_card_settings_sheet.dart';
@@ -134,18 +135,17 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           ),
         ),
       ),
+      // Подпись у кнопки, а не просто «+»: на экране есть и фильтры, и
+      // поиск, и свайпы по строкам — безымянная круглая кнопка в этом
+      // наборе читается как ещё один фильтр.
       floatingActionButton: ref.watch(permissionStateProvider).hasPermission(PermissionKey.incidentCreate)
-          ? FloatingActionButton(
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (context) => const IncidentFormScreen(),
-                  ),
-                ).then((_) => ref.invalidate(allIncidentsProvider));
-              },
+          ? FloatingActionButton.extended(
+              onPressed: _createIncident,
               backgroundColor: Colors.blue,
-              child: const Icon(Icons.add, color: Colors.white),
+              icon: const Icon(Icons.add, color: Colors.white),
+              label: const Text('Инцидент',
+                  style: TextStyle(
+                      color: Colors.white, fontWeight: FontWeight.bold)),
             )
           : null,
     );
@@ -466,6 +466,24 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         }
       }
     }
+  }
+
+  /// Создание инцидента: сначала тип, потом форма.
+  ///
+  /// Тип спрашиваем ПЕРВЫМ, до открытия формы: он определяет и
+  /// серьёзность, и остановленные ресурсы, а в форме это три отдельных
+  /// поля, которые диспетчер заполнял вручную по памяти. Кто закрыл
+  /// селектор — форму не увидит: отменить на первом шаге дешевле.
+  Future<void> _createIncident() async {
+    final type = await IncidentTypePicker.show(context);
+    if (type == null || !mounted) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => IncidentFormScreen(presetTitle: type),
+      ),
+    );
+    if (mounted) ref.invalidate(allIncidentsProvider);
   }
 
   void _editIncident(IncidentResponse incident) {

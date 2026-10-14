@@ -30,6 +30,8 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
   String? _selectedSiteManager;
   int? _selectedSiteManagerId;
   bool _isSaving = false;
+  /// Снимок полей на момент открытия — см. `_snapshot`.
+  String _initialSnapshot = '';
   int _totalBoilersCount = 1;
 
   @override
@@ -43,6 +45,49 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
     _selectedSiteManager = initial?.siteManager;
     _selectedSiteManagerId = initial?.siteManagerId;
     _totalBoilersCount = initial?.totalBoilersCount ?? 1;
+    _initialSnapshot = _snapshot();
+  }
+
+  /// Состояние полей одной строкой — для сравнения при выходе.
+  String _snapshot() => [
+        _addressController.text,
+        _latController.text,
+        _lngController.text,
+        _siteNumberController.text,
+        '$_selectedSiteManager',
+        '$_selectedSiteManagerId',
+        '$_totalBoilersCount',
+      ].join('\u0001');
+
+  /// Подтверждение выхода, если что-то введено или изменено.
+  Future<bool> _confirmLeave() async {
+    if (_snapshot() == _initialSnapshot) return true;
+    final isEdit = widget.initialBoilerHouse != null;
+    final answer = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Выйти без сохранения?'),
+        content: Text(
+          isEdit
+              ? 'Изменения котельной не сохранятся.'
+              : 'Котельная не будет добавлена.',
+          style: const TextStyle(fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Продолжить правку'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Выйти'),
+          ),
+        ],
+      ),
+    );
+    return answer == true;
   }
 
   @override
@@ -172,6 +217,19 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
 
   @override
   Widget build(BuildContext context) {
+    return PopScope(
+      // Тап по фону и «назад» не выбрасывают введённое молча.
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        final navigator = Navigator.of(context);
+        if (await _confirmLeave()) navigator.pop();
+      },
+      child: _buildDialog(context),
+    );
+  }
+
+  Widget _buildDialog(BuildContext context) {
     return Dialog(
       backgroundColor: Colors.transparent,
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 40),

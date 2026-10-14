@@ -6,6 +6,7 @@ import '../../models/incident_models.dart';
 import '../../models/permission_key.dart';
 import '../../services/gis_executor_service.dart';
 import '../../services/incident_service.dart';
+import '../../screens/gis_executors_screen.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
 
@@ -323,11 +324,30 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                         fontSize: 13, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 2),
                 Text(
-                  'Добавьте исполнителей в «Настройки → ГИС ЖКХ → '
-                  'Исполнители»: их идентификаторы берутся из личного '
-                  'кабинета портала. Без исполнителя ответ уйдёт от '
-                  'текущего пользователя портала — это допустимо.',
+                  'Идентификаторы берутся из личного кабинета портала. '
+                  'Без исполнителя ответ уйдёт от текущего пользователя '
+                  'портала — это тоже допустимо.',
                   style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                ),
+                const SizedBox(height: 6),
+                // Прямой переход: иначе оператор ищет справочник по
+                // меню, уже находясь в карточке обращения.
+                InkWell(
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const GisExecutorsScreen()),
+                  ),
+                  child: const Row(children: [
+                    Icon(Icons.badge_outlined,
+                        size: 15, color: AppTheme.primaryBlue),
+                    SizedBox(width: 6),
+                    Text('Открыть справочник исполнителей',
+                        style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: AppTheme.primaryBlue)),
+                  ]),
                 ),
               ],
             ),

@@ -4,6 +4,8 @@ import '../models/incident_models.dart';
 import '../providers/incident_form_controller.dart';
 import '../providers/map_providers.dart';
 import '../widgets/base_card.dart';
+import '../widgets/incident_type_picker.dart';
+import '../utils/incident_types.dart';
 import '../services/user_service.dart';
 import '../models/user_role.dart';
 import 'package:intl/intl.dart';
@@ -11,7 +13,12 @@ import 'package:intl/intl.dart';
 class IncidentFormScreen extends ConsumerStatefulWidget {
   final IncidentResponse? initialIncident;
 
-  const IncidentFormScreen({super.key, this.initialIncident});
+  /// Тип, выбранный ДО открытия формы (кнопка «Инцидент» в журнале).
+  /// Подставляется вместе с подсказками по серьёзности и ресурсам,
+  /// чтобы не спрашивать одно и то же дважды.
+  final String? presetTitle;
+
+  const IncidentFormScreen({super.key, this.initialIncident, this.presetTitle});
 
   @override
   ConsumerState<IncidentFormScreen> createState() => _IncidentFormScreenState();
@@ -23,12 +30,103 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
   int _localBoilerCount = 1;
 
   @override
+  void initState() {
+    super.initState();
+    // Тип, выбранный до открытия формы, вместе с его подсказками.
+    //
+    // Через post-frame: контроллер берётся из ref.read, а изменять
+    // состояние провайдера во время initState нельзя — Riverpod бросит
+    // ошибку о модификации при построении.
+    final preset = widget.presetTitle;
+    if (preset != null && preset.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final controller = ref.read(
+          incidentFormControllerProvider(widget.initialIncident).notifier,
+        );
+        controller.updateTitle(preset);
+        final severity = IncidentTypeCatalog.suggestedSeverity(preset);
+        if (severity != null) controller.updateSeverity(severity);
+        final (heating, hotWater) =
+            IncidentTypeCatalog.suggestedResources(preset);
+        if (heating) controller.updateStopHeating(true);
+        if (hotWater) controller.updateStopHotWater(true);
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final state = ref.watch(incidentFormControllerProvider(widget.initialIncident));
     final controller = ref.read(incidentFormControllerProvider(widget.initialIncident).notifier);
     final mapData = ref.watch(mapDataProvider);
     final usersAsync = ref.watch(usersProvider);
 
+    return PopScope(
+      // Правки не теряются молча: кнопка «назад» и свайп спрашивают
+      // подтверждение, если что-то введено. Особенно важно при
+      // редактировании — там уходит уже существующий текст.
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        final leave = await _confirmLeave(state);
+        if (leave && context.mounted) Navigator.of(context).pop();
+      },
+      child: _buildForm(context, state, controller, mapData, usersAsync),
+    );
+  }
+
+  /// Спрашивает подтверждение, если есть несохранённые изменения.
+  Future<bool> _confirmLeave(IncidentFormState state) async {
+    final initial = widget.initialIncident;
+    final dirty = initial == null
+        // Создание: что-то уже введено.
+        ? state.title.trim().isNotEmpty ||
+            state.description.trim().isNotEmpty ||
+            state.boilerHouseId != null
+        // Правка: поля расходятся с исходными.
+        : state.title != (initial.title ?? '') ||
+            state.description != (initial.description ?? '') ||
+            state.status != initial.status ||
+            state.severity != (initial.severity ?? '') ||
+            state.boilerHouseId != initial.boilerHouseId;
+    if (!dirty || !mounted) return true;
+
+    final answer = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Выйти без сохранения?'),
+        content: Text(
+          initial == null
+              ? 'Инцидент не будет создан.'
+              : 'Изменения инцидента не сохранятся.',
+          style: const TextStyle(fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Продолжить правку')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Выйти'),
+          ),
+        ],
+      ),
+    );
+    return answer == true;
+  }
+
+  Widget _buildForm(
+    BuildContext context,
+    IncidentFormState state,
+    IncidentFormController controller,
+    MapDataState mapData,
+    // Тип значения провайдера не экспортирован под стабильным именем,
+    // поэтому AsyncValue без параметра: внутри он разворачивается
+    // через .when, где элементы уже типизированы.
+    AsyncValue usersAsync,
+  ) {
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
@@ -77,12 +175,14 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                 title: 'ОСНОВНАЯ ИНФОРМАЦИЯ',
                 child: Column(
                   children: [
-                    TextFormField(
-                      initialValue: state.title,
-                      decoration: _inputDecoration('Название / Тип инцидента'),
-                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
-                      onChanged: controller.updateTitle,
-                      validator: (v) => v == null || v.isEmpty ? 'Обязательное поле' : null,
+                    // Тип выбирается из каталога (две колонки: РСО и УК),
+                    // а не вводится вручную: одинаковые инциденты
+                    // назывались по-разному, и журнал нельзя было
+                    // фильтровать. Свой вариант по-прежнему доступен —
+                    // кнопкой внутри селектора.
+                    _TypeField(
+                      value: state.title,
+                      onPick: () => _pickType(state, controller),
                     ),
                     const SizedBox(height: 16),
                     DropdownButtonFormField<int>(
@@ -853,6 +953,38 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
   }
 
 
+  /// Выбор типа из каталога + подстановка серьёзности и ресурсов.
+  ///
+  /// Подсказки правимы: тип задаёт разумное значение по умолчанию, а не
+  /// запрещает менять. При РЕДАКТИРОВАНИИ серьёзность не перетираем,
+  /// если оператор уже выставил её осознанно — иначе правка типа
+  /// молча сбрасывала бы приоритет инцидента.
+  Future<void> _pickType(
+    IncidentFormState state,
+    IncidentFormController controller,
+  ) async {
+    final picked = await IncidentTypePicker.show(
+      context,
+      selected: state.title.isEmpty ? null : state.title,
+    );
+    if (picked == null) return;
+    controller.updateTitle(picked);
+
+    final isNew = widget.initialIncident == null;
+    final severity = IncidentTypeCatalog.suggestedSeverity(picked);
+    if (severity != null && (isNew || state.severity.isEmpty)) {
+      controller.updateSeverity(severity);
+    }
+    // Остановленные ресурсы только добавляем и только при создании:
+    // снимать уже отмеченное оператором нельзя.
+    if (isNew) {
+      final (heating, hotWater) =
+          IncidentTypeCatalog.suggestedResources(picked);
+      if (heating) controller.updateStopHeating(true);
+      if (hotWater) controller.updateStopHotWater(true);
+    }
+  }
+
   InputDecoration _inputDecoration(String label) {
     final cs = Theme.of(context).colorScheme;
     return InputDecoration(
@@ -1120,6 +1252,59 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
           },
         );
       },
+    );
+  }
+}
+
+
+/// Поле «Тип инцидента»: показывает выбранное и открывает каталог.
+///
+/// Отдельный виджет, а не `TextFormField`: валидация обязательности
+/// нужна прежняя, а ввод — через селектор.
+class _TypeField extends StatelessWidget {
+  final String value;
+  final VoidCallback onPick;
+
+  const _TypeField({required this.value, required this.onPick});
+
+  @override
+  Widget build(BuildContext context) {
+    final empty = value.trim().isEmpty;
+    final known = IncidentTypeCatalog.isKnown(value);
+    return FormField<String>(
+      initialValue: value,
+      validator: (_) => empty ? 'Выберите тип инцидента' : null,
+      builder: (field) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            onTap: onPick,
+            borderRadius: BorderRadius.circular(8),
+            child: InputDecorator(
+              decoration: InputDecoration(
+                labelText: 'Тип инцидента',
+                border: const OutlineInputBorder(),
+                errorText: field.errorText,
+                // Своему типу — пометка: видно, что он не из каталога,
+                // и журнал по нему не сгруппируется.
+                helperText: empty
+                    ? 'Ресурсоснабжение или управляющая компания'
+                    : (known ? null : 'Свой вариант'),
+                suffixIcon: const Icon(Icons.chevron_right),
+              ),
+              child: Text(
+                empty ? 'Выберите тип' : value,
+                style: TextStyle(
+                  fontSize: 15,
+                  color: empty
+                      ? Theme.of(context).colorScheme.onSurface.withAlpha(120)
+                      : Theme.of(context).colorScheme.onSurface,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
