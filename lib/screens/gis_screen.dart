@@ -29,6 +29,15 @@ class _ImportOptions {
   const _ImportOptions(this.fillEmptyOnly, this.boilerHouseId);
 }
 
+/// Период выгрузки ответов на обращения: «с какого по какой месяц».
+class _AnswersRange {
+  final DateTime from;
+  final DateTime to;
+  final bool onlyUnsent;
+
+  const _AnswersRange(this.from, this.to, this.onlyUnsent);
+}
+
 /// Интеграция с ГИС ЖКХ: выгрузка данных в официальные шаблоны и загрузка
 /// заполненных файлов обратно.
 class GisScreen extends ConsumerStatefulWidget {
@@ -66,6 +75,20 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           break;
         case 'kvit':
           result = await service.exportAcknowledgments();
+          break;
+        case 'appeals':
+          // Период обязателен: оператор выгружает ответы «с какого по
+          // какой месяц», как и просит портал.
+          final range = await _pickAnswersRange();
+          if (range == null) {
+            setState(() => _busyKind = null);
+            return;
+          }
+          result = await service.exportAnswers(
+            from: range.from,
+            to: range.to,
+            onlyUnsent: range.onlyUnsent,
+          );
           break;
         default:
           return;
@@ -176,7 +199,8 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     // Котельную — только у шаблонов, которые создают дома.
     final options = await _askImportMode(
       title,
-      withBoilerHouse: kind == 'mkd' || kind == 'ls',
+      withBoilerHouse: kind == 'mkd' || kind == 'ls' || kind == 'appeals',
+      boilerHouseRequired: kind == 'appeals',
     );
     if (options == null) return;
 
@@ -196,6 +220,97 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     }
   }
 
+  /// Период выгрузки ответов: месяц «с» и месяц «по».
+  ///
+  /// Фильтр по дате ОБРАЩЕНИЯ, а не ответа: оператор мыслит периодом
+  /// обращений, как и на портале. По умолчанию — текущий месяц.
+  Future<_AnswersRange?> _pickAnswersRange() async {
+    final now = DateTime.now();
+    var from = DateTime(now.year, now.month, 1);
+    var to = DateTime(now.year, now.month + 1, 0); // последний день месяца
+    var onlyUnsent = false;
+
+    Future<DateTime?> pickMonth(DateTime initial, String label) =>
+        showDatePicker(
+          context: context,
+          initialDate: initial,
+          firstDate: DateTime(2020),
+          lastDate: DateTime(now.year + 2, 12, 31),
+          helpText: label,
+        );
+
+    return showDialog<_AnswersRange>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: const Text('Ответы на обращения'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'За какой период выгрузить ответы? Период считается по '
+                'дате обращения.',
+                style: TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                leading: const Icon(Icons.event, size: 20),
+                title: const Text('С', style: TextStyle(fontSize: 13)),
+                subtitle: Text(_dmy(from),
+                    style: const TextStyle(fontWeight: FontWeight.bold)),
+                onTap: () async {
+                  final d = await pickMonth(from, 'Начало периода');
+                  if (d != null) setDialog(() => from = d);
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                leading: const Icon(Icons.event_available, size: 20),
+                title: const Text('По', style: TextStyle(fontSize: 13)),
+                subtitle: Text(_dmy(to),
+                    style: const TextStyle(fontWeight: FontWeight.bold)),
+                onTap: () async {
+                  final d = await pickMonth(to, 'Конец периода');
+                  if (d != null) setDialog(() => to = d);
+                },
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                value: onlyUnsent,
+                onChanged: (v) => setDialog(() => onlyUnsent = v ?? false),
+                title: const Text('Только не выгруженные ранее',
+                    style: TextStyle(fontSize: 13)),
+                subtitle: const Text(
+                    'чтобы не отправлять в портал повторно',
+                    style: TextStyle(fontSize: 11)),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx)
+                  .pop(_AnswersRange(from, to, onlyUnsent)),
+              child: const Text('Выгрузить'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _dmy(DateTime d) =>
+      '${d.day.toString().padLeft(2, '0')}.'
+      '${d.month.toString().padLeft(2, '0')}.${d.year}';
+
   /// Что делать с полями, которые уже заполнены в приложении.
   ///
   /// Возвращает `true` — только дополнять пустые, `false` — обновить
@@ -210,6 +325,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   Future<_ImportOptions?> _askImportMode(
     String title, {
     bool withBoilerHouse = false,
+    // Для обращений котельная ОБЯЗАТЕЛЬНА: у инцидента она обязательное
+    // поле, а портал о котельных не знает. Без неё загружать некуда.
+    bool boilerHouseRequired = false,
   }) async {
     var fillEmptyOnly = false;
     int? boilerHouseId;
@@ -224,9 +342,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (withBoilerHouse) ...[
-                const Text(
-                  'В какую котельную добавить дома из файла?',
-                  style: TextStyle(fontSize: 13),
+                Text(
+                  boilerHouseRequired
+                      ? 'В какую котельную отнести обращения?'
+                      : 'В какую котельную добавить дома из файла?',
+                  style: const TextStyle(fontSize: 13),
                 ),
                 const SizedBox(height: 8),
                 // Дом из файла, которого ещё нет в приложении, без
@@ -255,11 +375,14 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                           isDense: true,
                         ),
                         items: [
-                          const DropdownMenuItem<int?>(
-                            value: null,
-                            child: Text('Не привязывать',
-                                style: TextStyle(fontSize: 13)),
-                          ),
+                          // Для обращений варианта «не привязывать» нет:
+                          // инцидент без котельной создать нельзя.
+                          if (!boilerHouseRequired)
+                            const DropdownMenuItem<int?>(
+                              value: null,
+                              child: Text('Не привязывать',
+                                  style: TextStyle(fontSize: 13)),
+                            ),
                           for (final h in list)
                             DropdownMenuItem<int?>(
                               value: h.id,
@@ -333,8 +456,10 @@ class _GisScreenState extends ConsumerState<GisScreen> {
               child: const Text('Отмена'),
             ),
             FilledButton(
-              onPressed: () => Navigator.of(ctx)
-                  .pop(_ImportOptions(fillEmptyOnly, boilerHouseId)),
+              onPressed: (boilerHouseRequired && boilerHouseId == null)
+                  ? null
+                  : () => Navigator.of(ctx)
+                      .pop(_ImportOptions(fillEmptyOnly, boilerHouseId)),
               child: const Text('Загрузить'),
             ),
           ],

@@ -210,6 +210,46 @@ class IncidentResponse {
   /// Автоматически завершить инцидент по наступлении finishedAt
   final bool autoResolveOnFinish;
 
+  // ─── ГИС ЖКХ: обращение с портала ───
+  //
+  // Заполнено ТОЛЬКО у инцидентов, загруженных из выгрузки обращений.
+  // У созданного в приложении все поля null, и блок ГИС в карточке не
+  // показывается: `isGisAppeal` — единственная проверка.
+  final String? gisAppealGuid;
+  final String? gisAppealNumber;
+  final String? gisAppealDate;
+  final String? gisThemeCode;
+  final String? gisThemeName;
+  final String? gisAddress;
+  final String? gisPremisesNumber;
+  final String? gisApplicantLastName;
+  final String? gisApplicantFirstName;
+  final String? gisApplicantMiddleName;
+  final String? gisApplicantOrg;
+  final String? gisApplicantEmail;
+  final String? gisApplicantPhone;
+  final String? gisAppealStatus;
+  final String? gisText;
+  final String? gisDueDate;
+  final String? gisCollective;
+  final String? gisAnswerText;
+  final bool? gisAnswerMarkDone;
+  final bool? gisAnswerAutoSend;
+  final String? gisAnswerAt;
+
+  /// Инцидент пришёл из ГИС ЖКХ — только такие отвечаются и выгружаются.
+  bool get isGisAppeal =>
+      gisAppealGuid != null && gisAppealGuid!.isNotEmpty;
+
+  /// ФИО заявителя или название организации (у обращений от ЮЛ ФИО пустое).
+  String? get gisApplicantName {
+    final fio = [gisApplicantLastName, gisApplicantFirstName,
+                 gisApplicantMiddleName]
+        .where((p) => p != null && p.isNotEmpty)
+        .join(' ');
+    return fio.isNotEmpty ? fio : gisApplicantOrg;
+  }
+
   IncidentResponse({
     required this.id,
     this.boilerHouseId,
@@ -238,6 +278,27 @@ class IncidentResponse {
     this.supplyFullyStopped,
     this.colorStatus,
     this.autoResolveOnFinish = false,
+    this.gisAppealGuid,
+    this.gisAppealNumber,
+    this.gisAppealDate,
+    this.gisThemeCode,
+    this.gisThemeName,
+    this.gisAddress,
+    this.gisPremisesNumber,
+    this.gisApplicantLastName,
+    this.gisApplicantFirstName,
+    this.gisApplicantMiddleName,
+    this.gisApplicantOrg,
+    this.gisApplicantEmail,
+    this.gisApplicantPhone,
+    this.gisAppealStatus,
+    this.gisText,
+    this.gisDueDate,
+    this.gisCollective,
+    this.gisAnswerText,
+    this.gisAnswerMarkDone,
+    this.gisAnswerAutoSend,
+    this.gisAnswerAt,
   });
 
   /// Проверяет локально, запланирован ли инцидент (startedAt в будущем).
@@ -372,6 +433,15 @@ class IncidentUpdate {
   final String? finishedAt;
   final bool? autoResolveOnFinish;
 
+  // ─── Ответ на обращение ГИС ЖКХ ───
+  //
+  // Только эти три поля: остальные данные обращения приходят с портала
+  // и правке не подлежат. Благодаря `includeIfNull: false` они не
+  // уезжают на сервер при обычном обновлении инцидента.
+  final String? gisAnswerText;
+  final bool? gisAnswerMarkDone;
+  final bool? gisAnswerAutoSend;
+
   IncidentUpdate({
     this.id,
     this.boilerHouseId,
@@ -392,6 +462,9 @@ class IncidentUpdate {
     this.startedAt,
     this.finishedAt,
     this.autoResolveOnFinish,
+    this.gisAnswerText,
+    this.gisAnswerMarkDone,
+    this.gisAnswerAutoSend,
   });
 
   factory IncidentUpdate.fromJson(Map<String, dynamic> json) => _$IncidentUpdateFromJson(json);

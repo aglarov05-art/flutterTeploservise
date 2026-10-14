@@ -156,6 +156,27 @@ IncidentResponse _$IncidentResponseFromJson(Map<String, dynamic> json) =>
       supplyFullyStopped: json['supply_fully_stopped'] as bool?,
       colorStatus: json['color_status'] as String?,
       autoResolveOnFinish: json['auto_resolve_on_finish'] as bool? ?? false,
+      gisAppealGuid: json['gis_appeal_guid'] as String?,
+      gisAppealNumber: json['gis_appeal_number'] as String?,
+      gisAppealDate: json['gis_appeal_date'] as String?,
+      gisThemeCode: json['gis_theme_code'] as String?,
+      gisThemeName: json['gis_theme_name'] as String?,
+      gisAddress: json['gis_address'] as String?,
+      gisPremisesNumber: json['gis_premises_number'] as String?,
+      gisApplicantLastName: json['gis_applicant_last_name'] as String?,
+      gisApplicantFirstName: json['gis_applicant_first_name'] as String?,
+      gisApplicantMiddleName: json['gis_applicant_middle_name'] as String?,
+      gisApplicantOrg: json['gis_applicant_org'] as String?,
+      gisApplicantEmail: json['gis_applicant_email'] as String?,
+      gisApplicantPhone: json['gis_applicant_phone'] as String?,
+      gisAppealStatus: json['gis_appeal_status'] as String?,
+      gisText: json['gis_text'] as String?,
+      gisDueDate: json['gis_due_date'] as String?,
+      gisCollective: json['gis_collective'] as String?,
+      gisAnswerText: json['gis_answer_text'] as String?,
+      gisAnswerMarkDone: json['gis_answer_mark_done'] as bool?,
+      gisAnswerAutoSend: json['gis_answer_auto_send'] as bool?,
+      gisAnswerAt: json['gis_answer_at'] as String?,
     );
 
 Map<String, dynamic> _$IncidentResponseToJson(IncidentResponse instance) =>
@@ -187,6 +208,27 @@ Map<String, dynamic> _$IncidentResponseToJson(IncidentResponse instance) =>
       'supply_fully_stopped': instance.supplyFullyStopped,
       'color_status': instance.colorStatus,
       'auto_resolve_on_finish': instance.autoResolveOnFinish,
+      'gis_appeal_guid': instance.gisAppealGuid,
+      'gis_appeal_number': instance.gisAppealNumber,
+      'gis_appeal_date': instance.gisAppealDate,
+      'gis_theme_code': instance.gisThemeCode,
+      'gis_theme_name': instance.gisThemeName,
+      'gis_address': instance.gisAddress,
+      'gis_premises_number': instance.gisPremisesNumber,
+      'gis_applicant_last_name': instance.gisApplicantLastName,
+      'gis_applicant_first_name': instance.gisApplicantFirstName,
+      'gis_applicant_middle_name': instance.gisApplicantMiddleName,
+      'gis_applicant_org': instance.gisApplicantOrg,
+      'gis_applicant_email': instance.gisApplicantEmail,
+      'gis_applicant_phone': instance.gisApplicantPhone,
+      'gis_appeal_status': instance.gisAppealStatus,
+      'gis_text': instance.gisText,
+      'gis_due_date': instance.gisDueDate,
+      'gis_collective': instance.gisCollective,
+      'gis_answer_text': instance.gisAnswerText,
+      'gis_answer_mark_done': instance.gisAnswerMarkDone,
+      'gis_answer_auto_send': instance.gisAnswerAutoSend,
+      'gis_answer_at': instance.gisAnswerAt,
     };
 
 const _$IncidentStatusEnumMap = {
@@ -316,6 +358,9 @@ IncidentUpdate _$IncidentUpdateFromJson(Map<String, dynamic> json) =>
       startedAt: json['started_at'] as String?,
       finishedAt: json['finished_at'] as String?,
       autoResolveOnFinish: json['auto_resolve_on_finish'] as bool?,
+      gisAnswerText: json['gis_answer_text'] as String?,
+      gisAnswerMarkDone: json['gis_answer_mark_done'] as bool?,
+      gisAnswerAutoSend: json['gis_answer_auto_send'] as bool?,
     );
 
 Map<String, dynamic> _$IncidentUpdateToJson(IncidentUpdate instance) =>
@@ -339,6 +384,9 @@ Map<String, dynamic> _$IncidentUpdateToJson(IncidentUpdate instance) =>
       'started_at': ?instance.startedAt,
       'finished_at': ?instance.finishedAt,
       'auto_resolve_on_finish': ?instance.autoResolveOnFinish,
+      'gis_answer_text': ?instance.gisAnswerText,
+      'gis_answer_mark_done': ?instance.gisAnswerMarkDone,
+      'gis_answer_auto_send': ?instance.gisAnswerAutoSend,
     };
 
 IncidentCommentAuthor _$IncidentCommentAuthorFromJson(

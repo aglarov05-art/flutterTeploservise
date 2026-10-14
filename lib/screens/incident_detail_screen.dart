@@ -11,6 +11,7 @@ import '../widgets/incident_detail/incident_header_card.dart';
 import '../widgets/incident_detail/boiler_house_info_card.dart';
 import '../widgets/incident_detail/affected_houses_card.dart';
 import '../widgets/incident_detail/incident_description_card.dart';
+import '../widgets/incident_detail/gis_appeal_card.dart';
 import '../widgets/incident_detail/incident_chat_card.dart';
 import '../widgets/incident_detail/incident_activity_card.dart';
 import '../widgets/incident_detail/incident_photos_card.dart';
@@ -171,6 +172,11 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                 ],
                 if (incident.description != null) ...[
                   IncidentDescriptionCard(description: incident.description!),
+                  const SizedBox(height: 16),
+                ],
+                // Обращение ГИС ЖКХ — только у загруженных из портала.
+                if (incident.isGisAppeal) ...[
+                  GisAppealCard(incident: incident),
                   const SizedBox(height: 16),
                 ],
                 IncidentChatCard(incidentId: widget.incidentId),

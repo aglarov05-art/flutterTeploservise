@@ -186,6 +186,22 @@ class GisService {
         if (to != null) 'date_to': _date(to),
       });
 
+  /// «Шаблон импорта ответов на обращения» с заполненными ответами.
+  ///
+  /// Период — по дате обращения: «ответы на обращения с такого по такой
+  /// месяц». Выгружаются только обращения из ГИС, получившие ответ.
+  /// [onlyUnsent] — исключить те, что уже выгружались.
+  Future<GisExportResult> exportAnswers({
+    DateTime? from,
+    DateTime? to,
+    bool onlyUnsent = false,
+  }) =>
+      _download('/gis/export/answers', query: {
+        if (from != null) 'date_from': _date(from),
+        if (to != null) 'date_to': _date(to),
+        'only_unsent': onlyUnsent,
+      });
+
   Future<GisExportResult> downloadBlank(String kind) => _download('/gis/templates/$kind/blank');
 
   /// Загрузка заполненного шаблона.
@@ -207,6 +223,8 @@ class GisService {
       'ls': '/gis/import/accounts',
       'pd': '/gis/import/payment-documents',
       'kvit': '/gis/import/acknowledgments',
+      // Обращения: котельная обязательна (у инцидента она NOT NULL).
+      'appeals': '/gis/import/appeals',
     }[kind];
     if (endpoint == null) {
       throw ArgumentError('Неизвестный тип шаблона: $kind');
