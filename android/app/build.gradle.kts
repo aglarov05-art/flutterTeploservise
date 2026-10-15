@@ -8,7 +8,22 @@ plugins {
 android {
     namespace = "com.example.teploservice_flutter"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+
+    // NDK: по умолчанию тот, что просит Flutter. Версию можно задать
+    // снаружи: `-PndkVersion=…` или `ORG_GRADLE_PROJECT_ndkVersion`.
+    //
+    // ЗАЧЕМ ПЕРЕОПРЕДЕЛЕНИЕ. Сборка релиза на GitHub Actions зависит от
+    // загрузки NDK: на v4.2.7 архив приехал битым, и сборка упала ещё
+    // на конфигурации Gradle. Основное лечение — повтор с чисткой
+    // кэша в workflow; этот параметр оставлен как ручной обход, если
+    // загрузка ломается подряд, а в образе есть рабочий NDK.
+    //
+    // Подставлять предустановленную версию АВТОМАТИЧЕСКИ нельзя: она
+    // бывает старее требуемой, и тогда падение лишь меняет причину.
+    // Пустое значение игнорируется, локальные сборки не затронуты.
+    ndkVersion = (findProperty("ndkVersion") as String?)?.takeIf {
+        it.isNotBlank()
+    } ?: flutter.ndkVersion
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

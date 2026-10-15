@@ -44,9 +44,45 @@ jobs:
       - name: Build Runner
         run: dart run build_runner build --delete-conflicting-outputs
 
+      # ПОВТОР СБОРКИ С ЧИСТКОЙ БИТОЙ ЗАГРУЗКИ NDK.
+      #
+      # Релиз v4.2.7 упал ещё на конфигурации Gradle: AGP позвал
+      # sdkmanager за NDK, архив приехал битым — «Error on ZipFile
+      # unknown archive», sdkmanager вышел с кодом 1. До компиляции
+      # дело не дошло, то есть APK не собрался из-за загрузки, а не
+      # из-за кода.
+      #
+      # Битый архив кэшируется, поэтому простой повтор job'ы не
+      # помогает: нужно убрать кэш загрузок И недокачанный каталог NDK.
+      # Каталог без `source.properties` для AGP хуже отсутствующего —
+      # он считает NDK установленным и падает с CXX1101 (проверено
+      # локально на несуществующей версии).
+      #
+      # Версию NDK НЕ подменяем на предустановленную: в образе runner'а
+      # она может быть старее требуемой, и сборка упадёт уже на
+      # несовпадении с версией, которую просят плагины.
       - name: Build Android APK
         if: matrix.platform == 'android'
-        run: flutter build apk --release
+        run: |
+          set -uo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          for attempt in 1 2 3; do
+            if flutter build apk --release; then
+              exit 0
+            fi
+            echo "::warning::Сборка APK упала (попытка ${attempt} из 3) — чищу кэш загрузок Android SDK и пробую снова"
+            rm -rf "${sdk}/.downloadIntermediates" "${HOME}/.android/cache" || true
+            for ndk_dir in "${sdk}"/ndk/*; do
+              [ -d "${ndk_dir}" ] || continue
+              if [ ! -f "${ndk_dir}/source.properties" ]; then
+                echo "Удаляю недокачанный NDK: ${ndk_dir}"
+                rm -rf "${ndk_dir}" || true
+              fi
+            done
+            sleep 15
+          done
+          echo "::error::APK не собрался после 3 попыток"
+          exit 1
 
       - name: Build Windows
         if: matrix.platform == 'windows'
