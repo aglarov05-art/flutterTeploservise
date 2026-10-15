@@ -81,14 +81,19 @@ class GisExportResult {
   final int skipped;
   final List<String> warnings;
 
+  /// Обращения, не попавшие в файл из-за статуса на портале: ответ по
+  /// ним портал не примет (INT043021), пока их не взяли в работу.
+  final int notInWork;
+
   const GisExportResult({
     required this.file,
     required this.exported,
     required this.skipped,
     required this.warnings,
+    this.notInWork = 0,
   });
 
-  bool get hasStats => exported > 0 || skipped > 0;
+  bool get hasStats => exported > 0 || skipped > 0 || notInWork > 0;
 }
 
 class GisService {
@@ -141,6 +146,10 @@ class GisService {
       file: file,
       exported: int.tryParse(response.headers.value('x-export-exported') ?? '') ?? 0,
       skipped: int.tryParse(response.headers.value('x-export-skipped') ?? '') ?? 0,
+      // Обращения, не попавшие в файл из-за статуса на портале: ответ
+      // по ним портал не примет (INT043021), пока не взяли в работу.
+      notInWork:
+          int.tryParse(response.headers.value('x-export-not-in-work') ?? '') ?? 0,
       warnings: warnings,
     );
   }

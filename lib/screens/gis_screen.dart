@@ -137,6 +137,25 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (r.notInWork > 0) ...[
+                // Главная причина отказов портала по обращениям:
+                // ответ принимается только у взятых в работу.
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  margin: const EdgeInsets.only(bottom: 10),
+                  decoration: BoxDecoration(
+                    color: Colors.orange.withAlpha(30),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    'Не включено обращений: ${r.notInWork} — они не в '
+                    'статусе «В работе», и портал ответ по ним не примет. '
+                    'Возьмите их в работу в личном кабинете ГИС ЖКХ, '
+                    'заново загрузите выгрузку обращений и повторите.',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ],
               Text('Выгружено записей: ${r.exported}',
                   style: const TextStyle(fontWeight: FontWeight.w600)),
               const SizedBox(height: 4),

@@ -55,10 +55,19 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
     super.dispose();
   }
 
-  /// Разобранные строки файла: номер, площадь, ФИО…
+  /// Строки предпросмотра: номер, площадь, ФИО… ПЕРВЫЕ 100.
+  ///
+  /// Только для показа оператору. Создание отправляет сам файл: по этим
+  /// строкам из таблицы на тысячу квартир создалось бы сто счетов.
   List<Map<String, dynamic>> _fileRows = const [];
   String? _fileName;
   Map<String, String> _fileColumns = const {};
+
+  /// Путь к выбранному файлу — его и отправляем на создание.
+  String? _filePath;
+
+  /// Сколько строк в файле ВСЕГО, а не показано в предпросмотре.
+  int _fileTotal = 0;
 
   List<String> get _apartments {
     if (_source != _Source.list) return const [];
@@ -70,7 +79,9 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
   }
 
   int get _plannedCount {
-    if (_source == _Source.file) return _fileRows.length;
+    // Считаем по ВСЕМУ файлу: предпросмотр обрезан до 100 строк, и по
+    // нему оператор увидел бы «будет создано до 100» вместо тысячи.
+    if (_source == _Source.file) return _fileTotal;
     if (_source == _Source.list) return _apartments.length;
     final a = int.tryParse(_from.text.trim());
     final b = int.tryParse(_to.text.trim());
@@ -85,6 +96,11 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
     }
     if (_numberTemplate.text.trim().isEmpty) {
       setState(() => _error = 'Шаблон номера не может быть пустым');
+      return;
+    }
+    // Создание отправляет сам файл, поэтому путь обязателен.
+    if (_source == _Source.file && _filePath == null) {
+      setState(() => _error = 'Выберите файл заново');
       return;
     }
 
@@ -118,31 +134,56 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
     });
     try {
       final dio = ref.read(dioProvider);
-      // Для файла отдельный endpoint: он переносит площади и ФИО из
-      // таблицы, а не только создаёт номера.
-      final path = _source == _Source.file
-          ? '/accounts/import-apartments'
-          : '/accounts/bulk-generate';
-      final response = await dio.post(
-        path,
-        data: {
-          'location_id': widget.locationId,
-          if (_source == _Source.range)
-            'range_from': int.tryParse(_from.text.trim()),
-          if (_source == _Source.range)
-            'range_to': int.tryParse(_to.text.trim()),
-          if (_source == _Source.list) 'apartments': _apartments,
-          if (_source == _Source.file) 'apartments': _fileRows,
-          'number_template': _numberTemplate.text.trim(),
-          if (_jkuTemplate.text.trim().isNotEmpty)
-            'jku_template': _jkuTemplate.text.trim(),
-          'premises_type': _premisesType,
-          'account_type': _accountType,
-          if (_source != _Source.file && _area.text.trim().isNotEmpty)
-            'area': double.tryParse(_area.text.trim().replaceAll(',', '.')),
-        },
-        options: Options(receiveTimeout: const Duration(minutes: 5)),
-      );
+      // ФАЙЛ ОТПРАВЛЯЕМ ЦЕЛИКОМ, а не строки предпросмотра.
+      //
+      // Предпросмотр отдаёт первые 100 строк — оператор больше глазами
+      // не проверит. Создание по ним из таблицы на тысячу квартир
+      // молча создавало сто счетов, и о потере остальных нигде не
+      // сообщалось. Сервер разбирает файл заново тем же парсером.
+      //
+      // `force_location_id` держит счета в этом доме: экран открыт из
+      // его карточки, и колонка «Адрес дома» не должна разносить их по
+      // другим домам.
+      final response = _source == _Source.file
+          ? await dio.post(
+              '/accounts/import-apartments/file',
+              data: FormData.fromMap({
+                'file': await MultipartFile.fromFile(_filePath!),
+              }),
+              queryParameters: {
+                'force_location_id': widget.locationId,
+                'number_template': _numberTemplate.text.trim(),
+                if (_jkuTemplate.text.trim().isNotEmpty)
+                  'jku_template': _jkuTemplate.text.trim(),
+                'premises_type': _premisesType,
+                'account_type': _accountType,
+                'prefer_file_numbers': true,
+              },
+              options: Options(
+                receiveTimeout: const Duration(minutes: 5),
+                sendTimeout: const Duration(minutes: 5),
+              ),
+            )
+          : await dio.post(
+              '/accounts/bulk-generate',
+              data: {
+                'location_id': widget.locationId,
+                if (_source == _Source.range)
+                  'range_from': int.tryParse(_from.text.trim()),
+                if (_source == _Source.range)
+                  'range_to': int.tryParse(_to.text.trim()),
+                if (_source == _Source.list) 'apartments': _apartments,
+                'number_template': _numberTemplate.text.trim(),
+                if (_jkuTemplate.text.trim().isNotEmpty)
+                  'jku_template': _jkuTemplate.text.trim(),
+                'premises_type': _premisesType,
+                'account_type': _accountType,
+                if (_area.text.trim().isNotEmpty)
+                  'area':
+                      double.tryParse(_area.text.trim().replaceAll(',', '.')),
+              },
+              options: Options(receiveTimeout: const Duration(minutes: 5)),
+            );
       setState(() => _result = (response.data as Map).cast<String, dynamic>());
     } catch (e) {
       setState(() => _error = _errorText(e));
@@ -365,7 +406,8 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Найдено квартир: ${_fileRows.length}',
+                // Из ВСЕГО файла, а не из обрезанного предпросмотра.
+                Text('Найдено квартир: $_fileTotal',
                     style: const TextStyle(
                         fontSize: 12, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 6),
@@ -380,8 +422,8 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
                       style: TextStyle(
                           fontSize: 11, color: cs.onSurface.withAlpha(175)));
                 }),
-                if (_fileRows.length > 6)
-                  Text('…и ещё ${_fileRows.length - 6}',
+                if (_fileTotal > 6)
+                  Text('…и ещё ${_fileTotal - 6}',
                       style: TextStyle(
                           fontSize: 11, color: cs.onSurface.withAlpha(140))),
               ],
@@ -421,6 +463,9 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
         _fileRows = ((data['rows'] as List?) ?? const [])
             .map((e) => (e as Map).cast<String, dynamic>())
             .toList();
+        _filePath = path;
+        // `count` — строк в файле всего, `rows` — только предпросмотр.
+        _fileTotal = (data['count'] as num?)?.toInt() ?? _fileRows.length;
         _fileColumns = ((data['columns'] as Map?) ?? const {})
             .map((k, v) => MapEntry(k.toString(), v.toString()));
         final warns = ((data['warnings'] as List?) ?? const [])
@@ -433,6 +478,8 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
         _error = _errorText(e);
         _fileRows = const [];
         _fileColumns = const {};
+        _filePath = null;
+        _fileTotal = 0;
       });
     } finally {
       if (mounted) setState(() => _busy = false);

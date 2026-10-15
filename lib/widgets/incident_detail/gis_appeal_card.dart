@@ -110,6 +110,14 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     );
   }
 
+  /// Можно ли отвечать: портал принимает ответ только у «В работе» и
+  /// «Исполнено» (INT043021). Пустой статус не мешаем — он мог не
+  /// приехать в выгрузке.
+  bool _isAnswerable(String? status) {
+    final value = (status ?? '').trim().toLowerCase();
+    return value.isEmpty || value == 'в работе' || value == 'исполнено';
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -186,6 +194,35 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                 ),
                 child: SelectableText(inc.gisText!,
                     style: const TextStyle(fontSize: 13)),
+              ),
+            ],
+
+            // Портал принимает ответ только у обращения в статусе
+            // «В работе» или «Исполнено» (INT043021). Предупреждаем
+            // здесь, а не после отказа портала.
+            if (!_isAnswerable(inc.gisAppealStatus)) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.orange.withAlpha(30),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.orange.withAlpha(90)),
+                ),
+                child: Row(children: [
+                  const Icon(Icons.info_outline,
+                      size: 18, color: Colors.orange),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Обращение в статусе «${inc.gisAppealStatus}». '
+                      'Портал примет ответ только после того, как его '
+                      'возьмут в работу в личном кабинете ГИС ЖКХ — '
+                      'в выгрузку оно пока не попадёт.',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ]),
               ),
             ],
 
