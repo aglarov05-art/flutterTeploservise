@@ -1480,6 +1480,20 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
 
   // ─────────────────────── нумерация и поля ГИС ───────────────────────
 
+  /// Причина, по которой адрес из файла не сопоставился с домом.
+  ///
+  /// Сервер кладёт её в `houses` рядом с адресом из файла — тем же
+  /// списком, что и успешные дома. Сопоставляем по `address_in_file`:
+  /// другого ключа у ненайденного дома нет, `location_id` у него пуст.
+  String? _reasonFor(BulkResult result, String address) {
+    for (final h in result.houses) {
+      if (h.addressInFile == address && (h.reason?.isNotEmpty ?? false)) {
+        return h.reason;
+      }
+    }
+    return null;
+  }
+
   Widget _buildNumbering() => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1638,10 +1652,37 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
                   color: AppTheme.warningOrange),
             ),
             const SizedBox(height: 4),
+            // ПРИЧИНА РЯДОМ С АДРЕСОМ, а не общей подсказкой внизу.
+            //
+            // Сервер различает три случая: дома нет вовсе, дом есть
+            // только в адресной базе и не привязан к котельной,
+            // несколько домов котельных с таким адресом. Каждый
+            // требует разных действий, но причина лежала в свёрнутом
+            // списке «Причины», и оператор видел только адрес —
+            // который в приложении есть, отчего итог выглядел ложью.
             for (final a in result.unresolvedAddresses.take(8))
               Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: Text('• $a', style: const TextStyle(fontSize: 12)),
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('• $a', style: const TextStyle(fontSize: 12)),
+                    if (_reasonFor(result, a) case final r?)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 10),
+                        child: Text(
+                          r,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurface
+                                .withAlpha(165),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             if (result.unresolvedAddresses.length > 8)
               Text(
@@ -1649,8 +1690,9 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
                   style: const TextStyle(fontSize: 12)),
             const SizedBox(height: 4),
             const Text(
-              'Проверьте, что дом с таким адресом есть в приложении и '
-              'привязан к котельной.',
+              'Если адрес в приложении выглядит точно так же — проверьте '
+              'раскладку: латинская «A» в «13А» неотличима от русской. '
+              'Счета создаются только в домах, привязанных к котельной.',
               style: TextStyle(fontSize: 11),
             ),
           ],
