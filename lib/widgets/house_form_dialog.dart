@@ -81,7 +81,6 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
 
   // «Копировать из» → запоминаем источник для переноса ЛС после сохранения.
   int? _copySourceId;
-  int _copySourceAccounts = 0;
 
   /// Сводка заполненности разделов «Сведения для ГИС ЖКХ».
   ///
@@ -306,7 +305,12 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
       final isEditing = widget.initialLocation != null;
       dynamic result;
 
-      if (isEditing) {
+      if (isEditing && _copySourceId != null) {
+        // EDIT + «Копировать из»: MERGE.
+        // source = текущий дом (будет удалён)
+        // target = дом из справочника (останется)
+        // Сначала обновляем target данными из формы,
+        // затем merge переносит ЛС/тарифы и удаляет source.
         final update = SavedLocationUpdate(
           name: _nameController.text,
           latitude: double.parse(_latController.text),
@@ -330,7 +334,67 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           nonlivingCount: int.tryParse(_nonlivingCountController.text),
           nonlivingArea: double.tryParse(
               _nonlivingAreaController.text.replaceAll(',', '.')),
-          // ГИС ЖКХ: пустое поле отправляем как null — «не заполнено».
+          gisOktmo: _textOrNull(_gisOktmoController),
+          gisState: _textOrNull(_gisStateController),
+          gisLifecycleStage: _textOrNull(_gisLifecycleController),
+          undergroundFloors: int.tryParse(_gisUndergroundController.text),
+          gisTimezone: _textOrNull(_gisTimezoneController),
+          gisCulturalHeritage: _gisCulturalHeritage,
+          gisFederalProperty: _gisFederalProperty,
+          gisMunicipalProperty: _gisMunicipalProperty,
+          gisHostelType: _textOrNull(_gisHostelTypeController),
+          gisStatus: _gisStatus,
+        );
+        // Обновляем target (дом справочника) данными из формы.
+        await ref.read(locationServiceProvider).updateSavedLocation(
+          _copySourceId!, update,
+        );
+        // Merge: переносим ЛС/тарифы из source в target, удаляем source.
+        final mergeResult = await ref.read(locationServiceProvider).mergeLocations(
+          sourceId: widget.initialLocation!.id,
+          targetId: _copySourceId!,
+          deviceId: 'merge-${DateTime.now().millisecondsSinceEpoch}',
+        );
+        // Возвращаем target как результат — карта покажет его.
+        result = await ref.read(locationServiceProvider).getSavedLocation(_copySourceId!);
+
+        if (mounted) {
+          final moved = mergeResult['accounts_moved'] ?? 0;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                '✅ Дома объединены. ЛС: $moved, '
+                'старый дом удалён.',
+              ),
+              backgroundColor: Colors.green,
+              duration: const Duration(seconds: 4),
+            ),
+          );
+        }
+      } else if (isEditing) {
+        final update = SavedLocationUpdate(
+          name: _nameController.text,
+          latitude: double.parse(_latController.text),
+          longitude: double.parse(_lngController.text),
+          boilerHouseId: widget.boilerHouseId == 0 ? null : widget.boilerHouseId,
+          floors: int.tryParse(_floorsController.text),
+          residentsCount: int.tryParse(_residentsController.text),
+          totalArea: double.tryParse(_areaController.text),
+          yearBuilt: int.tryParse(_yearController.text),
+          rooms: int.tryParse(_roomsController.text),
+          providesHeating: _providesHeating,
+          providesHotWater: _providesHotWater,
+          fiasHouseGuid: _fiasHouseController.text.isNotEmpty ? _fiasHouseController.text : null,
+          fiasAOGuid: _fiasAOController.text.isNotEmpty ? _fiasAOController.text : null,
+          managementCompanyId: _selectedManagementCompanyId,
+          cadastralNumber: _cadastralController.text.isNotEmpty ? _cadastralController.text : null,
+          commissioningDate: _commissioningDateController.text.isNotEmpty ? _commissioningDateController.text : null,
+          stoveType: _stoveType,
+          housingType: _housingType,
+          entrancesCount: int.tryParse(_entrancesController.text),
+          nonlivingCount: int.tryParse(_nonlivingCountController.text),
+          nonlivingArea: double.tryParse(
+              _nonlivingAreaController.text.replaceAll(',', '.')),
           gisOktmo: _textOrNull(_gisOktmoController),
           gisState: _textOrNull(_gisStateController),
           gisLifecycleStage: _textOrNull(_gisLifecycleController),
@@ -343,6 +407,47 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           gisStatus: _gisStatus,
         );
         result = await ref.read(locationServiceProvider).updateSavedLocation(widget.initialLocation!.id, update);
+      } else if (_copySourceId != null) {
+        // «Копировать из» — НЕ создаём новый дом, а привязываем
+        // существующий к котельной. Тот же ID, те же ЛС и тарифы.
+        // Обновляем boiler_house_id + координаты с карты + изменённые поля.
+        final update = SavedLocationUpdate(
+          name: _nameController.text,
+          latitude: double.parse(_latController.text),
+          longitude: double.parse(_lngController.text),
+          boilerHouseId: widget.boilerHouseId == 0 ? null : widget.boilerHouseId,
+          floors: int.tryParse(_floorsController.text),
+          residentsCount: int.tryParse(_residentsController.text),
+          totalArea: double.tryParse(_areaController.text),
+          yearBuilt: int.tryParse(_yearController.text),
+          rooms: int.tryParse(_roomsController.text),
+          providesHeating: _providesHeating,
+          providesHotWater: _providesHotWater,
+          fiasHouseGuid: _fiasHouseController.text.isNotEmpty ? _fiasHouseController.text : null,
+          fiasAOGuid: _fiasAOController.text.isNotEmpty ? _fiasAOController.text : null,
+          managementCompanyId: _selectedManagementCompanyId,
+          cadastralNumber: _cadastralController.text.isNotEmpty ? _cadastralController.text : null,
+          commissioningDate: _commissioningDateController.text.isNotEmpty ? _commissioningDateController.text : null,
+          stoveType: _stoveType,
+          housingType: _housingType,
+          entrancesCount: int.tryParse(_entrancesController.text),
+          nonlivingCount: int.tryParse(_nonlivingCountController.text),
+          nonlivingArea: double.tryParse(
+              _nonlivingAreaController.text.replaceAll(',', '.')),
+          gisOktmo: _textOrNull(_gisOktmoController),
+          gisState: _textOrNull(_gisStateController),
+          gisLifecycleStage: _textOrNull(_gisLifecycleController),
+          undergroundFloors: int.tryParse(_gisUndergroundController.text),
+          gisTimezone: _textOrNull(_gisTimezoneController),
+          gisCulturalHeritage: _gisCulturalHeritage,
+          gisFederalProperty: _gisFederalProperty,
+          gisMunicipalProperty: _gisMunicipalProperty,
+          gisHostelType: _textOrNull(_gisHostelTypeController),
+          gisStatus: _gisStatus,
+        );
+        result = await ref.read(locationServiceProvider).updateSavedLocation(
+          _copySourceId!, update,
+        );
       } else {
         final location = SavedLocationCreate(
           name: _nameController.text,
@@ -367,7 +472,6 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           nonlivingCount: int.tryParse(_nonlivingCountController.text),
           nonlivingArea: double.tryParse(
               _nonlivingAreaController.text.replaceAll(',', '.')),
-          // ГИС ЖКХ: пустое поле отправляем как null — «не заполнено».
           gisOktmo: _textOrNull(_gisOktmoController),
           gisState: _textOrNull(_gisStateController),
           gisLifecycleStage: _textOrNull(_gisLifecycleController),
@@ -380,39 +484,6 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           gisStatus: _gisStatus,
         );
         result = await ref.read(locationServiceProvider).createSavedLocation(location);
-      }
-      
-      // Перенос ЛС, если был «Копировать из» и у источника есть счета.
-      if (_copySourceId != null && _copySourceAccounts > 0 && result != null) {
-        try {
-          final savedId = result is SavedLocationResponse
-              ? result.id
-              : (result as Map<String, dynamic>)['id'] as int;
-          final transferResult = await ref.read(locationServiceProvider).transferAccounts(
-            toLocationId: savedId,
-            fromLocationId: _copySourceId!,
-          );
-          final moved = transferResult['accounts_moved'] ?? 0;
-          if (mounted && moved > 0) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('✅ Перенесено $moved ЛС в этот дом'),
-                backgroundColor: Colors.green,
-                duration: const Duration(seconds: 4),
-              ),
-            );
-          }
-        } catch (e) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('⚠️ Дом сохранён, но ЛС не перенесены: $e'),
-                backgroundColor: Colors.orange,
-                duration: const Duration(seconds: 5),
-              ),
-            );
-          }
-        }
       }
 
       if (mounted) {
@@ -501,18 +572,16 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     });
 
     // Запоминаем источник для переноса ЛС после сохранения.
-    final accCount = result.accountsCount ?? 0;
     _copySourceId = result.id;
-    _copySourceAccounts = accCount;
 
     if (!mounted) return;
 
-    if (accCount > 0) {
+    if (result.accountsCount != null && result.accountsCount! > 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Данные скопированы. У дома-источника $accCount ЛС — '
-            'они будут перенесены после сохранения.',
+            'Данные скопированы. У дома ${result.accountsCount} ЛС — '
+            'дом будет привязан к котельной после сохранения.',
           ),
           duration: const Duration(seconds: 5),
           backgroundColor: Colors.orange,

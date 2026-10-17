@@ -170,6 +170,24 @@ class LocationService {
     return response.data as Map<String, dynamic>;
   }
 
+  /// Слить два дома: source → target. Source удаляется, target остаётся.
+  /// ЛС, тарифы, инциденты, документы переезжают. Пустые поля target
+  /// заполняются из source.
+  Future<Map<String, dynamic>> mergeLocations({
+    required int sourceId,
+    required int targetId,
+    required String deviceId,
+  }) async {
+    final response = await _dio.post(
+      '/locations/merge',
+      data: {'source_id': sourceId, 'target_id': targetId},
+      queryParameters: {'device_id': deviceId},
+    );
+    // Удаляем source из локальной БД.
+    await _syncRepository.deleteSavedLocation(sourceId);
+    return response.data as Map<String, dynamic>;
+  }
+
   Future<PhotoInfo> uploadLocationPhoto(int locationId, String filePath) async {
     final formData = FormData.fromMap({
       'file': await MultipartFile.fromFile(filePath),
