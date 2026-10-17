@@ -109,9 +109,11 @@ class LocationService {
     return result;
   }
 
-  Future<void> deleteSavedLocation(int id) async {
+  Future<void> deleteSavedLocation(int id, {bool force = false}) async {
     try {
-      await _dio.delete('/locations/$id');
+      await _dio.delete('/locations/$id', queryParameters: {
+        if (force) 'force': true,
+      });
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) {
         // Дом уже удалён на сервере (например, другим пользователем).
@@ -123,6 +125,37 @@ class LocationService {
     }
     // Remove from local DB so map UI updates immediately
     await _syncRepository.deleteSavedLocation(id);
+  }
+
+  /// Пакетное удаление. Занятые адреса пропускаются — не отменяют пачку.
+  Future<Map<String, dynamic>> bulkDeleteLocations(
+    List<int> ids, {
+    bool force = false,
+  }) async {
+    final response = await _dio.post('/locations/bulk-delete', data: {
+      'location_ids': ids,
+      'force': force,
+    });
+    final result = response.data as Map<String, dynamic>;
+
+    // Чистим из локальной БД удалённые дома.
+    final deletedCount = (result['deleted'] as num?)?.toInt() ?? 0;
+    if (deletedCount > 0) {
+      // Удалённые — это те, которых нет в skipped и errors.
+      final skippedIds = ((result['skipped'] as List?) ?? [])
+          .map((e) => (e as Map)['id'] as int)
+          .toSet();
+      final errorIds = ((result['errors'] as List?) ?? [])
+          .map((e) => (e as Map)['id'] as int)
+          .toSet();
+      for (final id in ids) {
+        if (!skippedIds.contains(id) && !errorIds.contains(id)) {
+          await _syncRepository.deleteSavedLocation(id);
+        }
+      }
+    }
+
+    return result;
   }
 
   Future<PhotoInfo> uploadLocationPhoto(int locationId, String filePath) async {

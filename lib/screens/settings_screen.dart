@@ -47,6 +47,7 @@ import 'receipt_generation_screen.dart';
 import 'archives_screen.dart';
 import 'custom_report_screen.dart';
 import 'audit_finance_screen.dart';
+import 'address_book_screen.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -925,6 +926,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         _buildSectionFooter('Формирование отчётов и аналитика'),
 
         const SizedBox(height: 24),
+
+        // ═══════ Справочник адресов ═══════
+        if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead)) ...[
+          _buildSectionHeader('Справочник'),
+          const SizedBox(height: 8),
+          _buildCard([
+            _buildNavRow(
+              icon: Icons.home_work_outlined,
+              iconColor: Colors.cyan,
+              title: 'База адресов',
+              subtitle: 'Дома без привязки к котельной',
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const AddressBookScreen()),
+                );
+              },
+            ),
+          ]),
+          _buildSectionFooter('Добавление, редактирование и удаление адресов справочника'),
+          const SizedBox(height: 24),
+        ],
 
         // ═══════ Синхронизация ═══════
         _buildSectionHeader('Синхронизация'),

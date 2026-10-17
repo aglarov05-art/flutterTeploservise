@@ -26,6 +26,8 @@ class SavedLocationResponse {
   final String? commissioningDate;
   final String? managementCompanyName;
   final int? accountsCount;
+  final int? tariffsCount;
+  final bool? canDelete;
   final String? stoveType;
   final String? housingType;
   final int? entrancesCount;
@@ -71,6 +73,8 @@ class SavedLocationResponse {
     this.commissioningDate,
     this.managementCompanyName,
     this.accountsCount,
+    this.tariffsCount,
+    this.canDelete,
     this.stoveType,
     this.housingType,
     this.entrancesCount,
