@@ -3308,6 +3308,56 @@ class _MapScreenState extends ConsumerState<MapScreen>
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Дом удален')));
       }
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 409 && mounted) {
+        // Дом с привязанными данными — показываем предупреждение.
+        final data = e.response?.data;
+        final blockers = data is Map ? data['blockers'] as Map? : null;
+        final accounts = blockers?['accounts'] ?? 0;
+        final tariffs = blockers?['tariffs'] ?? 0;
+
+        final forceConfirm = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('⚠️ Дом с данными'),
+            content: Text(
+              'У дома ${loc.name} привязаны:\n'
+              '• Лицевых счетов: $accounts\n'
+              '• Тарифов: $tariffs\n\n'
+              'Удаление уничтожит все связанные данные безвозвратно.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Отмена'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Удалить всё', style: TextStyle(color: Colors.red)),
+              ),
+            ],
+          ),
+        );
+        if (forceConfirm == true) {
+          try {
+            await ref.read(locationServiceProvider).deleteSavedLocation(loc.id, force: true);
+            ref.invalidate(mapDataProvider);
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Дом и все данные удалены')),
+              );
+            }
+          } catch (e2) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('Ошибка удаления: $e2')),
+              );
+            }
+          }
+        }
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка удаления: $e')));
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка удаления: $e')));

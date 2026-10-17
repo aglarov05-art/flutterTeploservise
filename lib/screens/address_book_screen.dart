@@ -71,7 +71,6 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
         skip: _skip,
         limit: _limit,
         q: _searchQuery.isNotEmpty ? _searchQuery : null,
-        unassignedOnly: true,
       );
 
       if (!mounted) return;
