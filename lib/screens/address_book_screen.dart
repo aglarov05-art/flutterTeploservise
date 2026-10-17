@@ -247,7 +247,8 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
       context: context,
       builder: (_) => HouseFormDialog(
         position: const LatLng(42.9831, 47.5075), // Махачкала по умолчанию
-        boilerHouseId: 0, // 0 = без котельной (справочник)
+        boilerHouseId: 0, // HouseFormDialog required int; 0 = без котельной
+        initialLocation: null,
       ),
     );
     if (result != null) _loadLocations();
