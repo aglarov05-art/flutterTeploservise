@@ -23,6 +23,24 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
   Map<String, dynamic>? _importResult;
   String? _error;
 
+  /// Услуга для тарифов из второго файла. `auto` — определить по
+  /// начислениям, `off` — не заводить, иначе код услуги.
+  String _tariffService = 'auto';
+  String _tariffServiceOdn = 'auto';
+
+  /// Варианты для обоих выпадающих списков. Коды должны совпадать с
+  /// `_TARIFF_SERVICE_CHOICES` на бэкенде, иначе импорт ответит 400.
+  static const List<DropdownMenuItem<String>> _tariffServiceItems = [
+    DropdownMenuItem(value: 'auto', child: Text('Определить автоматически')),
+    DropdownMenuItem(value: 'off', child: Text('Не заводить тарифы')),
+    DropdownMenuItem(value: 'maintenance', child: Text('Техобслуживание')),
+    DropdownMenuItem(value: 'heating', child: Text('Отопление')),
+    DropdownMenuItem(value: 'hot_water', child: Text('ГВС')),
+    DropdownMenuItem(value: 'waste', child: Text('ТБО')),
+    DropdownMenuItem(value: 'odn_electricity', child: Text('ОДН электричество')),
+    DropdownMenuItem(value: 'odn_water', child: Text('ОДН вода')),
+  ];
+
   Future<void> _pickFile() async {
     try {
       FilePickerResult? result = await FilePicker.pickFiles(
@@ -112,6 +130,10 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
           file2.path,
           filename: _selectedFile2Name ?? 'import2.xlsx',
         );
+        // Услуги для тарифов отправляем только со вторым файлом: без
+        // него тарифов не будет, а лишние поля только путают лог.
+        formMap['tariff_service'] = _tariffService;
+        formMap['tariff_service_odn'] = _tariffServiceOdn;
       }
 
       final formData = FormData.fromMap(formMap);
@@ -386,6 +408,57 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
                           ),
                         ],
                       ),
+                      // Выбор услуги для тарифов — только когда второй
+                      // файл выбран: без него тарифам взяться неоткуда.
+                      const SizedBox(height: 16),
+                      const Divider(height: 1),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Icon(Icons.price_change_outlined,
+                              color: Colors.deepPurple, size: 20),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text('Тарифы из файла',
+                                style: TextStyle(fontWeight: FontWeight.w600)),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Тарифы заводятся только по домам, привязанным к '
+                        'котельным. «Определить автоматически» — услуга '
+                        'вычисляется по начислениям (площадь × тариф).',
+                        style: TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        initialValue: _tariffService,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Колонка «tarif»',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: _tariffServiceItems,
+                        onChanged: _isImporting
+                            ? null
+                            : (v) => setState(() => _tariffService = v ?? 'auto'),
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        initialValue: _tariffServiceOdn,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Колонка «tarif_odn»',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: _tariffServiceItems,
+                        onChanged: _isImporting
+                            ? null
+                            : (v) => setState(() => _tariffServiceOdn = v ?? 'auto'),
+                      ),
                     ],
                   ],
                 ),
@@ -563,6 +636,8 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
             _buildStatRow('Обновлено', stats['updated'], color: Colors.orange),
             _buildStatRow('Без счёта', stats['skipped_no_account'], color: Colors.red),
 
+            ..._buildTariffBlock(stats['tariffs']),
+
             if (errors.isNotEmpty) ...[
               const SizedBox(height: 8),
               ExpansionTile(
@@ -577,6 +652,100 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
         ),
       ),
     );
+  }
+
+  /// Итог по тарифам: за какие услуги и сколько домов.
+  ///
+  /// Показываем ИМЕННО услуги: жалоба была в том, что тарифы завелись
+  /// за отопление вместо техобслуживания, и по прежнему отчёту
+  /// («создано N») этого было не видно.
+  static const Map<String, String> _serviceLabels = {
+    'maintenance': 'Техобслуживание',
+    'heating': 'Отопление',
+    'hot_water': 'ГВС',
+    'waste': 'ТБО',
+    'odn_electricity': 'ОДН электричество',
+    'odn_water': 'ОДН вода',
+  };
+
+  List<Widget> _buildTariffBlock(dynamic raw) {
+    if (raw is! Map) return const [];
+    final tariffs = raw.cast<String, dynamic>();
+
+    final error = tariffs['error'];
+    if (error != null) {
+      return [
+        const SizedBox(height: 8),
+        const Divider(height: 1),
+        const SizedBox(height: 8),
+        Text('Тарифы не записаны: $error',
+            style: const TextStyle(fontSize: 12, color: Colors.red)),
+      ];
+    }
+
+    final byService = (tariffs['by_service'] as Map?)?.cast<String, dynamic>() ?? {};
+    final created = tariffs['created'] ?? 0;
+    final updated = tariffs['updated'] ?? 0;
+    final keptManual = tariffs['kept_manual'] ?? 0;
+    final closed = tariffs['closed_previous'] ?? 0;
+    final conflicts = (tariffs['conflicts'] as List?)?.cast<String>() ?? [];
+    final note = tariffs['note'];
+
+    return [
+      const SizedBox(height: 12),
+      const Divider(height: 1),
+      const SizedBox(height: 8),
+      Row(
+        children: const [
+          Icon(Icons.price_change_outlined, color: Colors.deepPurple, size: 20),
+          SizedBox(width: 8),
+          Text('Тарифы', style: TextStyle(fontWeight: FontWeight.bold)),
+        ],
+      ),
+      const SizedBox(height: 4),
+      if (byService.isEmpty)
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 4),
+          child: Text(
+            'Тарифы не заводились. Возможные причины: услуга не '
+            'определилась, выбрано «Не заводить», или у домов нет '
+            'привязки к котельной.',
+            style: TextStyle(fontSize: 12, color: Colors.grey),
+          ),
+        )
+      else
+        ...byService.entries.map((e) => _buildStatRow(
+              '  ${_serviceLabels[e.key] ?? e.key}',
+              '${e.value} домов',
+              color: Colors.deepPurple,
+            )),
+      if (created != 0) _buildStatRow('  Создано', created, color: Colors.green),
+      if (updated != 0) _buildStatRow('  Обновлено', updated, color: Colors.orange),
+      if (keptManual != 0)
+        _buildStatRow('  Ваших сохранено', keptManual, color: Colors.blueGrey),
+      if (closed != 0)
+        _buildStatRow('  Закрыто прошлых', closed, color: Colors.blueGrey),
+      _buildStatRow('  Домов в котельных', tariffs['houses_linked'] ?? 0),
+      if (note != null) ...[
+        const SizedBox(height: 4),
+        Text('$note',
+            style: const TextStyle(fontSize: 11, color: Colors.orange)),
+      ],
+      if (conflicts.isNotEmpty)
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: Text('Разные ставки в файле (${conflicts.length})',
+              style: const TextStyle(
+                  color: Colors.orange, fontWeight: FontWeight.w500, fontSize: 13)),
+          children: conflicts
+              .take(20)
+              .map((c) => Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+                    child: Text(c, style: const TextStyle(fontSize: 11)),
+                  ))
+              .toList(),
+        ),
+    ];
   }
 
   Widget _buildStatRow(String label, dynamic value, {Color? color}) {
