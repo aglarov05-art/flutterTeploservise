@@ -158,6 +158,18 @@ class LocationService {
     return result;
   }
 
+  /// Перенести ЛС и тарифы из [fromLocationId] в [toLocationId].
+  Future<Map<String, dynamic>> transferAccounts({
+    required int toLocationId,
+    required int fromLocationId,
+  }) async {
+    final response = await _dio.post(
+      '/locations/$toLocationId/transfer-accounts',
+      data: {'from_location_id': fromLocationId},
+    );
+    return response.data as Map<String, dynamic>;
+  }
+
   Future<PhotoInfo> uploadLocationPhoto(int locationId, String filePath) async {
     final formData = FormData.fromMap({
       'file': await MultipartFile.fromFile(filePath),

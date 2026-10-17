@@ -79,6 +79,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   List<Map<String, dynamic>> _documents = [];
   bool _isUploadingDoc = false;
 
+  // «Копировать из» → запоминаем источник для переноса ЛС после сохранения.
+  int? _copySourceId;
+  int _copySourceAccounts = 0;
+
   /// Сводка заполненности разделов «Сведения для ГИС ЖКХ».
   ///
   /// Считается на сервере: каталог параметров живёт там, и считать
@@ -378,6 +382,39 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
         result = await ref.read(locationServiceProvider).createSavedLocation(location);
       }
       
+      // Перенос ЛС, если был «Копировать из» и у источника есть счета.
+      if (_copySourceId != null && _copySourceAccounts > 0 && result != null) {
+        try {
+          final savedId = result is SavedLocationResponse
+              ? result.id
+              : (result as Map<String, dynamic>)['id'] as int;
+          final transferResult = await ref.read(locationServiceProvider).transferAccounts(
+            toLocationId: savedId,
+            fromLocationId: _copySourceId!,
+          );
+          final moved = transferResult['accounts_moved'] ?? 0;
+          if (mounted && moved > 0) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('✅ Перенесено $moved ЛС в этот дом'),
+                backgroundColor: Colors.green,
+                duration: const Duration(seconds: 4),
+              ),
+            );
+          }
+        } catch (e) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('⚠️ Дом сохранён, но ЛС не перенесены: $e'),
+                backgroundColor: Colors.orange,
+                duration: const Duration(seconds: 5),
+              ),
+            );
+          }
+        }
+      }
+
       if (mounted) {
         Navigator.of(context).pop(result);
       }
@@ -463,7 +500,25 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
       // Оставляем те, что уже стоят (из widget.position).
     });
 
-    if (mounted) {
+    // Запоминаем источник для переноса ЛС после сохранения.
+    final accCount = result.accountsCount ?? 0;
+    _copySourceId = result.id;
+    _copySourceAccounts = accCount;
+
+    if (!mounted) return;
+
+    if (accCount > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Данные скопированы. У дома-источника $accCount ЛС — '
+            'они будут перенесены после сохранения.',
+          ),
+          duration: const Duration(seconds: 5),
+          backgroundColor: Colors.orange,
+        ),
+      );
+    } else {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
