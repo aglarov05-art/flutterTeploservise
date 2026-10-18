@@ -384,6 +384,13 @@ class AccountCreate {
   final String? closeDate;
   final String? cadastralNumber;
   final int? roomsCount;
+  // Помещение в ГИС — это лицевой счёт, поэтому тип, номер помещения и
+  // подъезд нужны уже при создании. Раньше их собирала форма, но
+  // AccountCreate этих полей не знал, и введённое оператором терялось:
+  // счёт приходилось открывать заново и заполнять второй раз.
+  final String? gisPremisesType;
+  final String? gisPremisesNumber;
+  final String? gisEntranceNumber;
 
   AccountCreate({
     required this.locationId,
@@ -400,6 +407,9 @@ class AccountCreate {
     this.closeDate,
     this.cadastralNumber,
     this.roomsCount,
+    this.gisPremisesType,
+    this.gisPremisesNumber,
+    this.gisEntranceNumber,
   });
 
   factory AccountCreate.fromJson(Map<String, dynamic> json) => _$AccountCreateFromJson(json);

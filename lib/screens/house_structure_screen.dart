@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/gis_details_models.dart';
 import '../services/gis_details_service.dart';
 import '../widgets/select_with_custom_input.dart';
+import 'entrance_assignment_screen.dart';
 import 'gis_params_screen.dart';
 
 /// Подъезды и лифты дома — листы «Подъезды», «Лифты» и «Информация о
@@ -186,6 +187,15 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
                             'нумерация 1..N по количеству из карточки дома.'),
                       ..._entrances.map(_entranceCard),
                       _addButton('Добавить подъезд', () => _editEntrance()),
+                      // Подъезд КАЖДОЙ квартиры — отдельная колонка
+                      // листа «Жилые помещения»: без неё портал считает
+                      // квартиру помещением с отдельным входом. В доме
+                      // их сотня, поэтому распределяем диапазонами.
+                      _addButton(
+                        'Квартиры по подъездам',
+                        _openAssignment,
+                        icon: Icons.format_list_numbered,
+                      ),
                       const SizedBox(height: 12),
                       _header('Лифты', _lifts.length,
                           'листы «Лифты» и «Информация о лифтах»'),
@@ -255,10 +265,23 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
             style: TextStyle(fontSize: 12, color: Colors.grey[600])),
       );
 
-  Widget _addButton(String label, VoidCallback onTap) => Padding(
+  /// Экран распределения квартир по подъездам.
+  void _openAssignment() {
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => EntranceAssignmentScreen(
+        locationId: widget.locationId,
+        houseName: widget.houseName,
+        entrances: _entrances,
+      ),
+    ));
+  }
+
+  Widget _addButton(String label, VoidCallback onTap,
+          {IconData icon = Icons.add}) =>
+      Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         child: OutlinedButton.icon(
-          icon: const Icon(Icons.add),
+          icon: Icon(icon),
           label: Text(label),
           onPressed: _busy ? null : onTap,
         ),

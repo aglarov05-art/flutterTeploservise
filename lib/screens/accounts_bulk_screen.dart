@@ -38,6 +38,9 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
   // в выгрузку ГИС — портал сопоставляет записи именно по нему.
   final _jkuTemplate = TextEditingController(text: 'ЖКУ-{house}-{apt}');
   final _area = TextEditingController();
+  /// Подъезд на всю партию — колонка C листа «Жилые помещения» шаблона
+  /// МКД. Колонка «Подъезд» в файле важнее этого значения.
+  final _entrance = TextEditingController();
 
   /// Откуда брать номера квартир.
   _Source _source = _Source.range;
@@ -49,7 +52,8 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
 
   @override
   void dispose() {
-    for (final c in [_from, _to, _list, _numberTemplate, _jkuTemplate, _area]) {
+    for (final c in [_from, _to, _list, _numberTemplate, _jkuTemplate, _area,
+      _entrance]) {
       c.dispose();
     }
     super.dispose();
@@ -157,6 +161,8 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
                   'jku_template': _jkuTemplate.text.trim(),
                 'premises_type': _premisesType,
                 'account_type': _accountType,
+                if (_entrance.text.trim().isNotEmpty)
+                  'entrance_number': _entrance.text.trim(),
                 'prefer_file_numbers': true,
               },
               options: Options(
@@ -178,6 +184,8 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
                   'jku_template': _jkuTemplate.text.trim(),
                 'premises_type': _premisesType,
                 'account_type': _accountType,
+                if (_entrance.text.trim().isNotEmpty)
+                  'entrance_number': _entrance.text.trim(),
                 if (_area.text.trim().isNotEmpty)
                   'area':
                       double.tryParse(_area.text.trim().replaceAll(',', '.')),
@@ -296,6 +304,18 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
               (v) => setState(() => _premisesType = v!)),
           _dropdown('Тип лицевого счёта', _accountType, gisAccountTypes,
               (v) => setState(() => _accountType = v!)),
+          _field(_entrance, 'Подъезд (для всей партии)'),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: Text(
+              'Подъезд — колонка C листа «Жилые помещения» шаблона МКД. '
+              'Пусто — портал считает помещение помещением с отдельным '
+              'входом. Если подъездов несколько, загружайте по одному '
+              'или распределите квартиры в карточке дома '
+              '(«Подъезды и лифты»). Колонка «Подъезд» в файле важнее.',
+              style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140)),
+            ),
+          ),
           if (_source != _Source.file)
             _field(_area, 'Площадь по умолчанию, кв. м', number: true),
           Padding(

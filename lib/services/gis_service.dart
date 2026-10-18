@@ -81,6 +81,11 @@ class GisExportResult {
   final int skipped;
   final List<String> warnings;
 
+  /// Сколько предупреждений у выгрузки ВСЕГО: в заголовок ответа
+  /// влезает только часть, и без этого числа показанные выглядели бы
+  /// как все, хотя при выгрузке сотни домов их бывает больше.
+  final int warningsTotal;
+
   /// Обращения, не попавшие в файл из-за статуса на портале: ответ по
   /// ним портал не примет (INT043021), пока их не взяли в работу.
   final int notInWork;
@@ -90,8 +95,13 @@ class GisExportResult {
     required this.exported,
     required this.skipped,
     required this.warnings,
+    this.warningsTotal = 0,
     this.notInWork = 0,
   });
+
+  /// Предупреждения, не поместившиеся в заголовок ответа.
+  int get warningsHidden =>
+      warningsTotal > warnings.length ? warningsTotal - warnings.length : 0;
 
   bool get hasStats => exported > 0 || skipped > 0 || notInWork > 0;
 }
@@ -151,6 +161,9 @@ class GisService {
       notInWork:
           int.tryParse(response.headers.value('x-export-not-in-work') ?? '') ?? 0,
       warnings: warnings,
+      warningsTotal:
+          int.tryParse(response.headers.value('x-export-warnings-total') ?? '')
+              ?? warnings.length,
     );
   }
 

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/location_models.dart';
 import '../models/permission_key.dart';
+import '../services/gis_details_service.dart';
 import '../services/location_service.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
@@ -53,6 +54,14 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
   late final TextEditingController _cadastral;
   late final TextEditingController _serviceType;
   late final TextEditingController _premisesNumber;
+  late final TextEditingController _entranceNumber;
+
+  /// Номера подъездов дома из листа «Подъезды» шаблона МКД.
+  ///
+  /// Подсказка, а не справочник: портал принимает строку («1а»), и у дома
+  /// подъезды могут быть ещё не заведены — тогда поле просто вводится
+  /// руками.
+  List<String> _houseEntrances = const [];
 
   String? _status;
   // Справочные поля ГИС — выбором, а не вводом: портал сверяет текст
@@ -85,6 +94,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
     _cadastral = TextEditingController(text: a?.cadastralNumber ?? '');
     _serviceType = TextEditingController(text: a?.serviceType ?? '');
     _premisesNumber = TextEditingController(text: a?.gisPremisesNumber ?? '');
+    _entranceNumber = TextEditingController(text: a?.gisEntranceNumber ?? '');
+    _loadEntrances();
     final status = a?.status;
     _status = (status != null && _statuses.contains(status)) ? status : null;
     _accountType = gisAccountTypes.contains(a?.gisAccountType)
@@ -94,6 +105,25 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
         ? a!.gisPremisesType
         : null;
     _docType = gisDocumentTypes.contains(a?.gisDocType) ? a!.gisDocType : null;
+  }
+
+  /// Подъезды дома — для подсказки и выбора в поле «Подъезд».
+  ///
+  /// Ошибку глушим: без списка поле остаётся обычным вводом, а падать
+  /// форме из-за необязательной подсказки незачем.
+  Future<void> _loadEntrances() async {
+    final locationId = widget.account?.locationId ?? widget.locationId;
+    try {
+      final items =
+          await ref.read(gisDetailsServiceProvider).getEntrances(locationId);
+      final numbers = items
+          .map((e) => e.number.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (mounted) setState(() => _houseEntrances = numbers);
+    } catch (_) {
+      // подсказки не будет
+    }
   }
 
   /// Площадь без хвоста «.0»: в поле ввода он только мешает.
@@ -107,7 +137,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
     for (final c in [
       _number, _fio, _address, _phone, _email, _area, _livingArea,
       _heatedArea, _residents, _rooms, _jku, _els, _cadastral, _serviceType,
-      _premisesNumber,
+      _premisesNumber, _entranceNumber,
     ]) {
       c.dispose();
     }
@@ -159,6 +189,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
             gisPremisesType: _premisesType,
             gisDocType: _docType,
             gisPremisesNumber: _t(_premisesNumber),
+            gisEntranceNumber: _t(_entranceNumber),
           ),
         );
       } else {
@@ -175,6 +206,11 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
           status: _status,
           cadastralNumber: _t(_cadastral),
           roomsCount: _i(_rooms),
+          // Тип, номер помещения и подъезд уходят уже при создании:
+          // по ним строятся листы «Жилые/Нежилые помещения» шаблона МКД.
+          gisPremisesType: _premisesType,
+          gisPremisesNumber: _t(_premisesNumber),
+          gisEntranceNumber: _t(_entranceNumber),
         ));
       }
 
@@ -343,6 +379,24 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
                 'Тип помещения', _premisesType, gisPremisesTypes,
                 (v) => setState(() => _premisesType = v),
               ),
+              _divider(),
+              // «Подъезд» — колонка C листа «Жилые помещения» шаблона
+              // импорта сведений о МКД. Если подъезды дома заведены,
+              // выбираем номер из них: портал связывает помещение с
+              // подъездом ДОСЛОВНО по номеру, и «1 подъезд» вместо «1»
+              // ломает связь. Пусто = помещение с отдельным входом.
+              if (_entranceOptions.isNotEmpty)
+                _buildPickerRow(
+                  Icons.meeting_room_outlined, Colors.teal,
+                  'Подъезд', _t(_entranceNumber), _entranceOptions,
+                  (v) => setState(() => _entranceNumber.text = v ?? ''),
+                  help: 'Из подъездов дома. Пусто — отдельный вход',
+                )
+              else
+                _field(_entranceNumber, 'Подъезд',
+                    icon: Icons.meeting_room_outlined, iconColor: Colors.teal,
+                    hint: '1',
+                    help: 'Подъезды дома не заведены — впишите номер'),
               _divider(),
               _field(_premisesNumber, 'Номер помещения',
                   icon: Icons.tag, iconColor: Colors.cyan, hint: '12',
@@ -569,7 +623,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
     _Option('ОДН Вода', 'ОДН Вода'),
   ];
 
-  int get _gisTotalCount => _isEditing ? 4 : 3;
+  int get _gisTotalCount => _isEditing ? 5 : 4;
 
   /// Сколько полей секции ГИС заполнено — для счётчика в заголовке.
   int get _gisFilledCount {
@@ -577,8 +631,23 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
     if (_accountType != null) filled++;
     if (_premisesType != null) filled++;
     if (_premisesNumber.text.trim().isNotEmpty) filled++;
+    if (_entranceNumber.text.trim().isNotEmpty) filled++;
     if (_isEditing && _docType != null) filled++;
     return filled;
+  }
+
+  /// Варианты выбора подъезда.
+  ///
+  /// К подъездам дома добавляем уже сохранённый номер, если его в списке
+  /// нет: иначе значение счёта («1а» при подъездах 1..4) пропало бы из
+  /// поля и оператор решил бы, что подъезд не заполнен.
+  List<String> get _entranceOptions {
+    final current = _entranceNumber.text.trim();
+    if (_houseEntrances.isEmpty) return const [];
+    if (current.isEmpty || _houseEntrances.contains(current)) {
+      return _houseEntrances;
+    }
+    return [..._houseEntrances, current];
   }
 
   Widget _header(String text, {int? filled, int? total}) {
@@ -972,7 +1041,10 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
               ),
               onChanged: (_) {
                 // Счётчик «заполнено N из M» должен меняться сразу.
-                if (controller == _premisesNumber) setState(() {});
+                if (controller == _premisesNumber ||
+                    controller == _entranceNumber) {
+                  setState(() {});
+                }
               },
               validator: validator ??
                   (number

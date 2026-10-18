@@ -371,6 +371,9 @@ AccountCreate _$AccountCreateFromJson(Map<String, dynamic> json) =>
       closeDate: json['close_date'] as String?,
       cadastralNumber: json['cadastral_number'] as String?,
       roomsCount: (json['rooms_count'] as num?)?.toInt(),
+      gisPremisesType: json['gis_premises_type'] as String?,
+      gisPremisesNumber: json['gis_premises_number'] as String?,
+      gisEntranceNumber: json['gis_entrance_number'] as String?,
     );
 
 Map<String, dynamic> _$AccountCreateToJson(AccountCreate instance) =>
@@ -389,6 +392,9 @@ Map<String, dynamic> _$AccountCreateToJson(AccountCreate instance) =>
       'close_date': instance.closeDate,
       'cadastral_number': instance.cadastralNumber,
       'rooms_count': instance.roomsCount,
+      'gis_premises_type': instance.gisPremisesType,
+      'gis_premises_number': instance.gisPremisesNumber,
+      'gis_entrance_number': instance.gisEntranceNumber,
     };
 
 AccountUpdate _$AccountUpdateFromJson(Map<String, dynamic> json) =>

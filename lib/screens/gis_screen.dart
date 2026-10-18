@@ -174,6 +174,15 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                       padding: const EdgeInsets.only(bottom: 4),
                       child: Text('• $w', style: const TextStyle(fontSize: 11.5)),
                     )),
+                // В заголовок ответа влезает только часть замечаний:
+                // без этой строки показанные выглядели бы как все.
+                if (r.warningsHidden > 0)
+                  Text(
+                    'и ещё ${r.warningsHidden} — полный список в журнале '
+                    'сервера',
+                    style: const TextStyle(
+                        fontSize: 11.5, fontStyle: FontStyle.italic),
+                  ),
               ],
             ],
           ),
