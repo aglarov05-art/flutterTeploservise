@@ -211,16 +211,73 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
 
     final confirmed = await _showSimpleConfirm(
       'Удалить ${_selectedIds.length} адресов?',
-      'Адреса со связанными данными будут пропущены.',
+      'Адреса со связанными данными потребуют отдельного подтверждения.',
     );
     if (confirmed != true || !mounted) return;
 
     try {
       final svc = ref.read(locationServiceProvider);
+
+      // 1. Первый проход — без force. Пустые удалятся, занятые пропустятся.
       final result = await svc.bulkDeleteLocations(_selectedIds.toList());
       final deleted = result['deleted'] as int? ?? 0;
-      final skipped = (result['skipped'] as List?)?.length ?? 0;
+      final skippedList = (result['skipped'] as List?) ?? [];
 
+      if (skippedList.isNotEmpty && mounted) {
+        // 2. Есть пропущенные — предлагаем force-удаление.
+        final skippedIds = skippedList
+            .map((e) => (e as Map)['id'] as int)
+            .toList();
+        final forceConfirm = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('⚠️ Дома с данными'),
+            content: Text(
+              'Удалено: $deleted\n'
+              'Пропущено: ${skippedList.length} (есть ЛС/тарифы)\n\n'
+              'Удалить пропущенные вместе со всеми данными? '
+              'Это безвозвратно.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Оставить'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Удалить всё',
+                    style: TextStyle(color: Colors.red)),
+              ),
+            ],
+          ),
+        );
+
+        if (forceConfirm == true && mounted) {
+          final forceResult = await svc.bulkDeleteLocations(
+            skippedIds, force: true,
+          );
+          final forceDeleted = forceResult['deleted'] as int? ?? 0;
+
+          setState(() {
+            _selectionMode = false;
+            _selectedIds.clear();
+          });
+          _loadLocations();
+
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(
+                '🗑️ Удалено: ${deleted + forceDeleted}',
+              ),
+              backgroundColor: AppTheme.successGreen,
+              duration: const Duration(seconds: 4),
+            ));
+          }
+          return;
+        }
+      }
+
+      // Без force-retry — просто показываем результат первого прохода.
       setState(() {
         _selectionMode = false;
         _selectedIds.clear();
@@ -229,8 +286,8 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('🗑️ Удалено: $deleted, пропущено: $skipped'),
-          backgroundColor: skipped > 0 ? Colors.orange : AppTheme.successGreen,
+          content: Text('🗑️ Удалено: $deleted, пропущено: ${skippedList.length}'),
+          backgroundColor: skippedList.isNotEmpty ? Colors.orange : AppTheme.successGreen,
           duration: const Duration(seconds: 4),
         ));
       }
