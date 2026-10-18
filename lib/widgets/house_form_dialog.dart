@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:dio/dio.dart';
@@ -11,6 +12,7 @@ import '../services/location_service.dart';
 import '../services/user_service.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/gis_validators.dart';
 import '../utils/gis_dictionaries.dart';
 import '../providers/offline_edit_permission.dart';
 import '../screens/gis_params_screen.dart';
@@ -318,7 +320,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           boilerHouseId: widget.boilerHouseId == 0 ? null : widget.boilerHouseId,
           floors: int.tryParse(_floorsController.text),
           residentsCount: int.tryParse(_residentsController.text),
-          totalArea: double.tryParse(_areaController.text),
+          totalArea: parseGisDecimal(_areaController.text),
           yearBuilt: int.tryParse(_yearController.text),
           rooms: int.tryParse(_roomsController.text),
           providesHeating: _providesHeating,
@@ -379,7 +381,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           boilerHouseId: widget.boilerHouseId == 0 ? null : widget.boilerHouseId,
           floors: int.tryParse(_floorsController.text),
           residentsCount: int.tryParse(_residentsController.text),
-          totalArea: double.tryParse(_areaController.text),
+          totalArea: parseGisDecimal(_areaController.text),
           yearBuilt: int.tryParse(_yearController.text),
           rooms: int.tryParse(_roomsController.text),
           providesHeating: _providesHeating,
@@ -418,7 +420,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           boilerHouseId: widget.boilerHouseId == 0 ? null : widget.boilerHouseId,
           floors: int.tryParse(_floorsController.text),
           residentsCount: int.tryParse(_residentsController.text),
-          totalArea: double.tryParse(_areaController.text),
+          totalArea: parseGisDecimal(_areaController.text),
           yearBuilt: int.tryParse(_yearController.text),
           rooms: int.tryParse(_roomsController.text),
           providesHeating: _providesHeating,
@@ -456,7 +458,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           boilerHouseId: widget.boilerHouseId == 0 ? null : widget.boilerHouseId,
           floors: int.tryParse(_floorsController.text),
           residentsCount: int.tryParse(_residentsController.text),
-          totalArea: double.tryParse(_areaController.text),
+          totalArea: parseGisDecimal(_areaController.text),
           yearBuilt: int.tryParse(_yearController.text),
           rooms: int.tryParse(_roomsController.text),
           providesHeating: _providesHeating,
@@ -805,23 +807,48 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                       
                       _SectionHeader('Характеристики'),
                       _buildSection([
-                        _buildInputRow(Icons.square_foot, Colors.blue, 'Площадь, м²', _areaController, hint: '150.0', keyboardType: TextInputType.number),
+                        _buildInputRow(Icons.square_foot, Colors.blue, 'Площадь, м²', _areaController,
+                            hint: '150.0',
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            inputFormatters: const [GisDecimalFormatter()],
+                            validator: gisDecimalError),
                         _buildDivider(),
-                        _buildInputRow(Icons.layers, Colors.grey, 'Этажей', _floorsController, hint: '5', keyboardType: TextInputType.number),
+                        // «Кол-во этажей» — числовое поле, 1-3 цифры.
+                        _buildInputRow(Icons.layers, Colors.grey, 'Этажей', _floorsController,
+                            hint: '5', keyboardType: TextInputType.number,
+                            inputFormatters: gisIntFormatters(3),
+                            validator: (v) => gisIntError(v, maxDigits: 3)),
                         _buildDivider(),
-                        _buildInputRow(Icons.calendar_month, Colors.teal, 'Год постройки', _yearController, hint: '2020', keyboardType: TextInputType.number),
+                        // Год ввода в эксплуатацию: портал принимает 1600-2215.
+                        _buildInputRow(Icons.calendar_month, Colors.teal, 'Год постройки', _yearController,
+                            hint: '2020', keyboardType: TextInputType.number,
+                            inputFormatters: gisIntFormatters(4),
+                            validator: gisYearError),
                         _buildDivider(),
                         // «Квартир», а не «Помещений»: в портал это поле
                         // уходит параметром «Количество жилых помещений
                         // (квартир)», и нежилые в него не входят — для
                         // них отдельные поля ниже.
-                        _buildInputRow(Icons.door_front_door, Colors.orange, 'Квартир', _roomsController, hint: '10', keyboardType: TextInputType.number),
+                        _buildInputRow(Icons.door_front_door, Colors.orange, 'Квартир', _roomsController,
+                            hint: '10', keyboardType: TextInputType.number,
+                            inputFormatters: gisIntFormatters(gisMaxIntDigits),
+                            validator: gisIntError),
                         _buildDivider(),
-                        _buildInputRow(Icons.storefront, Colors.brown, 'Нежилых помещений', _nonlivingCountController, hint: '3', keyboardType: TextInputType.number),
+                        _buildInputRow(Icons.storefront, Colors.brown, 'Нежилых помещений', _nonlivingCountController,
+                            hint: '3', keyboardType: TextInputType.number,
+                            inputFormatters: gisIntFormatters(gisMaxIntDigits),
+                            validator: gisIntError),
                         _buildDivider(),
-                        _buildInputRow(Icons.square_foot, Colors.brown, 'Площадь нежилых, м²', _nonlivingAreaController, hint: '240.5', keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+                        _buildInputRow(Icons.square_foot, Colors.brown, 'Площадь нежилых, м²', _nonlivingAreaController,
+                            hint: '240.5',
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            inputFormatters: const [GisDecimalFormatter()],
+                            validator: gisDecimalError),
                         _buildDivider(),
-                        _buildInputRow(Icons.people, Colors.orange, 'Жильцов', _residentsController, hint: '4', keyboardType: TextInputType.number),
+                        _buildInputRow(Icons.people, Colors.orange, 'Жильцов', _residentsController,
+                            hint: '4', keyboardType: TextInputType.number,
+                            inputFormatters: gisIntFormatters(gisMaxIntDigits),
+                            validator: gisIntError),
                       ]),
                       
                       // Эти поля раньше лежали в секции «ФИАС и кадастр»,
@@ -841,7 +868,9 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                         _buildDivider(),
                         _buildInputRow(Icons.door_front_door, Colors.indigo,
                             'Подъездов', _entrancesController,
-                            hint: '4', keyboardType: TextInputType.number),
+                            hint: '4', keyboardType: TextInputType.number,
+                            inputFormatters: gisIntFormatters(3),
+                            validator: (v) => gisIntError(v, maxDigits: 3)),
                         _buildDivider(),
                         _buildActionRow(
                           Icons.local_fire_department,
@@ -901,11 +930,16 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                       
                       _SectionHeader('ФИАС и кадастр'),
                       _buildSection([
-                        _buildInputRow(Icons.description, Colors.purple, 'ФИАС дом', _fiasHouseController, hint: 'a0b1c2d3...'),
+                        // ФИАС дома — 36 символов. По нему портал находит адрес:
+                        // обрезанный код не найдёт ничего.
+                        _buildInputRow(Icons.description, Colors.purple, 'ФИАС дом', _fiasHouseController,
+                            hint: '0a1b2c3d-4e5f-...', validator: gisGuidError),
                         _buildDivider(),
-                        _buildInputRow(Icons.description, Colors.blue, 'ФИАС адр. объект', _fiasAOController, hint: 'e4f5g6h7...'),
+                        _buildInputRow(Icons.description, Colors.blue, 'ФИАС адр. объект', _fiasAOController,
+                            hint: '0a1b2c3d-4e5f-...', validator: gisGuidError),
                         _buildDivider(),
-                        _buildInputRow(Icons.pin, Colors.teal, 'Кадастровый номер', _cadastralController, hint: '05:40:000038:3079'),
+                        _buildInputRow(Icons.pin, Colors.teal, 'Кадастровый номер', _cadastralController,
+                            hint: '05:40:... или «отсутствует»'),
                         _buildDivider(),
                       ]),
 
@@ -914,8 +948,14 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                       _SectionHeader('ГИС ЖКХ',
                           filled: _gisFilledCount, total: _gisTotalCount),
                       _buildSection([
+                        // ОКТМО нижнего уровня: 8 или 11 цифр. Excel съедает
+                        // ведущий ноль — тогда их 7 или 10, и портал
+                        // отвечает ошибкой формата.
                         _buildInputRow(Icons.tag, Colors.teal, 'ОКТМО',
-                            _gisOktmoController, hint: '82701000'),
+                            _gisOktmoController, hint: '82701000',
+                            keyboardType: TextInputType.number,
+                            inputFormatters: gisIntFormatters(11),
+                            validator: gisOktmoError),
                         _buildDivider(),
                         // Справочные поля — выпадающими списками: портал
                         // сверяет текст дословно, и опечатка в «Исправный»
@@ -934,9 +974,12 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                           (v) => setState(() => _gisLifecycleController.text = v ?? ''),
                         ),
                         _buildDivider(),
+                        // «Кол-во подземных этажей» — 1 или 2 цифры.
                         _buildInputRow(Icons.stairs, Colors.brown,
                             'Подземных этажей', _gisUndergroundController,
-                            hint: '0', keyboardType: TextInputType.number),
+                            hint: '0', keyboardType: TextInputType.number,
+                            inputFormatters: gisIntFormatters(2),
+                            validator: (v) => gisIntError(v, maxDigits: 2)),
                         _buildDivider(),
                         _buildTimezonePicker(),
                         _buildDivider(),
@@ -1596,7 +1639,13 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     );
   }
 
-  Widget _buildInputRow(IconData icon, Color iconColor, String label, TextEditingController controller, {String? hint, TextInputType? keyboardType}) {
+  /// Строка ввода карточки дома.
+  ///
+  /// `inputFormatters` и `validator` — не украшение: поля этой карточки
+  /// уходят в шаблон ГИС как есть, а портал отклоняет строку целиком и
+  /// отвечает кодом без имени поля. Правила — в `utils/gis_validators`,
+  /// по «Описание полей шаблона импорта сведений о МКД».
+  Widget _buildInputRow(IconData icon, Color iconColor, String label, TextEditingController controller, {String? hint, TextInputType? keyboardType, List<TextInputFormatter>? inputFormatters, String? Function(String?)? validator}) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Row(
@@ -1622,6 +1671,14 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
             child: TextFormField(
               controller: controller,
               keyboardType: keyboardType,
+              inputFormatters: inputFormatters,
+              validator: validator,
+              // Ошибку показываем сразу при вводе: иначе «1,23456» в
+              // площади или семизначный ОКТМО всплывут только отказом
+              // портала после загрузки файла.
+              autovalidateMode: validator == null
+                  ? AutovalidateMode.disabled
+                  : AutovalidateMode.onUserInteraction,
               textAlign: TextAlign.right,
               style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16, fontWeight: FontWeight.w500),
               decoration: InputDecoration(
@@ -1630,6 +1687,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                 isDense: true,
                 contentPadding: EdgeInsets.zero,
                 border: InputBorder.none,
+                errorStyle: const TextStyle(fontSize: 10.5, height: 1.1),
               ),
             ),
           ),

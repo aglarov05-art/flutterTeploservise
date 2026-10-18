@@ -9,6 +9,7 @@ import 'account_details_screen.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
+import '../utils/gis_validators.dart';
 
 /// Правка полей ГИС ЖКХ у лицевого счёта.
 ///
@@ -34,7 +35,13 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
   late final TextEditingController _firstName;
   late final TextEditingController _middleName;
   late final TextEditingController _snils;
-  late final TextEditingController _docType;
+  /// Вид документа — ЗНАЧЕНИЕ СПРАВОЧНИКА, не свободный текст.
+  ///
+  /// Было обычное поле ввода: портал сверяет вид документа со своим
+  /// списком дословно, и «Паспорт РФ» вместо «Паспорт гражданина
+  /// Российской Федерации» он не принимает. Выбрать из списка было
+  /// нельзя вовсе.
+  String? _docType;
   late final TextEditingController _docNumber;
   late final TextEditingController _docSeries;
   late final TextEditingController _docDate;
@@ -80,10 +87,11 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
     _middleName = TextEditingController(
         text: a.gisMiddleName ?? (parts.length > 2 ? parts.sublist(2).join(' ') : ''));
     _snils = TextEditingController(text: a.gisSnils ?? '');
-    _docType = TextEditingController(text: a.gisDocType ?? '');
+    _docType =
+        gisDocumentTypes.contains(a.gisDocType) ? a.gisDocType : null;
     _docNumber = TextEditingController(text: a.gisDocNumber ?? '');
     _docSeries = TextEditingController(text: a.gisDocSeries ?? '');
-    _docDate = TextEditingController(text: a.gisDocDate ?? '');
+    _docDate = TextEditingController(text: _asDisplayDate(a.gisDocDate));
     _ogrn = TextEditingController(text: a.gisOgrn ?? '');
     _nza = TextEditingController(text: a.gisNza ?? '');
     _kpp = TextEditingController(text: a.gisKpp ?? '');
@@ -107,7 +115,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
     _egrpRegNumber =
         TextEditingController(text: a.gisEgrpRegistrationNumber ?? '');
     _egrpRegDate =
-        TextEditingController(text: a.gisEgrpRegistrationDate ?? '');
+        TextEditingController(text: _asDisplayDate(a.gisEgrpRegistrationDate));
     _isTenant = a.gisIsTenant;
     _isSplit = a.gisIsSplit;
   }
@@ -116,7 +124,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
   void dispose() {
     for (final c in [
       _jku, _els, _accountType, _lastName, _firstName, _middleName, _snils,
-      _docType, _docNumber, _docSeries, _docDate, _ogrn, _nza, _kpp,
+      _docNumber, _docSeries, _docDate, _ogrn, _nza, _kpp,
       _area, _livingArea, _heatedArea, _residents,
       _premisesType, _premisesNumber, _roomNumber, _paymentShare,
       _entranceNumber,
@@ -125,6 +133,106 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
       c.dispose();
     }
     super.dispose();
+  }
+
+  /// Дата с сервера («ГГГГ-ММ-ДД») — в вид для оператора.
+  static String _asDisplayDate(String? raw) {
+    final parsed = parseGisDate(raw);
+    return parsed == null ? (raw ?? '') : formatGisDate(parsed);
+  }
+
+  /// Дата из поля — в вид, который принимает схема API (ISO).
+  ///
+  /// Показываем ДД.ММ.ГГГГ (так её ждёт портал и так её читает
+  /// оператор), а в запрос уходит «ГГГГ-ММ-ДД»: раньше подсказка у
+  /// поля обещала «31.12.2020», и сохранение падало с 422 — схема
+  /// принимает только ISO.
+  String? _isoDate(TextEditingController c) {
+    final parsed = parseGisDate(c.text);
+    if (parsed == null) return null;
+    return '${parsed.year.toString().padLeft(4, '0')}-'
+        '${parsed.month.toString().padLeft(2, '0')}-'
+        '${parsed.day.toString().padLeft(2, '0')}';
+  }
+
+  /// Заполнено ли хоть что-то из группы «документ».
+  ///
+  /// По этому признаку раскрываются серия, номер и дата: у счёта,
+  /// загруженного шаблоном, вид документа может отсутствовать, а номер
+  /// с серией быть — такие поля прятать нельзя.
+  bool get _docFilled =>
+      _docType != null ||
+      _docSeries.text.trim().isNotEmpty ||
+      _docNumber.text.trim().isNotEmpty ||
+      _docDate.text.trim().isNotEmpty;
+
+  /// Серия и номер: портал принимает их только вместе с видом.
+  String? _docPartValidator(String? value) {
+    if ((value ?? '').trim().isNotEmpty) return null;
+    if (!_docFilled) return null;
+    return 'Заполняется вместе с видом документа';
+  }
+
+  /// Дата документа обязательна, если заполнено хоть одно поле группы.
+  String? _docDateValidator() {
+    final text = _docDate.text.trim();
+    if (text.isEmpty) {
+      return _docFilled ? 'Обязательна, если заполнен документ' : null;
+    }
+    return gisDateError(text);
+  }
+
+  /// Поле даты: только календарь, без ручного ввода.
+  ///
+  /// Портал принимает дату единственным форматом, а набранная руками
+  /// «4.5.2011» или «31.02.2024» уходила как есть.
+  Widget _dateField(
+    TextEditingController controller,
+    String label, {
+    String? Function(String?)? validator,
+  }) {
+    final parsed = parseGisDate(controller.text);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: TextFormField(
+        controller: controller,
+        readOnly: true,
+        autovalidateMode: AutovalidateMode.onUserInteraction,
+        validator: validator ?? (v) => gisDateError(v),
+        onTap: () async {
+          final picked = await showDatePicker(
+            context: context,
+            initialDate: parsed ?? DateTime.now(),
+            firstDate: DateTime(gisYearMin),
+            lastDate: DateTime(gisYearMax, 12, 31),
+            locale: const Locale('ru'),
+          );
+          if (picked == null) return;
+          setState(() => controller.text = formatGisDate(picked));
+        },
+        decoration: InputDecoration(
+          labelText: label,
+          hintText: 'ДД.ММ.ГГГГ',
+          isDense: true,
+          border: const OutlineInputBorder(),
+          suffixIcon: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (controller.text.trim().isNotEmpty)
+                IconButton(
+                  tooltip: 'Очистить',
+                  icon: const Icon(Icons.close, size: 18),
+                  onPressed: () => setState(controller.clear),
+                ),
+              const Padding(
+                padding: EdgeInsets.only(right: 8),
+                child: Icon(Icons.calendar_today, size: 18),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   String? _t(TextEditingController c) =>
@@ -149,10 +257,10 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
         gisFirstName: _t(_firstName),
         gisMiddleName: _t(_middleName),
         gisSnils: _t(_snils),
-        gisDocType: _t(_docType),
+        gisDocType: _docType,
         gisDocNumber: _t(_docNumber),
         gisDocSeries: _t(_docSeries),
-        gisDocDate: _t(_docDate),
+        gisDocDate: _isoDate(_docDate),
         gisOgrn: _t(_ogrn),
         gisNza: _t(_nza),
         gisKpp: _t(_kpp),
@@ -172,7 +280,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
         gisConfirmed: _confirmed,
         gisEgrpConditionalNumber: _t(_egrpConditional),
         gisEgrpRegistrationNumber: _t(_egrpRegNumber),
-        gisEgrpRegistrationDate: _t(_egrpRegDate),
+        gisEgrpRegistrationDate: _isoDate(_egrpRegDate),
       );
 
       await ref.read(locationServiceProvider).updateAccount(widget.account.id, update);
@@ -284,10 +392,38 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
 
             const SizedBox(height: 12),
             _header('Документ, удостоверяющий личность'),
-            _field(_docType, 'Вид документа', hint: 'Паспорт гражданина РФ'),
-            _field(_docSeries, 'Серия'),
-            _field(_docNumber, 'Номер'),
-            _field(_docDate, 'Дата выдачи', hint: '31.12.2020'),
+            // ТРИ ПОЛЯ ЗАПОЛНЯЮТСЯ ТОЛЬКО ВМЕСТЕ.
+            //
+            // По описанию шаблона ЛС вид, номер и серия «заполняются,
+            // если указаны» два других, а дата обязательна, когда
+            // заполнено хотя бы одно из трёх. Серия нужна при ЛЮБОМ
+            // виде документа — от вида она не зависит. Поэтому серия,
+            // номер и дата раскрываются после выбора вида, а
+            // незаполненное требуется проверкой формы.
+            _dropdown(
+              'Вид документа',
+              _docType,
+              gisDocumentTypes,
+              (v) => setState(() => _docType = v),
+              emptyHint: 'не указан',
+            ),
+            if (_docFilled) ...[
+              _field(_docSeries, 'Серия', hint: 'до 45 символов',
+                  maxLength: 45, validator: _docPartValidator),
+              _field(_docNumber, 'Номер', hint: 'до 45 символов',
+                  maxLength: 45, validator: _docPartValidator),
+              _dateField(_docDate, 'Дата выдачи',
+                  validator: (_) => _docDateValidator()),
+            ] else
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(
+                  'Выберите вид документа — появятся серия, номер и дата '
+                  'выдачи. Портал принимает их только все вместе.',
+                  style: TextStyle(
+                      fontSize: 11.5, color: cs.onSurface.withAlpha(150)),
+                ),
+              ),
 
             const SizedBox(height: 12),
             _header('Для юридических лиц'),
@@ -344,8 +480,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
             // номеру не удалось — лист «Доп критерии поиска в ЕГРП».
             _field(_egrpConditional, 'Условный номер ЕГРП'),
             _field(_egrpRegNumber, 'Номер гос. регистрации права'),
-            _field(_egrpRegDate, 'Дата гос. регистрации права',
-                hint: 'ГГГГ-ММ-ДД'),
+            _dateField(_egrpRegDate, 'Дата гос. регистрации права'),
 
             const SizedBox(height: 12),
             _header('Комнаты и основания'),
@@ -408,6 +543,8 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
     String label, {
     String? hint,
     bool number = false,
+    int? maxLength,
+    String? Function(String?)? validator,
   }) =>
       Padding(
         padding: const EdgeInsets.only(bottom: 12),
@@ -416,21 +553,29 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
           keyboardType: number
               ? const TextInputType.numberWithOptions(decimal: true)
               : TextInputType.text,
+          // Длина — ограничение шаблона: номер и серия документа «до 45
+          // символов включительно», длиннее портал не принимает.
+          maxLength: maxLength,
+          autovalidateMode: AutovalidateMode.onUserInteraction,
+          onChanged: (_) => setState(() {}),
           decoration: InputDecoration(
             labelText: label,
             hintText: hint,
             isDense: true,
+            counterText: '',
             border: const OutlineInputBorder(),
+            errorStyle: const TextStyle(fontSize: 10.5, height: 1.1),
           ),
-          validator: number
-              ? (v) {
-                  final s = v?.trim() ?? '';
-                  if (s.isEmpty) return null;
-                  return double.tryParse(s.replaceAll(',', '.')) == null
-                      ? 'Нужно число'
-                      : null;
-                }
-              : null,
+          validator: validator ??
+              (number
+                  ? (v) {
+                      final s = v?.trim() ?? '';
+                      if (s.isEmpty) return null;
+                      return double.tryParse(s.replaceAll(',', '.')) == null
+                          ? 'Нужно число'
+                          : null;
+                    }
+                  : null),
         ),
       );
 

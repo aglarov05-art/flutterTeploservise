@@ -23,6 +23,8 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../utils/gis_validators.dart';
+
 /// Одиночный выбор из списка с пунктом «Свой вариант».
 ///
 /// [values] — справочник портала. [value] — текущее значение (может
@@ -516,34 +518,108 @@ class _GisValueFieldState extends State<GisValueField> {
     super.dispose();
   }
 
+  /// Календарь вместо ручного ввода даты.
+  ///
+  /// Портал принимает дату ТОЛЬКО как «ДД.ММ.ГГГГ», а набранная руками
+  /// «4.5.2011» или «31.02.2024» уходила в файл как есть и отклонялась
+  /// уже на портале. Поле только для чтения: формат задаёт календарь.
+  Future<void> _pickDate() async {
+    final current = parseGisDate(_controller.text);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: current ?? DateTime.now(),
+      // Границы как у года в описании полей: раньше 1600 портал
+      // значения не принимает.
+      firstDate: DateTime(gisYearMin),
+      lastDate: DateTime(gisYearMax, 12, 31),
+      locale: const Locale('ru'),
+    );
+    if (picked == null) return;
+    final text = formatGisDate(picked);
+    setState(() => _controller.text = text);
+    widget.onChanged(text);
+  }
+
+  void _clear() {
+    setState(() => _controller.clear());
+    widget.onChanged(null);
+  }
+
   @override
   Widget build(BuildContext context) {
     final isInteger =
         widget.valueType == 'integer' || widget.valueType == 'year';
     final isNumber = widget.valueType == 'number';
+    final isDate = widget.valueType == 'date';
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       child: TextFormField(
         controller: _controller,
         focusNode: _focus,
+        readOnly: isDate,
+        onTap: isDate ? _pickDate : null,
         keyboardType: isNumber
             ? const TextInputType.numberWithOptions(decimal: true)
             : (isInteger ? TextInputType.number : TextInputType.text),
         inputFormatters: [
           if (isInteger) FilteringTextInputFormatter.digitsOnly,
           if (isNumber)
-            // Запятая разрешена: сервер сам приведёт её к точке, а
-            // запрещать привычный ввод незачем.
-            FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
+            // Запятая разрешена: сервер сам приведёт её к точке. Но
+            // «1.2.3» и «,,» портал отклонит, поэтому разделитель
+            // допускается ровно один, а знаков после него — 5, как в
+            // описании полей.
+            const GisDecimalFormatter(
+              maxIntDigits: 20, maxFractionDigits: 5,
+            ),
           if (widget.valueType == 'year') LengthLimitingTextInputFormatter(4),
+          if (widget.valueType == 'integer')
+            LengthLimitingTextInputFormatter(gisMaxIntDigits),
+          if (widget.valueType == 'string')
+            LengthLimitingTextInputFormatter(gisMaxStringLength),
         ],
+        // Ошибку показываем сразу при вводе: иначе оператор узнаёт о ней
+        // только из отказа портала, через сутки после загрузки файла.
+        autovalidateMode: AutovalidateMode.onUserInteraction,
+        validator: (value) {
+          switch (widget.valueType) {
+            case 'year':
+              return gisYearError(value);
+            case 'integer':
+              return gisIntError(value);
+            case 'number':
+              return gisDecimalError(value,
+                  maxIntDigits: 20, maxFractionDigits: 5);
+            case 'date':
+              return gisDateError(value);
+            default:
+              return null;
+          }
+        },
         decoration: InputDecoration(
           labelText: widget.label,
           isDense: true,
           border: const OutlineInputBorder(),
-          suffixText: widget.unit,
-          hintText: widget.valueType == 'date' ? 'ДД.ММ.ГГГГ' : null,
+          suffixText: isDate ? null : widget.unit,
+          suffixIcon: isDate
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_controller.text.isNotEmpty)
+                      IconButton(
+                        tooltip: 'Очистить',
+                        icon: const Icon(Icons.close, size: 18),
+                        onPressed: _clear,
+                      ),
+                    IconButton(
+                      tooltip: 'Выбрать дату',
+                      icon: const Icon(Icons.calendar_today, size: 18),
+                      onPressed: _pickDate,
+                    ),
+                  ],
+                )
+              : null,
+          hintText: isDate ? 'ДД.ММ.ГГГГ' : null,
           helperText: widget.hint,
           helperMaxLines: 2,
         ),
