@@ -510,10 +510,14 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
                 onChanged: (_) => _toggleSelection(loc.id),
               )
             : Icon(
-                canDel ? Icons.home_outlined : Icons.home,
-                color: canDel
-                    ? theme.colorScheme.onSurface.withAlpha(120)
-                    : Colors.orange,
+                loc.boilerHouseId != null
+                    ? Icons.home
+                    : (canDel ? Icons.home_outlined : Icons.home),
+                color: loc.boilerHouseId != null
+                    ? Colors.green
+                    : (canDel
+                        ? theme.colorScheme.onSurface.withAlpha(120)
+                        : Colors.orange),
                 size: 28,
               ),
         title: Text(
