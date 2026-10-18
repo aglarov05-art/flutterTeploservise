@@ -92,6 +92,16 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   /// без счётчиков.
   Future<GisHouseSummary?>? _gisSummary;
 
+  /// Что уже размещено в доме: подъезды, помещения, площади.
+  ///
+  /// «Подъездов», «Квартир», «Нежилых помещений» и «Площадь нежилых»
+  /// приложение умеет посчитать само — по заведённым подъездам и
+  /// лицевым счетам. Руками там появлялись и опечатки, и расхождения с
+  /// выгрузкой: портал сверяет количество помещений с их списком.
+  /// Поля остаются редактируемыми: пока помещения не заведены, число
+  /// приходится вписывать руками.
+  Map<String, dynamic>? _computed;
+
   @override
   void initState() {
     super.initState();
@@ -141,6 +151,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     _initialSnapshot = _snapshot();
     if (initial != null) {
       _loadDocuments(initial.id);
+      _loadComputed(initial.id);
       // ref.read в initState допустим: провайдер здесь только читается.
       _gisSummary = ref
           .read(gisDetailsServiceProvider)
@@ -179,6 +190,66 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
         _commissioningDateController.text = '${picked.year}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
       });
     }
+  }
+
+  /// Числа по размещённому. Ошибку глушим: подсказки не критичны.
+  Future<void> _loadComputed(int locationId) async {
+    try {
+      final response = await ref
+          .read(dioProvider)
+          .get('/locations/$locationId/computed-stats');
+      if (!mounted) return;
+      setState(() => _computed = (response.data as Map).cast<String, dynamic>());
+    } catch (_) {
+      // подсказок не будет
+    }
+  }
+
+  /// Строка «по размещённым: N» с подстановкой по нажатию.
+  ///
+  /// Не подставляем молча: у дома, где помещения ещё не заведены, ноль
+  /// затёр бы введённое оператором. Решение остаётся за ним.
+  Widget _computedHint(String key, TextEditingController controller,
+      {String? unit}) {
+    final value = _computed?[key];
+    if (value == null) return const SizedBox.shrink();
+    final text = value is num
+        ? (value % 1 == 0 ? value.toInt().toString() : value.toString())
+        : value.toString();
+    if (text.isEmpty || text == '0') return const SizedBox.shrink();
+    final same = controller.text.trim() == text;
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(60, 0, 16, 8),
+      child: Row(
+        children: [
+          Icon(same ? Icons.check_circle_outline : Icons.calculate_outlined,
+              size: 13,
+              color: same ? Colors.green : cs.primary.withValues(alpha: 0.8)),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Text(
+              same
+                  ? 'совпадает с размещённым'
+                  : 'по размещённым: $text${unit ?? ''}',
+              style: TextStyle(
+                  fontSize: 11,
+                  color: same ? Colors.green : cs.onSurface.withAlpha(165)),
+            ),
+          ),
+          if (!same)
+            TextButton(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 28),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () => setState(() => controller.text = text),
+              child: const Text('подставить', style: TextStyle(fontSize: 11)),
+            ),
+        ],
+      ),
+    );
   }
 
   Future<void> _loadDocuments(int locationId) async {
@@ -812,6 +883,24 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
                             inputFormatters: const [GisDecimalFormatter()],
                             validator: gisDecimalError),
+                        if (_computed != null &&
+                            (_computed!['living_area'] as num? ?? 0) > 0)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(60, 0, 16, 8),
+                            child: Text(
+                              'Площадь помещений по счетам: жилых '
+                              '${_computed!['living_area']} м², нежилых '
+                              '${_computed!['nonliving_area']} м². Общая '
+                              'площадь ЗДАНИЯ больше — в неё входит общее '
+                              'имущество.',
+                              style: TextStyle(
+                                  fontSize: 11,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurface
+                                      .withAlpha(150)),
+                            ),
+                          ),
                         _buildDivider(),
                         // «Кол-во этажей» — числовое поле, 1-3 цифры.
                         _buildInputRow(Icons.layers, Colors.grey, 'Этажей', _floorsController,
@@ -833,17 +922,22 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                             hint: '10', keyboardType: TextInputType.number,
                             inputFormatters: gisIntFormatters(gisMaxIntDigits),
                             validator: gisIntError),
+                        _computedHint('living_count', _roomsController),
                         _buildDivider(),
                         _buildInputRow(Icons.storefront, Colors.brown, 'Нежилых помещений', _nonlivingCountController,
                             hint: '3', keyboardType: TextInputType.number,
                             inputFormatters: gisIntFormatters(gisMaxIntDigits),
                             validator: gisIntError),
+                        _computedHint('nonliving_count',
+                            _nonlivingCountController),
                         _buildDivider(),
                         _buildInputRow(Icons.square_foot, Colors.brown, 'Площадь нежилых, м²', _nonlivingAreaController,
                             hint: '240.5',
                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
                             inputFormatters: const [GisDecimalFormatter()],
                             validator: gisDecimalError),
+                        _computedHint('nonliving_area',
+                            _nonlivingAreaController, unit: ' м²'),
                         _buildDivider(),
                         _buildInputRow(Icons.people, Colors.orange, 'Жильцов', _residentsController,
                             hint: '4', keyboardType: TextInputType.number,
@@ -871,6 +965,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                             hint: '4', keyboardType: TextInputType.number,
                             inputFormatters: gisIntFormatters(3),
                             validator: (v) => gisIntError(v, maxDigits: 3)),
+                        // Число берётся из заведённых подъездов: именно
+                        // они уходят на лист «Подъезды», и расхождение
+                        // портал видит сразу.
+                        _computedHint('entrances', _entrancesController),
                         _buildDivider(),
                         _buildActionRow(
                           Icons.local_fire_department,

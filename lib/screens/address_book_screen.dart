@@ -3,7 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:dio/dio.dart';
 import '../models/location_models.dart';
+import '../services/base_api_service.dart';
 import '../services/location_service.dart';
+import '../utils/gis_dictionaries.dart';
+import '../widgets/bulk_fields_sheet.dart';
 import '../utils/app_theme.dart';
 import '../widgets/house_form_dialog.dart';
 import 'package:latlong2/latlong.dart';
@@ -361,6 +364,75 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
 
   // ── UI ──
 
+  /// Массовая простановка полей домам.
+  ///
+  /// Только ОБЩИЕ для группы поля: название, координаты, ФИАС и
+  /// кадастровый номер у каждого дома свои — пачкой их писать нельзя.
+  Future<void> _bulkFill() async {
+    const yesNo = ['Да', 'Нет'];
+    final fields = <BulkField>[
+      BulkField('gis_state', 'Состояние', options: gisStates,
+          help: 'Лист «Характеристики МКД», обязательно для УО'),
+      BulkField('gis_lifecycle_stage', 'Стадия жизненного цикла',
+          options: gisLifecycleStages),
+      BulkField('gis_timezone', 'Часовая зона',
+          options: [for (final z in gisTimezones) z.id],
+          help: 'В файл уходит город этой зоны — так требует портал'),
+      const BulkField('gis_oktmo', 'ОКТМО', hint: '82701000',
+          help: 'Код нижнего уровня: 8 или 11 цифр'),
+      const BulkField('gis_cultural_heritage',
+          'Объект культурного наследия', options: yesNo),
+      const BulkField('gis_federal_property',
+          'Собственность субъекта РФ', options: yesNo),
+      const BulkField('gis_municipal_property',
+          'Муниципальная собственность', options: yesNo),
+      BulkField('gis_hostel_type', 'Тип общежития',
+          options: gisHostelTypes,
+          help: 'Заполняется, только если дом — общежитие'),
+      const BulkField('floors', 'Этажей', hint: '5', number: true),
+      const BulkField('underground_floors', 'Подземных этажей', hint: '0',
+          number: true),
+      const BulkField('year_built', 'Год ввода в эксплуатацию', hint: '1973',
+          number: true, help: 'Портал принимает 1600–2215'),
+      const BulkField('housing_type', 'Тип жилья',
+          options: ['privatized', 'municipal', 'departmental']),
+      const BulkField('stove_type', 'Тип плит',
+          options: ['gas', 'electric', 'mixed']),
+      const BulkField('provides_heating', 'Поставляется отопление',
+          options: yesNo),
+      const BulkField('provides_hot_water', 'Поставляется ГВС',
+          options: yesNo),
+    ];
+
+    final applied = await showBulkFieldsSheet(
+      context: context,
+      title: 'Заполнить поля у домов',
+      count: _selectedIds.length,
+      fields: fields,
+      onSubmit: (payload, {required overwrite, required dryRun}) async {
+        final response = await ref.read(dioProvider).post(
+              '/locations/bulk-update',
+              data: {
+                'location_ids': _selectedIds.toList(),
+                'fields': payload,
+                'overwrite': overwrite,
+                'dry_run': dryRun,
+              },
+              options: Options(receiveTimeout: const Duration(minutes: 5)),
+            );
+        return (response.data as Map).cast<String, dynamic>();
+      },
+    );
+
+    if (applied) {
+      setState(() {
+        _selectionMode = false;
+        _selectedIds.clear();
+      });
+      await _loadLocations();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -392,12 +464,21 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
         ),
         centerTitle: true,
         actions: [
-          if (_selectionMode && _selectedIds.isNotEmpty)
+          if (_selectionMode && _selectedIds.isNotEmpty) ...[
+            // Массовая правка сведений ГИС: состояние, стадия, часовая
+            // зона и признаки собственности у домов одной организации
+            // совпадают, а заполнялись по карточке на дом.
+            IconButton(
+              icon: const Icon(Icons.edit_note),
+              tooltip: 'Заполнить поля',
+              onPressed: _bulkFill,
+            ),
             IconButton(
               icon: const Icon(Icons.delete_outline, color: Colors.red),
               tooltip: 'Удалить выбранные',
               onPressed: _bulkDelete,
             ),
+          ],
           if (!_selectionMode)
             IconButton(
               icon: Icon(Icons.add, color: theme.colorScheme.onSurface),

@@ -121,6 +121,40 @@ class _EntranceAssignmentScreenState
     setState(() => _error = null);
   }
 
+  /// Автоматическое распределение — решает сервер.
+  ///
+  /// Оператор часто не знает, какие квартиры в каком подъезде: в
+  /// документах этого нет. Зато известно число подъездов и список
+  /// помещений — приложение раскидывает их подряд и поровну, как они и
+  /// пронумерованы в доме.
+  Future<void> _auto({required bool dryRun}) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      _result = null;
+    });
+    try {
+      final response = await ref.read(dioProvider).post(
+            '/accounts/assign-entrances',
+            data: {
+              'location_id': widget.locationId,
+              'auto': true,
+              'overwrite': _overwrite,
+              'dry_run': dryRun,
+            },
+            options: Options(receiveTimeout: const Duration(minutes: 5)),
+          );
+      setState(() {
+        _result = (response.data as Map).cast<String, dynamic>();
+        _resultIsPreview = dryRun;
+      });
+    } catch (e) {
+      setState(() => _error = _message(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   List<Map<String, dynamic>> _groups() {
     final groups = <Map<String, dynamic>>[];
     for (final row in _rows) {
@@ -228,6 +262,58 @@ class _EntranceAssignmentScreenState
             style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(165)),
           ),
           const SizedBox(height: 16),
+
+          // Главная кнопка: ничего заполнять не нужно, приложение само
+          // считает подъезды и помещения.
+          Card(
+            margin: EdgeInsets.zero,
+            color: cs.primary.withValues(alpha: 0.06),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Не знаете, какие квартиры в каком подъезде?',
+                      style: TextStyle(
+                          fontSize: 13.5, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Приложение возьмёт подъезды дома (или их количество из '
+                    'карточки) и раскинет помещения подряд и поровну — так '
+                    'они и пронумерованы в доме. Нежилые помещения не '
+                    'трогает: у них своя нумерация.',
+                    style: TextStyle(
+                        fontSize: 11.5, color: cs.onSurface.withAlpha(175)),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: _busy ? null : () => _auto(dryRun: true),
+                          child: const Text('Посчитать'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton(
+                          onPressed: _busy ? null : () => _auto(dryRun: false),
+                          child: const Text('Распределить'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          Text('Или задайте диапазоны вручную',
+              style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: cs.onSurface.withAlpha(185))),
+          const SizedBox(height: 10),
 
           Row(
             children: [

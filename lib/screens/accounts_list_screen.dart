@@ -9,6 +9,7 @@ import '../models/gis_details_models.dart';
 import '../services/base_api_service.dart';
 import '../services/gis_details_service.dart';
 import '../utils/gis_dictionaries.dart';
+import '../widgets/bulk_fields_sheet.dart';
 import 'account_form_screen.dart';
 import 'accounts_bulk_screen.dart';
 import 'account_gis_screen.dart';
@@ -187,253 +188,114 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
     });
   }
 
+  /// Все подъезды, которые встречаются в доме.
+  ///
+  /// К заведённым в карточке дома добавляем номера, уже проставленные
+  /// счетам: подъезды часто не заводят отдельно, а номер у счетов есть —
+  /// и тогда выбор всё равно должен быть списком, а не вводом цифр.
+  List<String> get _entranceOptions {
+    final set = {..._houseEntrances};
+    for (final account in _accounts) {
+      final value = (account['gis_entrance_number'] ?? '').toString().trim();
+      if (value.isNotEmpty) set.add(value);
+    }
+    final list = set.toList()
+      ..sort((a, b) {
+        final na = int.tryParse(a);
+        final nb = int.tryParse(b);
+        if (na != null && nb != null) return na.compareTo(nb);
+        return a.compareTo(b);
+      });
+    return list;
+  }
+
   /// Массовая простановка одинаковых значений отмеченным счетам.
   ///
   /// Поля — только те, что у счетов дома бывают ОБЩИМИ. Номер ЛС, ФИО и
   /// идентификатор ЖКУ сюда не входят: они у каждого свои, и запись
   /// пачкой испортила бы данные (сервер их тоже не примет).
   Future<void> _bulkFill() async {
-    final enabled = <String>{};
-    final values = <String, String?>{};
-    var onlyEmpty = false;
-    Map<String, dynamic>? result;
-    var busy = false;
-    String? error;
-
-    final fields = <_BulkField>[
-      // Подъезд — списком заведённых в доме. Ручной ввод остаётся,
-      // пока подъезды не заведены: иначе поле стало бы недоступным.
-      _BulkField('gis_entrance_number', 'Подъезд',
-          hint: _houseEntrances.isEmpty ? 'подъезды дома не заведены' : null,
-          options: _houseEntrances.isEmpty ? null : _houseEntrances),
-      _BulkField('gis_premises_type', 'Тип помещения',
-          options: gisPremisesTypes),
-      _BulkField('gis_premises_characteristic', 'Характеристика помещения',
-          options: gisPremisesCharacteristics),
-      _BulkField('gis_account_type', 'Тип лицевого счёта',
-          options: gisAccountTypes),
-      const _BulkField('gis_confirmed', 'Сведения подтверждены поставщиком',
-          options: ['Да', 'Нет']),
-      const _BulkField('gis_payment_share', 'Доля внесения платы, %',
-          hint: '100', number: true),
-      const _BulkField('residents_count', 'Количество проживающих',
-          number: true),
-      const _BulkField('status', 'Статус',
+    const yesNo = ['Да', 'Нет'];
+    final entrances = _entranceOptions;
+    final fields = <BulkField>[
+      BulkField('gis_entrance_number', 'Подъезд',
+          hint: entrances.isEmpty ? 'подъезды дома не заведены' : null,
+          options: entrances.isEmpty ? null : entrances,
+          help: 'Колонка C листа «Жилые помещения». Портал связывает '
+              'помещение с подъездом дословно по номеру'),
+      BulkField('gis_premises_type', 'Жилое / нежилое помещение',
+          options: gisPremisesTypes,
+          help: 'По нему помещение попадает на лист «Жилые» или «Нежилые '
+              'помещения» шаблона МКД'),
+      BulkField('gis_premises_characteristic', 'Характеристика помещения',
+          options: gisPremisesCharacteristics,
+          help: 'Обязательна, когда сведения подтверждены поставщиком'),
+      const BulkField('gis_confirmed', 'Сведения подтверждены поставщиком',
+          options: yesNo,
+          help: 'Колонка «Информация подтверждена поставщиком» обоих '
+              'листов помещений'),
+      const BulkField('gis_common_property',
+          'Нежилое: общее имущество МКД', options: yesNo,
+          help: 'Колонка C листа «Нежилые помещения»'),
+      BulkField('gis_account_type', 'Тип лицевого счёта',
+          options: gisAccountTypes,
+          help: 'Для управляющей организации — «ЛС УО»'),
+      const BulkField('gis_is_tenant', 'Является нанимателем',
+          options: yesNo),
+      const BulkField('gis_is_split', 'Лицевые счета на помещение разделены',
+          options: yesNo),
+      BulkField('gis_doc_type', 'Вид документа потребителя',
+          options: gisDocumentTypes,
+          help: 'Портал принимает вид документа только из своего '
+              'справочника'),
+      const BulkField('service_type', 'Тип услуги',
+          options: [
+            'Отопление', 'Горячая вода', 'Техобслуживание', 'ТБО',
+            'ОДН Электричество', 'ОДН Вода',
+          ],
+          help: 'Та же услуга, что в начислениях и отчётах'),
+      const BulkField('status', 'Статус счёта',
           options: ['Активный', 'Закрыт', 'Приостановлен']),
+      const BulkField('gis_payment_share', 'Доля внесения платы, %',
+          hint: '100', number: true,
+          help: 'Помещение целиком за одним счётом — 100 %'),
+      const BulkField('residents_count', 'Количество проживающих',
+          number: true),
+      const BulkField('rooms_count', 'Количество комнат', number: true),
+      const BulkField('living_area', 'Жилая площадь, кв. м', number: true),
+      const BulkField('heated_area', 'Отапливаемая площадь, кв. м',
+          number: true),
     ];
 
-    await showModalBottomSheet<void>(
+    final applied = await showBulkFieldsSheet(
       context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) {
-          Future<void> send({required bool dryRun}) async {
-            final payload = <String, dynamic>{};
-            for (final field in fields) {
-              if (!enabled.contains(field.key)) continue;
-              final raw = (values[field.key] ?? '').trim();
-              payload[field.key] = field.encode(raw);
-            }
-            if (payload.isEmpty) {
-              setSheet(() => error = 'Отметьте хотя бы одно поле');
-              return;
-            }
-            setSheet(() {
-              busy = true;
-              error = null;
-              result = null;
-            });
-            try {
-              final response = await ref.read(dioProvider).post(
-                    '/accounts/bulk-update',
-                    data: {
-                      'account_ids': _selected.toList(),
-                      'fields': payload,
-                      'overwrite': !onlyEmpty,
-                      'dry_run': dryRun,
-                    },
-                    options: Options(
-                        receiveTimeout: const Duration(minutes: 5)),
-                  );
-              setSheet(() =>
-                  result = (response.data as Map).cast<String, dynamic>());
-              if (!dryRun) {
-                await _loadAccounts();
-                if (mounted) {
-                  setState(() {
-                    _selected.clear();
-                    _selectMode = false;
-                  });
-                }
-              }
-            } catch (e) {
-              setSheet(() => error = _bulkError(e));
-            } finally {
-              setSheet(() => busy = false);
-            }
-          }
-
-          final cs = Theme.of(ctx).colorScheme;
-          return DraggableScrollableSheet(
-            expand: false,
-            initialChildSize: 0.8,
-            maxChildSize: 0.95,
-            builder: (_, controller) => ListView(
-              controller: controller,
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-              children: [
-                Text('Заполнить поля у ${_selected.length} счетов',
-                    style: const TextStyle(
-                        fontSize: 17, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 4),
-                Text(
-                  'Отметьте поля, которые нужно проставить. Остальные не '
-                  'изменятся.',
-                  style: TextStyle(
-                      fontSize: 12, color: cs.onSurface.withAlpha(160)),
-                ),
-                const SizedBox(height: 12),
-                for (final field in fields)
-                  _bulkFieldRow(field, enabled, values, setSheet),
-                CheckboxListTile(
-                  value: onlyEmpty,
-                  onChanged: (v) => setSheet(() => onlyEmpty = v ?? false),
-                  contentPadding: EdgeInsets.zero,
-                  controlAffinity: ListTileControlAffinity.leading,
-                  title: const Text('Только там, где пусто',
-                      style: TextStyle(fontSize: 14)),
-                  subtitle: Text(
-                    'Счета, где поле уже заполнено, останутся как есть — '
-                    'правку руками пачка не затрёт.',
-                    style: TextStyle(
-                        fontSize: 11, color: cs.onSurface.withAlpha(150)),
-                  ),
-                ),
-                if (error != null) ...[
-                  const SizedBox(height: 8),
-                  Text(error!,
-                      style: const TextStyle(
-                          fontSize: 12.5, color: Colors.red)),
-                ],
-                if (result != null) ...[
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: cs.primary.withValues(alpha: 0.07),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          result!['dry_run'] == true
-                              ? 'Предпросмотр — ничего не сохранено'
-                              : 'Готово',
-                          style: const TextStyle(
-                              fontSize: 14, fontWeight: FontWeight.w600),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Изменится счетов: ${result!['updated']}. '
-                          'Без изменений: ${result!['kept']}.',
-                          style: const TextStyle(fontSize: 12.5),
-                        ),
-                        for (final item
-                            in (result!['by_field'] as List? ?? const []))
-                          Text('• ${item['field']}: ${item['count']}',
-                              style: const TextStyle(fontSize: 11.5)),
-                        for (final w
-                            in (result!['warnings'] as List? ?? const []))
-                          Text('• $w', style: const TextStyle(fontSize: 11.5)),
-                      ],
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: busy ? null : () => send(dryRun: true),
-                        child: const Text('Проверить'),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: FilledButton(
-                        onPressed: busy ? null : () => send(dryRun: false),
-                        child: Text(busy ? 'Подождите…' : 'Применить'),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          );
-        },
-      ),
+      title: 'Заполнить поля у счетов',
+      count: _selected.length,
+      fields: fields,
+      onSubmit: (payload, {required overwrite, required dryRun}) async {
+        final response = await ref.read(dioProvider).post(
+              '/accounts/bulk-update',
+              data: {
+                'account_ids': _selected.toList(),
+                'fields': payload,
+                'overwrite': overwrite,
+                'dry_run': dryRun,
+              },
+              options: Options(receiveTimeout: const Duration(minutes: 5)),
+            );
+        return (response.data as Map).cast<String, dynamic>();
+      },
     );
-  }
 
-  Widget _bulkFieldRow(
-    _BulkField field,
-    Set<String> enabled,
-    Map<String, String?> values,
-    void Function(void Function()) setSheet,
-  ) {
-    final on = enabled.contains(field.key);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Checkbox(
-            value: on,
-            onChanged: (v) => setSheet(() {
-              if (v == true) {
-                enabled.add(field.key);
-              } else {
-                enabled.remove(field.key);
-              }
-            }),
-          ),
-          Expanded(
-            child: field.options == null
-                ? TextField(
-                    enabled: on,
-                    keyboardType: field.number
-                        ? const TextInputType.numberWithOptions(decimal: true)
-                        : TextInputType.text,
-                    decoration: InputDecoration(
-                      labelText: field.label,
-                      hintText: field.hint,
-                      isDense: true,
-                      border: const OutlineInputBorder(),
-                    ),
-                    onChanged: (text) => values[field.key] = text,
-                  )
-                : DropdownButtonFormField<String>(
-                    initialValue: values[field.key],
-                    isExpanded: true,
-                    decoration: InputDecoration(
-                      labelText: field.label,
-                      isDense: true,
-                      border: const OutlineInputBorder(),
-                    ),
-                    items: [
-                      for (final option in field.options!)
-                        DropdownMenuItem(value: option, child: Text(option)),
-                    ],
-                    onChanged: on
-                        ? (v) => setSheet(() => values[field.key] = v)
-                        : null,
-                  ),
-          ),
-        ],
-      ),
-    );
+    if (applied) {
+      await _loadAccounts();
+      if (mounted) {
+        setState(() {
+          _selected.clear();
+          _selectMode = false;
+        });
+      }
+    }
   }
 
   /// Метка поля ГИС: значение или «—», если пусто.
@@ -459,23 +321,6 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
         ),
       ),
     );
-  }
-
-  String _bulkError(Object e) {
-    if (e is DioException) {
-      final data = e.response?.data;
-      if (data is Map && data['detail'] != null) {
-        final detail = data['detail'];
-        if (detail is List) {
-          return detail
-              .map((x) => x is Map ? '${x['msg'] ?? x}' : '$x')
-              .join('; ');
-        }
-        return '$detail';
-      }
-      return e.message ?? 'Ошибка сети';
-    }
-    return '$e';
   }
 
   @override
@@ -1072,42 +917,5 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
         ),
       );
     }
-  }
-}
-
-
-/// Поле массовой правки: что показать и как отдать серверу.
-class _BulkField {
-  final String key;
-  final String label;
-  final String? hint;
-  final bool number;
-
-  /// Значения справочника; null — свободный ввод.
-  final List<String>? options;
-
-  const _BulkField(
-    this.key,
-    this.label, {
-    this.hint,
-    this.number = false,
-    this.options,
-  });
-
-  /// Значение в том виде, в котором его ждёт схема сервера.
-  ///
-  /// Пустое поле — это ОЧИСТКА: «не менять» задаётся снятой галочкой, а
-  /// не пустым значением, иначе очистить поле пачкой было бы нельзя.
-  dynamic encode(String raw) {
-    if (raw.isEmpty) return null;
-    if (raw == 'Да') return true;
-    if (raw == 'Нет') return false;
-    if (number) {
-      final normalized = raw.replaceAll(',', '.');
-      return key.endsWith('_count')
-          ? int.tryParse(normalized)
-          : double.tryParse(normalized);
-    }
-    return raw;
   }
 }
