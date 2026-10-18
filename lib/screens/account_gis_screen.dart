@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/location_models.dart';
 import '../models/permission_key.dart';
+import '../models/gis_details_models.dart';
+import '../services/gis_details_service.dart';
 import '../services/location_service.dart';
 import 'account_details_screen.dart';
 import '../services/permission_service.dart';
@@ -70,6 +72,11 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
   bool? _isSplit;
   bool _saving = false;
 
+  /// Подъезды дома: номер подъезда ВЫБИРАЕТСЯ из заведённых, а не
+  /// вписывается цифрами — портал связывает помещение с листом
+  /// «Подъезды» дословно по номеру.
+  List<String> _houseEntrances = const [];
+
   @override
   void initState() {
     super.initState();
@@ -118,6 +125,24 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
         TextEditingController(text: _asDisplayDate(a.gisEgrpRegistrationDate));
     _isTenant = a.gisIsTenant;
     _isSplit = a.gisIsSplit;
+    _loadEntrances();
+  }
+
+  /// Ошибку глушим: без списка поле остаётся обычным вводом.
+  Future<void> _loadEntrances() async {
+    final locationId = widget.account.locationId;
+    if (locationId == null) return;
+    try {
+      final items =
+          await ref.read(gisDetailsServiceProvider).getEntrances(locationId);
+      if (!mounted) return;
+      setState(() => _houseEntrances = items
+          .map((Entrance e) => e.number.trim())
+          .where((n) => n.isNotEmpty)
+          .toList());
+    } catch (_) {
+      // выбора не будет
+    }
   }
 
   @override
@@ -233,6 +258,17 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
         ),
       ),
     );
+  }
+
+  /// Подъезды дома плюс уже сохранённый номер, которого в списке нет:
+  /// иначе значение счёта пропало бы из поля.
+  List<String> get _entranceOptions {
+    if (_houseEntrances.isEmpty) return const [];
+    final current = _entranceNumber.text.trim();
+    if (current.isEmpty || _houseEntrances.contains(current)) {
+      return _houseEntrances;
+    }
+    return [..._houseEntrances, current];
   }
 
   String? _t(TextEditingController c) =>
@@ -467,8 +503,19 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
               (v) => setState(() => _premisesCharacteristic = v),
               emptyHint: 'определяется автоматически',
             ),
-            _field(_entranceNumber, 'Номер подъезда',
-                hint: 'пусто — отдельный вход'),
+            if (_entranceOptions.isNotEmpty)
+              _dropdown(
+                'Номер подъезда',
+                _entranceOptions.contains(_entranceNumber.text.trim())
+                    ? _entranceNumber.text.trim()
+                    : null,
+                _entranceOptions,
+                (v) => setState(() => _entranceNumber.text = v ?? ''),
+                emptyHint: 'пусто — отдельный вход',
+              )
+            else
+              _field(_entranceNumber, 'Номер подъезда',
+                  hint: 'подъезды дома не заведены'),
             _tristate('Сведения подтверждены поставщиком', _confirmed,
                 (v) => setState(() => _confirmed = v)),
             _tristate('Нежилое: общее имущество МКД', _commonProperty,

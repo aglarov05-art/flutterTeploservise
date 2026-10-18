@@ -234,6 +234,33 @@ class GisService {
   /// [boilerHouseId] — котельная для домов из файла (шаблоны МКД и ЛС).
   /// Дом, которого ещё нет в приложении, создаётся и привязывается к
   /// ней; без неё дома лишь пополняют базу и не попадают в выгрузку.
+  /// Перенос данных из выгрузок личного кабинета ГИС ЖКХ.
+  ///
+  /// До трёх файлов за раз, в любом сочетании: сервер узнаёт выгрузку по
+  /// листам, а не по имени — имя содержит дату и у каждого своё.
+  /// Возвращает отчёт как есть: он разнородный (сопоставлено, поля,
+  /// листы, замечания) и показывается экраном построчно.
+  Future<Map<String, dynamic>> importPortalBundle(
+    List<String> filePaths, {
+    bool fillEmptyOnly = true,
+  }) async {
+    final form = FormData();
+    for (final path in filePaths) {
+      form.files.add(MapEntry('files', await MultipartFile.fromFile(path)));
+    }
+    final response = await _dio.post(
+      '/gis/import/portal-bundle',
+      data: form,
+      queryParameters: {'fill_empty_only': fillEmptyOnly},
+      // Три выгрузки по полтораста строк разбираются не мгновенно.
+      options: Options(
+        receiveTimeout: const Duration(minutes: 10),
+        sendTimeout: const Duration(minutes: 10),
+      ),
+    );
+    return (response.data as Map).cast<String, dynamic>();
+  }
+
   Future<GisImportResult> import(
     String kind,
     String filePath, {

@@ -5,7 +5,9 @@ import '../models/location_models.dart';
 import '../models/permission_key.dart';
 import '../services/location_service.dart';
 import '../services/permission_service.dart';
+import '../models/gis_details_models.dart';
 import '../services/base_api_service.dart';
+import '../services/gis_details_service.dart';
 import '../utils/gis_dictionaries.dart';
 import 'account_form_screen.dart';
 import 'accounts_bulk_screen.dart';
@@ -38,10 +40,16 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
   final Set<int> _selected = {};
   bool _selectMode = false;
 
+  /// Подъезды дома — чтобы в массовой правке подъезд ВЫБИРАЛСЯ, а не
+  /// вписывался цифрами: портал связывает помещение с листом
+  /// «Подъезды» дословно по номеру.
+  List<String> _houseEntrances = const [];
+
   @override
   void initState() {
     super.initState();
     _loadAccounts();
+    _loadEntrances();
     _searchController.addListener(_filterAccounts);
   }
 
@@ -49,6 +57,23 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
   void dispose() {
     _searchController.dispose();
     super.dispose();
+  }
+
+  /// Подъезды дома. Ошибку глушим: без списка поле массовой правки
+  /// остаётся обычным вводом.
+  Future<void> _loadEntrances() async {
+    try {
+      final items = await ref
+          .read(gisDetailsServiceProvider)
+          .getEntrances(widget.locationId);
+      if (!mounted) return;
+      setState(() => _houseEntrances = items
+          .map((Entrance e) => e.number.trim())
+          .where((n) => n.isNotEmpty)
+          .toList());
+    } catch (_) {
+      // выбора не будет
+    }
   }
 
   Future<void> _loadAccounts() async {
@@ -144,7 +169,11 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
     String? error;
 
     final fields = <_BulkField>[
-      const _BulkField('gis_entrance_number', 'Подъезд', hint: '1'),
+      // Подъезд — списком заведённых в доме. Ручной ввод остаётся,
+      // пока подъезды не заведены: иначе поле стало бы недоступным.
+      _BulkField('gis_entrance_number', 'Подъезд',
+          hint: _houseEntrances.isEmpty ? 'подъезды дома не заведены' : null,
+          options: _houseEntrances.isEmpty ? null : _houseEntrances),
       _BulkField('gis_premises_type', 'Тип помещения',
           options: gisPremisesTypes),
       _BulkField('gis_premises_characteristic', 'Характеристика помещения',

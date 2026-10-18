@@ -3,12 +3,19 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../models/gis_details_models.dart';
 import '../services/base_api_service.dart';
+import '../services/gis_details_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
 
 /// Откуда брать номера квартир.
 enum _Source { range, list, file }
+
+/// Подписи пустого выбора: «ничего не выбрано» в списке должно быть
+/// обычным пунктом, иначе снять выбранное значение нельзя.
+const _entranceNotSet = 'не указывать';
+const _characteristicAuto = 'определяется автоматически';
 
 /// Массовое создание лицевых счетов по номерам квартир.
 ///
@@ -40,7 +47,19 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
   final _area = TextEditingController();
   /// Подъезд на всю партию — колонка C листа «Жилые помещения» шаблона
   /// МКД. Колонка «Подъезд» в файле важнее этого значения.
+  ///
+  /// Выбирается ИЗ ПОДЪЕЗДОВ ДОМА, а не вводится цифрами: портал
+  /// связывает помещение с листом «Подъезды» дословно по номеру, и
+  /// «1 подъезд» или «01» вместо «1» рвут связь. Ручной ввод остаётся
+  /// только когда подъезды дома ещё не заведены.
   final _entrance = TextEditingController();
+  List<String> _houseEntrances = const [];
+  bool _entrancesLoaded = false;
+
+  /// Доля внесения платы: помещение целиком за одним счётом — 100 %.
+  /// Портал поле требует, поэтому заполнено по умолчанию.
+  final _paymentShare = TextEditingController(text: '100');
+  String? _premisesCharacteristic;
 
   /// Откуда брать номера квартир.
   _Source _source = _Source.range;
@@ -51,9 +70,37 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
   String? _error;
 
   @override
+  void initState() {
+    super.initState();
+    _loadEntrances();
+  }
+
+  /// Подъезды дома — для выбора вместо ручного ввода.
+  ///
+  /// Ошибку глушим: без списка поле превращается в обычный ввод, падать
+  /// экрану из-за необязательной подсказки незачем.
+  Future<void> _loadEntrances() async {
+    try {
+      final items = await ref
+          .read(gisDetailsServiceProvider)
+          .getEntrances(widget.locationId);
+      if (!mounted) return;
+      setState(() {
+        _houseEntrances = items
+            .map((Entrance e) => e.number.trim())
+            .where((n) => n.isNotEmpty)
+            .toList();
+        _entrancesLoaded = true;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _entrancesLoaded = true);
+    }
+  }
+
+  @override
   void dispose() {
     for (final c in [_from, _to, _list, _numberTemplate, _jkuTemplate, _area,
-      _entrance]) {
+      _entrance, _paymentShare]) {
       c.dispose();
     }
     super.dispose();
@@ -163,6 +210,8 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
                 'account_type': _accountType,
                 if (_entrance.text.trim().isNotEmpty)
                   'entrance_number': _entrance.text.trim(),
+                if (_premisesCharacteristic != null)
+                  'premises_characteristic': _premisesCharacteristic,
                 'prefer_file_numbers': true,
               },
               options: Options(
@@ -186,6 +235,11 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
                 'account_type': _accountType,
                 if (_entrance.text.trim().isNotEmpty)
                   'entrance_number': _entrance.text.trim(),
+                if (_premisesCharacteristic != null)
+                  'premises_characteristic': _premisesCharacteristic,
+                if (_paymentShare.text.trim().isNotEmpty)
+                  'payment_share': double.tryParse(
+                      _paymentShare.text.trim().replaceAll(',', '.')),
                 if (_area.text.trim().isNotEmpty)
                   'area':
                       double.tryParse(_area.text.trim().replaceAll(',', '.')),
@@ -277,8 +331,32 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
           const SizedBox(height: 6),
           _header('Как нумеровать'),
           _field(_numberTemplate, 'Шаблон номера ЛС', hint: '{house}-{apt}'),
+          // Предпросмотр с длиной: номер ЛС у расчётных центров
+          // фиксированной длины (обычно 11 знаков), а по одному шаблону
+          // этого не видно — «{house}-{apt}» даёт то 4 знака, то 6.
+          _preview('Номер ЛС', _numberTemplate.text),
+          // Готовые шаблоны: набирать «{house:4}{apt:4}{id:3}» руками
+          // никто не станет, а именно он даёт ровно 11 знаков.
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final preset in _numberPresets)
+                ActionChip(
+                  label: Text(preset.label,
+                      style: const TextStyle(fontSize: 11)),
+                  tooltip: preset.template,
+                  onPressed: _busy
+                      ? null
+                      : () => setState(
+                          () => _numberTemplate.text = preset.template),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
           _field(_jkuTemplate, 'Шаблон идентификатора ЖКУ',
               hint: 'ЖКУ-{house}-{apt}'),
+          _preview('Идентификатор ЖКУ', _jkuTemplate.text),
           if (_source == _Source.file)
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
@@ -293,8 +371,11 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
             padding: const EdgeInsets.only(bottom: 14),
             child: Text(
               '{house} — номер дома из адреса, {apt} — номер квартиры, '
-              '{n} — порядковый номер.\n'
-              'Например «{house}-{apt}» для дома 27 даст 27-1, 27-2, 27-3…',
+              '{n} — порядковый в партии, {id} — id дома, {year}/{yy} — год.\n'
+              'ШИРИНА ЧЕРЕЗ ДВОЕТОЧИЕ: {apt:4} даст 0001, {house:4} — 0027. '
+              'Так собирается номер постоянной длины: {house:4}{apt:4}{id:3} '
+              '— ровно 11 знаков.\n'
+              'Без ширины «{house}-{apt}» для дома 27 даёт 27-1, 27-2, 27-3…',
               style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140)),
             ),
           ),
@@ -304,15 +385,56 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
               (v) => setState(() => _premisesType = v!)),
           _dropdown('Тип лицевого счёта', _accountType, gisAccountTypes,
               (v) => setState(() => _accountType = v!)),
-          _field(_entrance, 'Подъезд (для всей партии)'),
+          // Подъезд — списком заведённых в доме, а не цифрами руками.
+          if (_houseEntrances.isNotEmpty)
+            _dropdown(
+              'Подъезд (для всей партии)',
+              _houseEntrances.contains(_entrance.text.trim())
+                  ? _entrance.text.trim()
+                  : _entranceNotSet,
+              [_entranceNotSet, ..._houseEntrances],
+              (v) => setState(() => _entrance.text =
+                  (v == null || v == _entranceNotSet) ? '' : v),
+            )
+          else
+            _field(_entrance, 'Подъезд (для всей партии)',
+                hint: _entrancesLoaded ? 'подъезды дома не заведены' : '…'),
           Padding(
             padding: const EdgeInsets.only(bottom: 14),
             child: Text(
-              'Подъезд — колонка C листа «Жилые помещения» шаблона МКД. '
-              'Пусто — портал считает помещение помещением с отдельным '
-              'входом. Если подъездов несколько, загружайте по одному '
-              'или распределите квартиры в карточке дома '
-              '(«Подъезды и лифты»). Колонка «Подъезд» в файле важнее.',
+              _houseEntrances.isEmpty
+                  ? 'Подъезды дома не заведены — номер вписывается руками. '
+                      'Заведите их в карточке дома («Подъезды и лифты»), и '
+                      'здесь появится выбор: портал связывает помещение с '
+                      'подъездом дословно по номеру.'
+                  : 'Колонка C листа «Жилые помещения» шаблона МКД. Пусто — '
+                      'помещение с отдельным входом. Если подъездов '
+                      'несколько, создавайте партию на каждый или '
+                      'распределите квартиры в карточке дома. Колонка '
+                      '«Подъезд» в файле важнее этого значения.',
+              style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140)),
+            ),
+          ),
+          // Характеристика помещения обязательна, когда сведения
+          // подтверждены поставщиком, — иначе портал отвечает INT004144
+          // на всех строках листа «Жилые помещения».
+          _dropdown(
+            'Характеристика помещения',
+            _premisesCharacteristic ?? _characteristicAuto,
+            [_characteristicAuto, ...gisPremisesCharacteristics],
+            (v) => setState(() => _premisesCharacteristic =
+                (v == null || v == _characteristicAuto) ? null : v),
+          ),
+          _field(_paymentShare, 'Доля внесения платы, %',
+              hint: '100', number: true),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: Text(
+              'Характеристика «определяется автоматически» — сервер выведет '
+              'её при выгрузке: общежитие по типу дома, «Квартира '
+              'коммунального заселения» при наличии комнат, иначе '
+              '«Отдельная квартира». Доля платы 100 % — помещение целиком '
+              'за одним счётом.',
               style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140)),
             ),
           ),
@@ -565,6 +687,90 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
         ),
       );
 
+  /// Номер дома из названия — тем же правилом, что и на сервере:
+  /// последнее «д. N», иначе последнее число строки.
+  String get _houseNumber {
+    final name = widget.locationName ?? '';
+    final dom = RegExp(
+      r'(?:^|[\s,;])(?:д|дом|влд|домовладение)\.?\s*№?\s*(\d+[\w/-]*)',
+      caseSensitive: false,
+    ).allMatches(name).toList();
+    if (dom.isNotEmpty) return dom.last.group(1) ?? '';
+    final nums = RegExp(r'\d+[а-яА-Яa-zA-Z]?').allMatches(name).toList();
+    return nums.isEmpty ? '' : (nums.last.group(0) ?? '');
+  }
+
+  /// Первый номер помещения партии — на нём и показываем пример.
+  String get _firstApartment {
+    if (_source == _Source.list) {
+      return _apartments.isEmpty ? '1' : _apartments.first;
+    }
+    if (_source == _Source.file) {
+      final first = _fileRows.isEmpty ? null : _fileRows.first['apartment'];
+      return (first ?? '1').toString();
+    }
+    return _from.text.trim().isEmpty ? '1' : _from.text.trim();
+  }
+
+  /// Подстановка значений — те же правила, что на сервере
+  /// (`_fill_template`): ширина через двоеточие, год, id дома.
+  ///
+  /// Считаем на клиенте, чтобы пример менялся сразу при вводе, без
+  /// обращения к серверу. Источник истины — сервер: он и собирает
+  /// настоящие номера.
+  String _applyTemplate(String template) {
+    final now = DateTime.now().year;
+    final values = {
+      'house': _houseNumber,
+      'apt': _firstApartment,
+      'n': '1',
+      'id': widget.locationId.toString(),
+      'year': now.toString(),
+      'yy': (now % 100).toString().padLeft(2, '0'),
+    };
+    return template.replaceAllMapped(
+      RegExp(r'\{(house|apt|n|id|year|yy)(?::(\d{1,2}))?\}'),
+      (m) {
+        final value = values[m.group(1)] ?? '';
+        final width = m.group(2);
+        return width == null ? value : value.padLeft(int.parse(width), '0');
+      },
+    ).trim();
+  }
+
+  /// Строка «получится: … · N знаков».
+  Widget _preview(String label, String template) {
+    final cs = Theme.of(context).colorScheme;
+    if (template.trim().isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Text('$label не будет заполнен',
+            style: TextStyle(
+                fontSize: 11.5, color: cs.onSurface.withAlpha(150))),
+      );
+    }
+    final result = _applyTemplate(template);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        children: [
+          Icon(Icons.arrow_right_alt, size: 16,
+              color: cs.onSurface.withAlpha(140)),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Text(
+              '$label: $result  ·  ${result.length} знаков',
+              style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: cs.onSurface.withAlpha(200)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _field(
     TextEditingController controller,
     String label, {
@@ -611,3 +817,22 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
         ),
       );
 }
+
+
+/// Готовый шаблон номера ЛС.
+class _NumberPreset {
+  final String label;
+  final String template;
+
+  const _NumberPreset(this.label, this.template);
+}
+
+/// Чаще всего нужны два вида: короткий «дом-квартира» для своей
+/// нумерации и номер постоянной длины для расчётного центра и банка.
+const _numberPresets = <_NumberPreset>[
+  _NumberPreset('дом-квартира', '{house}-{apt}'),
+  _NumberPreset('11 знаков', '{house:4}{apt:4}{id:3}'),
+  _NumberPreset('год + дом + квартира', '{yy}{house:3}{apt:4}'),
+  _NumberPreset('дом + квартира, 8 знаков', '{house:4}{apt:4}'),
+  _NumberPreset('по порядку', '{house}-{n:4}'),
+];

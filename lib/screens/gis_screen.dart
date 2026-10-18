@@ -10,6 +10,7 @@ import '../services/file_export_helper.dart';
 import '../services/gis_service.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
+import 'gis_transfer_screen.dart';
 import 'gis_executors_screen.dart';
 
 final gisTemplatesProvider = FutureProvider<List<GisTemplateInfo>>((ref) async {
@@ -661,7 +662,14 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             // иконкой в заголовке: его заполняют ДО первого ответа на
             // обращение, и в иконке его просто не находят.
             _executorsEntry(),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
+            // Перенос из выгрузок личного кабинета — рядом с шаблонами,
+            // но отдельной карточкой: это не шаблон портала, а
+            // заполнение приложения тем, что в портале уже есть.
+            if (canImport) ...[
+              _transferEntry(),
+              const SizedBox(height: 16),
+            ],
             for (final t in list)
               _TemplateCard(
                 info: t,
@@ -679,6 +687,34 @@ class _GisScreenState extends ConsumerState<GisScreen> {
               ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// Вход в массовое заполнение данных из выгрузок портала.
+  Widget _transferEntry() {
+    final cs = Theme.of(context).colorScheme;
+    return Card(
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor: Colors.teal.withValues(alpha: 0.15),
+          child: const Icon(Icons.sync_alt, color: Colors.teal),
+        ),
+        title: const Text('Массовое заполнение данных',
+            style: TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text(
+          'Три выгрузки личного кабинета — объекты жилищного фонда, ЕЛС и '
+          'лицевые счета — заполняют поля приложения за вас',
+          style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(160)),
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: _busy
+            ? null
+            : () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => const GisTransferScreen(),
+                )),
       ),
     );
   }
