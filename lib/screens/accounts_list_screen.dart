@@ -87,13 +87,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
 
       if (response.statusCode == 200) {
         final data = (response.data as List).cast<Map<String, dynamic>>();
-        // Debug: check resident field
-        for (final a in data) {
-          if ((a['address'] ?? '').toString().contains('25')) {
-            debugPrint('🔍 ACC ${a['account_number']}: resident=${a['resident']}');
-          }
-        }
-        // Get location name from first account
+        // Имя дома — из первого счёта
         if (data.isNotEmpty) {
           _locationName = data.first['location_name'] ?? data.first['address'] ?? '';
         }
@@ -120,10 +114,48 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
         final fio = (a['fio'] ?? '').toString().toLowerCase();
         final address = (a['address'] ?? '').toString().toLowerCase();
         final jku = (a['jku_identifier'] ?? '').toString().toLowerCase();
-        return accountNum.contains(query) || fio.contains(query) || 
-               address.contains(query) || jku.contains(query);
+        // ЕЛС и номер помещения тоже ищутся: по ним оператор сверяется
+        // с выгрузками портала, а раньше поиск их не находил.
+        final els = (a['gis_els'] ?? '').toString().toLowerCase();
+        final premises =
+            (a['gis_premises_number'] ?? '').toString().toLowerCase();
+        return accountNum.contains(query) || fio.contains(query) ||
+               address.contains(query) || jku.contains(query) ||
+               els.contains(query) || premises.contains(query);
       }).toList();
     });
+  }
+
+  /// Фильтр «что не заполнено» — чем закрывать пробелы перед выгрузкой.
+  ///
+  /// Главный сценарий массовой правки: найти счета без подъезда (или без
+  /// ЕЛС, площади, номера помещения), отметить всё найденное и
+  /// проставить значение пачкой. Без фильтра такие счета приходилось
+  /// искать глазами по сотне карточек.
+  static const _gaps = <String, String>{
+    'gis_entrance_number': 'без подъезда',
+    'gis_premises_number': 'без номера помещения',
+    'gis_els': 'без ЕЛС',
+    'jku_identifier': 'без идентификатора ЖКУ',
+    'area': 'без площади',
+  };
+
+  /// Выбранный фильтр пробелов; null — показывать всё.
+  String? _gapFilter;
+
+  bool _isBlank(Map<String, dynamic> account, String field) {
+    final value = account[field];
+    if (value == null) return true;
+    if (value is String) return value.trim().isEmpty;
+    if (value is num) return value == 0;
+    return false;
+  }
+
+  /// Счета после поиска И фильтра пробелов.
+  List<Map<String, dynamic>> get _visibleAccounts {
+    final filter = _gapFilter;
+    if (filter == null) return _filteredAccounts;
+    return _filteredAccounts.where((a) => _isBlank(a, filter)).toList();
   }
 
   void _toggle(int accountId) {
@@ -142,7 +174,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
   /// поиском по адресу).
   void _selectAllFiltered() {
     setState(() {
-      final ids = _filteredAccounts
+      final ids = _visibleAccounts
           .map((a) => a['id'] as int?)
           .whereType<int>()
           .toSet();
@@ -404,6 +436,31 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
     );
   }
 
+  /// Метка поля ГИС: значение или «—», если пусто.
+  ///
+  /// Пустое показываем тускло, но ПОКАЗЫВАЕМ: иначе непонятно, поле не
+  /// заполнено или его вообще не существует.
+  Widget _gisChip(String label, String value) {
+    final filled = value.trim().isNotEmpty;
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(
+        color: filled
+            ? cs.primary.withValues(alpha: 0.10)
+            : cs.onSurface.withAlpha(14),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        '$label ${filled ? value : '—'}',
+        style: TextStyle(
+          fontSize: 10.5,
+          color: filled ? cs.primary : cs.onSurface.withAlpha(110),
+        ),
+      ),
+    );
+  }
+
   String _bulkError(Object e) {
     if (e is DioException) {
       final data = e.response?.data;
@@ -512,13 +569,43 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
             ),
           ),
           
+          // Пробелы в данных — чипами: по ним и собирается партия для
+          // массовой правки.
+          SizedBox(
+            height: 38,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              children: [
+                for (final entry in _gaps.entries)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: FilterChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(
+                        '${entry.value} · '
+                        '${_filteredAccounts.where((a) => _isBlank(a, entry.key)).length}',
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                      selected: _gapFilter == entry.key,
+                      onSelected: (on) => setState(
+                          () => _gapFilter = on ? entry.key : null),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+
           // Счётчик
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                'Найдено: ${_filteredAccounts.length} из ${_accounts.length}',
+                _gapFilter == null
+                    ? 'Найдено: ${_visibleAccounts.length} из ${_accounts.length}'
+                    : 'Не заполнено «${_gaps[_gapFilter]!.replaceFirst('без ', '')}»: '
+                        '${_visibleAccounts.length} из ${_filteredAccounts.length}',
                 style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
               ),
             ),
@@ -530,7 +617,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
                 ? const Center(child: CircularProgressIndicator())
                 : _error != null
                     ? Center(child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)))
-                    : _filteredAccounts.isEmpty
+                    : _visibleAccounts.isEmpty
                         ? const Center(child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -545,11 +632,11 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
                               // Снизу запас под кнопку «Лицевой счёт»:
                               // иначе она накрывает последнюю карточку.
                               padding: const EdgeInsets.fromLTRB(8, 0, 8, 80),
-                              itemCount: _filteredAccounts.length + 1,
+                              itemCount: _visibleAccounts.length + 1,
                               itemBuilder: (context, index) {
                                 if (index == 0) return _swipeHint();
                                 return _buildAccountCard(
-                                    _filteredAccounts[index - 1]);
+                                    _visibleAccounts[index - 1]);
                               },
                             ),
                           ),
@@ -752,6 +839,31 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
                         style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
                         overflow: TextOverflow.ellipsis,
                       ),
+                    // Подъезд, помещение и ЕЛС — прямо в карточке: по
+                    // ним видно, что ещё не заполнено перед выгрузкой в
+                    // портал. Раньше это приходилось открывать по
+                    // одному счёту.
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          _gisChip(
+                            'подъезд',
+                            (account['gis_entrance_number'] ?? '').toString(),
+                          ),
+                          _gisChip(
+                            'пом.',
+                            (account['gis_premises_number'] ?? '').toString(),
+                          ),
+                          _gisChip(
+                            'ЕЛС',
+                            (account['gis_els'] ?? '').toString(),
+                          ),
+                        ],
+                      ),
+                    ),
                     if (cadastral.isNotEmpty)
                       Text(
                         'Кадастр: $cadastral',

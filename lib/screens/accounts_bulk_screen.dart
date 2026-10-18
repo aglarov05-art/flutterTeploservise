@@ -120,6 +120,11 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
   /// Сколько строк в файле ВСЕГО, а не показано в предпросмотре.
   int _fileTotal = 0;
 
+  /// Замечания разбора файла: формулы без значения, повторы квартир.
+  /// Это НЕ отказ — строки всё равно загрузятся, поэтому показываем их
+  /// отдельно от ошибки.
+  List<String> _fileWarnings = const [];
+
   List<String> get _apartments {
     if (_source != _Source.list) return const [];
     return _list.text
@@ -499,15 +504,38 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
   Widget _filePicker(ColorScheme cs) {
     const names = {
       'apartment': 'номер квартиры',
+      'house_address': 'адрес дома',
       'area': 'общая площадь',
       'living_area': 'жилая площадь',
       'heated_area': 'отапливаемая площадь',
       'fio': 'ФИО',
+      'last_name': 'фамилия',
+      'first_name': 'имя',
+      'middle_name': 'отчество',
       'residents': 'проживающих',
       'rooms': 'комнат',
       'phone': 'телефон',
+      'email': 'почта',
       'account_number': 'номер ЛС',
+      'els': 'ЕЛС',
+      'jku_identifier': 'идентификатор ЖКУ',
+      'snils': 'СНИЛС',
+      'doc_type': 'вид документа',
+      'doc_series': 'серия документа',
+      'doc_number': 'номер документа',
+      'doc_date': 'дата документа',
+      'ogrn': 'ОГРН',
+      'kpp': 'КПП',
+      'cadastral_number': 'кадастровый номер',
+      'premises_type': 'тип помещения',
+      'room_number': 'номер комнаты',
+      'payment_share': 'доля внесения платы',
+      'entrance': 'подъезд',
     };
+    //: Без номера квартиры из файла не создать ни одного счёта — об
+    //: этом надо сказать до нажатия «Создать», а не после.
+    final missingKey = _fileColumns.isNotEmpty &&
+        !_fileColumns.values.contains('apartment');
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -524,6 +552,38 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
           'автоматически.',
           style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140)),
         ),
+        if (missingKey) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: AppTheme.warningOrange.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              'Колонка с номерами квартир не распознана — счета создать '
+              'не из чего. Назовите её «Номер квартиры» (или «№ кв.») и '
+              'выберите файл заново.',
+              style: TextStyle(
+                  fontSize: 11.5, color: AppTheme.warningOrange),
+            ),
+          ),
+        ],
+        if (_fileWarnings.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Text('Замечания разбора (${_fileWarnings.length}):',
+              style: TextStyle(
+                  fontSize: 11.5, color: cs.onSurface.withAlpha(165))),
+          const SizedBox(height: 2),
+          for (final w in _fileWarnings.take(5))
+            Text('• $w',
+                style: TextStyle(
+                    fontSize: 11, color: cs.onSurface.withAlpha(165))),
+          if (_fileWarnings.length > 5)
+            Text('…и ещё ${_fileWarnings.length - 5}',
+                style: TextStyle(
+                    fontSize: 11, color: cs.onSurface.withAlpha(140))),
+        ],
         if (_fileColumns.isNotEmpty) ...[
           const SizedBox(height: 10),
           Text('Распознаны колонки:',
@@ -589,6 +649,8 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
       _busy = true;
       _error = null;
       _result = null;
+      // Замечания прошлого файла к новому отношения не имеют.
+      _fileWarnings = const [];
       _fileName = picked!.files.single.name;
     });
     try {
@@ -613,7 +675,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
         final warns = ((data['warnings'] as List?) ?? const [])
             .map((e) => e.toString())
             .toList();
-        if (warns.isNotEmpty) _error = warns.first;
+        _fileWarnings = warns;
       });
     } catch (e) {
       setState(() {
