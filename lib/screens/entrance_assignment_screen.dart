@@ -58,7 +58,14 @@ class _EntranceAssignmentScreenState
   late List<_Row> _rows;
 
   /// Квартир в доме — для кнопки «Разбить поровну».
+  ///
+  /// Заполняется САМО по размещённым помещениям: вводить число руками
+  /// бессмысленно, приложение знает его точнее — это количество жилых
+  /// лицевых счетов дома.
   final _total = TextEditingController();
+
+  /// Сколько помещений посчитал сервер; null — ещё не ответил.
+  int? _placedCount;
 
   bool _overwrite = false;
   bool _busy = false;
@@ -67,6 +74,10 @@ class _EntranceAssignmentScreenState
 
   /// Предпросмотр это или уже сохранение — итог показывается по-разному.
   bool _resultIsPreview = true;
+
+  /// Чем считали в последний раз: автоматически или по диапазонам.
+  /// От этого зависит, что повторять кнопкой «с перезаписью».
+  bool _lastWasAuto = false;
 
   @override
   void initState() {
@@ -78,6 +89,28 @@ class _EntranceAssignmentScreenState
     _rows = (numbers.isEmpty ? <String>['1'] : numbers)
         .map((n) => _Row(n))
         .toList();
+    _loadPlaced();
+  }
+
+  /// Количество размещённых помещений — с сервера.
+  ///
+  /// Ошибку глушим: без числа поле просто остаётся пустым и его можно
+  /// заполнить руками.
+  Future<void> _loadPlaced() async {
+    try {
+      final response = await ref
+          .read(dioProvider)
+          .get('/locations/${widget.locationId}/computed-stats');
+      final data = (response.data as Map).cast<String, dynamic>();
+      final count = (data['living_count'] as num?)?.toInt() ?? 0;
+      if (!mounted || count <= 0) return;
+      setState(() {
+        _placedCount = count;
+        if (_total.text.trim().isEmpty) _total.text = count.toString();
+      });
+    } catch (_) {
+      // число впишут руками
+    }
   }
 
   @override
@@ -147,6 +180,7 @@ class _EntranceAssignmentScreenState
       setState(() {
         _result = (response.data as Map).cast<String, dynamic>();
         _resultIsPreview = dryRun;
+        _lastWasAuto = true;
       });
     } catch (e) {
       setState(() => _error = _message(e));
@@ -197,6 +231,7 @@ class _EntranceAssignmentScreenState
       setState(() {
         _result = (response.data as Map).cast<String, dynamic>();
         _resultIsPreview = dryRun;
+        _lastWasAuto = false;
       });
     } catch (e) {
       setState(() => _error = _message(e));
@@ -322,10 +357,14 @@ class _EntranceAssignmentScreenState
                   controller: _total,
                   keyboardType: TextInputType.number,
                   inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Всего квартир в доме',
+                    helperText: _placedCount == null
+                        ? null
+                        : 'размещено помещений: $_placedCount',
+                    helperMaxLines: 2,
                     isDense: true,
-                    border: OutlineInputBorder(),
+                    border: const OutlineInputBorder(),
                   ),
                 ),
               ),
@@ -474,6 +513,8 @@ class _EntranceAssignmentScreenState
     final updated = result['updated'] ?? 0;
     final kept = result['kept'] ?? 0;
     final without = result['without_entrance'] ?? 0;
+    final blocked = (result['blocked_by_filled'] as num?)?.toInt() ?? 0;
+    final same = (result['already_same'] as num?)?.toInt() ?? 0;
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -497,6 +538,48 @@ class _EntranceAssignmentScreenState
                     'Без подъезда: $without.',
             style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(185)),
           ),
+          // ПОЧЕМУ НИЧЕГО НЕ ИЗМЕНИЛОСЬ — сразу под числами.
+          //
+          // «Проставлено 0, оставлено 165» выглядит поломкой, хотя
+          // причина обычная: подъезд уже стоит, а перезапись выключена.
+          // Здесь же и кнопка, которая повторяет расчёт с перезаписью —
+          // иначе оператору надо догадаться вернуться к галочке.
+          if (blocked > 0) ...[
+            const SizedBox(height: 8),
+            Text(
+              'У $blocked помещений подъезд уже заполнен другим значением, '
+              'а перезапись выключена.',
+              style: const TextStyle(fontSize: 12, color: Colors.orange),
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 32),
+                ),
+                onPressed: _busy
+                    ? null
+                    : () {
+                        setState(() => _overwrite = true);
+                        _lastWasAuto
+                            ? _auto(dryRun: _resultIsPreview)
+                            : _send(dryRun: _resultIsPreview);
+                      },
+                icon: const Icon(Icons.autorenew, size: 16),
+                label: const Text('Повторить с перезаписью',
+                    style: TextStyle(fontSize: 12)),
+              ),
+            ),
+          ] else if (same > 0 && updated == 0) ...[
+            const SizedBox(height: 6),
+            Text(
+              'У всех $same помещений подъезд уже совпадает с расчётом — '
+              'менять нечего.',
+              style: TextStyle(
+                  fontSize: 12, color: cs.onSurface.withAlpha(165)),
+            ),
+          ],
           if (byEntrance.isNotEmpty) ...[
             const SizedBox(height: 8),
             Wrap(
