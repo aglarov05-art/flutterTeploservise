@@ -112,6 +112,7 @@ class LocationService {
   Future<void> deleteSavedLocation(int id, {bool force = false}) async {
     try {
       await _dio.delete('/locations/$id', queryParameters: {
+        'device_id': 'del-${DateTime.now().millisecondsSinceEpoch}',
         if (force) 'force': true,
       });
     } on DioException catch (e) {
@@ -132,10 +133,15 @@ class LocationService {
     List<int> ids, {
     bool force = false,
   }) async {
-    final response = await _dio.post('/locations/bulk-delete', data: {
-      'location_ids': ids,
-      'force': force,
-    });
+    final response = await _dio.post('/locations/bulk-delete',
+      data: {
+        'location_ids': ids,
+        'force': force,
+      },
+      queryParameters: {
+        'device_id': 'bulk-${DateTime.now().millisecondsSinceEpoch}',
+      },
+    );
     final result = response.data as Map<String, dynamic>;
 
     // Чистим из локальной БД удалённые дома.
