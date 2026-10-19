@@ -209,6 +209,102 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
 
   // ── Пакетное удаление ──
 
+  /// Удалить все адреса, не привязанные ни к одной котельной.
+  ///
+  /// Сначала считаем (dry_run) и показываем оператору, сколько адресов
+  /// уйдёт и сколько останется из-за данных: без этого числа кнопка
+  /// «удалить всё» — лотерея.
+  Future<void> _deleteUnlinked() async {
+    final svc = ref.read(locationServiceProvider);
+
+    Map<String, dynamic> preview;
+    try {
+      preview = await svc.deleteUnlinkedLocations(dryRun: true);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Не удалось посчитать: $e'),
+        backgroundColor: Colors.red.shade700,
+      ));
+      return;
+    }
+
+    final total = (preview['unlinked_total'] as num?)?.toInt() ?? 0;
+    final willDelete = (preview['will_delete'] as num?)?.toInt() ?? 0;
+    final withData = (preview['with_data'] as num?)?.toInt() ?? 0;
+
+    if (!mounted) return;
+    if (total == 0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Все адреса привязаны к котельным — удалять нечего'),
+      ));
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Удалить адреса без котельной?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Не привязано к котельным: $total'),
+            Text('Будет удалено: $willDelete'),
+            if (withData > 0) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Останется $withData — на них есть лицевые счета, тарифы, '
+                'инциденты или документы.',
+                style: const TextStyle(fontSize: 12.5),
+              ),
+            ],
+            const SizedBox(height: 8),
+            const Text(
+              'Действие безвозвратно.',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('Удалить $willDelete',
+                style: const TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isLoading = true);
+    try {
+      final result = await svc.deleteUnlinkedLocations();
+      final deleted = (result['deleted'] as num?)?.toInt() ?? 0;
+      final skipped = (result['skipped_with_data'] as num?)?.toInt() ?? 0;
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(
+          'Удалено адресов: $deleted'
+          '${skipped > 0 ? ', оставлено с данными: $skipped' : ''}',
+        ),
+        backgroundColor: Colors.green.shade700,
+      ));
+      await _loadLocations();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Удаление не прошло: $e'),
+        backgroundColor: Colors.red.shade700,
+      ));
+    }
+  }
+
   Future<void> _bulkDelete() async {
     if (_selectedIds.isEmpty) return;
 
@@ -479,12 +575,22 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
               onPressed: _bulkDelete,
             ),
           ],
-          if (!_selectionMode)
+          if (!_selectionMode) ...[
+            // Чистка справочника: адреса без котельной организация не
+            // обслуживает, а копятся они сотнями — импортом и поиском
+            // по карте.
+            IconButton(
+              icon: Icon(Icons.cleaning_services_outlined,
+                  color: theme.colorScheme.onSurface),
+              tooltip: 'Удалить все адреса без котельной',
+              onPressed: _deleteUnlinked,
+            ),
             IconButton(
               icon: Icon(Icons.add, color: theme.colorScheme.onSurface),
               tooltip: 'Добавить адрес',
               onPressed: _openAddDialog,
             ),
+          ],
         ],
       ),
       body: Column(

@@ -164,6 +164,30 @@ class LocationService {
     return result;
   }
 
+  /// Удалить все адреса организации, не привязанные ни к одной котельной.
+  ///
+  /// [dryRun] — только посчитать: сколько адресов без котельной и сколько
+  /// из них заняты лицевыми счетами, тарифами, инцидентами или
+  /// документами. Это число показывается в подтверждении.
+  /// [force] — удалять и занятые тоже.
+  Future<Map<String, dynamic>> deleteUnlinkedLocations({
+    bool dryRun = false,
+    bool force = false,
+  }) async {
+    final response = await _dio.post(
+      '/locations/delete-unlinked',
+      data: {'dry_run': dryRun, 'force': force},
+    );
+    final result = response.data as Map<String, dynamic>;
+
+    // Локальную базу после массового удаления проще перечитать целиком,
+    // чем вычислять, каких именно домов не стало: их могут быть тысячи.
+    if (!dryRun && ((result['deleted'] as num?)?.toInt() ?? 0) > 0) {
+      await _syncRepository.clearSavedLocations();
+    }
+    return result;
+  }
+
   /// Перенести ЛС и тарифы из [fromLocationId] в [toLocationId].
   Future<Map<String, dynamic>> transferAccounts({
     required int toLocationId,

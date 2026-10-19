@@ -37,6 +37,7 @@ import 'org_requisites_screen.dart';
 import 'organizations_screen.dart';
 import 'residents_management_screen.dart';
 import 'tariffs_screen.dart';
+import 'extra_services_screen.dart';
 import 'billing_screen.dart';
 import 'reports_screen.dart';
 import 'benefits_screen.dart';
@@ -690,6 +691,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const TariffsScreen()),
+              );
+            },
+          ),
+          _buildDivider(),
+          _buildNavRow(
+            icon: Icons.add_business_outlined,
+            iconColor: Colors.indigo,
+            title: 'Дополнительные услуги',
+            subtitle: 'Автостоянка, видеонаблюдение и другие услуги: '
+                'справочник и подключение лицевым счетам',
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const ExtraServicesScreen()),
               );
             },
           ),

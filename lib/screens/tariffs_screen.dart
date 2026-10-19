@@ -20,6 +20,11 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
   String? _selectedService;
   bool _showInactive = false;
 
+  /// Дополнительные услуги организации (автостоянка, видеонаблюдение):
+  /// код → название. Грузятся из справочника, потому что у каждой
+  /// организации они свои, а тариф им нужен такой же, как базовым.
+  Map<String, String> _extraServices = {};
+
   static const Map<String, String> serviceLabels = {
     'heating': 'Отопление',
     'hot_water': 'Горячая вода',
@@ -53,6 +58,15 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
     'fixed': 'фикс.',
   };
 
+  /// Все услуги, на которые можно завести тариф: базовые и
+  /// дополнительные.
+  Map<String, String> get _allServices => {...serviceLabels, ..._extraServices};
+
+  IconData _iconFor(String code) =>
+      serviceIcons[code] ?? Icons.add_business_outlined;
+
+  Color _colorFor(String code) => serviceColors[code] ?? Colors.indigo;
+
   @override
   void initState() {
     super.initState();
@@ -72,6 +86,17 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
       if (resp.statusCode == 200) {
         setState(() => _tariffs = (resp.data as List).cast<Map<String, dynamic>>());
       }
+
+      // Справочник дополнительных услуг — чтобы тариф можно было
+      // завести и на автостоянку, а в списке стояло её название, а не
+      // код.
+      final extra = await dio.get('/extra-services/',
+          queryParameters: {'active_only': true});
+      final items = (extra.data['items'] as List?) ?? [];
+      setState(() => _extraServices = {
+            for (final item in items.cast<Map<String, dynamic>>())
+              item['code'] as String: (item['name'] ?? item['code']) as String,
+          });
     } catch (e) {
       setState(() => _error = '$e');
     }
@@ -124,9 +149,9 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
         children: [
           _buildFilterChip(null, 'Все', Icons.grid_view, isDark),
           const SizedBox(width: 6),
-          ...serviceLabels.entries.map((e) => Padding(
+          ..._allServices.entries.map((e) => Padding(
             padding: const EdgeInsets.only(right: 6),
-            child: _buildFilterChip(e.key, e.value, serviceIcons[e.key]!, isDark),
+            child: _buildFilterChip(e.key, e.value, _iconFor(e.key), isDark),
           )),
         ],
       ),
@@ -195,7 +220,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
             const SizedBox(height: 16),
             Text(
               _selectedService != null
-                  ? 'Нет тарифов для ${serviceLabels[_selectedService]}'
+                  ? 'Нет тарифов для ${_allServices[_selectedService]}'
                   : 'Нет тарифов',
               style: TextStyle(fontSize: 16, color: theme.colorScheme.onSurfaceVariant),
             ),
@@ -226,7 +251,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
           final items = entry.value;
           final color = serviceColors[svc] ?? Colors.grey;
           final icon = serviceIcons[svc] ?? Icons.monetization_on;
-          final label = serviceLabels[svc] ?? svc;
+          final label = _allServices[svc] ?? svc;
 
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -443,13 +468,16 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
                         isDense: true,
                         prefixIcon: Icon(Icons.category, size: 20),
                       ),
-                      items: serviceLabels.entries.map((e) => DropdownMenuItem(
+                      isExpanded: true,
+                      items: _allServices.entries.map((e) => DropdownMenuItem(
                         value: e.key,
                         child: Row(
                           children: [
-                            Icon(serviceIcons[e.key], size: 18, color: serviceColors[e.key]),
+                            Icon(_iconFor(e.key), size: 18, color: _colorFor(e.key)),
                             const SizedBox(width: 8),
-                            Text(e.value),
+                            Flexible(
+                              child: Text(e.value, overflow: TextOverflow.ellipsis),
+                            ),
                           ],
                         ),
                       )).toList(),
@@ -459,11 +487,11 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
                   ] else ...[
                     Row(
                       children: [
-                        Icon(serviceIcons[selectedService], size: 20,
-                            color: serviceColors[selectedService]),
+                        Icon(_iconFor(selectedService), size: 20,
+                            color: _colorFor(selectedService)),
                         const SizedBox(width: 8),
                         Text(
-                          serviceLabels[selectedService] ?? selectedService,
+                          _allServices[selectedService] ?? selectedService,
                           style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
                         ),
                       ],

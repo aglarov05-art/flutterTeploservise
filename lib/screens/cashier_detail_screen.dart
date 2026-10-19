@@ -495,7 +495,37 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         border: Border(bottom: BorderSide(color: theme.dividerColor.withAlpha(40))),
       ),
       child: Row(children: [
-        Expanded(flex: isWide ? 3 : 2, child: Text(s['label'] ?? '', style: _cellStyle(size: fontSize), overflow: TextOverflow.ellipsis)),
+        Expanded(
+          flex: isWide ? 3 : 2,
+          child: Row(children: [
+            Flexible(
+              child: Text(s['label'] ?? '',
+                  style: _cellStyle(size: fontSize),
+                  overflow: TextOverflow.ellipsis),
+            ),
+            // Ответ портала по этой услуге — лист «Разделы 3-6», колонка
+            // «Статус обработки». Приходит обратным импортом: без него
+            // оператор видел только общий статус документа и не знал,
+            // какая именно услуга его завалила.
+            if ((s['gis_status'] as String?)?.isNotEmpty == true)
+              Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child: Tooltip(
+                  message: 'ГИС ЖКХ: ${s['gis_status']}',
+                  triggerMode: TooltipTriggerMode.tap,
+                  child: Icon(
+                    _gisStatusOk(s['gis_status'] as String)
+                        ? Icons.cloud_done_outlined
+                        : Icons.cloud_off_outlined,
+                    size: fontSize + 3,
+                    color: _gisStatusOk(s['gis_status'] as String)
+                        ? Colors.green
+                        : Colors.red,
+                  ),
+                ),
+              ),
+          ]),
+        ),
         Expanded(flex: 2, child: Text(_fmt(s['debt_start']), style: _cellStyle(size: fontSize), textAlign: TextAlign.right)),
         Expanded(flex: 2, child: Text(_fmt(s['charged']), style: _cellStyle(color: Colors.orange, size: fontSize), textAlign: TextAlign.right)),
         Expanded(flex: 2, child: Text(_fmt(s['paid']), style: _cellStyle(color: Colors.green, size: fontSize), textAlign: TextAlign.right)),
@@ -510,6 +540,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       ]),
     );
   }
+
+  /// Портал принял строку услуги или вернул ошибку.
+  ///
+  /// Коды ошибок шаблонов всегда начинаются с трёх букв и цифр
+  /// («INT021048», «FMT001308»); успешную обработку он пишет словами.
+  bool _gisStatusOk(String status) =>
+      !RegExp(r'^[A-Z]{3}\d{6}').hasMatch(status.trim());
 
   TextStyle _headerStyle(ThemeData theme) => TextStyle(
     fontSize: 11, fontWeight: FontWeight.w700,

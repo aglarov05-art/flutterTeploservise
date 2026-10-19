@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/location_models.dart';
 import '../models/permission_key.dart';
+import '../services/base_api_service.dart';
 import '../services/gis_details_service.dart';
 import '../services/location_service.dart';
 import '../services/permission_service.dart';
@@ -71,6 +72,10 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
   String? _docType;
   bool _saving = false;
 
+  /// Дополнительные услуги счёта (автостоянка, видеонаблюдение).
+  List<Map<String, dynamic>> _extraServices = [];
+  bool _extraLoading = false;
+
   bool get _isEditing => widget.account != null;
 
   static const _statuses = ['Активный', 'Закрыт', 'Приостановлен'];
@@ -105,6 +110,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
         ? a!.gisPremisesType
         : null;
     _docType = gisDocumentTypes.contains(a?.gisDocType) ? a!.gisDocType : null;
+    if (a != null) _loadExtraServices();
   }
 
   /// Подъезды дома — для подсказки и выбора в поле «Подъезд».
@@ -450,6 +456,14 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
                   'комнаты коммуналки, договоры найма и ТКО',
                   _openDetails,
                 ),
+                _divider(),
+                _buildLinkRow(
+                  Icons.add_business_outlined,
+                  Colors.indigo,
+                  'Дополнительные услуги',
+                  _extraSubtitle,
+                  _openExtraServices,
+                ),
               ]),
             ] else
               _hint('Комнаты, основания договоров и остальные поля ГИС ЖКХ '
@@ -599,6 +613,54 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => AccountGisScreen(account: model)),
     );
+  }
+
+  /// Подпись строки «Дополнительные услуги» в карточке: что подключено.
+  String get _extraSubtitle {
+    if (_extraLoading) return 'загрузка…';
+    final active = _extraServices
+        .where((item) => item['subscribed'] == true)
+        .map((item) => item['name'] as String)
+        .toList();
+    if (active.isEmpty) return 'автостоянка, видеонаблюдение — не подключены';
+    return active.join(', ');
+  }
+
+  /// Подключение дополнительных услуг этому счёту.
+  ///
+  /// Начисление по ним идёт ТОЛЬКО подключённым: автостоянка есть у
+  /// части квартир дома. Касса показывает подключённые услуги в
+  /// карточке документа и принимает по ним оплату.
+  Future<void> _openExtraServices() async {
+    final model = widget.account;
+    if (model == null) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => _AccountExtraServicesSheet(accountId: model.id),
+    );
+    await _loadExtraServices();
+  }
+
+  Future<void> _loadExtraServices() async {
+    final model = widget.account;
+    if (model == null) return;
+    setState(() => _extraLoading = true);
+    try {
+      final resp = await ref
+          .read(dioProvider)
+          .get('/extra-services/accounts/${model.id}');
+      final items = (resp.data['items'] as List?) ?? [];
+      if (!mounted) return;
+      setState(() {
+        _extraServices = items.cast<Map<String, dynamic>>();
+        _extraLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _extraLoading = false);
+    }
   }
 
   void _openDetails() {
@@ -1070,4 +1132,163 @@ class _Option {
   final String label;
 
   const _Option(this.value, this.label);
+}
+
+
+/// Подключение дополнительных услуг конкретному лицевому счёту.
+///
+/// Услуги заводятся в справочнике («Настройки → Дополнительные
+/// услуги»), здесь только переключатель «начислять / не начислять»
+/// этому счёту. Отключение не удаляет историю: долг по прошлым
+/// периодам остаётся, и касса продолжает показывать услугу, пока он не
+/// закрыт.
+class _AccountExtraServicesSheet extends ConsumerStatefulWidget {
+  const _AccountExtraServicesSheet({required this.accountId});
+
+  final int accountId;
+
+  @override
+  ConsumerState<_AccountExtraServicesSheet> createState() =>
+      _AccountExtraServicesSheetState();
+}
+
+class _AccountExtraServicesSheetState
+    extends ConsumerState<_AccountExtraServicesSheet> {
+  List<Map<String, dynamic>> _catalog = [];
+  Map<String, Map<String, dynamic>> _mine = {};
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final dio = ref.read(dioProvider);
+      final results = await Future.wait([
+        dio.get('/extra-services/', queryParameters: {'active_only': true}),
+        dio.get('/extra-services/accounts/${widget.accountId}'),
+      ]);
+      final all = ((results[0].data['items'] as List?) ?? [])
+          .cast<Map<String, dynamic>>();
+      final mine = ((results[1].data['items'] as List?) ?? [])
+          .cast<Map<String, dynamic>>();
+      if (!mounted) return;
+      setState(() {
+        _catalog = all;
+        _mine = {for (final item in mine) item['code'] as String: item};
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = '$e';
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _toggle(Map<String, dynamic> service, bool connect) async {
+    final dio = ref.read(dioProvider);
+    try {
+      if (connect) {
+        await dio.post(
+          '/extra-services/${service['id']}/subscribers',
+          data: {
+            'account_ids': [widget.accountId],
+          },
+        );
+      } else {
+        await dio.delete(
+          '/extra-services/${service['id']}/subscribers/${widget.accountId}',
+        );
+      }
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('$e'),
+        backgroundColor: Colors.red.shade700,
+      ));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Дополнительные услуги', style: theme.textTheme.titleLarge),
+            const SizedBox(height: 4),
+            Text(
+              'Начисляются только подключённым счетам. Тариф задаётся '
+              'на экране «Тарифы».',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.all(32),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_error != null)
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(_error!),
+              )
+            else if (_catalog.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 24),
+                child: Text(
+                  'Справочник пуст. Заведите услугу в «Настройки → '
+                  'Дополнительные услуги».',
+                  style: theme.textTheme.bodyMedium,
+                ),
+              )
+            else
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 420),
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: _catalog.length,
+                  itemBuilder: (_, i) {
+                    final service = _catalog[i];
+                    final mine = _mine[service['code']];
+                    final connected = mine?['subscribed'] == true;
+                    final rate = (service['tariff_rate'] as num?)?.toDouble();
+                    return SwitchListTile(
+                      value: connected,
+                      onChanged: (v) => _toggle(service, v),
+                      title: Text(service['name'] ?? service['code']),
+                      subtitle: Text(
+                        rate != null
+                            ? 'Тариф ${rate.toStringAsFixed(2)} ₽'
+                            : 'Тариф не задан — начисления не будет',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: rate != null ? null : Colors.orange.shade800,
+                        ),
+                      ),
+                      contentPadding: EdgeInsets.zero,
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }

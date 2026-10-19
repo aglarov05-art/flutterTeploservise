@@ -459,6 +459,18 @@ class SyncRepository {
     });
   }
 
+  /// Очистка кэша ТОЛЬКО домов — после массового удаления на сервере.
+  ///
+  /// Вычислять, каких именно домов не стало, незачем: удаляются все
+  /// непривязанные к котельным, их бывают тысячи, и список приходит с
+  /// сервера заново при первом же запросе.
+  Future<void> clearSavedLocations() async {
+    await (_db.delete(_db.affectedHouses)).go();
+    await (_db.delete(_db.housePhotos)).go();
+    await _db.delete(_db.savedLocations).go();
+    logDebug('🗑️ [SyncRepo] Cleared cached saved locations');
+  }
+
   /// Полная очистка кэша домов и котельных для принудительной пересинхронизации
   Future<void> clearAllCachedData() async {
     await _db.transaction(() async {
