@@ -129,7 +129,35 @@ class GisService {
       queryParameters: query,
       options: Options(responseType: ResponseType.bytes),
     );
+    return _saveExport(response);
+  }
 
+  /// Выгрузка, которой нужен файл от оператора (multipart + ответ-файл).
+  ///
+  /// Так работает квитирование: сервер сначала переносит идентификаторы
+  /// из приложенной выгрузки извещений, а потом отдаёт готовый файл.
+  Future<GisExportResult> _upload(
+    String path,
+    String filePath, {
+    Map<String, dynamic>? query,
+  }) async {
+    final form = FormData.fromMap({
+      'file': await MultipartFile.fromFile(filePath),
+    });
+    final response = await _dio.post<List<int>>(
+      path,
+      data: form,
+      queryParameters: query,
+      options: Options(
+        responseType: ResponseType.bytes,
+        // Разбор выгрузки и сборка файла на сервере занимают время.
+        receiveTimeout: const Duration(minutes: 3),
+      ),
+    );
+    return _saveExport(response);
+  }
+
+  Future<GisExportResult> _saveExport(Response<List<int>> response) async {
     final dir = await getTemporaryDirectory();
     // Имя чистим всегда: оно приходит из заголовка сервера, а Windows
     // запрещает в пути \ / : * ? " < > |.
@@ -202,8 +230,32 @@ class GisService {
         ..._ids('account_ids', accountIds),
       });
 
-  Future<GisExportResult> exportAcknowledgments({DateTime? from, DateTime? to}) =>
-      _download('/gis/export/acknowledgments', query: {
+  /// Квитирование. [noticesFile] — выгрузка «Извещения о принятии к
+  /// исполнению распоряжений» из личного кабинета.
+  ///
+  /// Без неё портал не опознает платёж: номер, который присваивает
+  /// касса, в ГИС ЖКХ не существует, и весь файл возвращается с
+  /// «FMT001308 Неверный формат полей: Уникальный номер платежа…».
+  /// Поэтому файл обязателен — приложение просит его перед выгрузкой.
+  Future<GisExportResult> exportAcknowledgments({
+    DateTime? from,
+    DateTime? to,
+    String? noticesFile,
+  }) {
+    final query = {
+      if (from != null) 'date_from': _date(from),
+      if (to != null) 'date_to': _date(to),
+    };
+    if (noticesFile == null) {
+      return _download('/gis/export/acknowledgments', query: query);
+    }
+    return _upload('/gis/export/acknowledgments', noticesFile, query: query);
+  }
+
+  /// «Информация о внесении платы исполнителем услуг» — шаг 1 цепочки:
+  /// этим файлом организация размещает в портале собственные оплаты.
+  Future<GisExportResult> exportPayments({DateTime? from, DateTime? to}) =>
+      _download('/gis/export/payments', query: {
         if (from != null) 'date_from': _date(from),
         if (to != null) 'date_to': _date(to),
       });

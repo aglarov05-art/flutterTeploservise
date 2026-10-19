@@ -40,6 +40,28 @@ class _AnswersRange {
   const _AnswersRange(this.from, this.to, this.onlyUnsent);
 }
 
+/// Период выгрузки: месяц или всё время (оба поля пусты).
+class _PeriodRange {
+  final DateTime? from;
+  final DateTime? to;
+
+  const _PeriodRange({this.from, this.to});
+}
+
+/// Параметры выгрузки квитирования: период и ОБЯЗАТЕЛЬНАЯ выгрузка
+/// извещений из портала — из неё берутся уникальные номера платежей.
+class _AcknowledgmentOptions {
+  final DateTime? from;
+  final DateTime? to;
+  final String noticesFile;
+
+  const _AcknowledgmentOptions({
+    required this.noticesFile,
+    this.from,
+    this.to,
+  });
+}
+
 /// Интеграция с ГИС ЖКХ: выгрузка данных в официальные шаблоны и загрузка
 /// заполненных файлов обратно.
 class GisScreen extends ConsumerStatefulWidget {
@@ -75,8 +97,31 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         case 'pd':
           result = await service.exportPaymentDocuments(period: _pdPeriod);
           break;
+        case 'payments':
+          // Период необязателен: организация может разместить плату за
+          // месяц или за всё, что накопилось.
+          final payRange = await _pickPaymentsRange();
+          if (payRange == null) {
+            setState(() => _busyKind = null);
+            return;
+          }
+          result = await service.exportPayments(
+            from: payRange.from, to: payRange.to,
+          );
+          break;
         case 'kvit':
-          result = await service.exportAcknowledgments();
+          // Квитирование требует выгрузку извещений: без неё портал не
+          // опознает платёж и вернёт файл с FMT001308 на всех строках.
+          final kvitOptions = await _pickAcknowledgmentOptions();
+          if (kvitOptions == null) {
+            setState(() => _busyKind = null);
+            return;
+          }
+          result = await service.exportAcknowledgments(
+            from: kvitOptions.from,
+            to: kvitOptions.to,
+            noticesFile: kvitOptions.noticesFile,
+          );
           break;
         case 'appeals':
           // Период обязателен: оператор выгружает ответы «с какого по
@@ -564,6 +609,258 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         ),
       );
 
+  /// Пояснение под заголовком карточки шаблона.
+  String? _templateHint(String kind) {
+    switch (kind) {
+      case 'payments':
+        return 'Шаг 1 квитирования: размещает в портале ваши оплаты. '
+            'Загрузите готовый файл на портал — он создаст извещения о '
+            'принятии к исполнению распоряжений.';
+      case 'kvit':
+        return 'Шаг 2: при выгрузке приложите выгрузку «Извещения о '
+            'принятии к исполнению распоряжений без оферты» из портала — '
+            'из неё берутся уникальные номера платежей, без них портал '
+            'отклоняет файл целиком.';
+      default:
+        return null;
+    }
+  }
+
+  /// Период для «Информации о внесении платы»: месяц или всё сразу.
+  Future<_PeriodRange?> _pickPaymentsRange() async {
+    return _pickMonthOrAll(
+      title: 'Информация о внесении платы',
+      explanation:
+          'Этим файлом вы размещаете в ГИС ЖКХ собственные оплаты — '
+          'кассовые и загруженные дампом. Портал создаст по ним '
+          'извещения о принятии к исполнению распоряжений, без которых '
+          'квитирование невозможно.',
+      actionLabel: 'Выгрузить',
+    );
+  }
+
+  /// Период и ОБЯЗАТЕЛЬНЫЙ файл извещений для квитирования.
+  ///
+  /// Портал опознаёт оплату только по извещению о принятии к исполнению
+  /// распоряжения либо по номеру платежа, присвоенному при размещении
+  /// платы. Номер, который присваивает касса, в ГИС не существует —
+  /// поэтому файл выгрузки обязателен, иначе смысла в выгрузке нет.
+  Future<_AcknowledgmentOptions?> _pickAcknowledgmentOptions() async {
+    final now = DateTime.now();
+    DateTime? from;
+    DateTime? to;
+    String? noticesFile;
+    String? noticesName;
+
+    return showDialog<_AcknowledgmentOptions>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: const Text('Выгрузка квитирования'),
+          content: SizedBox(
+            width: 460,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Порядок такой:\n'
+                    '1. выгрузите «Информация о внесении платы» и '
+                    'загрузите её на портал;\n'
+                    '2. выгрузите из портала «Извещения о принятии к '
+                    'исполнению распоряжений без оферты»;\n'
+                    '3. приложите эту выгрузку здесь — из неё возьмутся '
+                    'уникальные номера платежей.',
+                    style: TextStyle(fontSize: 13, height: 1.4),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text('Период оплат',
+                      style: TextStyle(fontWeight: FontWeight.w600,
+                          fontSize: 13)),
+                  const SizedBox(height: 4),
+                  Text(
+                    from == null && to == null
+                        ? 'За всё время'
+                        : '${from == null ? '…' : _dmy(from!)} — '
+                          '${to == null ? '…' : _dmy(to!)}',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  Row(
+                    children: [
+                      TextButton.icon(
+                        icon: const Icon(Icons.event, size: 18),
+                        label: const Text('Выбрать месяц'),
+                        onPressed: () async {
+                          final picked = await showDatePicker(
+                            context: ctx,
+                            initialDate: DateTime(now.year, now.month),
+                            firstDate: DateTime(2020),
+                            lastDate: DateTime(now.year + 2, 12, 31),
+                            helpText: 'Месяц оплат',
+                          );
+                          if (picked != null) {
+                            setDialog(() {
+                              from = DateTime(picked.year, picked.month, 1);
+                              to = DateTime(picked.year, picked.month + 1, 0);
+                            });
+                          }
+                        },
+                      ),
+                      if (from != null || to != null)
+                        TextButton(
+                          onPressed: () => setDialog(() {
+                            from = null;
+                            to = null;
+                          }),
+                          child: const Text('За всё время'),
+                        ),
+                    ],
+                  ),
+                  const Divider(height: 24),
+                  const Text('Выгрузка извещений из портала',
+                      style: TextStyle(fontWeight: FontWeight.w600,
+                          fontSize: 13)),
+                  const SizedBox(height: 4),
+                  Text(
+                    noticesName ??
+                        'Файл не выбран — без него портал отклонит файл '
+                        'целиком',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: noticesName == null ? Colors.red.shade700 : null,
+                      fontWeight: noticesName == null
+                          ? FontWeight.w600 : FontWeight.normal,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.attach_file, size: 18),
+                    label: Text(noticesName == null
+                        ? 'Выбрать файл извещений'
+                        : 'Выбрать другой файл'),
+                    onPressed: () async {
+                      final picked = await FilePicker.pickFiles(
+                        type: FileType.custom,
+                        allowedExtensions: const ['xlsx', 'xlsm'],
+                      );
+                      final path = picked?.files.single.path;
+                      if (path != null) {
+                        setDialog(() {
+                          noticesFile = path;
+                          noticesName = picked!.files.single.name;
+                        });
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: noticesFile == null
+                  ? null
+                  : () => Navigator.pop(
+                        ctx,
+                        _AcknowledgmentOptions(
+                          from: from,
+                          to: to,
+                          noticesFile: noticesFile!,
+                        ),
+                      ),
+              child: const Text('Выгрузить'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Общий диалог «месяц или всё время» для выгрузок без своих правил.
+  Future<_PeriodRange?> _pickMonthOrAll({
+    required String title,
+    required String explanation,
+    required String actionLabel,
+  }) async {
+    final now = DateTime.now();
+    DateTime? from;
+    DateTime? to;
+
+    return showDialog<_PeriodRange>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: Text(title),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(explanation,
+                    style: const TextStyle(fontSize: 13, height: 1.4)),
+                const SizedBox(height: 16),
+                Text(
+                  from == null && to == null
+                      ? 'За всё время'
+                      : '${_dmy(from!)} — ${_dmy(to!)}',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                Row(
+                  children: [
+                    TextButton.icon(
+                      icon: const Icon(Icons.event, size: 18),
+                      label: const Text('Выбрать месяц'),
+                      onPressed: () async {
+                        final picked = await showDatePicker(
+                          context: ctx,
+                          initialDate: DateTime(now.year, now.month),
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(now.year + 2, 12, 31),
+                          helpText: 'Месяц оплат',
+                        );
+                        if (picked != null) {
+                          setDialog(() {
+                            from = DateTime(picked.year, picked.month, 1);
+                            to = DateTime(picked.year, picked.month + 1, 0);
+                          });
+                        }
+                      },
+                    ),
+                    if (from != null)
+                      TextButton(
+                        onPressed: () => setDialog(() {
+                          from = null;
+                          to = null;
+                        }),
+                        child: const Text('За всё время'),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.pop(ctx, _PeriodRange(from: from, to: to)),
+              child: Text(actionLabel),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _pickPeriod() async {
     final now = DateTime.now();
     final picked = await showDatePicker(
@@ -682,6 +979,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                 busyKind: _busyKind,
                 canExport: canExport,
                 canImport: canImport,
+                // «Информация о внесении платы» едет только В портал:
+                // обратно её не загружают, оттуда приходит выгрузка
+                // извещений (её просит сама выгрузка квитирования).
+                importable: t.kind != 'payments',
+                hint: _templateHint(t.kind),
                 period: t.kind == 'pd' ? _pdPeriod : null,
                 onPickPeriod: t.kind == 'pd' ? _pickPeriod : null,
                 onClearPeriod: t.kind == 'pd' && _pdPeriod != null
@@ -835,6 +1137,13 @@ class _TemplateCard extends StatelessWidget {
   final String? busyKind;
   final bool canExport;
   final bool canImport;
+  /// Шаблон, который заполняется для ПОРТАЛА и обратно в приложение не
+  /// загружается: «Информация о внесении платы». Кнопка «Загрузить» у
+  /// него только сбивала бы с толку.
+  final bool importable;
+  /// Короткое пояснение под заголовком: что это за шаблон и когда он
+  /// нужен. Без него порядок действий приходится держать в голове.
+  final String? hint;
   final DateTime? period;
   final VoidCallback? onPickPeriod;
   final VoidCallback? onClearPeriod;
@@ -847,6 +1156,8 @@ class _TemplateCard extends StatelessWidget {
     required this.busyKind,
     required this.canExport,
     required this.canImport,
+    this.importable = true,
+    this.hint,
     required this.period,
     required this.onPickPeriod,
     required this.onClearPeriod,
@@ -927,6 +1238,15 @@ class _TemplateCard extends StatelessWidget {
                 ],
               ),
             ],
+            if (hint != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                hint!,
+                style: TextStyle(
+                    fontSize: 12, height: 1.35,
+                    color: cs.onSurface.withAlpha(175)),
+              ),
+            ],
             const SizedBox(height: 10),
             Wrap(
               spacing: 8,
@@ -943,7 +1263,8 @@ class _TemplateCard extends StatelessWidget {
                       : const Icon(Icons.download, size: 18),
                   label: const Text('Выгрузить'),
                 ),
-                OutlinedButton.icon(
+                if (importable)
+                  OutlinedButton.icon(
                   onPressed:
                       (busy || !canImport || !info.available) ? null : onImport,
                   icon: importing
