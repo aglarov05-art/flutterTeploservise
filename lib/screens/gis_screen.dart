@@ -668,6 +668,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             // заполнение приложения тем, что в портале уже есть.
             if (canImport) ...[
               _transferEntry(),
+              const SizedBox(height: 12),
+              // Сведения о внесённой плате: без них квитирование уходит
+              // с «квитирование возможно? = Нет» — портал опознаёт
+              // платёж только по идентификатору извещения или по
+              // номеру платежа, присвоенному при его размещении.
+              _noticesEntry(),
               const SizedBox(height: 16),
             ],
             for (final t in list)
@@ -715,6 +721,47 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             : () => Navigator.of(context).push(MaterialPageRoute(
                   builder: (_) => const GisTransferScreen(),
                 )),
+      ),
+    );
+  }
+
+  /// Загрузка выгрузки «Информация о внесении платы».
+  ///
+  /// Квитирование сопоставляет наши оплаты с фактами оплаты, УЖЕ
+  /// размещёнными в ГИС ЖКХ, и опознаёт их только по идентификатору
+  /// извещения о принятии к исполнению распоряжения либо по номеру
+  /// платежа, присвоенному при размещении. Касса присваивает платежу
+  /// свой номер, которого в портале нет, — поэтому без этой загрузки
+  /// портал отвечает «FMT001308 Неверный формат полей: Уникальный
+  /// номер платежа…».
+  Widget _noticesEntry() {
+    final cs = Theme.of(context).colorScheme;
+    final busy = _busyKind == 'import_notices';
+    return Card(
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor: Colors.indigo.withValues(alpha: 0.15),
+          child: busy
+              ? const SizedBox(
+                  width: 18, height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.receipt_long_outlined, color: Colors.indigo),
+        ),
+        title: const Text('Сведения о внесённой плате',
+            style: TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text(
+          'Выгрузка из «Реестра извещений о принятии к исполнению '
+          'распоряжений». Без неё квитирование уходит с «квитирование '
+          'возможно? = Нет»: портал не опознаёт платёж по номеру кассы',
+          style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(160)),
+        ),
+        trailing: const Icon(Icons.upload_file),
+        onTap: busy || _busy
+            ? null
+            : () => _import('notices', 'Сведения о внесённой плате'),
       ),
     );
   }

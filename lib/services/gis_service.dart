@@ -272,6 +272,10 @@ class GisService {
       'ls': '/gis/import/accounts',
       'pd': '/gis/import/payment-documents',
       'kvit': '/gis/import/acknowledgments',
+      // Сведения о внесённой плате: идентификаторы извещений и номера
+      // платежей портала. Без них квитирование уходит с «квитирование
+      // возможно? = Нет» — портал опознаёт платёж только по ним.
+      'notices': '/gis/import/payment-notices',
       // Обращения: котельная обязательна (у инцидента она NOT NULL).
       'appeals': '/gis/import/appeals',
     }[kind];
