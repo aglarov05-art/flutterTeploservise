@@ -214,7 +214,13 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       final response = await dio.get(
         '/payment-documents/export/$format',
         queryParameters: params,
-        options: Options(responseType: ResponseType.bytes),
+        options: Options(
+          responseType: ResponseType.bytes,
+          // Генерация DOCX (судебные приказы, досудебные) — CPU-heavy:
+          // расчёт пени для каждого должника. На большом объёме 60 сек
+          // дефолтного таймаута не хватает → 502.
+          receiveTimeout: const Duration(minutes: 5),
+        ),
       );
 
       if (response.statusCode != 200) return;
