@@ -1092,9 +1092,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   Future<void> _uploadWorksTemplates() async {
     final result = await FilePicker.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['xlsx'],
+      allowedExtensions: ['xlsx', 'zip'],
       allowMultiple: true,
-      dialogTitle: 'Выберите шаблоны «Экспорт перечня работ» с портала',
+      dialogTitle: 'Выберите шаблоны (.xlsx) или архив (.zip)',
     );
     if (result == null || result.files.isEmpty) return;
     final paths = result.files
