@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -891,7 +893,20 @@ class _GisScreenState extends ConsumerState<GisScreen> {
 
   String _errorText(Object e) {
     if (e is DioException) {
-      final data = e.response?.data;
+      var data = e.response?.data;
+      // Выгрузки идут с ResponseType.bytes — тело ошибки приходит байтами.
+      // Без разбора пользователь видел только «status code of 400».
+      if (data is List<int>) {
+        try {
+          data = jsonDecode(utf8.decode(data));
+        } catch (_) {
+          data = null;
+        }
+      } else if (data is String) {
+        try {
+          data = jsonDecode(data);
+        } catch (_) {}
+      }
       final detail = data is Map ? data['detail']?.toString() : null;
       if (detail != null && detail.startsWith('permission_denied')) {
         return 'Нет прав на обмен данными с ГИС';
@@ -1109,32 +1124,93 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       final data = await service.uploadWorksTemplates(paths);
       final saved = data['saved'] as int? ?? 0;
       final total = data['total'] as int? ?? 0;
-      final notFound = (data['not_found'] as List?)?.length ?? 0;
+      final notFound = (data['not_found'] as List? ?? const [])
+          .map((e) => (e as Map).cast<String, dynamic>())
+          .toList();
       final noGuid = (data['no_guid'] as List?)?.length ?? 0;
+      final matched = (data['matched'] as List? ?? const [])
+          .map((e) => (e as Map).cast<String, dynamic>())
+          .toList();
 
       if (!mounted) return;
-      String msg = 'Загружено шаблонов: $saved из $total';
-      if (notFound > 0) msg += '\nДома не найдены: $notFound';
-      if (noGuid > 0) msg += '\nБез houseGuid: $noGuid';
-
-      final matched = data['matched'] as List? ?? [];
-      if (matched.isNotEmpty) {
-        msg += '\n\nПривязано к домам:';
-        for (final m in matched) {
-          msg += '\n• ${m['house_name']}';
-        }
-      }
-
       await showDialog(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Загрузка шаблонов'),
-          content: SingleChildScrollView(child: Text(msg)),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('OK')),
-          ],
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setLocal) {
+            final boundNow = matched.length;
+            return AlertDialog(
+              title: const Text('Загрузка шаблонов'),
+              content: SizedBox(
+                width: 520,
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('Привязано к домам: $boundNow из $total'
+                          '${saved != boundNow ? '' : ''}'),
+                      if (noGuid > 0) Text('Без houseGuid: $noGuid'),
+                      if (matched.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        const Text('Привязаны:',
+                            style: TextStyle(fontWeight: FontWeight.w600)),
+                        for (final m in matched)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text('• ${m['house_name']}'),
+                          ),
+                      ],
+                      if (notFound.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Дом не найден в вашей организации — укажите вручную:',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        for (final nf in List.of(notFound))
+                          ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text('${nf['file']}',
+                                style: const TextStyle(fontSize: 13)),
+                            subtitle: Text('houseGuid: ${nf['house_guid']}',
+                                style: const TextStyle(fontSize: 11)),
+                            trailing: TextButton(
+                              child: const Text('Привязать'),
+                              onPressed: () async {
+                                final house = await _pickTemplateHouse(
+                                    '${nf['file']}');
+                                if (house == null) return;
+                                try {
+                                  final r = await service.bindWorksTemplate(
+                                      '${nf['house_guid']}',
+                                      house['id'] as int);
+                                  setLocal(() {
+                                    notFound.remove(nf);
+                                    matched.add({
+                                      ...nf,
+                                      'location_id': house['id'],
+                                      'house_name':
+                                          r['house_name'] ?? house['name'],
+                                    });
+                                  });
+                                } catch (e) {
+                                  _toast(_errorText(e), AppTheme.errorRed);
+                                }
+                              },
+                            ),
+                          ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('OK')),
+              ],
+            );
+          },
         ),
       );
     } catch (e) {
@@ -1142,6 +1218,73 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     } finally {
       if (mounted) setState(() => _busyKind = null);
     }
+  }
+
+  /// Выбор дома своей организации для привязки шаблона.
+  Future<Map<String, dynamic>?> _pickTemplateHouse(String fileName) {
+    final service = ref.read(gisServiceProvider);
+    final controller = TextEditingController();
+    Future<List<Map<String, dynamic>>> future = service.searchTemplateHouses('');
+    return showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: Text('Дом для «$fileName»',
+              style: const TextStyle(fontSize: 16)),
+          content: SizedBox(
+            width: 480,
+            height: 420,
+            child: Column(
+              children: [
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    hintText: 'Улица, номер дома',
+                  ),
+                  onChanged: (v) => setLocal(() {
+                    future = service.searchTemplateHouses(v.trim());
+                  }),
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: FutureBuilder<List<Map<String, dynamic>>>(
+                    future: future,
+                    builder: (ctx, snap) {
+                      if (snap.connectionState != ConnectionState.done) {
+                        return const Center(
+                            child: CircularProgressIndicator(strokeWidth: 2));
+                      }
+                      if (snap.hasError) {
+                        return Center(child: Text(_errorText(snap.error!)));
+                      }
+                      final items = snap.data ?? const [];
+                      if (items.isEmpty) {
+                        return const Center(child: Text('Ничего не найдено'));
+                      }
+                      return ListView.builder(
+                        itemCount: items.length,
+                        itemBuilder: (ctx, i) => ListTile(
+                          dense: true,
+                          title: Text('${items[i]['name']}'),
+                          onTap: () => Navigator.pop(ctx, items[i]),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Отмена')),
+          ],
+        ),
+      ),
+    );
   }
 
   /// Вход в массовое заполнение данных из выгрузок портала.

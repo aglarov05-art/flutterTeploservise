@@ -303,6 +303,24 @@ class GisService {
     return (response.data as Map).cast<String, dynamic>();
   }
 
+  /// Привязать загруженный шаблон (по houseGuid) к дому своей организации.
+  Future<Map<String, dynamic>> bindWorksTemplate(
+      String houseGuid, int? locationId) async {
+    final response = await _dio.post('/house-works/templates/bind', data: {
+      'house_guid': houseGuid,
+      'location_id': locationId,
+    });
+    return (response.data as Map).cast<String, dynamic>();
+  }
+
+  /// Поиск домов своей организации для привязки шаблона.
+  Future<List<Map<String, dynamic>>> searchTemplateHouses(String q) async {
+    final response = await _dio.get('/house-works/templates/house-options',
+        queryParameters: {'q': q, 'limit': 50});
+    final items = (response.data as Map)['items'] as List? ?? const [];
+    return items.map((e) => (e as Map).cast<String, dynamic>()).toList();
+  }
+
   Future<GisExportResult> downloadBlank(String kind) => _download('/gis/templates/$kind/blank');
 
   /// Загрузка заполненного шаблона.
