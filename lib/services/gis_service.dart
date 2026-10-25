@@ -281,6 +281,28 @@ class GisService {
   Future<GisExportResult> exportWorks({List<int>? locationIds}) =>
       _download('/gis/export/works', query: _ids('location_ids', locationIds));
 
+  /// Загрузка шаблонов «Экспорт перечня работ» с портала.
+  /// Сервер извлекает houseGuid и привязывает к домам.
+  Future<Map<String, dynamic>> uploadWorksTemplates(
+      List<String> filePaths) async {
+    final form = FormData();
+    for (final path in filePaths) {
+      form.files.add(MapEntry('files', await MultipartFile.fromFile(path)));
+    }
+    final response = await _dio.post(
+      '/house-works/upload-templates',
+      data: form,
+      options: Options(receiveTimeout: const Duration(minutes: 3)),
+    );
+    return (response.data as Map).cast<String, dynamic>();
+  }
+
+  /// Статус загруженных шаблонов: какие дома имеют шаблон.
+  Future<Map<String, dynamic>> worksTemplatesStatus() async {
+    final response = await _dio.get('/house-works/templates-status');
+    return (response.data as Map).cast<String, dynamic>();
+  }
+
   Future<GisExportResult> downloadBlank(String kind) => _download('/gis/templates/$kind/blank');
 
   /// Загрузка заполненного шаблона.

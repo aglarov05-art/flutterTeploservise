@@ -1010,53 +1010,138 @@ class _GisScreenState extends ConsumerState<GisScreen> {
 
   Widget _worksExportEntry() {
     final isBusy = _busyKind == 'export_works';
+    final isUploading = _busyKind == 'upload_works_templates';
     final cs = Theme.of(context).colorScheme;
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Colors.deepPurple.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(Icons.checklist, size: 24, color: Colors.deepPurple),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Перечень работ и услуг',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600,
-                          color: cs.onSurface)),
-                  const SizedBox(height: 2),
-                  Text('Экспорт перечня работ по всем домам',
-                      style: TextStyle(fontSize: 12,
-                          color: cs.onSurface.withAlpha(150))),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            isBusy
-                ? const SizedBox(
-                    width: 36, height: 36,
-                    child: CircularProgressIndicator(strokeWidth: 2))
-                : IconButton(
-                    icon: const Icon(Icons.file_download_outlined),
-                    tooltip: 'Выгрузить',
-                    onPressed: _busy
-                        ? null
-                        : () => _export('works', 'Перечень работ и услуг'),
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.deepPurple.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
                   ),
+                  child: const Icon(Icons.checklist, size: 24, color: Colors.deepPurple),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Перечень работ и услуг',
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600,
+                              color: cs.onSurface)),
+                      const SizedBox(height: 2),
+                      Text('Экспорт перечня работ по всем домам',
+                          style: TextStyle(fontSize: 12,
+                              color: cs.onSurface.withAlpha(150))),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                isBusy
+                    ? const SizedBox(
+                        width: 36, height: 36,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : IconButton(
+                        icon: const Icon(Icons.file_download_outlined),
+                        tooltip: 'Выгрузить',
+                        onPressed: _busy
+                            ? null
+                            : () => _export('works', 'Перечень работ и услуг'),
+                      ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            // Кнопка загрузки пустых шаблонов с портала.
+            SizedBox(
+              width: double.infinity,
+              child: isUploading
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(8),
+                        child: SizedBox(
+                            width: 24, height: 24,
+                            child: CircularProgressIndicator(strokeWidth: 2)),
+                      ))
+                  : OutlinedButton.icon(
+                      onPressed: _busy ? null : _uploadWorksTemplates,
+                      icon: const Icon(Icons.upload_file, size: 18),
+                      label: const Text('Загрузить шаблоны с портала'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.deepPurple,
+                        side: BorderSide(color: Colors.deepPurple.withAlpha(80)),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10)),
+                      ),
+                    ),
+            ),
           ],
         ),
       ),
     );
+  }
+
+  Future<void> _uploadWorksTemplates() async {
+    final result = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['xlsx'],
+      allowMultiple: true,
+      dialogTitle: 'Выберите шаблоны «Экспорт перечня работ» с портала',
+    );
+    if (result == null || result.files.isEmpty) return;
+    final paths = result.files
+        .where((f) => f.path != null)
+        .map((f) => f.path!)
+        .toList();
+    if (paths.isEmpty) return;
+
+    setState(() => _busyKind = 'upload_works_templates');
+    try {
+      final service = ref.read(gisServiceProvider);
+      final data = await service.uploadWorksTemplates(paths);
+      final saved = data['saved'] as int? ?? 0;
+      final total = data['total'] as int? ?? 0;
+      final notFound = (data['not_found'] as List?)?.length ?? 0;
+      final noGuid = (data['no_guid'] as List?)?.length ?? 0;
+
+      if (!mounted) return;
+      String msg = 'Загружено шаблонов: $saved из $total';
+      if (notFound > 0) msg += '\nДома не найдены: $notFound';
+      if (noGuid > 0) msg += '\nБез houseGuid: $noGuid';
+
+      final matched = data['matched'] as List? ?? [];
+      if (matched.isNotEmpty) {
+        msg += '\n\nПривязано к домам:';
+        for (final m in matched) {
+          msg += '\n• ${m['house_name']}';
+        }
+      }
+
+      await showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Загрузка шаблонов'),
+          content: SingleChildScrollView(child: Text(msg)),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('OK')),
+          ],
+        ),
+      );
+    } catch (e) {
+      _toast(_errorText(e), AppTheme.errorRed);
+    } finally {
+      if (mounted) setState(() => _busyKind = null);
+    }
   }
 
   /// Вход в массовое заполнение данных из выгрузок портала.
