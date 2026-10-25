@@ -19,6 +19,7 @@ import '../screens/gis_params_screen.dart';
 import '../screens/house_structure_screen.dart';
 import 'house_selection_dialog.dart';
 import 'management_company_selection_dialog.dart';
+import 'house_works_screen.dart';
 
 class HouseFormDialog extends ConsumerStatefulWidget {
   final LatLng position;
@@ -1142,6 +1143,17 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                           ),
                         ),
                       _buildGisDetailsSection(),
+                      // Перечень работ и услуг — для выгрузки в портал.
+                      if (widget.initialLocation?.id != null)
+                        _buildSection([
+                          _buildLinkRow(
+                            Icons.checklist,
+                            Colors.deepPurple,
+                            'Перечень работ и услуг',
+                            'для выгрузки в ГИС ЖКХ',
+                            _openWorks,
+                          ),
+                        ]),
 
 
                        _SectionHeader('Управление и связи'),
@@ -1799,6 +1811,17 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   /// Год и этажность дома передаются, чтобы экран мог предупредить о
   /// годе подъезда меньше года дома (портал отклоняет такую строку,
   /// SRV004047) и подставить этажность новому подъезду.
+  Future<void> _openWorks() async {
+    final id = widget.initialLocation?.id;
+    if (id == null) return;
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => HouseWorksScreen(
+        locationId: id,
+        houseName: widget.initialLocation?.name ?? 'Дом',
+      ),
+    ));
+  }
+
   Future<void> _openStructure() async {
     final id = widget.initialLocation?.id;
     if (id == null) return;

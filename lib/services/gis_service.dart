@@ -276,6 +276,11 @@ class GisService {
         'only_unsent': onlyUnsent,
       });
 
+  /// «Экспорт перечня работ» — PFRPERv2: файл на каждый дом, несколько
+  /// домов — ZIP.
+  Future<GisExportResult> exportWorks({List<int>? locationIds}) =>
+      _download('/gis/export/works', query: _ids('location_ids', locationIds));
+
   Future<GisExportResult> downloadBlank(String kind) => _download('/gis/templates/$kind/blank');
 
   /// Загрузка заполненного шаблона.

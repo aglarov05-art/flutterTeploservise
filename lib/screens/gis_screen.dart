@@ -137,6 +137,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             onlyUnsent: range.onlyUnsent,
           );
           break;
+        case 'works':
+          result = await service.exportWorks();
+          break;
         default:
           return;
       }
@@ -993,6 +996,63 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                 onImport: () => _import(t.kind, t.title),
                 onBlank: () => _downloadBlank(t.kind, t.title),
               ),
+            // Перечень работ и услуг: шаблон собирается из данных домов,
+            // а не из /gis/templates, поэтому отдельной карточкой.
+            if (canExport) ...[
+              const SizedBox(height: 12),
+              _worksExportEntry(),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _worksExportEntry() {
+    final isBusy = _busyKind == 'export_works';
+    final cs = Theme.of(context).colorScheme;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.deepPurple.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.checklist, size: 24, color: Colors.deepPurple),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Перечень работ и услуг',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600,
+                          color: cs.onSurface)),
+                  const SizedBox(height: 2),
+                  Text('Экспорт перечня работ по всем домам',
+                      style: TextStyle(fontSize: 12,
+                          color: cs.onSurface.withAlpha(150))),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            isBusy
+                ? const SizedBox(
+                    width: 36, height: 36,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : IconButton(
+                    icon: const Icon(Icons.file_download_outlined),
+                    tooltip: 'Выгрузить',
+                    onPressed: _busy
+                        ? null
+                        : () => _export('works', 'Перечень работ и услуг'),
+                  ),
           ],
         ),
       ),
