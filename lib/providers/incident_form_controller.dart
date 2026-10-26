@@ -228,7 +228,11 @@ class IncidentFormController extends _$IncidentFormController {
   }
 
   Future<bool> save() async {
+    debugPrint('🔘 [save] ENTER id=${state.id} boilerHouseId=${state.boilerHouseId} title="${state.title}" '
+        'affectedHouses=${state.affectedHouseIds.length} supplyFullyStopped=${state.supplyFullyStopped} '
+        'inactiveBoilers=${state.inactiveBoilers}');
     if (state.boilerHouseId == null || state.title.isEmpty) {
+      debugPrint('🔘 [save] FAIL: boilerHouseId=${state.boilerHouseId} title="${state.title}"');
       state = state.copyWith(errorMessage: 'Заполните обязательные поля');
       return false;
     }
@@ -244,6 +248,7 @@ class IncidentFormController extends _$IncidentFormController {
     // снабжение не прервано.
 
     if (state.affectedHouseIds.isEmpty) {
+      debugPrint('🔘 [save] FAIL: affectedHouseIds empty');
       state = state.copyWith(errorMessage: 'Выберите затронутые дома');
       return false;
     }
@@ -254,6 +259,7 @@ class IncidentFormController extends _$IncidentFormController {
     // исчез сразу после сохранения».
     final effectiveStart = state.startedAt ?? state.createdAt;
     if (state.finishedAt != null && !state.finishedAt!.isAfter(effectiveStart)) {
+      debugPrint('🔘 [save] FAIL: finishedAt=${state.finishedAt} <= start=$effectiveStart');
       state = state.copyWith(
         errorMessage: 'Время завершения должно быть позже времени начала',
       );
@@ -263,10 +269,12 @@ class IncidentFormController extends _$IncidentFormController {
     // Offline permission check
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
+      debugPrint('🔘 [save] FAIL: canWrite=false (offline, no permission)');
       state = state.copyWith(errorMessage: 'Нет интернета и у вас нет прав на редактирование без сети');
       return false;
     }
 
+    debugPrint('🔘 [save] All checks passed, proceeding to network request...');
     state = state.copyWith(isSaving: true);
     try {
       final service = ref.read(incidentServiceProvider);
@@ -288,7 +296,7 @@ class IncidentFormController extends _$IncidentFormController {
           startedAt: (state.startedAt ?? state.createdAt).toUtc().toIso8601String(),
           finishedAt: state.finishedAt?.toUtc().toIso8601String(),
           autoResolveOnFinish: state.autoResolveOnFinish,
-          inactiveBoilerNumbers: state.inactiveBoilers.isEmpty ? null : state.inactiveBoilers.toList(),
+          inactiveBoilerNumbers: state.inactiveBoilers.toList(),
           supplyFullyStopped: state.supplyFullyStopped,
         );
 

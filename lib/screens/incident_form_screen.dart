@@ -148,11 +148,19 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
           else
             TextButton(
               onPressed: () async {
-                if (_formKey.currentState!.validate()) {
-                  final success = await controller.save();
-                  if (success && context.mounted) {
-                    Navigator.pop(context);
+                try {
+                  debugPrint('🔘 [IncidentForm] SAVE pressed, boilerHouseId=${state.boilerHouseId}');
+                  final isValid = _formKey.currentState!.validate();
+                  debugPrint('🔘 [IncidentForm] validate() => $isValid');
+                  if (isValid) {
+                    final success = await controller.save();
+                    debugPrint('🔘 [IncidentForm] save() => $success');
+                    if (success && context.mounted) {
+                      Navigator.pop(context);
+                    }
                   }
+                } catch (e, st) {
+                  debugPrint('🔘 [IncidentForm] EXCEPTION in save: $e\n$st');
                 }
               },
               child: const Text('СОХРАНИТЬ', style: TextStyle(color: Colors.blue, fontWeight: FontWeight.bold)),
@@ -186,7 +194,11 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                     ),
                     const SizedBox(height: 16),
                     DropdownButtonFormField<int>(
-                      initialValue: state.boilerHouseId,
+                      // null-guard: если items ещё не загрузились (async из
+                      // drift), value должен быть null, иначе assertion error.
+                      initialValue: mapData.boilerHouses.any((bh) => bh.id == state.boilerHouseId)
+                          ? state.boilerHouseId
+                          : null,
                       isExpanded: true,
                       dropdownColor: Theme.of(context).colorScheme.surface,
                       decoration: _inputDecoration('Котельная'),
@@ -256,7 +268,9 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                     usersAsync.when(
                       data: (users) {
                         return DropdownButtonFormField<int>(
-                          initialValue: state.assignedTo,
+                          initialValue: (state.assignedTo == null || users.any((u) => u.id == state.assignedTo))
+                              ? state.assignedTo
+                              : null,
                           isExpanded: true,
                           dropdownColor: Theme.of(context).colorScheme.surface,
                           decoration: _inputDecoration('Ответственный'),
