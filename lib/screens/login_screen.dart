@@ -13,14 +13,33 @@ class LoginScreen extends ConsumerStatefulWidget {
   ConsumerState<LoginScreen> createState() => _LoginScreenState();
 }
 
-class _LoginScreenState extends ConsumerState<LoginScreen> {
+class _LoginScreenState extends ConsumerState<LoginScreen>
+    with SingleTickerProviderStateMixin {
   final _formKey = GlobalKey<FormState>();
   final _usernameController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _firstBuild = true;
+  bool _obscurePassword = true;
+
+  late final AnimationController _pulseController;
+  late final Animation<double> _pulseAnimation;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 3),
+    )..repeat(reverse: true);
+
+    _pulseAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
+      CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
+    );
+  }
 
   @override
   void dispose() {
+    _pulseController.dispose();
     _usernameController.dispose();
     _passwordController.dispose();
     super.dispose();
@@ -32,13 +51,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             _usernameController.text.trim(),
             _passwordController.text,
           );
-      
+
       final state = ref.read(authProvider);
       if (state.errorMessage != null && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(state.errorMessage!),
-            backgroundColor: Colors.red,
+            backgroundColor: Colors.red.shade700,
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
           ),
         );
       }
@@ -72,10 +95,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authProvider);
-    final serverState = ref.watch(serverStateProvider).value ?? ref.read(serverManagerProvider).state;
+    final serverState = ref.watch(serverStateProvider).value ??
+        ref.read(serverManagerProvider).state;
     final activeServer = serverState.activeServer;
 
-    // КРИТИЧНО: Если серверов нет (первый запуск), автоматически открываем добавление
     if (_firstBuild && serverState.servers.isEmpty) {
       _firstBuild = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -87,186 +110,504 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final screenSize = MediaQuery.of(context).size;
+
+    // Цвета в стилистике Pulse
+    const accentCyan = Color(0xFF00BCD4);
+    const deepNavy = Color(0xFF0D2137);
+    const mediumNavy = Color(0xFF142D4A);
 
     return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 32.0),
-          child: Form(
-            key: _formKey,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Logo or Title
-                const Icon(
-                  Icons.local_fire_department,
-                  size: 80,
-                  color: AppTheme.primaryBlue,
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'TEPLOSERVICE',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: colorScheme.onSurface,
-                    fontSize: 28,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 2,
+      body: Stack(
+        children: [
+          // ═══ Background gradient ═══
+          Container(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: isDark
+                    ? [deepNavy, const Color(0xFF0A1A2E), const Color(0xFF071320)]
+                    : [const Color(0xFFE8F5F7), const Color(0xFFE0F0F5), const Color(0xFFF5F9FA)],
+              ),
+            ),
+          ),
+
+          // ═══ Subtle grid pattern ═══
+          if (isDark)
+            CustomPaint(
+              size: screenSize,
+              painter: _GridPainter(opacity: 0.04),
+            ),
+
+          // ═══ Animated pulse line across background ═══
+          AnimatedBuilder(
+            animation: _pulseAnimation,
+            builder: (context, _) => CustomPaint(
+              size: screenSize,
+              painter: _PulseLinePainter(
+                progress: _pulseAnimation.value,
+                color: accentCyan.withValues(alpha: isDark ? 0.12 : 0.08),
+              ),
+            ),
+          ),
+
+          // ═══ Decorative glow orbs ═══
+          Positioned(
+            top: screenSize.height * 0.12,
+            right: -60,
+            child: AnimatedBuilder(
+              animation: _pulseAnimation,
+              builder: (context, _) => Container(
+                width: 200 + _pulseAnimation.value * 20,
+                height: 200 + _pulseAnimation.value * 20,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [
+                      accentCyan.withValues(alpha: isDark ? 0.08 : 0.05),
+                      Colors.transparent,
+                    ],
                   ),
                 ),
-                const SizedBox(height: 32),
+              ),
+            ),
+          ),
+          Positioned(
+            bottom: screenSize.height * 0.15,
+            left: -80,
+            child: AnimatedBuilder(
+              animation: _pulseAnimation,
+              builder: (context, _) => Container(
+                width: 250 + (1 - _pulseAnimation.value) * 30,
+                height: 250 + (1 - _pulseAnimation.value) * 30,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [
+                      AppTheme.primaryBlue.withValues(alpha: isDark ? 0.06 : 0.04),
+                      Colors.transparent,
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
 
-                // ============================================================
-                // Server Indicator
-                // ============================================================
-                GestureDetector(
-                  onTap: _openServerList,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 12),
-                    decoration: BoxDecoration(
-                      color: AppTheme.primaryBlue.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: AppTheme.primaryBlue.withValues(alpha: 0.15),
-                      ),
-                    ),
-                    child: Row(
+          // ═══ Main content ═══
+          SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 28.0),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: Form(
+                    key: _formKey,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        // Icon
-                        Container(
-                          width: 32,
-                          height: 32,
-                          decoration: BoxDecoration(
-                            color: AppTheme.primaryBlue.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: const Icon(
-                            Icons.dns_outlined,
-                            size: 16,
-                            color: AppTheme.primaryBlue,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
+                        const SizedBox(height: 40),
 
-                        // Name + URL
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                activeServer?.name ?? 'Сервер не выбран',
-                                style: TextStyle(
-                                  color: colorScheme.onSurface,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 1),
-                              Text(
-                                activeServer?.displayURL ??
-                                    'Нажмите для настройки',
-                                style: TextStyle(
-                                  color: colorScheme.onSurface.withAlpha(140),
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
+                        // ── Logo: пульс + дом ──
+                        _buildLogo(isDark, accentCyan),
+                        const SizedBox(height: 20),
+
+                        // ── Title ──
+                        Text(
+                          'Pulse',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: colorScheme.onSurface,
+                            fontSize: 32,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.5,
                           ),
                         ),
-
-                        // Chevron
-                        Icon(
-                          Icons.chevron_right,
-                          color: colorScheme.onSurface.withAlpha(60),
-                          size: 20,
+                        const SizedBox(height: 6),
+                        Text(
+                          'Управление ЖКХ',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: colorScheme.onSurface.withValues(alpha: 0.5),
+                            fontSize: 14,
+                            fontWeight: FontWeight.w400,
+                            letterSpacing: 0.5,
+                          ),
                         ),
+                        const SizedBox(height: 40),
+
+                        // ── Server indicator ──
+                        _buildServerIndicator(
+                          activeServer, colorScheme, isDark, accentCyan, mediumNavy,
+                        ),
+                        const SizedBox(height: 24),
+
+                        // ── Login field ──
+                        _buildTextField(
+                          controller: _usernameController,
+                          label: 'Логин',
+                          icon: Icons.person_outline_rounded,
+                          colorScheme: colorScheme,
+                          isDark: isDark,
+                          mediumNavy: mediumNavy,
+                          accentCyan: accentCyan,
+                          validator: (v) =>
+                              v == null || v.isEmpty ? 'Введите логин' : null,
+                          textInputAction: TextInputAction.next,
+                        ),
+                        const SizedBox(height: 16),
+
+                        // ── Password field ──
+                        _buildTextField(
+                          controller: _passwordController,
+                          label: 'Пароль',
+                          icon: Icons.lock_outline_rounded,
+                          colorScheme: colorScheme,
+                          isDark: isDark,
+                          mediumNavy: mediumNavy,
+                          accentCyan: accentCyan,
+                          obscureText: _obscurePassword,
+                          suffixIcon: IconButton(
+                            icon: Icon(
+                              _obscurePassword
+                                  ? Icons.visibility_off_outlined
+                                  : Icons.visibility_outlined,
+                              color: colorScheme.onSurface.withValues(alpha: 0.4),
+                              size: 20,
+                            ),
+                            onPressed: () =>
+                                setState(() => _obscurePassword = !_obscurePassword),
+                          ),
+                          validator: (v) =>
+                              v == null || v.isEmpty ? 'Введите пароль' : null,
+                          textInputAction: TextInputAction.done,
+                          onFieldSubmitted: (_) => _handleLogin(),
+                        ),
+                        const SizedBox(height: 32),
+
+                        // ── Login button ──
+                        _buildLoginButton(authState, isDark, accentCyan),
+                        const SizedBox(height: 40),
                       ],
                     ),
                   ),
                 ),
-                const SizedBox(height: 20),
-                
-                // Username Field
-                TextFormField(
-                  controller: _usernameController,
-                  style: TextStyle(color: colorScheme.onSurface),
-                  decoration: InputDecoration(
-                    labelText: 'Логин',
-                    prefixIcon: Icon(Icons.person_outline, color: colorScheme.onSurface.withAlpha(180)),
-                    labelStyle: TextStyle(color: colorScheme.onSurface.withAlpha(180)),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: colorScheme.onSurface.withAlpha(60)),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: colorScheme.primary),
-                    ),
-                  ),
-                  validator: (v) => v == null || v.isEmpty ? 'Введите логин' : null,
-                  textInputAction: TextInputAction.next,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLogo(bool isDark, Color accentCyan) {
+    return AnimatedBuilder(
+      animation: _pulseAnimation,
+      builder: (context, _) {
+        final glowOpacity = 0.15 + _pulseAnimation.value * 0.15;
+        return Center(
+          child: Container(
+            width: 90,
+            height: 90,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: (isDark ? const Color(0xFF0D2137) : Colors.white)
+                  .withValues(alpha: 0.8),
+              boxShadow: [
+                BoxShadow(
+                  color: accentCyan.withValues(alpha: glowOpacity),
+                  blurRadius: 30 + _pulseAnimation.value * 10,
+                  spreadRadius: 2,
                 ),
-                const SizedBox(height: 20),
-                
-                // Password Field
-                TextFormField(
-                  controller: _passwordController,
-                  obscureText: true,
-                  style: TextStyle(color: colorScheme.onSurface),
-                  decoration: InputDecoration(
-                    labelText: 'Пароль',
-                    prefixIcon: Icon(Icons.lock_outline, color: colorScheme.onSurface.withAlpha(180)),
-                    labelStyle: TextStyle(color: colorScheme.onSurface.withAlpha(180)),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: colorScheme.onSurface.withAlpha(60)),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: colorScheme.primary),
-                    ),
-                  ),
-                  validator: (v) => v == null || v.isEmpty ? 'Введите пароль' : null,
-                  textInputAction: TextInputAction.done,
-                  onFieldSubmitted: (_) => _handleLogin(),
+              ],
+            ),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                // Дом
+                Icon(
+                  Icons.home_rounded,
+                  size: 40,
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.85)
+                      : const Color(0xFF0D2137).withValues(alpha: 0.85),
                 ),
-                const SizedBox(height: 32),
-                
-                // Login Button
-                ElevatedButton(
-                  onPressed: authState.isLoading ? null : _handleLogin,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppTheme.primaryBlue,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    disabledBackgroundColor: AppTheme.primaryBlue.withValues(alpha: 0.5),
+                // Пульс поверх
+                Positioned(
+                  bottom: 24,
+                  child: Icon(
+                    Icons.monitor_heart_outlined,
+                    size: 28,
+                    color: accentCyan,
                   ),
-                  child: authState.isLoading
-                      ? const SizedBox(
-                          height: 20,
-                          width: 20,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                          ),
-                        )
-                      : const Text(
-                          'ВОЙТИ',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                        ),
                 ),
               ],
             ),
           ),
+        );
+      },
+    );
+  }
+
+  Widget _buildServerIndicator(
+    ServerEntry? activeServer,
+    ColorScheme colorScheme,
+    bool isDark,
+    Color accentCyan,
+    Color mediumNavy,
+  ) {
+    return GestureDetector(
+      onTap: _openServerList,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        decoration: BoxDecoration(
+          color: isDark
+              ? mediumNavy.withValues(alpha: 0.5)
+              : Colors.white.withValues(alpha: 0.7),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: isDark
+                ? accentCyan.withValues(alpha: 0.12)
+                : accentCyan.withValues(alpha: 0.15),
+          ),
+          boxShadow: [
+            if (!isDark)
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.04),
+                blurRadius: 10,
+                offset: const Offset(0, 2),
+              ),
+          ],
         ),
+        child: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: accentCyan.withValues(alpha: isDark ? 0.15 : 0.1),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(
+                Icons.dns_outlined,
+                size: 18,
+                color: accentCyan,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    activeServer?.name ?? 'Сервер не выбран',
+                    style: TextStyle(
+                      color: colorScheme.onSurface,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    activeServer?.displayURL ?? 'Нажмите для настройки',
+                    style: TextStyle(
+                      color: colorScheme.onSurface.withValues(alpha: 0.45),
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              Icons.chevron_right_rounded,
+              color: colorScheme.onSurface.withValues(alpha: 0.25),
+              size: 22,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTextField({
+    required TextEditingController controller,
+    required String label,
+    required IconData icon,
+    required ColorScheme colorScheme,
+    required bool isDark,
+    required Color mediumNavy,
+    required Color accentCyan,
+    bool obscureText = false,
+    Widget? suffixIcon,
+    String? Function(String?)? validator,
+    TextInputAction? textInputAction,
+    void Function(String)? onFieldSubmitted,
+  }) {
+    return TextFormField(
+      controller: controller,
+      obscureText: obscureText,
+      style: TextStyle(
+        color: colorScheme.onSurface,
+        fontSize: 15,
+      ),
+      decoration: InputDecoration(
+        labelText: label,
+        prefixIcon: Icon(icon, color: accentCyan.withValues(alpha: 0.7), size: 22),
+        suffixIcon: suffixIcon,
+        labelStyle: TextStyle(
+          color: colorScheme.onSurface.withValues(alpha: 0.5),
+          fontSize: 14,
+        ),
+        filled: true,
+        fillColor: isDark
+            ? mediumNavy.withValues(alpha: 0.4)
+            : Colors.white.withValues(alpha: 0.7),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.06)
+                : Colors.black.withValues(alpha: 0.08),
+          ),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: accentCyan, width: 1.5),
+        ),
+        errorBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: AppTheme.errorRed.withValues(alpha: 0.5)),
+        ),
+        focusedErrorBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: const BorderSide(color: AppTheme.errorRed, width: 1.5),
+        ),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      ),
+      validator: validator,
+      textInputAction: textInputAction,
+      onFieldSubmitted: onFieldSubmitted,
+    );
+  }
+
+  Widget _buildLoginButton(dynamic authState, bool isDark, Color accentCyan) {
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        gradient: LinearGradient(
+          colors: [accentCyan, const Color(0xFF0097A7)],
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: accentCyan.withValues(alpha: isDark ? 0.3 : 0.2),
+            blurRadius: 16,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: ElevatedButton(
+        onPressed: authState.isLoading ? null : _handleLogin,
+        style: ElevatedButton.styleFrom(
+          backgroundColor: Colors.transparent,
+          shadowColor: Colors.transparent,
+          foregroundColor: Colors.white,
+          padding: const EdgeInsets.symmetric(vertical: 16),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          disabledBackgroundColor: Colors.transparent,
+        ),
+        child: authState.isLoading
+            ? const SizedBox(
+                height: 22,
+                width: 22,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.5,
+                  valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                ),
+              )
+            : const Text(
+                'ВОЙТИ',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.2,
+                ),
+              ),
       ),
     );
   }
 }
 
+// ══════════════════════════════════════════
+// Custom painters
+// ══════════════════════════════════════════
+
+class _GridPainter extends CustomPainter {
+  final double opacity;
+  _GridPainter({required this.opacity});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFF00BCD4).withValues(alpha: opacity)
+      ..strokeWidth = 0.5;
+
+    const step = 80.0;
+    for (double x = 0; x < size.width; x += step) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    }
+    for (double y = 0; y < size.height; y += step) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _GridPainter oldDelegate) =>
+      oldDelegate.opacity != opacity;
+}
+
+class _PulseLinePainter extends CustomPainter {
+  final double progress;
+  final Color color;
+  _PulseLinePainter({required this.progress, required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 2.5
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+
+    // Верхняя пульс-линия
+    _drawPulseLine(canvas, size, paint, size.height * 0.22, progress);
+    // Нижняя пульс-линия
+    _drawPulseLine(canvas, size, paint, size.height * 0.82, 1 - progress);
+  }
+
+  void _drawPulseLine(Canvas canvas, Size size, Paint paint, double y, double p) {
+    final path = Path();
+    final w = size.width;
+    final offset = p * 40;
+
+    path.moveTo(-20, y + offset);
+    path.lineTo(w * 0.25, y + offset);
+    path.lineTo(w * 0.32, y - 25 + offset);
+    path.lineTo(w * 0.38, y + 30 + offset);
+    path.lineTo(w * 0.42, y - 40 + offset);
+    path.lineTo(w * 0.48, y + 35 + offset);
+    path.lineTo(w * 0.54, y - 20 + offset);
+    path.lineTo(w * 0.60, y + offset);
+    path.lineTo(w + 20, y + offset);
+
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _PulseLinePainter oldDelegate) =>
+      oldDelegate.progress != progress;
+}

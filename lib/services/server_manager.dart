@@ -115,10 +115,10 @@ class ServerManagerState {
   }
 
   String get currentBaseUrl =>
-      activeServer?.url ?? 'https://api.teploservis05.ru/api/v1';
+      activeServer?.url ?? 'https://standart.teploservis05.ru/api/v1';
 
   String get currentWsBaseUrl =>
-      activeServer?.wsBaseUrl ?? 'wss://api.teploservis05.ru/api/v1/sync/ws';
+      activeServer?.wsBaseUrl ?? 'wss://standart.teploservis05.ru/api/v1/sync/ws';
 
   ServerManagerState copyWith({
     List<ServerEntry>? servers,
@@ -183,7 +183,7 @@ class ServerManagerNotifier extends ChangeNotifier {
       final defaultServer = ServerEntry(
         id: 'default-teploservis05',
         name: 'Единый оператор',
-        url: 'https://api.teploservis05.ru/api/v1',
+        url: 'https://standart.teploservis05.ru/api/v1',
       );
       servers = [defaultServer];
       await _saveServers(servers);

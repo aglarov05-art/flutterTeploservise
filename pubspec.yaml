@@ -63,6 +63,22 @@ dev_dependencies:
   freezed: ^3.2.5
   drift_dev: ^2.31.0
   msix: ^3.16.1
+  flutter_launcher_icons: ^0.14.3
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  remove_alpha_ios: true
+  image_path: "assets/icon/app_icon.png"
+  adaptive_icon_background: "#0D2137"
+  adaptive_icon_foreground: "assets/icon/app_icon.png"
+  web:
+    generate: true
+    image_path: "assets/icon/app_icon.png"
+  windows:
+    generate: true
+    image_path: "assets/icon/app_icon.png"
+    icon_size: 48
 
 flutter:
   uses-material-design: true
@@ -70,11 +86,12 @@ flutter:
     - assets/fonts/Roboto-Regular.ttf
 
 msix_config:
-  display_name: "TeploserviseMap"
+  display_name: "Pulse"
   publisher_display_name: "ShAglarov"
-  identity_name: "ShAglarov.TeploserviseMap"
+  identity_name: "ShAglarov.Pulse"
   publisher: "CN=7256F9B6-2A6A-4C62-AEFE-DDE0611409E3"
   version: "1.2.0.0"
+  logo_path: "assets/icon/app_icon.png"
   capabilities: "internetClient, pushNotification" # pushNotification is critical
   store: true
   install_certificate: false

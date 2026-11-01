@@ -5,8 +5,8 @@ class AppConstants {
   
   /// Текущий baseUrl. По умолчанию дефолтный продакшн-сервер.
   /// Обновляется из ServerManager при инициализации и смене сервера.
-  static String baseUrl = 'https://api.teploservis05.ru/api/v1';
-  static String wsBaseUrl = 'wss://api.teploservis05.ru/api/v1/sync/ws';
+  static String baseUrl = 'https://standart.teploservis05.ru/api/v1';
+  static String wsBaseUrl = 'wss://standart.teploservis05.ru/api/v1/sync/ws';
   
   // Auth Endpoints (ensure they start with a slash)
   static const String login = '/auth/login';

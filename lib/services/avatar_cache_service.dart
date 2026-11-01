@@ -13,8 +13,8 @@ class AvatarCacheService {
   /// Построить полный URL аватарки из относительного пути (/uploads/avatars/xxx.jpg).
   /// Убираем /api/v1 из baseUrl, т.к. uploads обслуживается от корня сервера.
   static String buildAvatarUrl(String relativePath) {
-    // AppConstants.baseUrl = 'https://api.teploservis05.ru/api/v1'
-    // Нужен: 'https://api.teploservis05.ru/uploads/avatars/xxx.jpg'
+    // AppConstants.baseUrl = 'https://standart.teploservis05.ru/api/v1'
+    // Нужен: 'https://standart.teploservis05.ru/uploads/avatars/xxx.jpg'
     final base = AppConstants.baseUrl.replaceAll('/api/v1', '');
     // relativePath starts with /uploads/...
     return '$base$relativePath';
