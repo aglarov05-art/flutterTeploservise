@@ -1,10 +1,11 @@
 [Setup]
-AppName=teploservice_flutter
+AppName=Pulse
 AppVersion=1.0.0
-DefaultDirName={autopf}\teploservice_flutter
-DefaultGroupName=teploservice_flutter
+DefaultDirName={autopf}\Pulse
+DefaultGroupName=Pulse
 OutputDir=installer
-OutputBaseFilename=teploservice_flutter_Setup
+OutputBaseFilename=Pulse_Setup
+SetupIconFile=windows\runner\resources\app_icon.ico
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
@@ -13,11 +14,11 @@ PrivilegesRequired=lowest
 Source: "build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\teploservice_flutter"; Filename: "{app}\teploservice_flutter.exe"
-Name: "{autodesktop}\teploservice_flutter"; Filename: "{app}\teploservice_flutter.exe"; Tasks: desktopicon
+Name: "{group}\Pulse"; Filename: "{app}\Pulse.exe"; IconFilename: "{app}\data\flutter_assets\assets\icon\app_icon.png"
+Name: "{autodesktop}\Pulse"; Filename: "{app}\Pulse.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop icon"; GroupDescription: "Additional icons:"; Flags: unchecked
 
 [Run]
-Filename: "{app}\teploservice_flutter.exe"; Description: "Launch teploservice_flutter"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Pulse.exe"; Description: "Launch Pulse"; Flags: nowait postinstall skipifsilent

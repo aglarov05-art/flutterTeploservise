@@ -30,5 +30,5 @@ jobs:
       - name: Upload MSIX Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: teploservicemap-msix
+          name: pulse-msix
           path: build\windows\**\*.msix
