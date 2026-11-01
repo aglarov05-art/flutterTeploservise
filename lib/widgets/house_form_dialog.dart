@@ -21,6 +21,7 @@ import 'house_selection_dialog.dart';
 import 'management_company_selection_dialog.dart';
 import 'house_works_screen.dart';
 import 'house_work_plans_screen.dart';
+import 'house_work_reports_screen.dart';
 
 class HouseFormDialog extends ConsumerStatefulWidget {
   final LatLng position;
@@ -1162,6 +1163,14 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                             'план работ для выгрузки в ГИС ЖКХ',
                             _openWorkPlans,
                           ),
+                          _buildDivider(),
+                          _buildLinkRow(
+                            Icons.assignment_turned_in,
+                            Colors.teal,
+                            'Фиксация работ и услуг',
+                            'фактические данные для выгрузки в ГИС ЖКХ',
+                            _openWorkReports,
+                          ),
                         ]),
 
 
@@ -1836,6 +1845,17 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     if (id == null) return;
     await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => HouseWorkPlansScreen(
+        locationId: id,
+        houseName: widget.initialLocation?.name ?? 'Дом',
+      ),
+    ));
+  }
+
+  Future<void> _openWorkReports() async {
+    final id = widget.initialLocation?.id;
+    if (id == null) return;
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => HouseWorkReportsScreen(
         locationId: id,
         houseName: widget.initialLocation?.name ?? 'Дом',
       ),

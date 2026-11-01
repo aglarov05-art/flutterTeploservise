@@ -145,6 +145,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         case 'work_plans':
           result = await service.exportWorkPlans();
           break;
+        case 'work_reports':
+          result = await service.exportWorkReports();
+          break;
         default:
           return;
       }
@@ -1021,6 +1024,8 @@ class _GisScreenState extends ConsumerState<GisScreen> {
               _worksExportEntry(),
               const SizedBox(height: 12),
               _workPlansExportEntry(),
+              const SizedBox(height: 12),
+              _workReportsExportEntry(),
             ],
           ],
         ),
@@ -1150,6 +1155,14 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                     style: const TextStyle(fontSize: 12),
                                   ),
                                 ),
+                                InkWell(
+                                  onTap: _busy
+                                      ? null
+                                      : () => _deleteWorksTemplate(
+                                          t['house_guid'] ?? ''),
+                                  child: const Icon(Icons.close,
+                                      size: 16, color: Colors.grey),
+                                ),
                               ],
                             ),
                           ),
@@ -1176,6 +1189,14 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                           t['house_guid'] ?? '', t['file'] ?? ''),
                                   child: const Text('Привязать',
                                       style: TextStyle(fontSize: 11)),
+                                ),
+                                InkWell(
+                                  onTap: _busy
+                                      ? null
+                                      : () => _deleteWorksTemplate(
+                                          t['house_guid'] ?? ''),
+                                  child: const Icon(Icons.close,
+                                      size: 16, color: Colors.grey),
                                 ),
                               ],
                             ),
@@ -1338,6 +1359,14 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                     style: const TextStyle(fontSize: 12),
                                   ),
                                 ),
+                                InkWell(
+                                  onTap: _busy
+                                      ? null
+                                      : () => _deletePlanTemplate(
+                                          t['work_list_guid'] ?? ''),
+                                  child: const Icon(Icons.close,
+                                      size: 16, color: Colors.grey),
+                                ),
                               ],
                             ),
                           ),
@@ -1365,6 +1394,14 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                   child: const Text('Привязать',
                                       style: TextStyle(fontSize: 11)),
                                 ),
+                                InkWell(
+                                  onTap: _busy
+                                      ? null
+                                      : () => _deletePlanTemplate(
+                                          t['work_list_guid'] ?? ''),
+                                  child: const Icon(Icons.close,
+                                      size: 16, color: Colors.grey),
+                                ),
                               ],
                             ),
                           ),
@@ -1387,11 +1424,67 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       final service = ref.read(gisServiceProvider);
       await service.bindPlanTemplate(workListGuid, house['id'] as int);
       _toast('Привязано к ${house['name']}', Colors.green);
-      setState(() {}); // пересборка FutureBuilder
+      setState(() {});
     } catch (e) {
       _toast(_errorText(e), AppTheme.errorRed);
     } finally {
       if (mounted) setState(() => _busyKind = null);
+    }
+  }
+
+  Future<void> _deleteWorksTemplate(String houseGuid) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Удалить шаблон?'),
+        content: const Text('Шаблон перечня работ будет удалён.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Отмена')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Удалить',
+                  style: TextStyle(color: Colors.red))),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    try {
+      final service = ref.read(gisServiceProvider);
+      await service.deleteWorksTemplate(houseGuid);
+      _toast('Шаблон удалён', Colors.green);
+      setState(() {});
+    } catch (e) {
+      _toast(_errorText(e), AppTheme.errorRed);
+    }
+  }
+
+  Future<void> _deletePlanTemplate(String workListGuid) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Удалить шаблон?'),
+        content: const Text('Шаблон плана работ будет удалён.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Отмена')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Удалить',
+                  style: TextStyle(color: Colors.red))),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    try {
+      final service = ref.read(gisServiceProvider);
+      await service.deletePlanTemplate(workListGuid);
+      _toast('Шаблон удалён', Colors.green);
+      setState(() {});
+    } catch (e) {
+      _toast(_errorText(e), AppTheme.errorRed);
     }
   }
 
@@ -1551,6 +1644,436 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                   ),
                   onChanged: (v) => setLocal(() {
                     future = service.searchPlanHouses(v.trim());
+                  }),
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: FutureBuilder<List<Map<String, dynamic>>>(
+                    future: future,
+                    builder: (ctx, snap) {
+                      if (snap.connectionState != ConnectionState.done) {
+                        return const Center(
+                            child: CircularProgressIndicator(strokeWidth: 2));
+                      }
+                      if (snap.hasError) {
+                        return Center(child: Text(_errorText(snap.error!)));
+                      }
+                      final items = snap.data ?? const [];
+                      if (items.isEmpty) {
+                        return const Center(child: Text('Ничего не найдено'));
+                      }
+                      return ListView.builder(
+                        itemCount: items.length,
+                        itemBuilder: (ctx, i) => ListTile(
+                          dense: true,
+                          title: Text('${items[i]['name']}'),
+                          onTap: () => Navigator.pop(ctx, items[i]),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Отмена')),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ───────── Фиксация работ и услуг (PFRCOMP_v2) ─────────
+
+  Widget _workReportsExportEntry() {
+    final isBusy = _busyKind == 'export_work_reports';
+    final isUploading = _busyKind == 'upload_report_templates';
+    final cs = Theme.of(context).colorScheme;
+    final service = ref.read(gisServiceProvider);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.teal.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.assignment_turned_in,
+                      size: 24, color: Colors.teal),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Фиксация работ и услуг',
+                          style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: cs.onSurface)),
+                      const SizedBox(height: 2),
+                      Text('Экспорт отчёта о работах по домам',
+                          style: TextStyle(
+                              fontSize: 12,
+                              color: cs.onSurface.withAlpha(150))),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                isBusy
+                    ? const SizedBox(
+                        width: 36,
+                        height: 36,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : IconButton(
+                        icon: const Icon(Icons.file_download_outlined),
+                        tooltip: 'Выгрузить',
+                        onPressed: _busy
+                            ? null
+                            : () =>
+                                _export('work_reports', 'Фиксация работ и услуг'),
+                      ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: isUploading
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(8),
+                        child: SizedBox(
+                            width: 24,
+                            height: 24,
+                            child:
+                                CircularProgressIndicator(strokeWidth: 2)),
+                      ))
+                  : OutlinedButton.icon(
+                      onPressed: _busy ? null : _uploadReportTemplates,
+                      icon: const Icon(Icons.upload_file, size: 18),
+                      label:
+                          const Text('Загрузить шаблоны с портала'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.teal,
+                        side: BorderSide(
+                            color: Colors.teal.withAlpha(80)),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10)),
+                      ),
+                    ),
+            ),
+            // Список привязанных шаблонов
+            FutureBuilder<Map<String, dynamic>>(
+              future: service.reportTemplatesStatus(),
+              builder: (ctx, snap) {
+                if (snap.connectionState != ConnectionState.done) {
+                  return const SizedBox.shrink();
+                }
+                if (snap.hasError || snap.data == null) {
+                  return const SizedBox.shrink();
+                }
+                final templates =
+                    (snap.data!['templates'] as List? ?? const [])
+                        .map((e) => (e as Map).cast<String, dynamic>())
+                        .toList();
+                if (templates.isEmpty) return const SizedBox.shrink();
+                final bound =
+                    templates.where((t) => t['location_id'] != null).toList();
+                final unbound =
+                    templates.where((t) => t['location_id'] == null).toList();
+                return Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Шаблонов: ${templates.length} '
+                        '(привязано: ${bound.length})',
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: cs.onSurface.withAlpha(150)),
+                      ),
+                      if (bound.isNotEmpty)
+                        for (final t in bound)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.check_circle,
+                                    size: 14, color: Colors.green),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    '${t['house_name']} (${t['period_label'] ?? ''})',
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                                InkWell(
+                                  onTap: _busy
+                                      ? null
+                                      : () => _deleteReportTemplate(
+                                          t['reporting_period_guid'] ?? ''),
+                                  child: const Icon(Icons.close,
+                                      size: 16, color: Colors.grey),
+                                ),
+                              ],
+                            ),
+                          ),
+                      if (unbound.isNotEmpty)
+                        for (final t in unbound)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.warning_amber,
+                                    size: 14, color: Colors.orange),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    '${t['file']} — не привязан',
+                                    style: const TextStyle(
+                                        fontSize: 12, color: Colors.orange),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _bindReportTemplate(
+                                          t['reporting_period_guid'] ?? '', t['file'] ?? ''),
+                                  child: const Text('Привязать',
+                                      style: TextStyle(fontSize: 11)),
+                                ),
+                                InkWell(
+                                  onTap: _busy
+                                      ? null
+                                      : () => _deleteReportTemplate(
+                                          t['reporting_period_guid'] ?? ''),
+                                  child: const Icon(Icons.close,
+                                      size: 16, color: Colors.grey),
+                                ),
+                              ],
+                            ),
+                          ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _bindReportTemplate(String reportingPeriodGuid, String fileName) async {
+    final house = await _pickReportTemplateHouse(fileName);
+    if (house == null) return;
+    setState(() => _busyKind = 'upload_report_templates');
+    try {
+      final service = ref.read(gisServiceProvider);
+      await service.bindReportTemplate(reportingPeriodGuid, house['id'] as int);
+      _toast('Привязано к ${house['name']}', Colors.green);
+      setState(() {});
+    } catch (e) {
+      _toast(_errorText(e), AppTheme.errorRed);
+    } finally {
+      if (mounted) setState(() => _busyKind = null);
+    }
+  }
+
+  Future<void> _deleteReportTemplate(String reportingPeriodGuid) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Удалить шаблон?'),
+        content: const Text('Шаблон фиксации работ будет удалён.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Отмена')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Удалить',
+                  style: TextStyle(color: Colors.red))),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    try {
+      final service = ref.read(gisServiceProvider);
+      await service.deleteReportTemplate(reportingPeriodGuid);
+      _toast('Шаблон удалён', Colors.green);
+      setState(() {});
+    } catch (e) {
+      _toast(_errorText(e), AppTheme.errorRed);
+    }
+  }
+
+  Future<void> _uploadReportTemplates() async {
+    final result = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['xlsx', 'zip'],
+      allowMultiple: true,
+      dialogTitle: 'Выберите шаблоны фиксации (.xlsx) или архив (.zip)',
+    );
+    if (result == null || result.files.isEmpty) return;
+    final paths = result.files
+        .where((f) => f.path != null)
+        .map((f) => f.path!)
+        .toList();
+    if (paths.isEmpty) return;
+
+    setState(() => _busyKind = 'upload_report_templates');
+    try {
+      final service = ref.read(gisServiceProvider);
+      final data = await service.uploadReportTemplates(paths);
+      final total = data['total'] as int? ?? 0;
+      final parsed = (data['parsed'] as List? ?? const [])
+          .map((e) => (e as Map).cast<String, dynamic>())
+          .toList();
+      final errors = (data['errors'] as List? ?? const [])
+          .map((e) => (e as Map).cast<String, dynamic>())
+          .toList();
+      final matched = parsed.where((p) => p['location_id'] != null).toList();
+      final notFound = parsed.where((p) => p['location_id'] == null).toList();
+
+      if (!mounted) return;
+      await showDialog(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setLocal) {
+            final boundNow = matched.length;
+            return AlertDialog(
+              title: const Text('Загрузка шаблонов фиксации'),
+              content: SizedBox(
+                width: 520,
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('Загружено: ${parsed.length} из $total'),
+                      if (errors.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text('Ошибки: ${errors.length}',
+                            style: const TextStyle(color: Colors.red)),
+                        for (final e in errors)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text('• ${e['file']}: ${e['error']}',
+                                style: const TextStyle(
+                                    fontSize: 12, color: Colors.red)),
+                          ),
+                      ],
+                      const SizedBox(height: 4),
+                      Text('Привязано к домам: $boundNow из ${parsed.length}'),
+                      if (matched.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        const Text('Привязаны:',
+                            style: TextStyle(fontWeight: FontWeight.w600)),
+                        for (final m in matched)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                                '• ${m['house_name'] ?? '?'} (${m['file']})'),
+                          ),
+                      ],
+                      if (notFound.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Дом не определён — укажите вручную:',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        for (final nf in List.of(notFound))
+                          ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text('${nf['file']}',
+                                style: const TextStyle(fontSize: 13)),
+                            subtitle: Text(
+                                'Период: ${nf['period_label'] ?? '—'}',
+                                style: const TextStyle(fontSize: 11)),
+                            trailing: TextButton(
+                              child: const Text('Привязать'),
+                              onPressed: () async {
+                                final house = await _pickReportTemplateHouse(
+                                    '${nf['file']}');
+                                if (house == null) return;
+                                try {
+                                  final guid = '${nf['reporting_period_guid'] ?? ''}';
+                                  final r = await service.bindReportTemplate(
+                                      guid, house['id'] as int);
+                                  setLocal(() {
+                                    notFound.remove(nf);
+                                    matched.add({
+                                      ...nf,
+                                      'location_id': house['id'],
+                                      'house_name':
+                                          r['house_name'] ?? house['name'],
+                                    });
+                                  });
+                                } catch (e) {
+                                  _toast(_errorText(e), AppTheme.errorRed);
+                                }
+                              },
+                            ),
+                          ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('OK')),
+              ],
+            );
+          },
+        ),
+      );
+    } catch (e) {
+      _toast(_errorText(e), AppTheme.errorRed);
+    } finally {
+      if (mounted) setState(() => _busyKind = null);
+    }
+  }
+
+  Future<Map<String, dynamic>?> _pickReportTemplateHouse(String fileName) {
+    final service = ref.read(gisServiceProvider);
+    final controller = TextEditingController();
+    Future<List<Map<String, dynamic>>> future = service.searchReportHouses('');
+    return showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: Text('Дом для «$fileName»',
+              style: const TextStyle(fontSize: 16)),
+          content: SizedBox(
+            width: 480,
+            height: 420,
+            child: Column(
+              children: [
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    hintText: 'Улица, номер дома',
+                  ),
+                  onChanged: (v) => setLocal(() {
+                    future = service.searchReportHouses(v.trim());
                   }),
                 ),
                 const SizedBox(height: 8),

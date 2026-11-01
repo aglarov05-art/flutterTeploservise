@@ -313,6 +313,11 @@ class GisService {
     return (response.data as Map).cast<String, dynamic>();
   }
 
+  /// Удалить шаблон перечня работ.
+  Future<void> deleteWorksTemplate(String houseGuid) async {
+    await _dio.delete('/house-works/templates/${Uri.encodeComponent(houseGuid)}');
+  }
+
   /// Поиск домов своей организации для привязки шаблона.
   Future<List<Map<String, dynamic>>> searchTemplateHouses(String q) async {
     final response = await _dio.get('/house-works/templates/house-options',
@@ -436,9 +441,65 @@ class GisService {
     return (response.data as Map).cast<String, dynamic>();
   }
 
+  /// Удалить шаблон плана работ.
+  Future<void> deletePlanTemplate(String workListGuid) async {
+    await _dio.delete('/work-plans/templates/${Uri.encodeComponent(workListGuid)}');
+  }
+
   /// Поиск домов для привязки шаблона плана.
   Future<List<Map<String, dynamic>>> searchPlanHouses(String q) async {
     final response = await _dio.get('/work-plans/templates/house-options',
+        queryParameters: {'q': q, 'limit': 50});
+    final items = (response.data as Map)['items'] as List? ?? const [];
+    return items.map((e) => (e as Map).cast<String, dynamic>()).toList();
+  }
+
+  // ───────── «Фиксация работ и услуг» (PFRCOMP_v2) ─────────
+
+  /// Выгрузка заполненных шаблонов фиксации работ.
+  Future<GisExportResult> exportWorkReports({List<int>? locationIds}) =>
+      _download('/gis/export/work-reports',
+          query: _ids('location_ids', locationIds));
+
+  /// Статус загруженных шаблонов фиксации.
+  Future<Map<String, dynamic>> reportTemplatesStatus() async {
+    final response = await _dio.get('/work-reports/templates-status');
+    return (response.data as Map).cast<String, dynamic>();
+  }
+
+  /// Загрузка шаблонов «Экспорт отчёта о работах» с портала.
+  Future<Map<String, dynamic>> uploadReportTemplates(
+      List<String> filePaths) async {
+    final form = FormData();
+    for (final path in filePaths) {
+      form.files.add(MapEntry('files', await MultipartFile.fromFile(path)));
+    }
+    final response = await _dio.post(
+      '/work-reports/upload-templates',
+      data: form,
+      options: Options(receiveTimeout: const Duration(minutes: 3)),
+    );
+    return (response.data as Map).cast<String, dynamic>();
+  }
+
+  /// Привязка шаблона фиксации к дому.
+  Future<Map<String, dynamic>> bindReportTemplate(
+      String reportingPeriodGuid, int? locationId) async {
+    final response = await _dio.post('/work-reports/templates/bind', data: {
+      'reporting_period_guid': reportingPeriodGuid,
+      'location_id': locationId,
+    });
+    return (response.data as Map).cast<String, dynamic>();
+  }
+
+  /// Удалить шаблон фиксации работ.
+  Future<void> deleteReportTemplate(String reportingPeriodGuid) async {
+    await _dio.delete('/work-reports/templates/${Uri.encodeComponent(reportingPeriodGuid)}');
+  }
+
+  /// Поиск домов для привязки шаблона фиксации.
+  Future<List<Map<String, dynamic>>> searchReportHouses(String q) async {
+    final response = await _dio.get('/work-reports/templates/house-options',
         queryParameters: {'q': q, 'limit': 50});
     final items = (response.data as Map)['items'] as List? ?? const [];
     return items.map((e) => (e as Map).cast<String, dynamic>()).toList();
