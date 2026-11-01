@@ -398,6 +398,52 @@ class GisService {
     return GisImportResult.fromJson(response.data as Map<String, dynamic>);
   }
 
+  // ───────── «Экспорт плана работ» (PFRPLAN) ─────────
+
+  /// Выгрузка заполненных шаблонов плана работ.
+  Future<GisExportResult> exportWorkPlans({List<int>? locationIds}) =>
+      _download('/gis/export/work-plans',
+          query: _ids('location_ids', locationIds));
+
+  /// Статус загруженных шаблонов плана.
+  Future<Map<String, dynamic>> planTemplatesStatus() async {
+    final response = await _dio.get('/work-plans/templates-status');
+    return (response.data as Map).cast<String, dynamic>();
+  }
+
+  /// Загрузка шаблонов «Экспорт плана работ» с портала.
+  Future<Map<String, dynamic>> uploadPlanTemplates(
+      List<String> filePaths) async {
+    final form = FormData();
+    for (final path in filePaths) {
+      form.files.add(MapEntry('files', await MultipartFile.fromFile(path)));
+    }
+    final response = await _dio.post(
+      '/work-plans/upload-templates',
+      data: form,
+      options: Options(receiveTimeout: const Duration(minutes: 3)),
+    );
+    return (response.data as Map).cast<String, dynamic>();
+  }
+
+  /// Привязка шаблона плана к дому.
+  Future<Map<String, dynamic>> bindPlanTemplate(
+      String workListGuid, int? locationId) async {
+    final response = await _dio.post('/work-plans/templates/bind', data: {
+      'work_list_guid': workListGuid,
+      'location_id': locationId,
+    });
+    return (response.data as Map).cast<String, dynamic>();
+  }
+
+  /// Поиск домов для привязки шаблона плана.
+  Future<List<Map<String, dynamic>>> searchPlanHouses(String q) async {
+    final response = await _dio.get('/work-plans/templates/house-options',
+        queryParameters: {'q': q, 'limit': 50});
+    final items = (response.data as Map)['items'] as List? ?? const [];
+    return items.map((e) => (e as Map).cast<String, dynamic>()).toList();
+  }
+
   Map<String, dynamic> _ids(String key, List<int>? ids) =>
       (ids == null || ids.isEmpty) ? const {} : {key: ids};
 

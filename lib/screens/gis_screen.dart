@@ -142,6 +142,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         case 'works':
           result = await service.exportWorks();
           break;
+        case 'work_plans':
+          result = await service.exportWorkPlans();
+          break;
         default:
           return;
       }
@@ -1016,6 +1019,8 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             if (canExport) ...[
               const SizedBox(height: 12),
               _worksExportEntry(),
+              const SizedBox(height: 12),
+              _workPlansExportEntry(),
             ],
           ],
         ),
@@ -1027,6 +1032,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     final isBusy = _busyKind == 'export_works';
     final isUploading = _busyKind == 'upload_works_templates';
     final cs = Theme.of(context).colorScheme;
+    final service = ref.read(gisServiceProvider);
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -1098,6 +1104,489 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                       ),
                     ),
             ),
+            // Список привязанных шаблонов перечня работ
+            FutureBuilder<Map<String, dynamic>>(
+              future: service.worksTemplatesStatus(),
+              builder: (ctx, snap) {
+                if (snap.connectionState != ConnectionState.done) {
+                  return const SizedBox.shrink();
+                }
+                if (snap.hasError || snap.data == null) {
+                  return const SizedBox.shrink();
+                }
+                final templates =
+                    (snap.data!['templates'] as List? ?? const [])
+                        .map((e) => (e as Map).cast<String, dynamic>())
+                        .toList();
+                if (templates.isEmpty) return const SizedBox.shrink();
+                final bound =
+                    templates.where((t) => t['location_id'] != null).toList();
+                final unbound =
+                    templates.where((t) => t['location_id'] == null).toList();
+                return Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Шаблонов: ${templates.length} '
+                        '(привязано: ${bound.length})',
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: cs.onSurface.withAlpha(150)),
+                      ),
+                      if (bound.isNotEmpty)
+                        for (final t in bound)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.check_circle,
+                                    size: 14, color: Colors.green),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    '${t['house_name']}',
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      if (unbound.isNotEmpty)
+                        for (final t in unbound)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.warning_amber,
+                                    size: 14, color: Colors.orange),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    '${t['file']} — не привязан',
+                                    style: const TextStyle(
+                                        fontSize: 12, color: Colors.orange),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _bindWorksTemplate(
+                                          t['house_guid'] ?? '', t['file'] ?? ''),
+                                  child: const Text('Привязать',
+                                      style: TextStyle(fontSize: 11)),
+                                ),
+                              ],
+                            ),
+                          ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _bindWorksTemplate(String houseGuid, String fileName) async {
+    final house = await _pickTemplateHouse(fileName);
+    if (house == null) return;
+    setState(() => _busyKind = 'upload_works_templates');
+    try {
+      final service = ref.read(gisServiceProvider);
+      await service.bindWorksTemplate(houseGuid, house['id'] as int);
+      _toast('Привязано к ${house['name']}', Colors.green);
+      setState(() {}); // пересборка FutureBuilder
+    } catch (e) {
+      _toast(_errorText(e), AppTheme.errorRed);
+    } finally {
+      if (mounted) setState(() => _busyKind = null);
+    }
+  }
+
+  Widget _workPlansExportEntry() {
+    final isBusy = _busyKind == 'export_work_plans';
+    final isUploading = _busyKind == 'upload_plan_templates';
+    final cs = Theme.of(context).colorScheme;
+    final service = ref.read(gisServiceProvider);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.indigo.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.calendar_month,
+                      size: 24, color: Colors.indigo),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('План работ и услуг',
+                          style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: cs.onSurface)),
+                      const SizedBox(height: 2),
+                      Text('Экспорт плана работ по домам',
+                          style: TextStyle(
+                              fontSize: 12,
+                              color: cs.onSurface.withAlpha(150))),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                isBusy
+                    ? const SizedBox(
+                        width: 36,
+                        height: 36,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : IconButton(
+                        icon: const Icon(Icons.file_download_outlined),
+                        tooltip: 'Выгрузить',
+                        onPressed: _busy
+                            ? null
+                            : () =>
+                                _export('work_plans', 'План работ и услуг'),
+                      ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: isUploading
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(8),
+                        child: SizedBox(
+                            width: 24,
+                            height: 24,
+                            child:
+                                CircularProgressIndicator(strokeWidth: 2)),
+                      ))
+                  : OutlinedButton.icon(
+                      onPressed: _busy ? null : _uploadPlanTemplates,
+                      icon: const Icon(Icons.upload_file, size: 18),
+                      label:
+                          const Text('Загрузить шаблоны с портала'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.indigo,
+                        side: BorderSide(
+                            color: Colors.indigo.withAlpha(80)),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10)),
+                      ),
+                    ),
+            ),
+            // Список привязанных шаблонов
+            FutureBuilder<Map<String, dynamic>>(
+              future: service.planTemplatesStatus(),
+              builder: (ctx, snap) {
+                if (snap.connectionState != ConnectionState.done) {
+                  return const SizedBox.shrink();
+                }
+                if (snap.hasError || snap.data == null) {
+                  return const SizedBox.shrink();
+                }
+                final templates =
+                    (snap.data!['templates'] as List? ?? const [])
+                        .map((e) => (e as Map).cast<String, dynamic>())
+                        .toList();
+                if (templates.isEmpty) return const SizedBox.shrink();
+                final bound =
+                    templates.where((t) => t['location_id'] != null).toList();
+                final unbound =
+                    templates.where((t) => t['location_id'] == null).toList();
+                return Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Шаблонов: ${templates.length} '
+                        '(привязано: ${bound.length})',
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: cs.onSurface.withAlpha(150)),
+                      ),
+                      if (bound.isNotEmpty)
+                        for (final t in bound)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.check_circle,
+                                    size: 14, color: Colors.green),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    '${t['house_name']} (${t['year'] ?? ''})',
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      if (unbound.isNotEmpty)
+                        for (final t in unbound)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.warning_amber,
+                                    size: 14, color: Colors.orange),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    '${t['file']} — не привязан',
+                                    style: const TextStyle(
+                                        fontSize: 12, color: Colors.orange),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _bindPlanTemplate(
+                                          t['work_list_guid'] ?? '', t['file'] ?? ''),
+                                  child: const Text('Привязать',
+                                      style: TextStyle(fontSize: 11)),
+                                ),
+                              ],
+                            ),
+                          ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _bindPlanTemplate(String workListGuid, String fileName) async {
+    final house = await _pickPlanTemplateHouse(fileName);
+    if (house == null) return;
+    setState(() => _busyKind = 'upload_plan_templates');
+    try {
+      final service = ref.read(gisServiceProvider);
+      await service.bindPlanTemplate(workListGuid, house['id'] as int);
+      _toast('Привязано к ${house['name']}', Colors.green);
+      setState(() {}); // пересборка FutureBuilder
+    } catch (e) {
+      _toast(_errorText(e), AppTheme.errorRed);
+    } finally {
+      if (mounted) setState(() => _busyKind = null);
+    }
+  }
+
+  Future<void> _uploadPlanTemplates() async {
+    final result = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['xlsx', 'zip'],
+      allowMultiple: true,
+      dialogTitle: 'Выберите шаблоны плана (.xlsx) или архив (.zip)',
+    );
+    if (result == null || result.files.isEmpty) return;
+    final paths = result.files
+        .where((f) => f.path != null)
+        .map((f) => f.path!)
+        .toList();
+    if (paths.isEmpty) return;
+
+    setState(() => _busyKind = 'upload_plan_templates');
+    try {
+      final service = ref.read(gisServiceProvider);
+      final data = await service.uploadPlanTemplates(paths);
+      final total = data['total'] as int? ?? 0;
+      final parsed = (data['parsed'] as List? ?? const [])
+          .map((e) => (e as Map).cast<String, dynamic>())
+          .toList();
+      final errors = (data['errors'] as List? ?? const [])
+          .map((e) => (e as Map).cast<String, dynamic>())
+          .toList();
+      // Разделяем на привязанные и непривязанные
+      final matched = parsed.where((p) => p['location_id'] != null).toList();
+      final notFound = parsed.where((p) => p['location_id'] == null).toList();
+
+      if (!mounted) return;
+      await showDialog(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setLocal) {
+            final boundNow = matched.length;
+            return AlertDialog(
+              title: const Text('Загрузка шаблонов плана'),
+              content: SizedBox(
+                width: 520,
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('Загружено: ${parsed.length} из $total'),
+                      if (errors.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text('Ошибки: ${errors.length}',
+                            style: const TextStyle(color: Colors.red)),
+                        for (final e in errors)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text('• ${e['file']}: ${e['error']}',
+                                style: const TextStyle(
+                                    fontSize: 12, color: Colors.red)),
+                          ),
+                      ],
+                      const SizedBox(height: 4),
+                      Text('Привязано к домам: $boundNow из ${parsed.length}'),
+                      if (matched.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        const Text('Привязаны:',
+                            style: TextStyle(fontWeight: FontWeight.w600)),
+                        for (final m in matched)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                                '• ${m['house_name'] ?? '?'} (${m['file']})'),
+                          ),
+                      ],
+                      if (notFound.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Дом не определён — укажите вручную:',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        for (final nf in List.of(notFound))
+                          ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text('${nf['file']}',
+                                style: const TextStyle(fontSize: 13)),
+                            subtitle: Text(
+                                'workListGuid: ${nf['work_list_guid'] ?? nf['house_guid'] ?? '—'}',
+                                style: const TextStyle(fontSize: 11)),
+                            trailing: TextButton(
+                              child: const Text('Привязать'),
+                              onPressed: () async {
+                                final house = await _pickPlanTemplateHouse(
+                                    '${nf['file']}');
+                                if (house == null) return;
+                                try {
+                                  final guid = '${nf['work_list_guid'] ?? nf['house_guid'] ?? ''}';
+                                  final r = await service.bindPlanTemplate(
+                                      guid, house['id'] as int);
+                                  setLocal(() {
+                                    notFound.remove(nf);
+                                    matched.add({
+                                      ...nf,
+                                      'location_id': house['id'],
+                                      'house_name':
+                                          r['house_name'] ?? house['name'],
+                                    });
+                                  });
+                                } catch (e) {
+                                  _toast(_errorText(e), AppTheme.errorRed);
+                                }
+                              },
+                            ),
+                          ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('OK')),
+              ],
+            );
+          },
+        ),
+      );
+    } catch (e) {
+      _toast(_errorText(e), AppTheme.errorRed);
+    } finally {
+      if (mounted) setState(() => _busyKind = null);
+    }
+  }
+
+  /// Выбор дома для привязки шаблона плана работ.
+  Future<Map<String, dynamic>?> _pickPlanTemplateHouse(String fileName) {
+    final service = ref.read(gisServiceProvider);
+    final controller = TextEditingController();
+    Future<List<Map<String, dynamic>>> future = service.searchPlanHouses('');
+    return showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: Text('Дом для «$fileName»',
+              style: const TextStyle(fontSize: 16)),
+          content: SizedBox(
+            width: 480,
+            height: 420,
+            child: Column(
+              children: [
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    hintText: 'Улица, номер дома',
+                  ),
+                  onChanged: (v) => setLocal(() {
+                    future = service.searchPlanHouses(v.trim());
+                  }),
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: FutureBuilder<List<Map<String, dynamic>>>(
+                    future: future,
+                    builder: (ctx, snap) {
+                      if (snap.connectionState != ConnectionState.done) {
+                        return const Center(
+                            child: CircularProgressIndicator(strokeWidth: 2));
+                      }
+                      if (snap.hasError) {
+                        return Center(child: Text(_errorText(snap.error!)));
+                      }
+                      final items = snap.data ?? const [];
+                      if (items.isEmpty) {
+                        return const Center(child: Text('Ничего не найдено'));
+                      }
+                      return ListView.builder(
+                        itemCount: items.length,
+                        itemBuilder: (ctx, i) => ListTile(
+                          dense: true,
+                          title: Text('${items[i]['name']}'),
+                          onTap: () => Navigator.pop(ctx, items[i]),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Отмена')),
           ],
         ),
       ),
