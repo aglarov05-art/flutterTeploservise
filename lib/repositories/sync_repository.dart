@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:developer' as dev;
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -27,7 +28,18 @@ class SyncRepository {
 
   Future<void> upsertIncidents(List<IncidentResponse> incidents) async {
     if (incidents.isEmpty) return;
-    
+
+    // OFFLINE: у инцидента есть правка, сделанная без сети и ещё не
+    // отправленная, — серверная версия её бы затёрла (а при отправке правка
+    // ушла бы уже поверх старых данных на экране). Такие инциденты
+    // пропускаем: после отправки правки сервер пришлёт актуальную версию.
+    // 'syncing' не считаем: это ответ на ту самую отправку.
+    final dirty = await _incidentIdsWithPendingEdits();
+    if (dirty.isNotEmpty) {
+      incidents = incidents.where((i) => !dirty.contains(i.id)).toList();
+      if (incidents.isEmpty) return;
+    }
+
     final incidentIds = incidents.map((i) => i.id).toList();
 
     await _db.transaction(() async {
@@ -44,8 +56,11 @@ class SyncRepository {
           .map((i) => i.id)
           .toList();
       if (incidentIdsWithPhotos.isNotEmpty) {
+        // OFFLINE: фото, снятые без сети (временный отрицательный id), на
+        // сервере ещё нет — их удалила бы любая пришедшая версия инцидента.
         await (_db.delete(_db.incidentPhotos)
-              ..where((t) => t.incidentId.isIn(incidentIdsWithPhotos)))
+              ..where((t) => t.incidentId.isIn(incidentIdsWithPhotos) &
+                  t.backendId.isBiggerThanValue(0)))
             .go();
       }
 
@@ -333,96 +348,358 @@ class SyncRepository {
       });
   }
 
-  Future<void> saveIncidentOffline({IncidentCreate? create, IncidentUpdate? update}) async {
-    final isCreate = create != null;
-    final payload = (isCreate ? create.toJson() : update!.toJson());
-    
-    final localUUID = isCreate ? const Uuid().v4() : update!.id.toString();
-    if (isCreate) payload['local_uuid'] = localUUID;
+  /// Возвращает id инцидента: временный (отрицательный) для созданного.
+  Future<int> saveIncidentOffline({IncidentCreate? create, IncidentUpdate? update}) async {
+    // Правка существующего инцидента — частичное обновление строки.
+    // Раньше обе ветки делали insertOrReplace целой строки, и правка статуса
+    // без сети стирала у инцидента всё, чего не было в форме: данные
+    // обращения ГИС, цветовой статус, время создания, котлы.
+    if (create == null) {
+      await updateIncidentOffline(update!);
+      return update.id!;
+    }
 
-    final tempId = isCreate ? -(DateTime.now().millisecondsSinceEpoch ~/ 1000) : update!.id!;
+    final payload = create.toJson();
+    final localUUID = const Uuid().v4();
+    payload['local_uuid'] = localUUID;
+
+    final tempId = newTempId();
 
     await _db.batch((batch) {
       batch.insert(
         _db.incidents,
         IncidentsCompanion.insert(
           backendId: Value(tempId),
-          incidentUUID: Value(isCreate ? localUUID : null),
-          boilerHouseId: Value(isCreate ? create.boilerHouseId : update!.boilerHouseId),
-          type: Value(isCreate ? create.title : update!.title),
-          details: Value(isCreate ? create.description : update!.description),
-          status: Value(isCreate ? create.status?.name : update!.status?.name),
-          severity: Value(int.tryParse(isCreate ? (create.severity ?? '1') : (update!.severity ?? '1')) ?? 1),
-          resourceHotWaterStopped: Value((isCreate ? create.resourceHotWaterStopped : update!.resourceHotWaterStopped) == 1),
-          resourceHeatingStopped: Value((isCreate ? create.resourceHeatingStopped : update!.resourceHeatingStopped) == 1),
+          incidentUUID: Value(localUUID),
+          boilerHouseId: Value(create.boilerHouseId),
+          type: Value(create.title),
+          details: Value(create.description),
+          status: Value(create.status?.name),
+          severity: Value(int.tryParse(create.severity ?? '1') ?? 1),
+          resourceHotWaterStopped: Value(create.resourceHotWaterStopped == 1),
+          resourceHeatingStopped: Value(create.resourceHeatingStopped == 1),
           createdAt: Value(DateTime.now()),
-          startedAt: Value(isCreate
-              ? (create.startedAt != null ? DateTime.parse(create.startedAt!) : DateTime.now())
-              : (update!.startedAt != null ? DateTime.parse(update.startedAt!) : DateTime.now())),
+          startedAt: Value(create.startedAt != null ? DateTime.parse(create.startedAt!) : DateTime.now()),
+          finishedAt: Value(create.finishedAt != null ? DateTime.tryParse(create.finishedAt!) : null),
           lastLocalEditAt: Value(DateTime.now()),
-          assignedTo: Value(isCreate ? create.assignedTo : update!.assignedTo),
+          assignedTo: Value(create.assignedTo),
+          autoResolveOnFinish: Value(create.autoResolveOnFinish ?? false),
+          inactiveBoilerNumbers: Value(jsonEncode(create.inactiveBoilerNumbers ?? [])),
+          supplyFullyStopped: Value(create.supplyFullyStopped ?? false),
           localPendingAck: const Value(true),
         ),
         mode: InsertMode.insertOrReplace,
       );
 
-      final affectedHouseIds = isCreate ? create.affectedHouseIds : update!.affectedHouseIds;
-      if (affectedHouseIds != null) {
-        if (!isCreate) {
-           (_db.delete(_db.affectedHouses)..where((t) => t.incidentId.equals(tempId))).go();
-        }
-        for (final houseId in affectedHouseIds) {
-          batch.insert(
-            _db.affectedHouses,
-            AffectedHousesCompanion.insert(
-              incidentId: tempId,
-              savedLocationId: houseId,
-            ),
-            mode: InsertMode.insertOrIgnore,
-          );
-        }
+      for (final houseId in create.affectedHouseIds ?? const <int>[]) {
+        batch.insert(
+          _db.affectedHouses,
+          AffectedHousesCompanion.insert(
+            incidentId: tempId,
+            savedLocationId: houseId,
+          ),
+          mode: InsertMode.insertOrIgnore,
+        );
       }
     });
 
     await enqueueChange(
       entityType: 'incident',
-      entityId: isCreate ? tempId : update!.id!,
-      actionType: isCreate ? 'create' : 'update',
+      entityId: tempId,
+      actionType: 'create',
       payload: payload,
+    );
+    return tempId;
+  }
+
+  /// Временный id для записи, созданной без сети. Отрицательный — так он
+  /// не пересечётся с id сервера; миллисекунды — чтобы два действия подряд
+  /// не получили один id (раньше были секунды).
+  static int newTempId() {
+    final now = -DateTime.now().microsecondsSinceEpoch ~/ 1000;
+    if (now >= _lastTempId) {
+      _lastTempId -= 1;
+    } else {
+      _lastTempId = now;
+    }
+    return _lastTempId;
+  }
+
+  static int _lastTempId = 0;
+
+  /// OFFLINE: правка инцидента без сети.
+  ///
+  /// Локально меняются только поля, которые есть в [update], остальное в
+  /// строке сохраняется. Если инцидент сам создан без сети и ещё не
+  /// отправлен, правка вливается в его отложенное создание: отдельное
+  /// обновление ушло бы на сервер с несуществующим id.
+  ///
+  /// [resume] — возобновление закрытого инцидента: обычное обновление не
+  /// может стереть время завершения (null не сериализуется), поэтому
+  /// SyncWorker отправит его через resumeIncident.
+  Future<void> updateIncidentOffline(IncidentUpdate update, {bool resume = false}) async {
+    final id = update.id!;
+    final now = DateTime.now();
+
+    DateTime? parse(String? v) => v == null ? null : DateTime.tryParse(v);
+
+    await _db.transaction(() async {
+      await (_db.update(_db.incidents)..where((t) => t.backendId.equals(id)))
+          .write(IncidentsCompanion(
+        boilerHouseId: Value.absentIfNull(update.boilerHouseId),
+        type: Value.absentIfNull(update.title),
+        details: Value.absentIfNull(update.description),
+        status: Value.absentIfNull(update.status?.name),
+        severity: update.severity != null
+            ? Value(int.tryParse(update.severity!) ?? 1)
+            : const Value.absent(),
+        resourceHotWaterStopped: update.resourceHotWaterStopped != null
+            ? Value(update.resourceHotWaterStopped == 1)
+            : const Value.absent(),
+        resourceHeatingStopped: update.resourceHeatingStopped != null
+            ? Value(update.resourceHeatingStopped == 1)
+            : const Value.absent(),
+        assignedTo: Value.absentIfNull(update.assignedTo),
+        resolvedAt: Value.absentIfNull(parse(update.resolvedAt)),
+        startedAt: Value.absentIfNull(parse(update.startedAt)),
+        finishedAt: Value.absentIfNull(parse(update.finishedAt)),
+        autoResolveOnFinish: Value.absentIfNull(update.autoResolveOnFinish),
+        inactiveBoilerNumbers: update.inactiveBoilerNumbers != null
+            ? Value(jsonEncode(update.inactiveBoilerNumbers))
+            : const Value.absent(),
+        supplyFullyStopped: Value.absentIfNull(update.supplyFullyStopped),
+        lastLocalEditAt: Value(now),
+        localPendingAck: const Value(true),
+      ));
+      if (resume) {
+        await (_db.update(_db.incidents)..where((t) => t.backendId.equals(id)))
+            .write(const IncidentsCompanion(
+          finishedAt: Value(null),
+          resolvedAt: Value(null),
+          autoResolveOnFinish: Value(false),
+        ));
+      }
+
+      if (update.affectedHouseIds != null) {
+        await (_db.delete(_db.affectedHouses)..where((t) => t.incidentId.equals(id))).go();
+        for (final houseId in update.affectedHouseIds!) {
+          await _db.into(_db.affectedHouses).insert(
+                AffectedHousesCompanion.insert(incidentId: id, savedLocationId: houseId),
+                mode: InsertMode.insertOrIgnore,
+              );
+        }
+      }
+
+      final changes = update.toJson()..remove('id');
+      if (resume) {
+        changes['finished_at'] = null;
+        changes['auto_resolve_on_finish'] = false;
+      }
+      if (await mergeIntoPendingCreate('incident', id, changes)) return;
+
+      await enqueueChange(
+        entityType: 'incident',
+        entityId: id,
+        actionType: 'update',
+        payload: {...update.toJson(), if (resume) '_resume': true},
+        baseVersion: await incidentBaseVersion(id),
+      );
+    });
+  }
+
+  /// OFFLINE: удаление инцидента без сети.
+  ///
+  /// Неотправленные правки, комментарии и фото к нему теряют смысл и
+  /// убираются из очереди. Если инцидент и создан без сети — на сервер
+  /// не уходит ничего.
+  Future<void> deleteIncidentOffline(int id) async {
+    final related = await (_db.select(_db.pendingChanges)
+          ..where((t) =>
+              t.entityType.isIn(const ['incident', 'incident_comment', 'incident_photo']) &
+              t.entityId.equals(id) &
+              t.syncStatus.isNotIn(const ['syncing'])))
+        .get();
+    for (final c in related) {
+      if (decodePayload(c)['temp_photo_id'] case final int tempPhoto) {
+        await discardOfflinePhoto(tempPhoto);
+      }
+      await deletePendingChange(c.id);
+    }
+    await (_db.delete(_db.incidentComments)..where((t) => t.incidentId.equals(id))).go();
+    await deleteIncident(id);
+    if (id > 0) {
+      await enqueueChange(
+        entityType: 'incident',
+        entityId: id,
+        actionType: 'delete',
+        payload: const {},
+      );
+    }
+  }
+
+  /// OFFLINE: комментарий без сети.
+  ///
+  /// Сразу появляется в чате (временный отрицательный id) и уходит в
+  /// очередь. После отправки временная запись заменяется серверной.
+  Future<void> addCommentOffline({
+    required int incidentId,
+    required String text,
+    int? userId,
+    String? authorName,
+    String? authorAvatarUrl,
+  }) async {
+    final tempId = newTempId();
+    await _db.into(_db.incidentComments).insert(
+          IncidentCommentsCompanion.insert(
+            backendId: Value(tempId),
+            id: 'local_$tempId',
+            incidentId: Value(incidentId),
+            commentText: text,
+            createdAt: DateTime.now().toUtc(),
+            userId: Value(userId ?? 0),
+            authorName: Value(authorName),
+            authorAvatarUrl: Value(authorAvatarUrl),
+          ),
+          mode: InsertMode.insertOrReplace,
+        );
+    await enqueueChange(
+      entityType: 'incident_comment',
+      entityId: incidentId,
+      actionType: 'create',
+      payload: {'text': text, 'temp_comment_id': tempId},
     );
   }
 
+  /// Отмена комментария, ещё не отправленного на сервер.
+  Future<void> discardOfflineComment(int tempCommentId) async {
+    final changes = await (_db.select(_db.pendingChanges)
+          ..where((t) =>
+              t.entityType.equals('incident_comment') &
+              t.syncStatus.isNotIn(const ['syncing'])))
+        .get();
+    for (final c in changes) {
+      if (decodePayload(c)['temp_comment_id'] == tempCommentId) {
+        await deletePendingChange(c.id);
+      }
+    }
+    await deleteComment(tempCommentId);
+  }
+
+  /// Комментарий отправлен: временная запись заменяется серверной.
+  Future<void> replaceOfflineComment(int tempCommentId, IncidentComment real) async {
+    await deleteComment(tempCommentId);
+    await upsertComments(real.incidentId, [real]);
+  }
+
+  /// OFFLINE: фото без сети.
+  ///
+  /// Файл копируется в постоянный каталог (временный файл камеры ОС может
+  /// удалить), в БД появляется строка с `file://`-ссылкой — фото сразу
+  /// видно в карточке. Загрузка — при появлении связи (SyncWorker).
+  Future<void> savePhotoOffline({
+    required int incidentId,
+    required String sourcePath,
+    required Directory pendingDir,
+  }) async {
+    await pendingDir.create(recursive: true);
+    final ext = sourcePath.contains('.') ? sourcePath.substring(sourcePath.lastIndexOf('.')) : '.jpg';
+    final saved = await File(sourcePath).copy(
+      '${pendingDir.path}${Platform.pathSeparator}${const Uuid().v4()}$ext',
+    );
+    final tempId = newTempId();
+    await _db.into(_db.incidentPhotos).insert(
+          IncidentPhotosCompanion.insert(
+            id: 'local_$tempId',
+            backendId: Value(tempId),
+            incidentId: Value(incidentId),
+            url: Value(Uri.file(saved.path).toString()),
+            fileName: saved.uri.pathSegments.last,
+            fileSize: Value(await saved.length()),
+            createdAt: Value(DateTime.now()),
+          ),
+          mode: InsertMode.insertOrReplace,
+        );
+    await enqueueChange(
+      entityType: 'incident_photo',
+      entityId: incidentId,
+      actionType: 'create',
+      payload: {'local_path': saved.path, 'temp_photo_id': tempId},
+    );
+  }
+
+  /// Отмена фото, ещё не загруженного на сервер: строка, очередь и файл.
+  Future<void> discardOfflinePhoto(int tempPhotoId) async {
+    final changes = await (_db.select(_db.pendingChanges)
+          ..where((t) => t.entityType.equals('incident_photo')))
+        .get();
+    for (final c in changes) {
+      final payload = decodePayload(c);
+      if (payload['temp_photo_id'] == tempPhotoId) {
+        final path = payload['local_path'] as String?;
+        if (path != null) {
+          try {
+            final f = File(path);
+            if (await f.exists()) await f.delete();
+          } catch (_) {}
+        }
+        await (_db.delete(_db.pendingChanges)..where((t) => t.id.equals(c.id))).go();
+      }
+    }
+    await (_db.delete(_db.incidentPhotos)..where((t) => t.backendId.equals(tempPhotoId))).go();
+  }
+
+  /// Пути файлов, которые ещё ждут загрузки — для очистки «осиротевших».
+  Future<Set<String>> pendingPhotoPaths() async {
+    final changes = await (_db.select(_db.pendingChanges)
+          ..where((t) => t.entityType.equals('incident_photo')))
+        .get();
+    return {
+      for (final c in changes)
+        if (decodePayload(c)['local_path'] case final String p) p,
+    };
+  }
+
+  /// Временный id заменён настоящим после отправки на сервер.
+  ///
+  /// К этому моменту сервис уже записал серверную версию под настоящим id
+  /// (createIncident → upsertIncidents). Раньше здесь менялся первичный
+  /// ключ временной строки на тот же настоящий id — нарушение уникальности,
+  /// транзакция падала, изменение считалось неотправленным и уходило на
+  /// сервер повторно: инцидент дублировался.
   Future<void> resolveTemporaryId(String entityType, int tempId, int realId) async {
     if (tempId > 0) return;
 
     await _db.transaction(() async {
       if (entityType == 'incident') {
-        await (_db.update(_db.incidents)..where((t) => t.backendId.equals(tempId)))
-            .write(IncidentsCompanion(
-              backendId: Value(realId),
-              localPendingAck: const Value(false),
-            ));
-            
-        await (_db.update(_db.affectedHouses)..where((t) => t.incidentId.equals(tempId)))
-            .write(AffectedHousesCompanion(
-              incidentId: Value(realId),
-            ));
-            
+        final realExists = await (_db.select(_db.incidents)
+              ..where((t) => t.backendId.equals(realId)))
+            .getSingleOrNull() != null;
+
+        if (realExists) {
+          await (_db.delete(_db.affectedHouses)..where((t) => t.incidentId.equals(tempId))).go();
+          await (_db.delete(_db.incidents)..where((t) => t.backendId.equals(tempId))).go();
+        } else {
+          await (_db.update(_db.affectedHouses)..where((t) => t.incidentId.equals(tempId)))
+              .write(AffectedHousesCompanion(incidentId: Value(realId)));
+          await (_db.update(_db.incidents)..where((t) => t.backendId.equals(tempId)))
+              .write(IncidentsCompanion(
+                backendId: Value(realId),
+                localPendingAck: const Value(false),
+              ));
+        }
+
+        // Фото и комментарии, добавленные к ещё не отправленному инциденту.
         await (_db.update(_db.incidentPhotos)..where((t) => t.incidentId.equals(tempId)))
-            .write(IncidentPhotosCompanion(
-              incidentId: Value(realId),
-            ));
-            
+            .write(IncidentPhotosCompanion(incidentId: Value(realId)));
         await (_db.update(_db.incidentComments)..where((t) => t.incidentId.equals(tempId)))
-            .write(IncidentCommentsCompanion(
-              incidentId: Value(realId),
-            ));
-            
+            .write(IncidentCommentsCompanion(incidentId: Value(realId)));
+
+        // Отложенные действия над ним — теперь с настоящим id.
         await (_db.update(_db.pendingChanges)
-            ..where((t) => t.entityType.equals(entityType) & t.entityId.equals(tempId)))
-            .write(PendingChangesCompanion(
-              entityId: Value(realId),
-            ));
+              ..where((t) =>
+                  t.entityType.isIn(const ['incident', 'incident_comment', 'incident_photo']) &
+                  t.entityId.equals(tempId)))
+            .write(PendingChangesCompanion(entityId: Value(realId)));
       }
     });
   }
@@ -671,43 +948,306 @@ class SyncRepository {
     });
   }
 
+  /// Порядок отправки (меньше — раньше). Сущность, на которую ссылаются,
+  /// уходит раньше ссылающейся: инцидент — после котельной, комментарий и
+  /// фото — после инцидента (у которого мог быть временный id).
+  static int priorityFor(String entityType) {
+    switch (entityType) {
+      case 'management_company':
+        return 0;
+      case 'boiler_house':
+        return 1;
+      case 'saved_location':
+        return 2;
+      case 'account':
+        return 3;
+      case 'incident':
+        return 4;
+      case 'incident_comment':
+      case 'incident_photo':
+        return 5;
+      default:
+        return 6;
+    }
+  }
+
+  static Uint8List encodePayload(Map<String, dynamic> payload) =>
+      Uint8List.fromList(utf8.encode(jsonEncode(payload)));
+
+  static Map<String, dynamic> decodePayload(PendingChangeDb change) {
+    if (change.payload == null) return <String, dynamic>{};
+    try {
+      final v = jsonDecode(utf8.decode(change.payload!));
+      return v is Map<String, dynamic> ? v : <String, dynamic>{};
+    } catch (_) {
+      return <String, dynamic>{};
+    }
+  }
+
+  /// Служебные поля payload (не уходят на сервер в теле запроса):
+  /// - [idempotencyField] — постоянный ключ создания (Idempotency-Key);
+  /// - [baseVersionField] — updated_at версии, поверх которой сделана правка
+  ///   (If-Unmodified-Since → 409 при чужом изменении).
+  static const idempotencyField = '_idem';
+  static const baseVersionField = '_base';
+
   Future<void> enqueueChange({
     required String entityType,
     int? entityId,
     required String actionType,
     required Map<String, dynamic> payload,
-    int priority = 1,
+    int? priority,
+    String? baseVersion,
   }) async {
+    // OFFLINE (фаза 8): у каждого отложенного создания свой ключ на всю
+    // жизнь в очереди — повтор после потерянного ответа не даст дубль.
+    if (actionType == 'create' && payload[idempotencyField] == null) {
+      payload = {...payload, idempotencyField: const Uuid().v4()};
+    }
+    if (baseVersion != null) {
+      payload = {...payload, baseVersionField: baseVersion};
+    }
     await _db.into(_db.pendingChanges).insert(
           PendingChangesCompanion.insert(
             entityType: entityType,
             entityId: Value(entityId ?? 0),
             actionType: actionType,
-            payload: Value(Uint8List.fromList(utf8.encode(jsonEncode(payload)))),
-            priority: Value(priority),
+            payload: Value(encodePayload(payload)),
+            priority: Value(priority ?? priorityFor(entityType)),
             syncStatus: const Value('pending'),
             createdAt: DateTime.now(),
           ),
         );
   }
 
+  /// Изменения, готовые к отправке, в порядке отправки.
+  ///
+  /// Внутри одного приоритета — по времени создания, так create уходит
+  /// раньше update/delete той же сущности.
   Future<List<PendingChangeDb>> getPendingChanges() {
     return (_db.select(_db.pendingChanges)
           ..where((t) => t.syncStatus.equals('pending'))
           ..orderBy([
             (t) => OrderingTerm(expression: t.priority, mode: OrderingMode.asc),
             (t) => OrderingTerm(expression: t.createdAt, mode: OrderingMode.asc),
+            (t) => OrderingTerm(expression: t.id, mode: OrderingMode.asc),
           ]))
         .get();
   }
 
-  Future<void> updatePendingStatus(int id, String status, {int? retryCount}) async {
+  Future<void> updatePendingStatus(
+    int id,
+    String status, {
+    int? retryCount,
+    String? lastError,
+    bool clearError = false,
+    DateTime? attemptedAt,
+  }) async {
     await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(id))).write(
       PendingChangesCompanion(
         syncStatus: Value(status),
         retryCount: retryCount != null ? Value(retryCount) : const Value.absent(),
+        lastError: clearError
+            ? const Value(null)
+            : (lastError != null ? Value(lastError) : const Value.absent()),
+        lastAttemptAt: attemptedAt != null ? Value(attemptedAt) : const Value.absent(),
       ),
     );
+  }
+
+  Future<PendingChangeDb?> getPendingChangeById(int id) {
+    return (_db.select(_db.pendingChanges)..where((t) => t.id.equals(id)))
+        .getSingleOrNull();
+  }
+
+  Future<void> deletePendingChange(int id) async {
+    await (_db.delete(_db.pendingChanges)..where((t) => t.id.equals(id))).go();
+  }
+
+  /// Полная очистка очереди (выход из аккаунта) вместе с файлами фото,
+  /// ждавшими загрузки.
+  Future<void> clearPendingQueue() async {
+    for (final path in await pendingPhotoPaths()) {
+      try {
+        final f = File(path);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
+    await _db.delete(_db.pendingChanges).go();
+    await (_db.delete(_db.incidentPhotos)..where((t) => t.backendId.isSmallerThanValue(0))).go();
+    await (_db.delete(_db.incidentComments)..where((t) => t.backendId.isSmallerThanValue(0))).go();
+    // Инциденты, созданные без сети: без очереди они уже никогда не уйдут.
+    await (_db.delete(_db.affectedHouses)..where((t) => t.incidentId.isSmallerThanValue(0))).go();
+    await (_db.delete(_db.incidents)..where((t) => t.backendId.isSmallerThanValue(0))).go();
+  }
+
+  /// Отправленные изменения больше не нужны — очередь не должна расти.
+  Future<void> purgeSyncedChanges() async {
+    await (_db.delete(_db.pendingChanges)
+          ..where((t) => t.syncStatus.isIn(const ['synced', 'resolved'])))
+        .go();
+  }
+
+  /// «Повторить»: изменение снова ставится в очередь с чистым счётчиком.
+  ///
+  /// Для конфликта (409) повтор — осознанное «применить мою правку поверх
+  /// серверной версии»: базовая версия снимается, иначе сервер снова
+  /// ответил бы 409.
+  Future<void> retryPendingChange(int id) async {
+    final row = await getPendingChangeById(id);
+    if (row == null) return;
+    await _requeue(row);
+  }
+
+  Future<void> retryAllFailed() async {
+    final rows = await (_db.select(_db.pendingChanges)
+          ..where((t) => t.syncStatus.isIn(const ['failed', 'conflict'])))
+        .get();
+    for (final row in rows) {
+      await _requeue(row);
+    }
+  }
+
+  Future<void> _requeue(PendingChangeDb row) async {
+    Value<Uint8List?> payload = const Value.absent();
+    if (row.syncStatus == 'conflict') {
+      final p = decodePayload(row);
+      if (p.remove(baseVersionField) != null) payload = Value(encodePayload(p));
+    }
+    await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(row.id))).write(
+      PendingChangesCompanion(
+        syncStatus: const Value('pending'),
+        retryCount: const Value(0),
+        lastAttemptAt: const Value(null),
+        payload: payload,
+      ),
+    );
+  }
+
+  /// После сбоя приложения во время отправки статус мог остаться
+  /// 'syncing' навсегда — такие изменения больше никогда не уходили.
+  Future<void> resetStuckSyncing() async {
+    await (_db.update(_db.pendingChanges)..where((t) => t.syncStatus.equals('syncing')))
+        .write(const PendingChangesCompanion(syncStatus: Value('pending')));
+  }
+
+  /// Всё, что ещё не дошло до сервера, — для экрана очереди.
+  Stream<List<PendingChangeDb>> watchUnsyncedChanges() {
+    return (_db.select(_db.pendingChanges)
+          ..where((t) => t.syncStatus.isNotIn(const ['synced', 'resolved']))
+          ..orderBy([
+            (t) => OrderingTerm(expression: t.createdAt, mode: OrderingMode.asc),
+          ]))
+        .watch();
+  }
+
+  /// Число изменений по статусам: pending/syncing/failed/conflict.
+  Stream<Map<String, int>> watchPendingCounts() {
+    final count = _db.pendingChanges.id.count();
+    final query = _db.selectOnly(_db.pendingChanges)
+      ..addColumns([_db.pendingChanges.syncStatus, count])
+      ..where(_db.pendingChanges.syncStatus.isNotIn(const ['synced', 'resolved']))
+      ..groupBy([_db.pendingChanges.syncStatus]);
+    return query.watch().map((rows) => {
+          for (final r in rows)
+            r.read(_db.pendingChanges.syncStatus)!: r.read(count) ?? 0,
+        });
+  }
+
+  /// После успешной отправки правки объект на сервере получил новый
+  /// updated_at. Следующие правки того же объекта в очереди сделаны тем же
+  /// пользователем — их «базовую» версию переносим на новую, иначе каждая
+  /// получила бы 409 из-за собственной предыдущей правки.
+  Future<void> rebasePending(String entityType, int entityId, String? newBase) async {
+    if (newBase == null || entityId == 0) return;
+    final rows = await (_db.select(_db.pendingChanges)
+          ..where((t) =>
+              t.entityType.equals(entityType) &
+              t.entityId.equals(entityId) &
+              t.syncStatus.equals('pending')))
+        .get();
+    for (final r in rows) {
+      final payload = decodePayload(r);
+      if (!payload.containsKey(baseVersionField)) continue;
+      payload[baseVersionField] = newBase;
+      await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(r.id)))
+          .write(PendingChangesCompanion(payload: Value(encodePayload(payload))));
+    }
+  }
+
+  Future<void> markPendingConflict(String entityType, int entityId, String reason) async {
+    await (_db.update(_db.pendingChanges)
+          ..where((t) =>
+              t.entityType.equals(entityType) &
+              t.entityId.equals(entityId) &
+              t.syncStatus.equals('pending')))
+        .write(PendingChangesCompanion(
+      syncStatus: const Value('conflict'),
+      lastError: Value(reason),
+    ));
+  }
+
+  /// Версия инцидента с сервера, поверх которой сейчас правят локально.
+  Future<String?> incidentBaseVersion(int id) async {
+    final row = await (_db.select(_db.incidents)..where((t) => t.backendId.equals(id)))
+        .getSingleOrNull();
+    return row?.lastServerUpdateAt?.toUtc().toIso8601String();
+  }
+
+  /// Влить правку в ещё не отправленное создание той же записи.
+  /// true — влито, отдельное изменение ставить не нужно.
+  Future<bool> mergeIntoPendingCreate(
+    String entityType,
+    int tempId,
+    Map<String, dynamic> changes,
+  ) async {
+    if (tempId >= 0) return false;
+    final pendingCreate = await (_db.select(_db.pendingChanges)
+          ..where((t) =>
+              t.entityType.equals(entityType) &
+              t.actionType.equals('create') &
+              t.entityId.equals(tempId) &
+              t.syncStatus.isIn(const ['pending', 'failed']))
+          ..limit(1))
+        .getSingleOrNull();
+    if (pendingCreate == null) return false;
+    final payload = decodePayload(pendingCreate)..addAll(changes);
+    await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(pendingCreate.id)))
+        .write(PendingChangesCompanion(payload: Value(encodePayload(payload))));
+    return true;
+  }
+
+  /// Убрать из очереди все неотправленные действия над записью — например,
+  /// запись, созданную без сети, удалили, так и не отправив.
+  Future<int> dropPendingFor(String entityType, int entityId) async {
+    return (_db.delete(_db.pendingChanges)
+          ..where((t) =>
+              t.entityType.equals(entityType) &
+              t.entityId.equals(entityId) &
+              t.syncStatus.isNotIn(const ['syncing'])))
+        .go();
+  }
+
+  /// Временный id заменён настоящим в отложенных действиях
+  /// (для сущностей без своей таблицы в Drift, например лицевых счетов).
+  Future<void> remapPendingEntityId(String entityType, int tempId, int realId) async {
+    await (_db.update(_db.pendingChanges)
+          ..where((t) => t.entityType.equals(entityType) & t.entityId.equals(tempId)))
+        .write(PendingChangesCompanion(entityId: Value(realId)));
+  }
+
+  Future<Set<int>> _incidentIdsWithPendingEdits() async {
+    final rows = await (_db.select(_db.pendingChanges)
+          ..where((t) =>
+              t.entityType.equals('incident') &
+              t.syncStatus.equals('pending')))
+        .get();
+    // 'failed' сюда не входит: сервер правку отклонил, и его версия
+    // должна снова показываться (server wins), а не застыть навсегда.
+    return {
+      for (final r in rows)
+        if (r.entityId != null && r.entityId != 0) r.entityId!,
+    };
   }
 
   Future<int?> getSyncCursor(String key) async {
@@ -958,7 +1498,10 @@ class SyncRepository {
       photos: photos.map((p) {
         final url = (p.url != null && p.url!.isNotEmpty) ? p.url! : '';
         final thumb = (p.thumbnailUrl != null && p.thumbnailUrl!.isNotEmpty) ? p.thumbnailUrl : null;
-        final fullUrl = url.isEmpty ? '' : (url.startsWith('http') ? url : '$baseUrlPrefix$url');
+        // file:// — фото, снятое без сети и ещё не загруженное.
+        final fullUrl = url.isEmpty
+            ? ''
+            : ((url.startsWith('http') || url.startsWith('file:')) ? url : '$baseUrlPrefix$url');
         final fullThumb = (thumb != null && !thumb.startsWith('http')) ? '$baseUrlPrefix$thumb' : thumb;
         
         return PhotoInfo(

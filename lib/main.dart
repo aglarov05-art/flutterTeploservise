@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -21,6 +22,14 @@ import 'services/wns_push_service.dart';
 import 'services/incident_service.dart';
 import 'services/secure_storage_service.dart';
 import 'services/permission_service.dart';
+import 'services/server_reachability_service.dart';
+import 'services/user_service.dart';
+import 'services/offline_cache_service.dart';
+import 'services/offline_tile_warmer.dart';
+import 'providers/offline_edit_permission.dart';
+import 'providers/connectivity_provider.dart';
+import 'repositories/sync_repository.dart';
+import 'utils/offline_files.dart';
 import 'providers/incident_providers.dart';
 import 'utils/secure_http.dart';
 import 'services/tenant_service.dart';
@@ -112,18 +121,101 @@ class MyApp extends ConsumerStatefulWidget {
 
 class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   bool _syncInitialized = false;
+  StreamSubscription<Map<String, dynamic>>? _permissionSub;
+  ProviderSubscription<ServerReachability>? _reachabilitySub;
+  ProviderSubscription<SyncWorker>? _syncWorkerSub;
+  bool _catchingUp = false;
+
+  /// Связь с сервером восстановилась после offline-периода.
+  ///
+  /// Порядок важен: сначала отправляем СВОИ накопленные изменения, затем
+  /// забираем чужие — иначе входящий reconcile мог бы на мгновение
+  /// затереть локальные правки до их отправки.
+  Future<void> _onServerBack() async {
+    if (_catchingUp) return;
+    _catchingUp = true;
+    logDebug('🌐 [Main] Server reachable again — catching up');
+    try {
+      ref.invalidate(currentUserProvider);
+      ref.read(permissionStateProvider.notifier).loadFromServer();
+      await ref.read(syncWorkerProvider).syncPending();
+      await ref.read(syncServiceProvider).incrementalSync();
+      try {
+        await ref.read(incidentServiceProvider).getAllIncidents();
+      } catch (e) {
+        logDebug('⚠️ [Main] Post-offline incident refresh failed: $e');
+      }
+      ref.invalidate(allIncidentsProvider);
+      _warmOfflineCache();
+    } catch (e) {
+      logDebug('⚠️ [Main] Post-offline catch-up failed: $e');
+    } finally {
+      _catchingUp = false;
+    }
+  }
+
+  /// OFFLINE (фаза 2): предзагрузка данных для работы без сети — в фоне,
+  /// не чаще раза в 30 минут (см. OfflineCacheService.minInterval).
+  /// Только тем, кому работа без сети разрешена: остальным кэш не нужен,
+  /// а полная выгрузка счетов — заметная нагрузка на сервер.
+  void _warmOfflineCache() {
+    Future.microtask(() async {
+      try {
+        // Без связи грузить нечего — попробуем, когда сервер вернётся.
+        if (ref.read(isOfflineProvider)) return;
+        // Профиль мог ещё не загрузиться — право берём из него.
+        await ref.read(currentUserProvider.future);
+        if (!ref.read(canEditOfflineProvider)) return;
+        await ref.read(offlineCacheServiceProvider).warmCache();
+        // Карта: тайлы вокруг объектов (фаза 7).
+        await ref.read(offlineTileWarmerProvider).warmAroundObjects();
+      } catch (e) {
+        logDebug('⚠️ [Main] Offline cache warming failed: $e');
+      }
+    });
+  }
+
+  /// OFFLINE (фаза 9): фото, ждавшие загрузки, чьих записей в очереди
+  /// больше нет (удалены вручную, очередь очищена) — удаляем файлы.
+  Future<void> _cleanupOrphanedOfflinePhotos() async {
+    try {
+      final dir = await pendingPhotosDirectory();
+      if (!await dir.exists()) return;
+      final keep = await ref.read(syncRepositoryProvider).pendingPhotoPaths();
+      await for (final entity in dir.list()) {
+        if (entity is File && !keep.contains(entity.path)) {
+          await entity.delete();
+        }
+      }
+    } catch (e) {
+      logDebug('⚠️ [Main] Orphaned photo cleanup failed: $e');
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // Start the background sync worker (outgoing pending changes)
-    Future.microtask(() => ref.read(syncWorkerProvider).start());
+    // Start the background sync worker (outgoing pending changes).
+    // OFFLINE: listenManual, а не однократный read: провайдер пересоздаётся
+    // при смене организации (другой файл БД), и новый экземпляр раньше
+    // так и не запускался — очередь новой организации не отправлялась.
+    _syncWorkerSub = ref.listenManual<SyncWorker>(
+      syncWorkerProvider,
+      (prev, next) {
+        prev?.stop();
+        next.start();
+      },
+      fireImmediately: true,
+    );
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _permissionSub?.cancel();
+    _reachabilitySub?.close();
+    _syncWorkerSub?.close();
     super.dispose();
   }
 
@@ -233,7 +325,43 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       final dataSyncService = ref.read(dataSyncServiceProvider);
       await dataSyncService.start();
 
+      // 2.5 Права от администратора в реальном времени.
+      // BUGFIX: RealtimeService публиковал permission_update в
+      // onPermissionUpdate, но подписчика не было — изменения прав доходили
+      // только после перезахода или 403. Кэш прав — основа offline-режима,
+      // поэтому он должен обновляться сразу.
+      _permissionSub?.cancel();
+      _permissionSub = realtimeService.onPermissionUpdate.listen((payload) {
+        Map<String, bool> toBoolMap(dynamic raw) => raw is Map
+            ? raw.map((k, v) => MapEntry(k.toString(), v == true))
+            : <String, bool>{};
+        final full = payload['full_permissions'];
+        ref.read(permissionStateProvider.notifier).applyDelta(
+              toBoolMap(payload['changes']),
+              full is Map ? toBoolMap(full) : null,
+              (payload['version'] as num?)?.toInt() ?? 0,
+            );
+        // Флаг offline-доступа живёт в профиле — перечитываем и его.
+        ref.invalidate(currentUserProvider);
+      });
+
+      // 2.6 OFFLINE: сервер снова доступен → догоняем всё, что пропустили.
+      _reachabilitySub?.close();
+      _reachabilitySub = ref.listenManual<ServerReachability>(
+        serverReachabilityProvider,
+        (prev, next) {
+          if (prev == ServerReachability.unreachable &&
+              next == ServerReachability.reachable) {
+            _onServerBack();
+          }
+        },
+      );
+
       // 3. Run initial incremental sync (catch-up via HTTP)
+      // OFFLINE (1.4): старт без сети допустим — incrementalSync и
+      // getAllIncidents ловят свои ошибки сами, а при появлении связи
+      // догонит _onServerBack. Пока сервер известен как недоступный,
+      // запросы отклоняются сразу (OfflineCacheInterceptor), без таймаутов.
       final syncService = ref.read(syncServiceProvider);
       await syncService.incrementalSync();
 
@@ -278,6 +406,10 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       });
 
       logDebug('✅ [Main] Sync pipeline initialized');
+
+      // 4.5 OFFLINE: предзагрузка для работы без сети и уборка файлов.
+      _warmOfflineCache();
+      _cleanupOrphanedOfflinePhotos();
 
       // 5. Register WNS channel for Windows push notifications
       if (Platform.isWindows) {

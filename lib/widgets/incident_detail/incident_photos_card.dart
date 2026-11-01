@@ -1,9 +1,14 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../models/incident_models.dart';
 import '../../services/incident_service.dart';
 import '../../providers/offline_edit_permission.dart';
+import '../../providers/connectivity_provider.dart';
+import '../../repositories/sync_repository.dart';
+import '../../utils/offline_files.dart';
+import '../../utils/offline_write.dart';
 import '../base_card.dart';
 import '../fullscreen_image_viewer.dart';
 
@@ -76,12 +81,28 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
       setState(() => _isUploading = true);
       
       final service = ref.read(incidentServiceProvider);
-      await service.uploadIncidentPhoto(widget.incidentId, image.path);
-      debugPrint('[Photos] Upload successful');
+      // OFFLINE: без сети (и для инцидента, созданного без сети) фото
+      // сохраняется на устройстве и загружается при появлении связи.
+      final outcome = await offlineAwareWrite(
+        isOffline: ref.read(isOfflineProvider) || widget.incidentId < 0,
+        canEditOffline: ref.read(canEditOfflineProvider),
+        online: () => service.uploadIncidentPhoto(widget.incidentId, image.path),
+        offline: () async => ref.read(syncRepositoryProvider).savePhotoOffline(
+              incidentId: widget.incidentId,
+              sourcePath: image.path,
+              pendingDir: await pendingPhotosDirectory(),
+            ),
+      );
+      debugPrint('[Photos] Upload outcome: $outcome');
       
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Фото успешно загружено')),
+          outcome == WriteOutcome.queued
+              ? const SnackBar(
+                  content: Text('Фото сохранено. Загрузится при подключении.'),
+                  backgroundColor: Colors.orange,
+                )
+              : const SnackBar(content: Text('Фото успешно загружено')),
         );
       }
     } catch (e, stack) {
@@ -97,6 +118,22 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
   }
 
   Future<void> _deletePhoto(int photoId) async {
+    // Фото ещё не загружено — просто отменяем его загрузку.
+    if (photoId < 0) {
+      await ref.read(syncRepositoryProvider).discardOfflinePhoto(photoId);
+      return;
+    }
+    // Удаление с сервера требует связи: отменить его потом будет нельзя,
+    // а очередь удалений фото не ведём.
+    if (ref.read(isOfflineProvider)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Удаление фото доступно только при связи с сервером'),
+          backgroundColor: Colors.orange,
+        ));
+      }
+      return;
+    }
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет интернета и нет прав на редактирование без сети'), backgroundColor: Colors.red));
@@ -220,7 +257,21 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
                           onTap: () => _openFullscreen(context, index),
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(8),
-                            child: Image.network(
+                            child: photo.url.startsWith('file:')
+                                // OFFLINE: снято без сети, лежит на устройстве.
+                                ? Image.file(
+                                    File.fromUri(Uri.parse(photo.url)),
+                                    width: 120,
+                                    height: 120,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (context, error, stackTrace) => Container(
+                                      width: 120,
+                                      height: 120,
+                                      color: Colors.grey[900],
+                                      child: const Icon(Icons.broken_image, color: Colors.grey),
+                                    ),
+                                  )
+                                : Image.network(
                               (photo.thumbnailUrl != null && photo.thumbnailUrl!.isNotEmpty) ? photo.thumbnailUrl! : photo.url,
                               width: 120,
                               height: 120,
@@ -247,6 +298,19 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
                             ),
                           ),
                         ),
+                        if (photo.id < 0)
+                          const Positioned(
+                            left: 4,
+                            bottom: 4,
+                            child: Tooltip(
+                              message: 'Ожидает загрузки',
+                              child: CircleAvatar(
+                                radius: 11,
+                                backgroundColor: Colors.orange,
+                                child: Icon(Icons.cloud_upload, size: 13, color: Colors.white),
+                              ),
+                            ),
+                          ),
                         if (isDeleting)
                           Positioned.fill(
                             child: Container(

@@ -6,6 +6,7 @@ import '../providers/offline_edit_permission.dart';
 import '../repositories/sync_repository.dart';
 import '../services/management_company_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/network_errors.dart';
 
 class ManagementCompanyFormScreen extends ConsumerStatefulWidget {
   /// If null — create mode; otherwise — edit mode.
@@ -76,7 +77,51 @@ class _ManagementCompanyFormScreenState
     setState(() => _isSaving = true);
 
     try {
-      if (isOffline) {
+      // OFFLINE: связь пропала в момент сохранения — не теряем введённое,
+      // а кладём в очередь так же, как без сети.
+      var saveOffline = isOffline;
+      if (!saveOffline) {
+        try {
+          final service = ref.read(managementCompanyServiceProvider);
+
+          if (_isEditing) {
+            final update = ManagementCompanyUpdate(
+              name: _nameController.text.trim(),
+              phone: _phoneController.text.trim().isEmpty ? null : _phoneController.text.trim(),
+              email: _emailController.text.trim().isEmpty ? null : _emailController.text.trim(),
+              address: _addressController.text.trim().isEmpty ? null : _addressController.text.trim(),
+              director: _directorController.text.trim().isEmpty ? null : _directorController.text.trim(),
+              notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
+            );
+            await service.updateManagementCompany(widget.company!.id, update);
+          } else {
+            final create = ManagementCompanyCreate(
+              name: _nameController.text.trim(),
+              phone: _phoneController.text.trim().isEmpty ? null : _phoneController.text.trim(),
+              email: _emailController.text.trim().isEmpty ? null : _emailController.text.trim(),
+              address: _addressController.text.trim().isEmpty ? null : _addressController.text.trim(),
+              director: _directorController.text.trim().isEmpty ? null : _directorController.text.trim(),
+              notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
+            );
+            await service.createManagementCompany(create);
+          }
+
+          if (mounted) {
+            Navigator.pop(context, true);
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(_isEditing ? 'УК обновлена' : 'УК создана'),
+                backgroundColor: AppTheme.successGreen,
+              ),
+            );
+          }
+        } catch (e) {
+          if (!ref.read(canEditOfflineProvider) || !wasNotDelivered(e)) rethrow;
+          saveOffline = true;
+        }
+      }
+
+      if (saveOffline) {
         // OFFLINE MODE: сохраняем в PendingChangesQueue
         final payload = <String, dynamic>{
           'name': _nameController.text.trim(),
@@ -101,41 +146,6 @@ class _ManagementCompanyFormScreenState
             const SnackBar(
               content: Text('Сохранено локально. Синхронизация при восстановлении сети.'),
               backgroundColor: Colors.orange,
-            ),
-          );
-        }
-      } else {
-        // ONLINE MODE: прямой API-вызов
-        final service = ref.read(managementCompanyServiceProvider);
-
-        if (_isEditing) {
-          final update = ManagementCompanyUpdate(
-            name: _nameController.text.trim(),
-            phone: _phoneController.text.trim().isEmpty ? null : _phoneController.text.trim(),
-            email: _emailController.text.trim().isEmpty ? null : _emailController.text.trim(),
-            address: _addressController.text.trim().isEmpty ? null : _addressController.text.trim(),
-            director: _directorController.text.trim().isEmpty ? null : _directorController.text.trim(),
-            notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
-          );
-          await service.updateManagementCompany(widget.company!.id, update);
-        } else {
-          final create = ManagementCompanyCreate(
-            name: _nameController.text.trim(),
-            phone: _phoneController.text.trim().isEmpty ? null : _phoneController.text.trim(),
-            email: _emailController.text.trim().isEmpty ? null : _emailController.text.trim(),
-            address: _addressController.text.trim().isEmpty ? null : _addressController.text.trim(),
-            director: _directorController.text.trim().isEmpty ? null : _directorController.text.trim(),
-            notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
-          );
-          await service.createManagementCompany(create);
-        }
-
-        if (mounted) {
-          Navigator.pop(context, true);
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(_isEditing ? 'УК обновлена' : 'УК создана'),
-              backgroundColor: AppTheme.successGreen,
             ),
           );
         }

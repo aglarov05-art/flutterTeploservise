@@ -5,6 +5,7 @@ import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
 import 'base_api_service.dart';
 import 'device_id_service.dart';
+import '../utils/offline_write.dart';
 
 final incidentServiceProvider = Provider<IncidentService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -45,22 +46,29 @@ class IncidentService {
     return incident;
   }
 
-  Future<IncidentResponse> createIncident(IncidentCreate incident) async {
+  /// [idempotencyKey] — OFFLINE: постоянный ключ отложенного создания.
+  /// Повтор с тем же ключом сервер не выполняет второй раз (см.
+  /// app/core/idempotency.py на бэкенде).
+  Future<IncidentResponse> createIncident(IncidentCreate incident, {String? idempotencyKey}) async {
     final response = await _dio.post(
       '/incidents/',
       data: incident.toJson(),
+      options: offlineWriteOptions(idempotencyKey: idempotencyKey),
     );
     final res = IncidentResponse.fromJson(response.data);
     await _syncRepository.upsertIncidents([res]);
     return res;
   }
 
-  Future<IncidentResponse> updateIncident(int id, IncidentUpdate update) async {
+  /// [ifUnmodifiedSince] — OFFLINE: версия, поверх которой сделана правка;
+  /// если инцидент с тех пор меняли, сервер ответит 409.
+  Future<IncidentResponse> updateIncident(int id, IncidentUpdate update, {String? ifUnmodifiedSince}) async {
     final jsonPayload = update.toJson();
     debugPrint('📤 [IncidentService] PUT /incidents/$id payload: $jsonPayload');
     final response = await _dio.put(
       '/incidents/$id',
       data: jsonPayload,
+      options: offlineWriteOptions(ifUnmodifiedSince: ifUnmodifiedSince),
     );
     final incident = IncidentResponse.fromJson(response.data);
     await _syncRepository.upsertIncidents([incident]);
@@ -72,7 +80,7 @@ class IncidentService {
   /// КРИТИЧНО: Используем ручной payload вместо IncidentUpdate.toJson(),
   /// потому что includeIfNull:false в генерированном коде пропустит
   /// finished_at=null, и сервер сохранит старое значение.
-  Future<IncidentResponse> resumeIncident(int id) async {
+  Future<IncidentResponse> resumeIncident(int id, {String? ifUnmodifiedSince}) async {
     final payload = <String, dynamic>{
       'status': 'open',
       'started_at': DateTime.now().toUtc().toIso8601String(),
@@ -83,6 +91,7 @@ class IncidentService {
     final response = await _dio.put(
       '/incidents/$id',
       data: payload,
+      options: offlineWriteOptions(ifUnmodifiedSince: ifUnmodifiedSince),
     );
     final incident = IncidentResponse.fromJson(response.data);
     await _syncRepository.upsertIncidents([incident]);
@@ -128,7 +137,7 @@ class IncidentService {
     return resultList;
   }
 
-  Future<void> uploadIncidentPhoto(int incidentId, String filePath) async {
+  Future<void> uploadIncidentPhoto(int incidentId, String filePath, {String? idempotencyKey}) async {
     debugPrint('[Service] Uploading photo for incident $incidentId from $filePath');
     try {
       final deviceId = await _deviceIdService.getDeviceId();
@@ -140,6 +149,7 @@ class IncidentService {
         '/incidents/$incidentId/photos/',
         data: formData,
         queryParameters: {'device_id': deviceId},
+        options: offlineWriteOptions(idempotencyKey: idempotencyKey),
       );
       debugPrint('[Service] Upload response: ${response.statusCode} - ${response.data}');
       

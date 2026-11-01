@@ -7,6 +7,7 @@ import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import 'backups_screen.dart';
 import 'organization_form_screen.dart';
+import '../widgets/offline_guard.dart';
 
 /// Список организаций системы — экран владельца сервиса (суперадмина).
 ///
@@ -63,7 +64,7 @@ class OrganizationsScreen extends ConsumerWidget {
                   onBackups: () => Navigator.push(
                     context,
                     MaterialPageRoute(
-                      builder: (_) => BackupsScreen(organization: org),
+                      builder: (_) => OfflineGuard(feature: 'Резервные копии', child: BackupsScreen(organization: org)),
                     ),
                   ),
                 );

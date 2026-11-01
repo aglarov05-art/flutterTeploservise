@@ -1,0 +1,13 @@
+import 'package:flutter/material.dart';
+import '../main.dart';
+
+/// Уведомление из кода без BuildContext (контроллеры, фоновые сервисы).
+void showGlobalSnack(String message, {Color? color, Duration? duration}) {
+  scaffoldMessengerKey.currentState?.showSnackBar(
+    SnackBar(
+      content: Text(message),
+      backgroundColor: color,
+      duration: duration ?? const Duration(seconds: 3),
+    ),
+  );
+}

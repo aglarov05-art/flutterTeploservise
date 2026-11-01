@@ -15159,6 +15159,29 @@ class $PendingChangesTable extends PendingChanges
     requiredDuringInsert: false,
     defaultValue: const Constant('pending'),
   );
+  static const VerificationMeta _lastErrorMeta = const VerificationMeta(
+    'lastError',
+  );
+  @override
+  late final GeneratedColumn<String> lastError = GeneratedColumn<String>(
+    'last_error',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _lastAttemptAtMeta = const VerificationMeta(
+    'lastAttemptAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> lastAttemptAt =
+      GeneratedColumn<DateTime>(
+        'last_attempt_at',
+        aliasedName,
+        true,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: false,
+      );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -15170,6 +15193,8 @@ class $PendingChangesTable extends PendingChanges
     priority,
     retryCount,
     syncStatus,
+    lastError,
+    lastAttemptAt,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -15240,6 +15265,21 @@ class $PendingChangesTable extends PendingChanges
         syncStatus.isAcceptableOrUnknown(data['sync_status']!, _syncStatusMeta),
       );
     }
+    if (data.containsKey('last_error')) {
+      context.handle(
+        _lastErrorMeta,
+        lastError.isAcceptableOrUnknown(data['last_error']!, _lastErrorMeta),
+      );
+    }
+    if (data.containsKey('last_attempt_at')) {
+      context.handle(
+        _lastAttemptAtMeta,
+        lastAttemptAt.isAcceptableOrUnknown(
+          data['last_attempt_at']!,
+          _lastAttemptAtMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -15285,6 +15325,14 @@ class $PendingChangesTable extends PendingChanges
         DriftSqlType.string,
         data['${effectivePrefix}sync_status'],
       )!,
+      lastError: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}last_error'],
+      ),
+      lastAttemptAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}last_attempt_at'],
+      ),
     );
   }
 
@@ -15304,6 +15352,8 @@ class PendingChangeDb extends DataClass implements Insertable<PendingChangeDb> {
   final int? priority;
   final int? retryCount;
   final String syncStatus;
+  final String? lastError;
+  final DateTime? lastAttemptAt;
   const PendingChangeDb({
     required this.id,
     required this.actionType,
@@ -15314,6 +15364,8 @@ class PendingChangeDb extends DataClass implements Insertable<PendingChangeDb> {
     this.priority,
     this.retryCount,
     required this.syncStatus,
+    this.lastError,
+    this.lastAttemptAt,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -15335,6 +15387,12 @@ class PendingChangeDb extends DataClass implements Insertable<PendingChangeDb> {
       map['retry_count'] = Variable<int>(retryCount);
     }
     map['sync_status'] = Variable<String>(syncStatus);
+    if (!nullToAbsent || lastError != null) {
+      map['last_error'] = Variable<String>(lastError);
+    }
+    if (!nullToAbsent || lastAttemptAt != null) {
+      map['last_attempt_at'] = Variable<DateTime>(lastAttemptAt);
+    }
     return map;
   }
 
@@ -15357,6 +15415,12 @@ class PendingChangeDb extends DataClass implements Insertable<PendingChangeDb> {
           ? const Value.absent()
           : Value(retryCount),
       syncStatus: Value(syncStatus),
+      lastError: lastError == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastError),
+      lastAttemptAt: lastAttemptAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastAttemptAt),
     );
   }
 
@@ -15375,6 +15439,8 @@ class PendingChangeDb extends DataClass implements Insertable<PendingChangeDb> {
       priority: serializer.fromJson<int?>(json['priority']),
       retryCount: serializer.fromJson<int?>(json['retryCount']),
       syncStatus: serializer.fromJson<String>(json['syncStatus']),
+      lastError: serializer.fromJson<String?>(json['lastError']),
+      lastAttemptAt: serializer.fromJson<DateTime?>(json['lastAttemptAt']),
     );
   }
   @override
@@ -15390,6 +15456,8 @@ class PendingChangeDb extends DataClass implements Insertable<PendingChangeDb> {
       'priority': serializer.toJson<int?>(priority),
       'retryCount': serializer.toJson<int?>(retryCount),
       'syncStatus': serializer.toJson<String>(syncStatus),
+      'lastError': serializer.toJson<String?>(lastError),
+      'lastAttemptAt': serializer.toJson<DateTime?>(lastAttemptAt),
     };
   }
 
@@ -15403,6 +15471,8 @@ class PendingChangeDb extends DataClass implements Insertable<PendingChangeDb> {
     Value<int?> priority = const Value.absent(),
     Value<int?> retryCount = const Value.absent(),
     String? syncStatus,
+    Value<String?> lastError = const Value.absent(),
+    Value<DateTime?> lastAttemptAt = const Value.absent(),
   }) => PendingChangeDb(
     id: id ?? this.id,
     actionType: actionType ?? this.actionType,
@@ -15413,6 +15483,10 @@ class PendingChangeDb extends DataClass implements Insertable<PendingChangeDb> {
     priority: priority.present ? priority.value : this.priority,
     retryCount: retryCount.present ? retryCount.value : this.retryCount,
     syncStatus: syncStatus ?? this.syncStatus,
+    lastError: lastError.present ? lastError.value : this.lastError,
+    lastAttemptAt: lastAttemptAt.present
+        ? lastAttemptAt.value
+        : this.lastAttemptAt,
   );
   PendingChangeDb copyWithCompanion(PendingChangesCompanion data) {
     return PendingChangeDb(
@@ -15433,6 +15507,10 @@ class PendingChangeDb extends DataClass implements Insertable<PendingChangeDb> {
       syncStatus: data.syncStatus.present
           ? data.syncStatus.value
           : this.syncStatus,
+      lastError: data.lastError.present ? data.lastError.value : this.lastError,
+      lastAttemptAt: data.lastAttemptAt.present
+          ? data.lastAttemptAt.value
+          : this.lastAttemptAt,
     );
   }
 
@@ -15447,7 +15525,9 @@ class PendingChangeDb extends DataClass implements Insertable<PendingChangeDb> {
           ..write('payload: $payload, ')
           ..write('priority: $priority, ')
           ..write('retryCount: $retryCount, ')
-          ..write('syncStatus: $syncStatus')
+          ..write('syncStatus: $syncStatus, ')
+          ..write('lastError: $lastError, ')
+          ..write('lastAttemptAt: $lastAttemptAt')
           ..write(')'))
         .toString();
   }
@@ -15463,6 +15543,8 @@ class PendingChangeDb extends DataClass implements Insertable<PendingChangeDb> {
     priority,
     retryCount,
     syncStatus,
+    lastError,
+    lastAttemptAt,
   );
   @override
   bool operator ==(Object other) =>
@@ -15476,7 +15558,9 @@ class PendingChangeDb extends DataClass implements Insertable<PendingChangeDb> {
           $driftBlobEquality.equals(other.payload, this.payload) &&
           other.priority == this.priority &&
           other.retryCount == this.retryCount &&
-          other.syncStatus == this.syncStatus);
+          other.syncStatus == this.syncStatus &&
+          other.lastError == this.lastError &&
+          other.lastAttemptAt == this.lastAttemptAt);
 }
 
 class PendingChangesCompanion extends UpdateCompanion<PendingChangeDb> {
@@ -15489,6 +15573,8 @@ class PendingChangesCompanion extends UpdateCompanion<PendingChangeDb> {
   final Value<int?> priority;
   final Value<int?> retryCount;
   final Value<String> syncStatus;
+  final Value<String?> lastError;
+  final Value<DateTime?> lastAttemptAt;
   const PendingChangesCompanion({
     this.id = const Value.absent(),
     this.actionType = const Value.absent(),
@@ -15499,6 +15585,8 @@ class PendingChangesCompanion extends UpdateCompanion<PendingChangeDb> {
     this.priority = const Value.absent(),
     this.retryCount = const Value.absent(),
     this.syncStatus = const Value.absent(),
+    this.lastError = const Value.absent(),
+    this.lastAttemptAt = const Value.absent(),
   });
   PendingChangesCompanion.insert({
     this.id = const Value.absent(),
@@ -15510,6 +15598,8 @@ class PendingChangesCompanion extends UpdateCompanion<PendingChangeDb> {
     this.priority = const Value.absent(),
     this.retryCount = const Value.absent(),
     this.syncStatus = const Value.absent(),
+    this.lastError = const Value.absent(),
+    this.lastAttemptAt = const Value.absent(),
   }) : actionType = Value(actionType),
        createdAt = Value(createdAt),
        entityType = Value(entityType);
@@ -15523,6 +15613,8 @@ class PendingChangesCompanion extends UpdateCompanion<PendingChangeDb> {
     Expression<int>? priority,
     Expression<int>? retryCount,
     Expression<String>? syncStatus,
+    Expression<String>? lastError,
+    Expression<DateTime>? lastAttemptAt,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -15534,6 +15626,8 @@ class PendingChangesCompanion extends UpdateCompanion<PendingChangeDb> {
       if (priority != null) 'priority': priority,
       if (retryCount != null) 'retry_count': retryCount,
       if (syncStatus != null) 'sync_status': syncStatus,
+      if (lastError != null) 'last_error': lastError,
+      if (lastAttemptAt != null) 'last_attempt_at': lastAttemptAt,
     });
   }
 
@@ -15547,6 +15641,8 @@ class PendingChangesCompanion extends UpdateCompanion<PendingChangeDb> {
     Value<int?>? priority,
     Value<int?>? retryCount,
     Value<String>? syncStatus,
+    Value<String?>? lastError,
+    Value<DateTime?>? lastAttemptAt,
   }) {
     return PendingChangesCompanion(
       id: id ?? this.id,
@@ -15558,6 +15654,8 @@ class PendingChangesCompanion extends UpdateCompanion<PendingChangeDb> {
       priority: priority ?? this.priority,
       retryCount: retryCount ?? this.retryCount,
       syncStatus: syncStatus ?? this.syncStatus,
+      lastError: lastError ?? this.lastError,
+      lastAttemptAt: lastAttemptAt ?? this.lastAttemptAt,
     );
   }
 
@@ -15591,6 +15689,12 @@ class PendingChangesCompanion extends UpdateCompanion<PendingChangeDb> {
     if (syncStatus.present) {
       map['sync_status'] = Variable<String>(syncStatus.value);
     }
+    if (lastError.present) {
+      map['last_error'] = Variable<String>(lastError.value);
+    }
+    if (lastAttemptAt.present) {
+      map['last_attempt_at'] = Variable<DateTime>(lastAttemptAt.value);
+    }
     return map;
   }
 
@@ -15605,7 +15709,9 @@ class PendingChangesCompanion extends UpdateCompanion<PendingChangeDb> {
           ..write('payload: $payload, ')
           ..write('priority: $priority, ')
           ..write('retryCount: $retryCount, ')
-          ..write('syncStatus: $syncStatus')
+          ..write('syncStatus: $syncStatus, ')
+          ..write('lastError: $lastError, ')
+          ..write('lastAttemptAt: $lastAttemptAt')
           ..write(')'))
         .toString();
   }
@@ -18525,6 +18631,739 @@ class PaymentDocumentsLocalCompanion
   }
 }
 
+class $HttpCacheEntriesTable extends HttpCacheEntries
+    with TableInfo<$HttpCacheEntriesTable, HttpCacheEntryDb> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $HttpCacheEntriesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _cacheKeyMeta = const VerificationMeta(
+    'cacheKey',
+  );
+  @override
+  late final GeneratedColumn<String> cacheKey = GeneratedColumn<String>(
+    'cache_key',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _pathMeta = const VerificationMeta('path');
+  @override
+  late final GeneratedColumn<String> path = GeneratedColumn<String>(
+    'path',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _bodyMeta = const VerificationMeta('body');
+  @override
+  late final GeneratedColumn<String> body = GeneratedColumn<String>(
+    'body',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _statusCodeMeta = const VerificationMeta(
+    'statusCode',
+  );
+  @override
+  late final GeneratedColumn<int> statusCode = GeneratedColumn<int>(
+    'status_code',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(200),
+  );
+  static const VerificationMeta _savedAtMeta = const VerificationMeta(
+    'savedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> savedAt = GeneratedColumn<DateTime>(
+    'saved_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    cacheKey,
+    path,
+    body,
+    statusCode,
+    savedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'http_cache_entries';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<HttpCacheEntryDb> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('cache_key')) {
+      context.handle(
+        _cacheKeyMeta,
+        cacheKey.isAcceptableOrUnknown(data['cache_key']!, _cacheKeyMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_cacheKeyMeta);
+    }
+    if (data.containsKey('path')) {
+      context.handle(
+        _pathMeta,
+        path.isAcceptableOrUnknown(data['path']!, _pathMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_pathMeta);
+    }
+    if (data.containsKey('body')) {
+      context.handle(
+        _bodyMeta,
+        body.isAcceptableOrUnknown(data['body']!, _bodyMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_bodyMeta);
+    }
+    if (data.containsKey('status_code')) {
+      context.handle(
+        _statusCodeMeta,
+        statusCode.isAcceptableOrUnknown(data['status_code']!, _statusCodeMeta),
+      );
+    }
+    if (data.containsKey('saved_at')) {
+      context.handle(
+        _savedAtMeta,
+        savedAt.isAcceptableOrUnknown(data['saved_at']!, _savedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_savedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {cacheKey};
+  @override
+  HttpCacheEntryDb map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return HttpCacheEntryDb(
+      cacheKey: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}cache_key'],
+      )!,
+      path: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}path'],
+      )!,
+      body: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}body'],
+      )!,
+      statusCode: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}status_code'],
+      )!,
+      savedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}saved_at'],
+      )!,
+    );
+  }
+
+  @override
+  $HttpCacheEntriesTable createAlias(String alias) {
+    return $HttpCacheEntriesTable(attachedDatabase, alias);
+  }
+}
+
+class HttpCacheEntryDb extends DataClass
+    implements Insertable<HttpCacheEntryDb> {
+  final String cacheKey;
+  final String path;
+  final String body;
+  final int statusCode;
+  final DateTime savedAt;
+  const HttpCacheEntryDb({
+    required this.cacheKey,
+    required this.path,
+    required this.body,
+    required this.statusCode,
+    required this.savedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['cache_key'] = Variable<String>(cacheKey);
+    map['path'] = Variable<String>(path);
+    map['body'] = Variable<String>(body);
+    map['status_code'] = Variable<int>(statusCode);
+    map['saved_at'] = Variable<DateTime>(savedAt);
+    return map;
+  }
+
+  HttpCacheEntriesCompanion toCompanion(bool nullToAbsent) {
+    return HttpCacheEntriesCompanion(
+      cacheKey: Value(cacheKey),
+      path: Value(path),
+      body: Value(body),
+      statusCode: Value(statusCode),
+      savedAt: Value(savedAt),
+    );
+  }
+
+  factory HttpCacheEntryDb.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return HttpCacheEntryDb(
+      cacheKey: serializer.fromJson<String>(json['cacheKey']),
+      path: serializer.fromJson<String>(json['path']),
+      body: serializer.fromJson<String>(json['body']),
+      statusCode: serializer.fromJson<int>(json['statusCode']),
+      savedAt: serializer.fromJson<DateTime>(json['savedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'cacheKey': serializer.toJson<String>(cacheKey),
+      'path': serializer.toJson<String>(path),
+      'body': serializer.toJson<String>(body),
+      'statusCode': serializer.toJson<int>(statusCode),
+      'savedAt': serializer.toJson<DateTime>(savedAt),
+    };
+  }
+
+  HttpCacheEntryDb copyWith({
+    String? cacheKey,
+    String? path,
+    String? body,
+    int? statusCode,
+    DateTime? savedAt,
+  }) => HttpCacheEntryDb(
+    cacheKey: cacheKey ?? this.cacheKey,
+    path: path ?? this.path,
+    body: body ?? this.body,
+    statusCode: statusCode ?? this.statusCode,
+    savedAt: savedAt ?? this.savedAt,
+  );
+  HttpCacheEntryDb copyWithCompanion(HttpCacheEntriesCompanion data) {
+    return HttpCacheEntryDb(
+      cacheKey: data.cacheKey.present ? data.cacheKey.value : this.cacheKey,
+      path: data.path.present ? data.path.value : this.path,
+      body: data.body.present ? data.body.value : this.body,
+      statusCode: data.statusCode.present
+          ? data.statusCode.value
+          : this.statusCode,
+      savedAt: data.savedAt.present ? data.savedAt.value : this.savedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('HttpCacheEntryDb(')
+          ..write('cacheKey: $cacheKey, ')
+          ..write('path: $path, ')
+          ..write('body: $body, ')
+          ..write('statusCode: $statusCode, ')
+          ..write('savedAt: $savedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(cacheKey, path, body, statusCode, savedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is HttpCacheEntryDb &&
+          other.cacheKey == this.cacheKey &&
+          other.path == this.path &&
+          other.body == this.body &&
+          other.statusCode == this.statusCode &&
+          other.savedAt == this.savedAt);
+}
+
+class HttpCacheEntriesCompanion extends UpdateCompanion<HttpCacheEntryDb> {
+  final Value<String> cacheKey;
+  final Value<String> path;
+  final Value<String> body;
+  final Value<int> statusCode;
+  final Value<DateTime> savedAt;
+  final Value<int> rowid;
+  const HttpCacheEntriesCompanion({
+    this.cacheKey = const Value.absent(),
+    this.path = const Value.absent(),
+    this.body = const Value.absent(),
+    this.statusCode = const Value.absent(),
+    this.savedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  HttpCacheEntriesCompanion.insert({
+    required String cacheKey,
+    required String path,
+    required String body,
+    this.statusCode = const Value.absent(),
+    required DateTime savedAt,
+    this.rowid = const Value.absent(),
+  }) : cacheKey = Value(cacheKey),
+       path = Value(path),
+       body = Value(body),
+       savedAt = Value(savedAt);
+  static Insertable<HttpCacheEntryDb> custom({
+    Expression<String>? cacheKey,
+    Expression<String>? path,
+    Expression<String>? body,
+    Expression<int>? statusCode,
+    Expression<DateTime>? savedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (cacheKey != null) 'cache_key': cacheKey,
+      if (path != null) 'path': path,
+      if (body != null) 'body': body,
+      if (statusCode != null) 'status_code': statusCode,
+      if (savedAt != null) 'saved_at': savedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  HttpCacheEntriesCompanion copyWith({
+    Value<String>? cacheKey,
+    Value<String>? path,
+    Value<String>? body,
+    Value<int>? statusCode,
+    Value<DateTime>? savedAt,
+    Value<int>? rowid,
+  }) {
+    return HttpCacheEntriesCompanion(
+      cacheKey: cacheKey ?? this.cacheKey,
+      path: path ?? this.path,
+      body: body ?? this.body,
+      statusCode: statusCode ?? this.statusCode,
+      savedAt: savedAt ?? this.savedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (cacheKey.present) {
+      map['cache_key'] = Variable<String>(cacheKey.value);
+    }
+    if (path.present) {
+      map['path'] = Variable<String>(path.value);
+    }
+    if (body.present) {
+      map['body'] = Variable<String>(body.value);
+    }
+    if (statusCode.present) {
+      map['status_code'] = Variable<int>(statusCode.value);
+    }
+    if (savedAt.present) {
+      map['saved_at'] = Variable<DateTime>(savedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('HttpCacheEntriesCompanion(')
+          ..write('cacheKey: $cacheKey, ')
+          ..write('path: $path, ')
+          ..write('body: $body, ')
+          ..write('statusCode: $statusCode, ')
+          ..write('savedAt: $savedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $CachedRecordsTable extends CachedRecords
+    with TableInfo<$CachedRecordsTable, CachedRecordDb> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $CachedRecordsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _collectionMeta = const VerificationMeta(
+    'collection',
+  );
+  @override
+  late final GeneratedColumn<String> collection = GeneratedColumn<String>(
+    'collection',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _recordIdMeta = const VerificationMeta(
+    'recordId',
+  );
+  @override
+  late final GeneratedColumn<String> recordId = GeneratedColumn<String>(
+    'record_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _parentIdMeta = const VerificationMeta(
+    'parentId',
+  );
+  @override
+  late final GeneratedColumn<int> parentId = GeneratedColumn<int>(
+    'parent_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _bodyMeta = const VerificationMeta('body');
+  @override
+  late final GeneratedColumn<String> body = GeneratedColumn<String>(
+    'body',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _savedAtMeta = const VerificationMeta(
+    'savedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> savedAt = GeneratedColumn<DateTime>(
+    'saved_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    collection,
+    recordId,
+    parentId,
+    body,
+    savedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'cached_records';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<CachedRecordDb> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('collection')) {
+      context.handle(
+        _collectionMeta,
+        collection.isAcceptableOrUnknown(data['collection']!, _collectionMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_collectionMeta);
+    }
+    if (data.containsKey('record_id')) {
+      context.handle(
+        _recordIdMeta,
+        recordId.isAcceptableOrUnknown(data['record_id']!, _recordIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_recordIdMeta);
+    }
+    if (data.containsKey('parent_id')) {
+      context.handle(
+        _parentIdMeta,
+        parentId.isAcceptableOrUnknown(data['parent_id']!, _parentIdMeta),
+      );
+    }
+    if (data.containsKey('body')) {
+      context.handle(
+        _bodyMeta,
+        body.isAcceptableOrUnknown(data['body']!, _bodyMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_bodyMeta);
+    }
+    if (data.containsKey('saved_at')) {
+      context.handle(
+        _savedAtMeta,
+        savedAt.isAcceptableOrUnknown(data['saved_at']!, _savedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_savedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {collection, recordId};
+  @override
+  CachedRecordDb map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return CachedRecordDb(
+      collection: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}collection'],
+      )!,
+      recordId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}record_id'],
+      )!,
+      parentId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}parent_id'],
+      ),
+      body: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}body'],
+      )!,
+      savedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}saved_at'],
+      )!,
+    );
+  }
+
+  @override
+  $CachedRecordsTable createAlias(String alias) {
+    return $CachedRecordsTable(attachedDatabase, alias);
+  }
+}
+
+class CachedRecordDb extends DataClass implements Insertable<CachedRecordDb> {
+  final String collection;
+  final String recordId;
+  final int? parentId;
+  final String body;
+  final DateTime savedAt;
+  const CachedRecordDb({
+    required this.collection,
+    required this.recordId,
+    this.parentId,
+    required this.body,
+    required this.savedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['collection'] = Variable<String>(collection);
+    map['record_id'] = Variable<String>(recordId);
+    if (!nullToAbsent || parentId != null) {
+      map['parent_id'] = Variable<int>(parentId);
+    }
+    map['body'] = Variable<String>(body);
+    map['saved_at'] = Variable<DateTime>(savedAt);
+    return map;
+  }
+
+  CachedRecordsCompanion toCompanion(bool nullToAbsent) {
+    return CachedRecordsCompanion(
+      collection: Value(collection),
+      recordId: Value(recordId),
+      parentId: parentId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(parentId),
+      body: Value(body),
+      savedAt: Value(savedAt),
+    );
+  }
+
+  factory CachedRecordDb.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return CachedRecordDb(
+      collection: serializer.fromJson<String>(json['collection']),
+      recordId: serializer.fromJson<String>(json['recordId']),
+      parentId: serializer.fromJson<int?>(json['parentId']),
+      body: serializer.fromJson<String>(json['body']),
+      savedAt: serializer.fromJson<DateTime>(json['savedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'collection': serializer.toJson<String>(collection),
+      'recordId': serializer.toJson<String>(recordId),
+      'parentId': serializer.toJson<int?>(parentId),
+      'body': serializer.toJson<String>(body),
+      'savedAt': serializer.toJson<DateTime>(savedAt),
+    };
+  }
+
+  CachedRecordDb copyWith({
+    String? collection,
+    String? recordId,
+    Value<int?> parentId = const Value.absent(),
+    String? body,
+    DateTime? savedAt,
+  }) => CachedRecordDb(
+    collection: collection ?? this.collection,
+    recordId: recordId ?? this.recordId,
+    parentId: parentId.present ? parentId.value : this.parentId,
+    body: body ?? this.body,
+    savedAt: savedAt ?? this.savedAt,
+  );
+  CachedRecordDb copyWithCompanion(CachedRecordsCompanion data) {
+    return CachedRecordDb(
+      collection: data.collection.present
+          ? data.collection.value
+          : this.collection,
+      recordId: data.recordId.present ? data.recordId.value : this.recordId,
+      parentId: data.parentId.present ? data.parentId.value : this.parentId,
+      body: data.body.present ? data.body.value : this.body,
+      savedAt: data.savedAt.present ? data.savedAt.value : this.savedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CachedRecordDb(')
+          ..write('collection: $collection, ')
+          ..write('recordId: $recordId, ')
+          ..write('parentId: $parentId, ')
+          ..write('body: $body, ')
+          ..write('savedAt: $savedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(collection, recordId, parentId, body, savedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is CachedRecordDb &&
+          other.collection == this.collection &&
+          other.recordId == this.recordId &&
+          other.parentId == this.parentId &&
+          other.body == this.body &&
+          other.savedAt == this.savedAt);
+}
+
+class CachedRecordsCompanion extends UpdateCompanion<CachedRecordDb> {
+  final Value<String> collection;
+  final Value<String> recordId;
+  final Value<int?> parentId;
+  final Value<String> body;
+  final Value<DateTime> savedAt;
+  final Value<int> rowid;
+  const CachedRecordsCompanion({
+    this.collection = const Value.absent(),
+    this.recordId = const Value.absent(),
+    this.parentId = const Value.absent(),
+    this.body = const Value.absent(),
+    this.savedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  CachedRecordsCompanion.insert({
+    required String collection,
+    required String recordId,
+    this.parentId = const Value.absent(),
+    required String body,
+    required DateTime savedAt,
+    this.rowid = const Value.absent(),
+  }) : collection = Value(collection),
+       recordId = Value(recordId),
+       body = Value(body),
+       savedAt = Value(savedAt);
+  static Insertable<CachedRecordDb> custom({
+    Expression<String>? collection,
+    Expression<String>? recordId,
+    Expression<int>? parentId,
+    Expression<String>? body,
+    Expression<DateTime>? savedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (collection != null) 'collection': collection,
+      if (recordId != null) 'record_id': recordId,
+      if (parentId != null) 'parent_id': parentId,
+      if (body != null) 'body': body,
+      if (savedAt != null) 'saved_at': savedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  CachedRecordsCompanion copyWith({
+    Value<String>? collection,
+    Value<String>? recordId,
+    Value<int?>? parentId,
+    Value<String>? body,
+    Value<DateTime>? savedAt,
+    Value<int>? rowid,
+  }) {
+    return CachedRecordsCompanion(
+      collection: collection ?? this.collection,
+      recordId: recordId ?? this.recordId,
+      parentId: parentId ?? this.parentId,
+      body: body ?? this.body,
+      savedAt: savedAt ?? this.savedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (collection.present) {
+      map['collection'] = Variable<String>(collection.value);
+    }
+    if (recordId.present) {
+      map['record_id'] = Variable<String>(recordId.value);
+    }
+    if (parentId.present) {
+      map['parent_id'] = Variable<int>(parentId.value);
+    }
+    if (body.present) {
+      map['body'] = Variable<String>(body.value);
+    }
+    if (savedAt.present) {
+      map['saved_at'] = Variable<DateTime>(savedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CachedRecordsCompanion(')
+          ..write('collection: $collection, ')
+          ..write('recordId: $recordId, ')
+          ..write('parentId: $parentId, ')
+          ..write('body: $body, ')
+          ..write('savedAt: $savedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -18547,6 +19386,10 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $SyncMetadataTable syncMetadata = $SyncMetadataTable(this);
   late final $PaymentDocumentsLocalTable paymentDocumentsLocal =
       $PaymentDocumentsLocalTable(this);
+  late final $HttpCacheEntriesTable httpCacheEntries = $HttpCacheEntriesTable(
+    this,
+  );
+  late final $CachedRecordsTable cachedRecords = $CachedRecordsTable(this);
   late final Index affectedHousesIncidentId = Index(
     'affected_houses_incident_id',
     'CREATE INDEX affected_houses_incident_id ON affected_houses (incident_id)',
@@ -18554,6 +19397,10 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final Index incidentPhotosIncidentId = Index(
     'incident_photos_incident_id',
     'CREATE INDEX incident_photos_incident_id ON incident_photos (incident_id)',
+  );
+  late final Index cachedRecordsParent = Index(
+    'cached_records_parent',
+    'CREATE INDEX cached_records_parent ON cached_records (collection, parent_id)',
   );
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
@@ -18575,8 +19422,11 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     pendingChanges,
     syncMetadata,
     paymentDocumentsLocal,
+    httpCacheEntries,
+    cachedRecords,
     affectedHousesIncidentId,
     incidentPhotosIncidentId,
+    cachedRecordsParent,
   ];
 }
 
@@ -26987,6 +27837,8 @@ typedef $$PendingChangesTableCreateCompanionBuilder =
       Value<int?> priority,
       Value<int?> retryCount,
       Value<String> syncStatus,
+      Value<String?> lastError,
+      Value<DateTime?> lastAttemptAt,
     });
 typedef $$PendingChangesTableUpdateCompanionBuilder =
     PendingChangesCompanion Function({
@@ -26999,6 +27851,8 @@ typedef $$PendingChangesTableUpdateCompanionBuilder =
       Value<int?> priority,
       Value<int?> retryCount,
       Value<String> syncStatus,
+      Value<String?> lastError,
+      Value<DateTime?> lastAttemptAt,
     });
 
 class $$PendingChangesTableFilterComposer
@@ -27052,6 +27906,16 @@ class $$PendingChangesTableFilterComposer
 
   ColumnFilters<String> get syncStatus => $composableBuilder(
     column: $table.syncStatus,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get lastError => $composableBuilder(
+    column: $table.lastError,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get lastAttemptAt => $composableBuilder(
+    column: $table.lastAttemptAt,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -27109,6 +27973,16 @@ class $$PendingChangesTableOrderingComposer
     column: $table.syncStatus,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get lastError => $composableBuilder(
+    column: $table.lastError,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get lastAttemptAt => $composableBuilder(
+    column: $table.lastAttemptAt,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$PendingChangesTableAnnotationComposer
@@ -27152,6 +28026,14 @@ class $$PendingChangesTableAnnotationComposer
 
   GeneratedColumn<String> get syncStatus => $composableBuilder(
     column: $table.syncStatus,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get lastError =>
+      $composableBuilder(column: $table.lastError, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get lastAttemptAt => $composableBuilder(
+    column: $table.lastAttemptAt,
     builder: (column) => column,
   );
 }
@@ -27202,6 +28084,8 @@ class $$PendingChangesTableTableManager
                 Value<int?> priority = const Value.absent(),
                 Value<int?> retryCount = const Value.absent(),
                 Value<String> syncStatus = const Value.absent(),
+                Value<String?> lastError = const Value.absent(),
+                Value<DateTime?> lastAttemptAt = const Value.absent(),
               }) => PendingChangesCompanion(
                 id: id,
                 actionType: actionType,
@@ -27212,6 +28096,8 @@ class $$PendingChangesTableTableManager
                 priority: priority,
                 retryCount: retryCount,
                 syncStatus: syncStatus,
+                lastError: lastError,
+                lastAttemptAt: lastAttemptAt,
               ),
           createCompanionCallback:
               ({
@@ -27224,6 +28110,8 @@ class $$PendingChangesTableTableManager
                 Value<int?> priority = const Value.absent(),
                 Value<int?> retryCount = const Value.absent(),
                 Value<String> syncStatus = const Value.absent(),
+                Value<String?> lastError = const Value.absent(),
+                Value<DateTime?> lastAttemptAt = const Value.absent(),
               }) => PendingChangesCompanion.insert(
                 id: id,
                 actionType: actionType,
@@ -27234,6 +28122,8 @@ class $$PendingChangesTableTableManager
                 priority: priority,
                 retryCount: retryCount,
                 syncStatus: syncStatus,
+                lastError: lastError,
+                lastAttemptAt: lastAttemptAt,
               ),
           withReferenceMapper: (p0) => p0
               .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
@@ -28473,6 +29363,416 @@ typedef $$PaymentDocumentsLocalTableProcessedTableManager =
       PaymentDocumentDb,
       PrefetchHooks Function()
     >;
+typedef $$HttpCacheEntriesTableCreateCompanionBuilder =
+    HttpCacheEntriesCompanion Function({
+      required String cacheKey,
+      required String path,
+      required String body,
+      Value<int> statusCode,
+      required DateTime savedAt,
+      Value<int> rowid,
+    });
+typedef $$HttpCacheEntriesTableUpdateCompanionBuilder =
+    HttpCacheEntriesCompanion Function({
+      Value<String> cacheKey,
+      Value<String> path,
+      Value<String> body,
+      Value<int> statusCode,
+      Value<DateTime> savedAt,
+      Value<int> rowid,
+    });
+
+class $$HttpCacheEntriesTableFilterComposer
+    extends Composer<_$AppDatabase, $HttpCacheEntriesTable> {
+  $$HttpCacheEntriesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get cacheKey => $composableBuilder(
+    column: $table.cacheKey,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get path => $composableBuilder(
+    column: $table.path,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get body => $composableBuilder(
+    column: $table.body,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get statusCode => $composableBuilder(
+    column: $table.statusCode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get savedAt => $composableBuilder(
+    column: $table.savedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$HttpCacheEntriesTableOrderingComposer
+    extends Composer<_$AppDatabase, $HttpCacheEntriesTable> {
+  $$HttpCacheEntriesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get cacheKey => $composableBuilder(
+    column: $table.cacheKey,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get path => $composableBuilder(
+    column: $table.path,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get body => $composableBuilder(
+    column: $table.body,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get statusCode => $composableBuilder(
+    column: $table.statusCode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get savedAt => $composableBuilder(
+    column: $table.savedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$HttpCacheEntriesTableAnnotationComposer
+    extends Composer<_$AppDatabase, $HttpCacheEntriesTable> {
+  $$HttpCacheEntriesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get cacheKey =>
+      $composableBuilder(column: $table.cacheKey, builder: (column) => column);
+
+  GeneratedColumn<String> get path =>
+      $composableBuilder(column: $table.path, builder: (column) => column);
+
+  GeneratedColumn<String> get body =>
+      $composableBuilder(column: $table.body, builder: (column) => column);
+
+  GeneratedColumn<int> get statusCode => $composableBuilder(
+    column: $table.statusCode,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get savedAt =>
+      $composableBuilder(column: $table.savedAt, builder: (column) => column);
+}
+
+class $$HttpCacheEntriesTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $HttpCacheEntriesTable,
+          HttpCacheEntryDb,
+          $$HttpCacheEntriesTableFilterComposer,
+          $$HttpCacheEntriesTableOrderingComposer,
+          $$HttpCacheEntriesTableAnnotationComposer,
+          $$HttpCacheEntriesTableCreateCompanionBuilder,
+          $$HttpCacheEntriesTableUpdateCompanionBuilder,
+          (
+            HttpCacheEntryDb,
+            BaseReferences<
+              _$AppDatabase,
+              $HttpCacheEntriesTable,
+              HttpCacheEntryDb
+            >,
+          ),
+          HttpCacheEntryDb,
+          PrefetchHooks Function()
+        > {
+  $$HttpCacheEntriesTableTableManager(
+    _$AppDatabase db,
+    $HttpCacheEntriesTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$HttpCacheEntriesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$HttpCacheEntriesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$HttpCacheEntriesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> cacheKey = const Value.absent(),
+                Value<String> path = const Value.absent(),
+                Value<String> body = const Value.absent(),
+                Value<int> statusCode = const Value.absent(),
+                Value<DateTime> savedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => HttpCacheEntriesCompanion(
+                cacheKey: cacheKey,
+                path: path,
+                body: body,
+                statusCode: statusCode,
+                savedAt: savedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String cacheKey,
+                required String path,
+                required String body,
+                Value<int> statusCode = const Value.absent(),
+                required DateTime savedAt,
+                Value<int> rowid = const Value.absent(),
+              }) => HttpCacheEntriesCompanion.insert(
+                cacheKey: cacheKey,
+                path: path,
+                body: body,
+                statusCode: statusCode,
+                savedAt: savedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$HttpCacheEntriesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $HttpCacheEntriesTable,
+      HttpCacheEntryDb,
+      $$HttpCacheEntriesTableFilterComposer,
+      $$HttpCacheEntriesTableOrderingComposer,
+      $$HttpCacheEntriesTableAnnotationComposer,
+      $$HttpCacheEntriesTableCreateCompanionBuilder,
+      $$HttpCacheEntriesTableUpdateCompanionBuilder,
+      (
+        HttpCacheEntryDb,
+        BaseReferences<_$AppDatabase, $HttpCacheEntriesTable, HttpCacheEntryDb>,
+      ),
+      HttpCacheEntryDb,
+      PrefetchHooks Function()
+    >;
+typedef $$CachedRecordsTableCreateCompanionBuilder =
+    CachedRecordsCompanion Function({
+      required String collection,
+      required String recordId,
+      Value<int?> parentId,
+      required String body,
+      required DateTime savedAt,
+      Value<int> rowid,
+    });
+typedef $$CachedRecordsTableUpdateCompanionBuilder =
+    CachedRecordsCompanion Function({
+      Value<String> collection,
+      Value<String> recordId,
+      Value<int?> parentId,
+      Value<String> body,
+      Value<DateTime> savedAt,
+      Value<int> rowid,
+    });
+
+class $$CachedRecordsTableFilterComposer
+    extends Composer<_$AppDatabase, $CachedRecordsTable> {
+  $$CachedRecordsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get collection => $composableBuilder(
+    column: $table.collection,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get recordId => $composableBuilder(
+    column: $table.recordId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get parentId => $composableBuilder(
+    column: $table.parentId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get body => $composableBuilder(
+    column: $table.body,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get savedAt => $composableBuilder(
+    column: $table.savedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$CachedRecordsTableOrderingComposer
+    extends Composer<_$AppDatabase, $CachedRecordsTable> {
+  $$CachedRecordsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get collection => $composableBuilder(
+    column: $table.collection,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get recordId => $composableBuilder(
+    column: $table.recordId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get parentId => $composableBuilder(
+    column: $table.parentId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get body => $composableBuilder(
+    column: $table.body,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get savedAt => $composableBuilder(
+    column: $table.savedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$CachedRecordsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $CachedRecordsTable> {
+  $$CachedRecordsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get collection => $composableBuilder(
+    column: $table.collection,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get recordId =>
+      $composableBuilder(column: $table.recordId, builder: (column) => column);
+
+  GeneratedColumn<int> get parentId =>
+      $composableBuilder(column: $table.parentId, builder: (column) => column);
+
+  GeneratedColumn<String> get body =>
+      $composableBuilder(column: $table.body, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get savedAt =>
+      $composableBuilder(column: $table.savedAt, builder: (column) => column);
+}
+
+class $$CachedRecordsTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $CachedRecordsTable,
+          CachedRecordDb,
+          $$CachedRecordsTableFilterComposer,
+          $$CachedRecordsTableOrderingComposer,
+          $$CachedRecordsTableAnnotationComposer,
+          $$CachedRecordsTableCreateCompanionBuilder,
+          $$CachedRecordsTableUpdateCompanionBuilder,
+          (
+            CachedRecordDb,
+            BaseReferences<_$AppDatabase, $CachedRecordsTable, CachedRecordDb>,
+          ),
+          CachedRecordDb,
+          PrefetchHooks Function()
+        > {
+  $$CachedRecordsTableTableManager(_$AppDatabase db, $CachedRecordsTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$CachedRecordsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$CachedRecordsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$CachedRecordsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> collection = const Value.absent(),
+                Value<String> recordId = const Value.absent(),
+                Value<int?> parentId = const Value.absent(),
+                Value<String> body = const Value.absent(),
+                Value<DateTime> savedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => CachedRecordsCompanion(
+                collection: collection,
+                recordId: recordId,
+                parentId: parentId,
+                body: body,
+                savedAt: savedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String collection,
+                required String recordId,
+                Value<int?> parentId = const Value.absent(),
+                required String body,
+                required DateTime savedAt,
+                Value<int> rowid = const Value.absent(),
+              }) => CachedRecordsCompanion.insert(
+                collection: collection,
+                recordId: recordId,
+                parentId: parentId,
+                body: body,
+                savedAt: savedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$CachedRecordsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $CachedRecordsTable,
+      CachedRecordDb,
+      $$CachedRecordsTableFilterComposer,
+      $$CachedRecordsTableOrderingComposer,
+      $$CachedRecordsTableAnnotationComposer,
+      $$CachedRecordsTableCreateCompanionBuilder,
+      $$CachedRecordsTableUpdateCompanionBuilder,
+      (
+        CachedRecordDb,
+        BaseReferences<_$AppDatabase, $CachedRecordsTable, CachedRecordDb>,
+      ),
+      CachedRecordDb,
+      PrefetchHooks Function()
+    >;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -28507,4 +29807,8 @@ class $AppDatabaseManager {
       $$SyncMetadataTableTableManager(_db, _db.syncMetadata);
   $$PaymentDocumentsLocalTableTableManager get paymentDocumentsLocal =>
       $$PaymentDocumentsLocalTableTableManager(_db, _db.paymentDocumentsLocal);
+  $$HttpCacheEntriesTableTableManager get httpCacheEntries =>
+      $$HttpCacheEntriesTableTableManager(_db, _db.httpCacheEntries);
+  $$CachedRecordsTableTableManager get cachedRecords =>
+      $$CachedRecordsTableTableManager(_db, _db.cachedRecords);
 }

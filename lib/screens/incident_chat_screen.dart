@@ -7,6 +7,7 @@ import '../services/permission_service.dart';
 import '../services/user_service.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/user_profile_sheet.dart';
+import '../utils/offline_write.dart';
 
 /// Полноэкранный чат для инцидента — iMessage-style.
 class IncidentChatScreen extends ConsumerStatefulWidget {
@@ -449,12 +450,22 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                   const SizedBox(height: 2),
                   Align(
                     alignment: Alignment.bottomRight,
-                    child: Text(
-                      _formatTime(comment.createdAt),
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: timeColor,
-                      ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _formatTime(comment.createdAt),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: timeColor,
+                          ),
+                        ),
+                        // OFFLINE: написано без сети, ещё не отправлено.
+                        if (comment.id < 0) ...[
+                          const SizedBox(width: 4),
+                          Icon(Icons.schedule, size: 12, color: timeColor),
+                        ],
+                      ],
                     ),
                   ),
                 ],
@@ -512,12 +523,23 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     }
   }
 
-  void _send() {
+  Future<void> _send() async {
     final text = _controller.text.trim();
     if (text.isEmpty) return;
     _controller.clear();
-    ref.read(incidentChatProvider(widget.incidentId).notifier).sendComment(text);
     _focusNode.requestFocus();
+    try {
+      await ref.read(incidentChatProvider(widget.incidentId).notifier).sendComment(text);
+    } catch (e) {
+      // Раньше ошибка отправки терялась молча: поле уже очищено, а
+      // сообщения нет. Возвращаем текст, чтобы его можно было отправить снова.
+      if (!mounted) return;
+      if (_controller.text.isEmpty) _controller.text = text;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(e is OfflineWriteNotPermitted ? offlineNotPermittedMessage : 'Не удалось отправить: $e'),
+        backgroundColor: Colors.red,
+      ));
+    }
   }
 
   void _openUserProfile(IncidentComment comment) {

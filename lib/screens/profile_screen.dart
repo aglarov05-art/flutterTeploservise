@@ -16,6 +16,7 @@ import '../services/avatar_cache_service.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/user_avatar_widget.dart';
+import '../widgets/logout_confirm.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
   const ProfileScreen({super.key});
@@ -78,28 +79,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Future<void> _handleLogout() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Theme.of(context).colorScheme.surface,
-        title: Text('Выход', style: TextStyle(color: Theme.of(context).colorScheme.onSurface)),
-        content: Text(
-          'Вы уверены, что хотите выйти из аккаунта?',
-          style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180)),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Отмена'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Выйти',
-                style: TextStyle(color: AppTheme.errorRed)),
-          ),
-        ],
-      ),
-    );
+    // OFFLINE: предупреждает, если есть неотправленные изменения.
+    final confirmed = await confirmLogout(context, ref);
 
     if (confirmed == true && mounted) {
       await ref.read(authProvider.notifier).logout();

@@ -16,6 +16,9 @@ import '../widgets/incident_filter_sheet.dart';
 import '../widgets/incident_card_settings_sheet.dart';
 import '../providers/incident_card_settings.dart';
 import '../providers/offline_edit_permission.dart';
+import '../providers/connectivity_provider.dart';
+import '../repositories/sync_repository.dart';
+import '../utils/offline_write.dart';
 import '../services/chat_read_service.dart';
 
 class IncidentListScreen extends ConsumerStatefulWidget {
@@ -374,15 +377,29 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     }
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет интернета и нет прав на редактирование без сети'), backgroundColor: Colors.red));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(offlineNotPermittedMessage), backgroundColor: Colors.red));
       return;
     }
     try {
       final service = ref.read(incidentServiceProvider);
-      await service.updateIncident(id, IncidentUpdate(status: IncidentStatus.resolved));
+      final outcome = await offlineAwareWrite(
+        isOffline: ref.read(isOfflineProvider),
+        canEditOffline: ref.read(canEditOfflineProvider),
+        online: () => service.updateIncident(id, IncidentUpdate(status: IncidentStatus.resolved)),
+        offline: () => ref.read(syncRepositoryProvider).updateIncidentOffline(IncidentUpdate(
+              id: id,
+              status: IncidentStatus.resolved,
+              resolvedAt: DateTime.now().toUtc().toIso8601String(),
+            )),
+      );
       ref.invalidate(allIncidentsProvider);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Инцидент завершен')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(outcome == WriteOutcome.queued
+              ? 'Инцидент завершен. $offlineSavedMessage'
+              : 'Инцидент завершен'),
+          backgroundColor: outcome == WriteOutcome.queued ? Colors.orange : null,
+        ));
       }
     } catch (e) {
       if (mounted) {
@@ -398,7 +415,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     }
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет интернета и нет прав на редактирование без сети'), backgroundColor: Colors.red));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(offlineNotPermittedMessage), backgroundColor: Colors.red));
       return;
     }
     try {
@@ -406,10 +423,23 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       // КРИТИЧНО: Используем resumeIncident вместо updateIncident,
       // чтобы отправить finishedAt=null и autoResolveOnFinish=false.
       // Иначе сервер сохранит старый finishedAt и инцидент снова закроется.
-      await service.resumeIncident(id);
+      final outcome = await offlineAwareWrite(
+        isOffline: ref.read(isOfflineProvider),
+        canEditOffline: ref.read(canEditOfflineProvider),
+        online: () => service.resumeIncident(id),
+        offline: () => ref.read(syncRepositoryProvider).updateIncidentOffline(
+              IncidentUpdate(id: id, status: IncidentStatus.open),
+              resume: true,
+            ),
+      );
       ref.invalidate(allIncidentsProvider);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Инцидент возобновлен')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(outcome == WriteOutcome.queued
+              ? 'Инцидент возобновлен. $offlineSavedMessage'
+              : 'Инцидент возобновлен'),
+          backgroundColor: outcome == WriteOutcome.queued ? Colors.orange : null,
+        ));
       }
     } catch (e) {
       if (mounted) {
@@ -425,7 +455,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     }
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет интернета и нет прав на редактирование без сети'), backgroundColor: Colors.red));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(offlineNotPermittedMessage), backgroundColor: Colors.red));
       return;
     }
     final bool? confirm = await showDialog<bool>(
@@ -455,10 +485,25 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     if (confirm == true) {
       try {
         final service = ref.read(incidentServiceProvider);
-        await service.deleteIncident(id);
+        final syncRepo = ref.read(syncRepositoryProvider);
+        // Созданный без сети и не отправленный инцидент удаляется только
+        // локально — на сервере его нет.
+        final outcome = id < 0
+            ? await syncRepo.deleteIncidentOffline(id).then((_) => WriteOutcome.sent)
+            : await offlineAwareWrite(
+                isOffline: ref.read(isOfflineProvider),
+                canEditOffline: ref.read(canEditOfflineProvider),
+                online: () => service.deleteIncident(id),
+                offline: () => syncRepo.deleteIncidentOffline(id),
+              );
         ref.invalidate(allIncidentsProvider);
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Инцидент удален')));
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(outcome == WriteOutcome.queued
+                ? 'Инцидент удален. $offlineSavedMessage'
+                : 'Инцидент удален'),
+            backgroundColor: outcome == WriteOutcome.queued ? Colors.orange : null,
+          ));
         }
       } catch (e) {
         if (mounted) {

@@ -90,13 +90,16 @@ class CachedTileProviderManager {
   /// Pre-загружает тайл в Hive кэш (скачивает через Dio с кэш-интерцептором).
   /// Вызывается фоново для предзагрузки тайлов соседних уровней зума.
   /// Если тайл уже в кэше — Dio вернёт его мгновенно (CachePolicy.forceCache).
-  Future<void> prefetchTile(String url) async {
-    if (!_initialized || _cachedProvider == null) return;
+  /// Возвращает false, если тайл получить не удалось (для предзагрузки
+  /// карты: серия неудач — повод остановиться, а не перебирать тысячи).
+  Future<bool> prefetchTile(String url) async {
+    if (!_initialized || _cachedProvider == null) return false;
     try {
       await _cachedProvider!.dio.get<List<int>>(
         url,
         options: Options(responseType: ResponseType.bytes),
       );
+      return true;
     } catch (e) {
       // HiveError при чтении — кэш повреждён
       if (e.toString().contains('HiveError') || e.toString().contains('corrupted')) {
@@ -104,6 +107,7 @@ class CachedTileProviderManager {
         _clearAndReinit(); // fire-and-forget
       }
       // Молча игнорируем остальные ошибки предзагрузки
+      return false;
     }
   }
 }

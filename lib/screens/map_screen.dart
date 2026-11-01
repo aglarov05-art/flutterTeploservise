@@ -46,6 +46,10 @@ import 'package:flutter_slidable/flutter_slidable.dart';
 import '../services/boiler_house_service.dart';
 import '../providers/user_presence_provider.dart';
 import '../repositories/sync_repository.dart';
+import '../providers/connectivity_provider.dart';
+import '../utils/offline_write.dart';
+import '../widgets/sync_status_badge.dart';
+import '../widgets/offline_guard.dart';
 
 class MapScreen extends ConsumerStatefulWidget {
   const MapScreen({super.key});
@@ -554,6 +558,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       return button;
                     },
                   ),
+                  // OFFLINE: очередь неотправленных изменений (скрыт, если пуста).
+                  const Padding(
+                    padding: EdgeInsets.only(top: 12),
+                    child: SyncStatusBadge(),
+                  ),
                 ],
               ),
             ),
@@ -730,7 +739,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         'Отчёты',
                         const Color(0xFFFDAA1D),
                         () {
-                          Navigator.push(context, MaterialPageRoute(builder: (_) => const IncidentReportsScreen()));
+                          Navigator.push(context, MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'Отчёты по инцидентам', child: const IncidentReportsScreen())));
                         },
                         trailing: Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(60), size: 20),
                       ),
@@ -742,7 +751,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         'Импорт данных',
                         const Color(0xFF00B894),
                         () {
-                          Navigator.push(context, MaterialPageRoute(builder: (_) => const DataImportScreen()));
+                          Navigator.push(context, MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'Импорт данных', child: const DataImportScreen())));
                         },
                         trailing: Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(60), size: 20),
                       ),
@@ -3143,7 +3152,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
   Future<void> _deleteBoilerHouse(BoilerHouseResponse bh) async {
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет интернета и нет прав на редактирование без сети'), backgroundColor: Colors.red));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(offlineNotPermittedMessage), backgroundColor: Colors.red));
+      return;
+    }
+    // OFFLINE: удаление котельной каскадно удаляет на сервере её дома и
+    // инциденты. Решать это по локальной копии, которая могла устареть,
+    // нельзя — только при связи с сервером.
+    if (ref.read(isOfflineProvider)) {
+      _showOnlineOnly('Удаление котельной');
       return;
     }
     final confirm = await showDialog<bool>(
@@ -3174,6 +3190,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
         }
       }
     }
+  }
+
+  void _showOnlineOnly(String action) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text('$action доступно только при связи с сервером'),
+      backgroundColor: Colors.orange,
+    ));
   }
 
   Future<void> _editBoilerHouse(BoilerHouseResponse bh) async {
@@ -3299,7 +3323,13 @@ class _MapScreenState extends ConsumerState<MapScreen>
     // 2. Выполняем удаление
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет интернета и нет прав на редактирование без сети'), backgroundColor: Colors.red));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(offlineNotPermittedMessage), backgroundColor: Colors.red));
+      return;
+    }
+    // OFFLINE: сервер может отказать (у дома счета и тарифы) и спросить
+    // подтверждение — без связи этот диалог невозможен.
+    if (ref.read(isOfflineProvider)) {
+      _showOnlineOnly('Удаление дома');
       return;
     }
     try {

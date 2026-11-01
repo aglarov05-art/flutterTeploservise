@@ -49,6 +49,10 @@ import 'archives_screen.dart';
 import 'custom_report_screen.dart';
 import 'audit_finance_screen.dart';
 import 'address_book_screen.dart';
+import '../widgets/logout_confirm.dart';
+import '../providers/pending_count_provider.dart';
+import 'sync_queue_screen.dart';
+import '../widgets/offline_guard.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -325,28 +329,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _handleLogout() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Theme.of(context).colorScheme.surface,
-        title: Text('Выход', style: TextStyle(color: Theme.of(context).colorScheme.onSurface)),
-        content: Text(
-          'Вы уверены, что хотите выйти из аккаунта?',
-          style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180)),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Отмена'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Выйти',
-                style: TextStyle(color: AppTheme.errorRed)),
-          ),
-        ],
-      ),
-    );
+    // OFFLINE: предупреждает, если есть неотправленные изменения.
+    final confirmed = await confirmLogout(context, ref);
 
     if (confirmed == true && mounted) {
       await ref.read(authProvider.notifier).logout();
@@ -623,7 +607,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               onTap: () {
                 Navigator.push(
                   context,
-                  MaterialPageRoute(builder: (_) => const GisScreen()),
+                  MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'ГИС ЖКХ', child: const GisScreen())),
                 );
               },
             ),
@@ -743,7 +727,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onTap: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const ArchivesScreen()),
+                MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'Архивы', child: const ArchivesScreen())),
               );
             },
           ),
@@ -790,7 +774,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onTap: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const ActivityMonitorScreen()),
+                MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'Монитор активности', child: const ActivityMonitorScreen())),
               );
             },
           ),
@@ -803,7 +787,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onTap: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const ImportXlsScreen()),
+                MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'Импорт', child: const ImportXlsScreen())),
               );
             },
           ),
@@ -816,7 +800,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onTap: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const AuditFinanceScreen()),
+                MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'Аудит финансов', child: const AuditFinanceScreen())),
               );
             },
           ),
@@ -920,7 +904,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onTap: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const ReportsScreen()),
+                MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'Отчёты', child: const ReportsScreen())),
               );
             },
           ),
@@ -933,7 +917,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onTap: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const CustomReportScreen()),
+                MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'Конструктор отчётов', child: const CustomReportScreen())),
               );
             },
           ),
@@ -974,6 +958,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             title: 'Загрузить все данные с сервера',
             onTap: _handleFullSync,
           ),
+          // OFFLINE: очередь неотправленных изменений и данные без сети.
+          Builder(builder: (context) {
+            final counts = ref.watch(pendingCountsProvider).value ?? const PendingCounts();
+            return _buildNavRow(
+              icon: counts.problems > 0 ? Icons.sync_problem : Icons.cloud_sync_outlined,
+              iconColor: counts.problems > 0 ? AppTheme.errorRed : Colors.blueAccent,
+              title: 'Очередь синхронизации',
+              subtitle: counts.isEmpty
+                  ? 'Всё отправлено · данные для работы без сети'
+                  : 'Не отправлено: ${pluralChanges(counts.unsynced)}'
+                      '${counts.problems > 0 ? ' · ошибок: ${counts.problems}' : ''}',
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const SyncQueueScreen()),
+              ),
+            );
+          }),
         ]),
         _buildSectionFooter('Полная пересинхронизация данных с сервером'),
 

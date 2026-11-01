@@ -259,7 +259,21 @@ class RealtimeService {
         Uri.parse(url),
         customClient: wsClient,
       );
-      
+
+      // OFFLINE: connect() ленивый — канал создаётся сразу, а рукопожатие
+      // идёт в фоне. Раньше «подключено» объявлялось до него, и без сети
+      // каждая попытка переподключения на мгновение сообщала, что сервер
+      // доступен: ServerReachability переключался в online, а приложение
+      // запускало догоняющую синхронизацию в пустоту. Ошибка рукопожатия
+      // уходит в catch ниже → _handleDisconnect → backoff.
+      await _channel!.ready;
+      if (_disposed) {
+        _channel?.sink.close();
+        _channel = null;
+        _isConnecting = false;
+        return;
+      }
+
       _subscription = _channel?.stream.listen(
         (data) {
           _handleMessage(data);

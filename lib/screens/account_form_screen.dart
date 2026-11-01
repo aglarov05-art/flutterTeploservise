@@ -7,6 +7,10 @@ import '../models/permission_key.dart';
 import '../services/base_api_service.dart';
 import '../services/gis_details_service.dart';
 import '../services/location_service.dart';
+import '../repositories/offline_accounts.dart';
+import '../providers/connectivity_provider.dart';
+import '../providers/offline_edit_permission.dart';
+import '../utils/offline_write.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
@@ -169,37 +173,43 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
     setState(() => _saving = true);
     try {
       final service = ref.read(locationServiceProvider);
+      final offlineAccounts = ref.read(offlineAccountsProvider);
+      final WriteOutcome outcome;
 
       if (_isEditing) {
         // AccountUpdate сериализуется с includeIfNull: false — поля ГИС,
         // которых нет на этом экране, не затираются.
-        await service.updateAccount(
-          widget.account!.id,
-          AccountUpdate(
-            accountNumber: _t(_number),
-            fio: _t(_fio),
-            address: _t(_address),
-            phone: _t(_phone),
-            email: _t(_email),
-            area: _d(_area),
-            livingArea: _d(_livingArea),
-            heatedArea: _d(_heatedArea),
-            residentsCount: _i(_residents),
-            roomsCount: _i(_rooms),
-            jkuIdentifier: _t(_jku),
-            gisEls: _t(_els),
-            cadastralNumber: _t(_cadastral),
-            serviceType: _t(_serviceType),
-            status: _status,
-            gisAccountType: _accountType,
-            gisPremisesType: _premisesType,
-            gisDocType: _docType,
-            gisPremisesNumber: _t(_premisesNumber),
-            gisEntranceNumber: _t(_entranceNumber),
-          ),
+        final update = AccountUpdate(
+          accountNumber: _t(_number),
+          fio: _t(_fio),
+          address: _t(_address),
+          phone: _t(_phone),
+          email: _t(_email),
+          area: _d(_area),
+          livingArea: _d(_livingArea),
+          heatedArea: _d(_heatedArea),
+          residentsCount: _i(_residents),
+          roomsCount: _i(_rooms),
+          jkuIdentifier: _t(_jku),
+          gisEls: _t(_els),
+          cadastralNumber: _t(_cadastral),
+          serviceType: _t(_serviceType),
+          status: _status,
+          gisAccountType: _accountType,
+          gisPremisesType: _premisesType,
+          gisDocType: _docType,
+          gisPremisesNumber: _t(_premisesNumber),
+          gisEntranceNumber: _t(_entranceNumber),
+        );
+        // OFFLINE: без сети правка ложится в очередь и сразу видна в списке.
+        outcome = await offlineAwareWrite(
+          isOffline: ref.read(isOfflineProvider),
+          canEditOffline: ref.read(canEditOfflineProvider),
+          online: () => service.updateAccount(widget.account!.id, update),
+          offline: () => offlineAccounts.update(widget.account!.id, update),
         );
       } else {
-        await service.createAccount(AccountCreate(
+        final create = AccountCreate(
           locationId: widget.locationId,
           accountNumber: _number.text.trim(),
           fio: _t(_fio),
@@ -217,7 +227,22 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
           gisPremisesType: _premisesType,
           gisPremisesNumber: _t(_premisesNumber),
           gisEntranceNumber: _t(_entranceNumber),
+        );
+        outcome = await offlineAwareWrite(
+          isOffline: ref.read(isOfflineProvider),
+          canEditOffline: ref.read(canEditOfflineProvider),
+          online: () => service.createAccount(create),
+          offline: () => offlineAccounts.create(create, locationName: widget.locationName),
+        );
+      }
+
+      if (outcome == WriteOutcome.queued && mounted) {
+        Navigator.pop(context, true);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text(offlineSavedMessage),
+          backgroundColor: Colors.orange,
         ));
+        return;
       }
 
       if (mounted) {
@@ -241,6 +266,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
   }
 
   String _errorText(Object e) {
+    if (e is OfflineWriteNotPermitted) return offlineNotPermittedMessage;
     if (e is DioException) {
       final data = e.response?.data;
       String? detail;

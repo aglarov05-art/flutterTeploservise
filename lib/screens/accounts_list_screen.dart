@@ -4,6 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/location_models.dart';
 import '../models/permission_key.dart';
 import '../services/location_service.dart';
+import '../repositories/offline_accounts.dart';
+import '../providers/connectivity_provider.dart';
+import '../providers/offline_edit_permission.dart';
+import '../utils/offline_write.dart';
 import '../services/permission_service.dart';
 import '../models/gis_details_models.dart';
 import '../services/base_api_service.dart';
@@ -663,7 +667,13 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
                   color: Colors.blue.shade50,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(Icons.receipt_long, color: Colors.blue.shade700, size: 22),
+                // OFFLINE: правка счёта сделана без сети и ещё не ушла.
+                child: (account[offlinePendingField] == true)
+                    ? Tooltip(
+                        message: 'Ожидает синхронизации',
+                        child: Icon(Icons.cloud_upload, color: Colors.orange.shade700, size: 22),
+                      )
+                    : Icon(Icons.receipt_long, color: Colors.blue.shade700, size: 22),
               ),
               const SizedBox(width: 12),
               // Инфо
@@ -866,8 +876,21 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
     if (id == null) return false;
 
     try {
-      await ref.read(locationServiceProvider).deleteAccount(id);
-      _toast('Лицевой счёт удалён', Colors.green);
+      // OFFLINE: созданный без сети счёт удаляется только локально.
+      final outcome = id < 0
+          ? await ref.read(offlineAccountsProvider).delete(id).then((_) => WriteOutcome.sent)
+          : await offlineAwareWrite(
+              isOffline: ref.read(isOfflineProvider),
+              canEditOffline: ref.read(canEditOfflineProvider),
+              online: () => ref.read(locationServiceProvider).deleteAccount(id),
+              offline: () => ref.read(offlineAccountsProvider).delete(id),
+            );
+      _toast(
+        outcome == WriteOutcome.queued
+            ? 'Лицевой счёт удалён. $offlineSavedMessage'
+            : 'Лицевой счёт удалён',
+        outcome == WriteOutcome.queued ? Colors.orange : Colors.green,
+      );
       await _loadAccounts();
       // false: список уже перезагружен, Dismissible не должен сам убирать
       // карточку — иначе индексы разъедутся с новыми данными.
@@ -879,6 +902,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
   }
 
   String _deleteErrorText(Object e) {
+    if (e is OfflineWriteNotPermitted) return offlineNotPermittedMessage;
     if (e is DioException) {
       final data = e.response?.data;
       String? detail;

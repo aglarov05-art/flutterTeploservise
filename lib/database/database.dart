@@ -353,6 +353,48 @@ class PendingChanges extends Table {
   IntColumn get priority => integer().nullable().withDefault(const Constant(1))();
   IntColumn get retryCount => integer().nullable().withDefault(const Constant(0))();
   TextColumn get syncStatus => text().withDefault(const Constant('pending'))();
+  // OFFLINE: причина последней неудачи — показывается в «Очереди
+  // синхронизации», чтобы было понятно, почему изменение не ушло.
+  TextColumn get lastError => text().nullable()();
+  // Когда была последняя попытка — от неё отсчитывается backoff.
+  DateTimeColumn get lastAttemptAt => dateTime().nullable()();
+}
+
+/// OFFLINE: ответы GET-запросов для работы без сети.
+///
+/// Большинство экранов (лицевые счета, платёжные документы, тарифы,
+/// справочники) читают сервер напрямую через Dio, а не из Drift. Чтобы
+/// они открывались без сети, ответ каждого успешного GET сохраняется
+/// здесь и отдаётся [OfflineCacheInterceptor], когда сервер недоступен.
+@DataClassName('HttpCacheEntryDb')
+class HttpCacheEntries extends Table {
+  // Метод + путь + отсортированные query-параметры.
+  TextColumn get cacheKey => text()();
+  TextColumn get path => text()();
+  TextColumn get body => text()();
+  IntColumn get statusCode => integer().withDefault(const Constant(200))();
+  DateTimeColumn get savedAt => dateTime()();
+
+  @override
+  Set<Column> get primaryKey => {cacheKey};
+}
+
+/// OFFLINE: записи, предзагруженные целиком (cache warming).
+///
+/// Хранится исходный JSON сервера — экраны работают с `Map` из API, и
+/// разбор по колонкам потерял бы поля. `parentId` — то, по чему экран
+/// фильтрует: дом для лицевого счёта, лицевой счёт для платёжного документа.
+@TableIndex(name: 'cached_records_parent', columns: {#collection, #parentId})
+@DataClassName('CachedRecordDb')
+class CachedRecords extends Table {
+  TextColumn get collection => text()();
+  TextColumn get recordId => text()();
+  IntColumn get parentId => integer().nullable()();
+  TextColumn get body => text()();
+  DateTimeColumn get savedAt => dateTime()();
+
+  @override
+  Set<Column> get primaryKey => {collection, recordId};
 }
 
 @DataClassName('SavedLocationDb')
@@ -518,6 +560,8 @@ class PaymentDocumentsLocal extends Table {
   SavedLocations,
   SyncMetadata,
   PaymentDocumentsLocal,
+  HttpCacheEntries,
+  CachedRecords,
 ])
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(_openConnection());
@@ -536,7 +580,9 @@ class AppDatabase extends _$AppDatabase {
   // 18: у дома — количество и площадь НЕЖИЛЫХ помещений (поле rooms
   // означает квартиры, нежилые в него не входят).
   // 19: ГИС ЖКХ: 23 колонки обращения и ответа оператора в таблице incidents.
-  int get schemaVersion => 19;
+  // 20: OFFLINE: кэш GET-ответов, предзагруженные записи, у очереди
+  // изменений — причина ошибки и время последней попытки.
+  int get schemaVersion => 20;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -545,12 +591,34 @@ class AppDatabase extends _$AppDatabase {
       // Destructive migration: drop everything and recreate.
       // This is safe because the local DB is a cache; all data is
       // re-fetched from the server on next sync.
+      //
+      // OFFLINE: кроме очереди изменений. Это НЕ кэш — это правки,
+      // сделанные без сети и ещё не отправленные. Раньше обновление
+      // приложения с новой версией схемы молча их уничтожало.
       for (final table in allTables) {
+        if (table.actualTableName == pendingChanges.actualTableName) continue;
         await m.deleteTable(table.actualTableName);
       }
+      // createAll создаёт только отсутствующие таблицы (IF NOT EXISTS),
+      // уцелевшую очередь не трогает.
       await m.createAll();
+      await _upgradePendingChanges(m);
     },
   );
+
+  /// Досоздаёт колонки очереди, появившиеся после версии, в которой она
+  /// была создана. Таблицу не пересоздаём — в ней неотправленные правки.
+  Future<void> _upgradePendingChanges(Migrator m) async {
+    final rows = await customSelect(
+      'PRAGMA table_info(${pendingChanges.actualTableName})',
+    ).get();
+    final existing = rows.map((r) => r.read<String>('name')).toSet();
+    for (final column in pendingChanges.$columns) {
+      if (!existing.contains(column.name)) {
+        await m.addColumn(pendingChanges, column);
+      }
+    }
+  }
 }
 
 final databaseProvider = Provider<AppDatabase>((ref) {

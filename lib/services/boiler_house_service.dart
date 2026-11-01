@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/boiler_house_models.dart';
 import '../repositories/sync_repository.dart';
 import 'base_api_service.dart';
+import '../utils/offline_write.dart';
 
 final boilerHouseServiceProvider = Provider<BoilerHouseService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -59,8 +60,9 @@ class BoilerHouseService {
     return boilerHouse;
   }
 
-  Future<BoilerHouseResponse> createBoilerHouse(BoilerHouseCreate boilerHouse) async {
-    final response = await _dio.post('/boiler-houses/', data: boilerHouse.toJson());
+  Future<BoilerHouseResponse> createBoilerHouse(BoilerHouseCreate boilerHouse, {String? idempotencyKey}) async {
+    final response = await _dio.post('/boiler-houses/', data: boilerHouse.toJson(),
+        options: offlineWriteOptions(idempotencyKey: idempotencyKey));
     final result = BoilerHouseResponse.fromJson(response.data);
     
     // Cache to local DB so map UI updates immediately on this device
@@ -69,8 +71,9 @@ class BoilerHouseService {
     return result;
   }
 
-  Future<BoilerHouseResponse> updateBoilerHouse(int id, BoilerHouseUpdate update) async {
-    final response = await _dio.put('/boiler-houses/$id', data: update.toJson());
+  Future<BoilerHouseResponse> updateBoilerHouse(int id, BoilerHouseUpdate update, {String? ifUnmodifiedSince}) async {
+    final response = await _dio.put('/boiler-houses/$id', data: update.toJson(),
+        options: offlineWriteOptions(ifUnmodifiedSince: ifUnmodifiedSince));
     final result = BoilerHouseResponse.fromJson(response.data);
     
     // Cache to local DB so map UI updates immediately on this device

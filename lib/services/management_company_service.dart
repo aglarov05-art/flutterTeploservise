@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/management_company_models.dart';
 import 'base_api_service.dart';
+import '../utils/offline_write.dart';
 
 final managementCompanyServiceProvider = Provider<ManagementCompanyService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -30,8 +31,9 @@ class ManagementCompanyService {
     return ManagementCompanyResponse.fromJson(response.data);
   }
 
-  Future<ManagementCompanyResponse> createManagementCompany(ManagementCompanyCreate company) async {
-    final response = await _dio.post('/management-companies/', data: company.toJson());
+  Future<ManagementCompanyResponse> createManagementCompany(ManagementCompanyCreate company, {String? idempotencyKey}) async {
+    final response = await _dio.post('/management-companies/', data: company.toJson(),
+        options: offlineWriteOptions(idempotencyKey: idempotencyKey));
     return ManagementCompanyResponse.fromJson(response.data);
   }
 

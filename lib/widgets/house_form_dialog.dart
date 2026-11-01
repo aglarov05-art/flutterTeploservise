@@ -22,6 +22,9 @@ import 'management_company_selection_dialog.dart';
 import 'house_works_screen.dart';
 import 'house_work_plans_screen.dart';
 import 'house_work_reports_screen.dart';
+import '../repositories/sync_repository.dart';
+import '../providers/connectivity_provider.dart';
+import '../utils/offline_write.dart';
 
 class HouseFormDialog extends ConsumerStatefulWidget {
   final LatLng position;
@@ -375,6 +378,22 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
       return;
     }
 
+    // OFFLINE: без сети доступна только правка карточки дома. Создание,
+    // «Копировать из» и объединение домов меняют связи на сервере (счета,
+    // тарифы, котельная) — их по локальной копии не решить.
+    final isPlainEdit = widget.initialLocation != null && _copySourceId == null;
+    if (ref.read(isOfflineProvider) && !isPlainEdit) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Создание и объединение домов доступно только при связи с сервером'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+      return;
+    }
+
     setState(() => _isSaving = true);
 
     try {
@@ -482,7 +501,19 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           gisHostelType: _textOrNull(_gisHostelTypeController),
           gisStatus: _gisStatus,
         );
-        result = await ref.read(locationServiceProvider).updateSavedLocation(widget.initialLocation!.id, update);
+        final outcome = await offlineAwareWrite(
+          isOffline: ref.read(isOfflineProvider),
+          canEditOffline: ref.read(canEditOfflineProvider),
+          online: () async => result = await ref
+              .read(locationServiceProvider)
+              .updateSavedLocation(widget.initialLocation!.id, update),
+          offline: () async => result = await _saveEditOffline(update),
+        );
+        if (outcome == WriteOutcome.queued && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text(offlineSavedMessage), backgroundColor: Colors.orange),
+          );
+        }
       } else if (_copySourceId != null) {
         // «Копировать из» — НЕ создаём новый дом, а привязываем
         // существующий к котельной. Тот же ID, те же ЛС и тарифы.
@@ -575,6 +606,34 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
       if (mounted) {
         setState(() => _isSaving = false);
       }
+    }
+  }
+
+  /// OFFLINE: правка дома в очередь + сразу в локальную БД, чтобы карта и
+  /// карточка показывали новое. Возвращает дом с применённой правкой.
+  Future<SavedLocationResponse> _saveEditOffline(SavedLocationUpdate update) async {
+    final initial = widget.initialLocation!;
+    final syncRepo = ref.read(syncRepositoryProvider);
+    await syncRepo.enqueueChange(
+      entityType: 'saved_location',
+      entityId: initial.id,
+      actionType: 'update',
+      payload: update.toJson(),
+      // Версия, поверх которой правим: чужая правка за это время → 409.
+      baseVersion: initial.updatedAt,
+    );
+    try {
+      final merged = {...initial.toJson(), ...update.toJson()};
+      // В ответе сервера id УК — строка, в правке — число.
+      final mc = merged['management_company_id'];
+      if (mc != null && mc is! String) merged['management_company_id'] = '$mc';
+      final local = SavedLocationResponse.fromJson(merged);
+      await syncRepo.upsertSavedLocations([local]);
+      return local;
+    } catch (e) {
+      // Правка уже в очереди; локальная копия обновится после отправки.
+      debugPrint('⚠️ [HouseForm] Local offline apply failed: $e');
+      return initial;
     }
   }
 

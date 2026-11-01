@@ -1,0 +1,400 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:dio/dio.dart';
+import '../utils/app_logger.dart';
+import '../utils/network_errors.dart';
+import 'offline_cache_store.dart';
+
+/// Ответ отдан из офлайн-кэша, а не сервером.
+const offlineCacheExtraKey = 'offline_cache';
+
+/// Когда кэшированный ответ был получен с сервера (ISO 8601).
+const offlineCacheSavedAtExtraKey = 'offline_cache_saved_at';
+
+/// OFFLINE: чтение без сети для экранов, которые ходят в API напрямую.
+///
+/// - Успешный GET → ответ сохраняется в [OfflineCacheStore].
+/// - GET не дошёл до сервера → отдаётся сохранённый ответ, а если его нет —
+///   ответ, собранный [OfflineResolver] из предзагруженных записей.
+/// - Сервер уже известен как недоступный → запрос не отправляется вовсе:
+///   GET сразу получает кэш, остальные — мгновенную сетевую ошибку. Без
+///   этого каждое действие без сети ждало connectTimeout (15 с), прежде чем
+///   сработать offline-очередь.
+///
+/// Перехватчик стоит ПОСЛЕДНИМ: ошибки, которые до него дошли, уже прошли
+/// через AuthInterceptor (обновление токена) и учтены в ServerReachability.
+class OfflineCacheInterceptor extends Interceptor {
+  final OfflineCacheStore Function() _store;
+  final bool Function() _isServerUnreachable;
+
+  OfflineCacheInterceptor(this._store, this._isServerUnreachable);
+
+  /// Маршруты, которые в HTTP-кэш не пишутся:
+  /// - авторизация и синхронизация — кэшировать нечего и нельзя;
+  /// - профиль — у него свой кэш с привязкой к сессии (UserCacheService);
+  /// - большие списки, которые и так лежат в Drift (инциденты, дома,
+  ///   котельные) — их пересериализация на каждом обновлении карты дорога.
+  static const _skipPrefixes = ['/auth', '/sync', '/health', '/users/me'];
+  static const _skipExact = {'/incidents', '/locations', '/boiler-houses'};
+
+  /// Ответы крупнее этого не сохраняются (символы JSON).
+  static const _maxBodyChars = 4 * 1024 * 1024;
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) async {
+    if (!_isServerUnreachable() || options.extra[offlineBypassExtraKey] == true) {
+      return handler.next(options);
+    }
+    if (options.method.toUpperCase() == 'GET') {
+      final cached = await _lookup(options);
+      if (cached != null) return handler.resolve(cached);
+    }
+    handler.reject(DioException(
+      requestOptions: options,
+      type: DioExceptionType.connectionError,
+      error: const SocketException('Сервер недоступен (offline)'),
+      message: 'Нет связи с сервером',
+    ));
+  }
+
+  @override
+  void onResponse(Response response, ResponseInterceptorHandler handler) {
+    final options = response.requestOptions;
+    if (options.method.toUpperCase() == 'GET' &&
+        options.responseType == ResponseType.json &&
+        response.extra[offlineCacheExtraKey] != true &&
+        options.extra[offlineNoStoreExtraKey] != true &&
+        (response.data is Map || response.data is List) &&
+        _shouldStore(normalizePath(options))) {
+      unawaited(_save(response));
+    }
+    handler.next(response);
+  }
+
+  @override
+  void onError(DioException err, ErrorInterceptorHandler handler) async {
+    final options = err.requestOptions;
+    if (options.method.toUpperCase() == 'GET' && isNetworkError(err)) {
+      final cached = await _lookup(options);
+      if (cached != null) return handler.resolve(cached);
+    }
+    handler.next(err);
+  }
+
+  bool _shouldStore(String path) {
+    if (_skipExact.contains(path)) return false;
+    for (final p in _skipPrefixes) {
+      if (path == p || path.startsWith('$p/')) return false;
+    }
+    return true;
+  }
+
+  Future<void> _save(Response response) async {
+    try {
+      final options = response.requestOptions;
+      final path = normalizePath(options);
+      final encoded = jsonEncode(response.data);
+      if (encoded.length > _maxBodyChars) return;
+      final store = _store();
+      await store.putHttp(cacheKey(options), path, encoded, response.statusCode ?? 200);
+      await OfflineResolver.absorb(store, path, normalizedQuery(options), response.data);
+    } catch (e) {
+      logDebug('⚠️ [OfflineCache] save skipped: $e');
+    }
+  }
+
+  Future<Response?> _lookup(RequestOptions options) async {
+    try {
+      final store = _store();
+      final path = normalizePath(options);
+      final query = normalizedQuery(options);
+
+      // Сначала — собранное из предзагруженных записей: они обновляются
+      // и правками без сети, а сохранённый ответ застыл на момент запроса.
+      final resolved = await OfflineResolver.resolve(store, path, query);
+      if (resolved != null) {
+        logDebug('📴 [OfflineCache] Resolved offline: $path');
+        return _response(options, resolved, null);
+      }
+
+      final entry = await store.getHttp(cacheKey(options));
+      if (entry != null) {
+        logDebug('📴 [OfflineCache] Served cached: $path (saved ${entry.savedAt})');
+        return _response(options, jsonDecode(entry.body), entry.savedAt,
+            statusCode: entry.statusCode);
+      }
+    } catch (e) {
+      logDebug('⚠️ [OfflineCache] lookup failed: $e');
+    }
+    return null;
+  }
+
+  Response _response(RequestOptions options, Object? data, DateTime? savedAt,
+      {int statusCode = 200}) {
+    return Response(
+      requestOptions: options,
+      data: data,
+      statusCode: statusCode,
+      extra: {
+        offlineCacheExtraKey: true,
+        if (savedAt != null) offlineCacheSavedAtExtraKey: savedAt.toIso8601String(),
+      },
+    );
+  }
+
+  /// Путь запроса относительно `/api/v1`, без завершающего `/`.
+  static String normalizePath(RequestOptions options) {
+    final uri = options.uri;
+    var path = uri.path;
+    final basePath = Uri.tryParse(options.baseUrl)?.path ?? '';
+    if (basePath.isNotEmpty && basePath != '/' && path.startsWith(basePath)) {
+      path = path.substring(basePath.length);
+    }
+    while (path.length > 1 && path.endsWith('/')) {
+      path = path.substring(0, path.length - 1);
+    }
+    return path.isEmpty ? '/' : path;
+  }
+
+  /// Query без служебного `device_id` (его добавляет AuthInterceptor, и он
+  /// не влияет на данные).
+  static Map<String, String> normalizedQuery(RequestOptions options) {
+    final all = options.uri.queryParametersAll;
+    final result = <String, String>{};
+    for (final key in all.keys.toList()..sort()) {
+      if (key == 'device_id') continue;
+      result[key] = all[key]!.join(',');
+    }
+    return result;
+  }
+
+  static String cacheKey(RequestOptions options) {
+    final host = Uri.tryParse(options.baseUrl)?.host ?? '';
+    final query = normalizedQuery(options)
+        .entries
+        .map((e) => '${e.key}=${e.value}')
+        .join('&');
+    return 'GET $host${normalizePath(options)}?$query';
+  }
+}
+
+/// Пометка запроса, ответ на который в HTTP-кэш не пишется — например,
+/// страницы предзагрузки: они сохраняются как записи, а не как ответы.
+const offlineNoStoreExtraKey = 'offline_no_store';
+
+/// Пометка запроса, который должен идти в сеть даже при известной
+/// недоступности сервера (проверки связи, явное «Повторить»).
+const offlineBypassExtraKey = 'offline_bypass';
+
+/// Сборка ответов API из предзагруженных записей.
+///
+/// Повторяет фильтры сервера ровно настолько, насколько их используют
+/// экраны. Возвращает `null`, если коллекция не предзагружена — тогда
+/// перехватчик пробует HTTP-кэш.
+class OfflineResolver {
+  static final _accountById = RegExp(r'^/accounts/(\d+)$');
+  static final _docsByAccount = RegExp(r'^/payment-documents/by-account/(\d+)$');
+  static final _mcById = RegExp(r'^/management-companies/([^/]+)$');
+  static final _userById = RegExp(r'^/users/(\d+)$');
+
+  static Future<Object?> resolve(
+    OfflineCacheStore store,
+    String path,
+    Map<String, String> query,
+  ) async {
+    if (path == '/accounts') {
+      if (!await store.hasCollection(OfflineCollections.account)) return null;
+      final locationId = int.tryParse(query['location_id'] ?? '');
+      final rows = await store.getRecords(OfflineCollections.account,
+          parentId: locationId);
+      rows.sort((a, b) => _num(a['id']).compareTo(_num(b['id'])));
+      return _page(rows, query);
+    }
+
+    if (_accountById.firstMatch(path) case final m?) {
+      return store.getRecord(OfflineCollections.account, m.group(1)!);
+    }
+
+    if (path == '/payment-documents') {
+      if (!await store.hasCollection(OfflineCollections.paymentDocument)) return null;
+      // Предзагружен только последний период каждого счёта — запрос
+      // конкретного периода честно собрать нельзя.
+      if ((query['period_date'] ?? '').isNotEmpty) return null;
+      var rows = await _paymentDocs(store, query);
+      rows = _filterDocs(rows, query);
+      _sortDocs(rows, query);
+      final skip = int.tryParse(query['skip'] ?? '') ?? 0;
+      final limit = int.tryParse(query['limit'] ?? '') ?? 100;
+      return {
+        'items': rows.skip(skip).take(limit).toList(),
+        'total': rows.length,
+        'skip': skip,
+        'limit': limit,
+      };
+    }
+
+    if (_docsByAccount.firstMatch(path) case final m?) {
+      if (!await store.hasCollection(OfflineCollections.paymentDocument)) return null;
+      final accountId = int.parse(m.group(1)!);
+      final rows = await store.getRecords(OfflineCollections.paymentDocument,
+          parentId: accountId);
+      rows.sort((a, b) => '${b['period_date']}'.compareTo('${a['period_date']}'));
+      return rows;
+    }
+
+    if (path == '/management-companies') {
+      if (!await store.hasCollection(OfflineCollections.managementCompany)) return null;
+      final rows = await store.getRecords(OfflineCollections.managementCompany);
+      rows.sort((a, b) => '${a['name']}'.toLowerCase().compareTo('${b['name']}'.toLowerCase()));
+      return rows;
+    }
+    if (_mcById.firstMatch(path) case final m?) {
+      if (m.group(1) == 'count') return null;
+      return store.getRecord(OfflineCollections.managementCompany, m.group(1)!);
+    }
+
+    if (path == '/users') {
+      if (!await store.hasCollection(OfflineCollections.user)) return null;
+      final rows = await store.getRecords(OfflineCollections.user);
+      rows.sort((a, b) => _num(a['id']).compareTo(_num(b['id'])));
+      return rows;
+    }
+    if (_userById.firstMatch(path) case final m?) {
+      return store.getRecord(OfflineCollections.user, m.group(1)!);
+    }
+
+    return null;
+  }
+
+  /// Обновляет записи по ответам, полученным при обычной работе онлайн:
+  /// открыл пользователь дом — его счета в офлайн-кэше стали свежими.
+  static Future<void> absorb(
+    OfflineCacheStore store,
+    String path,
+    Map<String, String> query,
+    Object? data,
+  ) async {
+    if (path == '/accounts' && data is List) {
+      final locationId = int.tryParse(query['location_id'] ?? '');
+      final skip = int.tryParse(query['skip'] ?? '') ?? 0;
+      final limit = int.tryParse(query['limit'] ?? '') ?? 5000;
+      final records = accountRecords(data);
+      // Полный список дома (первая и единственная страница) — заменяем
+      // целиком, чтобы ушли счета, удалённые на сервере.
+      if (locationId != null && skip == 0 && data.length < limit) {
+        await store.replaceRecords(OfflineCollections.account, records,
+            parentId: locationId);
+      } else {
+        await store.putRecords(OfflineCollections.account, records);
+      }
+    } else if (_accountById.hasMatch(path) && data is Map<String, dynamic>) {
+      await store.putRecords(OfflineCollections.account, accountRecords([data]));
+    } else if (path == '/management-companies' && data is List) {
+      await store.replaceRecords(
+          OfflineCollections.managementCompany, idRecords(data));
+    }
+  }
+
+  static List<OfflineRecord> accountRecords(List<dynamic> data) => [
+        for (final a in data)
+          if (a is Map<String, dynamic> && a['id'] != null)
+            OfflineRecord('${a['id']}', a, parentId: _int(a['location_id'])),
+      ];
+
+  static List<OfflineRecord> paymentDocRecords(List<dynamic> data) => [
+        for (final d in data)
+          if (d is Map<String, dynamic> && d['id'] != null)
+            OfflineRecord('${d['id']}', d, parentId: _int(d['account_id'])),
+      ];
+
+  static List<OfflineRecord> idRecords(List<dynamic> data) => [
+        for (final d in data)
+          if (d is Map<String, dynamic> && d['id'] != null)
+            OfflineRecord('${d['id']}', d),
+      ];
+
+  static Future<List<Map<String, dynamic>>> _paymentDocs(
+    OfflineCacheStore store,
+    Map<String, String> query,
+  ) async {
+    final accountId = int.tryParse(query['account_id'] ?? '');
+    if (accountId != null) {
+      return store.getRecords(OfflineCollections.paymentDocument, parentId: accountId);
+    }
+    final locationId = int.tryParse(query['location_id'] ?? '');
+    if (locationId != null) {
+      final accounts = await store.getRecords(OfflineCollections.account,
+          parentId: locationId);
+      final ids = accounts.map((a) => _int(a['id'])).whereType<int>().toList();
+      if (ids.isEmpty) return [];
+      return store.getRecords(OfflineCollections.paymentDocument, parentIds: ids);
+    }
+    return store.getRecords(OfflineCollections.paymentDocument);
+  }
+
+  static List<Map<String, dynamic>> _filterDocs(
+    List<Map<String, dynamic>> rows,
+    Map<String, String> query,
+  ) {
+    final search = (query['search'] ?? '').trim().toLowerCase();
+    final hasDebt = query['has_debt'] == 'true';
+    final hasOverpayment = query['has_overpayment'] == 'true';
+    final minDebt = double.tryParse(query['min_debt'] ?? '');
+    final maxDebt = double.tryParse(query['max_debt'] ?? '');
+    return rows.where((d) {
+      final debt = _num(d['total_debt_end']);
+      if (hasDebt && debt <= 0) return false;
+      if (hasOverpayment && debt >= 0) return false;
+      if (minDebt != null && debt < minDebt) return false;
+      if (maxDebt != null && debt > maxDebt) return false;
+      if (search.isNotEmpty) {
+        final haystack = '${d['fio'] ?? ''} ${d['account_number'] ?? ''} '
+                '${d['address'] ?? ''} ${d['jku_identifier'] ?? ''}'
+            .toLowerCase();
+        if (!search.split(RegExp(r'\s+')).every(haystack.contains)) return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  static void _sortDocs(List<Map<String, dynamic>> rows, Map<String, String> query) {
+    final sortBy = query['sort_by'] ?? 'debt_end';
+    final desc = (query['sort_order'] ?? 'desc') == 'desc';
+    int cmp(Map<String, dynamic> a, Map<String, dynamic> b) {
+      switch (sortBy) {
+        case 'total_charged':
+          return _num(a['total_charged']).compareTo(_num(b['total_charged']));
+        case 'total_paid':
+          return _num(a['total_paid']).compareTo(_num(b['total_paid']));
+        case 'period':
+          return '${a['period_date']}'.compareTo('${b['period_date']}');
+        case 'account_number':
+        case 'fio':
+        case 'address':
+          return '${a[sortBy] ?? ''}'.compareTo('${b[sortBy] ?? ''}');
+        case 'apartment':
+          return '${a['address'] ?? ''}'.compareTo('${b['address'] ?? ''}');
+        default:
+          return _num(a['total_debt_end']).compareTo(_num(b['total_debt_end']));
+      }
+    }
+
+    rows.sort((a, b) => desc ? cmp(b, a) : cmp(a, b));
+  }
+
+  static List<Map<String, dynamic>> _page(
+    List<Map<String, dynamic>> rows,
+    Map<String, String> query,
+  ) {
+    final skip = int.tryParse(query['skip'] ?? '') ?? 0;
+    final limit = int.tryParse(query['limit'] ?? '');
+    final paged = rows.skip(skip);
+    return (limit == null ? paged : paged.take(limit)).toList();
+  }
+
+  static double _num(Object? v) =>
+      v is num ? v.toDouble() : double.tryParse('${v ?? ''}') ?? 0;
+
+  static int? _int(Object? v) => v is int ? v : int.tryParse('${v ?? ''}');
+}

@@ -4,6 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/api_models.dart';
 import 'auth_service.dart';
 import 'base_api_service.dart';
+import 'offline_cache_store.dart';
+import 'user_cache_service.dart';
+import '../utils/network_errors.dart';
 
 final userServiceProvider = Provider<UserService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -171,9 +174,26 @@ final usersMapProvider = FutureProvider<Map<int, APIUserResponse>>((ref) async {
 ///
 /// `usersProvider` для этого не годится: он требует права `user.read`,
 /// которого у обычного сотрудника нет, а свой профиль доступен всем.
+///
+/// OFFLINE: профиль кэшируется при каждом успешном ответе. Если сервер не
+/// ответил (нет сети, таймаут, 502-504) — отдаём кэш. Без этого
+/// `canEditOfflineProvider` терял пользователя и запрещал работу без сети.
+/// Отказ сервера (401/403) кэшем НЕ маскируется — пробрасывается дальше.
 final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
   final authService = ref.watch(authServiceProvider);
-  return authService.getCurrentUser();
+  try {
+    final user = await authService.getCurrentUser();
+    await UserCacheService.saveUser(user);
+    // Офлайн-кэш другого пользователя этого устройства — удалить.
+    await ref.read(offlineCacheStoreProvider).ensureOwner(user.id);
+    return user;
+  } catch (e) {
+    if (isNetworkError(e)) {
+      final cached = await UserCacheService.getCachedUser();
+      if (cached != null) return cached;
+    }
+    rethrow;
+  }
 });
 
 /// Свой user_id или null, если профиль ещё не загружен.

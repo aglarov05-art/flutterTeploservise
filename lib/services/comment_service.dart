@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/incident_models.dart';
 import 'base_api_service.dart';
+import '../utils/offline_write.dart';
 
 final commentServiceProvider = Provider<CommentService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -20,10 +21,11 @@ class CommentService {
         .toList();
   }
 
-  Future<IncidentComment> postComment(int incidentId, String text) async {
+  Future<IncidentComment> postComment(int incidentId, String text, {String? idempotencyKey}) async {
     final response = await _dio.post(
       '/incidents/$incidentId/comments/',
       data: {'text': text},
+      options: offlineWriteOptions(idempotencyKey: idempotencyKey),
     );
     return IncidentComment.fromJson(response.data);
   }

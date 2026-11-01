@@ -1,9 +1,14 @@
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:dio/dio.dart';
 import '../models/incident_models.dart';
 import '../services/incident_service.dart';
 import '../providers/offline_edit_permission.dart';
+import '../providers/connectivity_provider.dart';
+import '../repositories/sync_repository.dart';
+import '../utils/global_snack.dart';
+import '../utils/offline_files.dart';
+import '../utils/offline_write.dart';
 import 'incident_form_state.dart';
 import '../utils/app_logger.dart';
 export 'incident_form_state.dart';
@@ -270,7 +275,7 @@ class IncidentFormController extends _$IncidentFormController {
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
       debugPrint('🔘 [save] FAIL: canWrite=false (offline, no permission)');
-      state = state.copyWith(errorMessage: 'Нет интернета и у вас нет прав на редактирование без сети');
+      state = state.copyWith(errorMessage: offlineNotPermittedMessage);
       return false;
     }
 
@@ -278,6 +283,8 @@ class IncidentFormController extends _$IncidentFormController {
     state = state.copyWith(isSaving: true);
     try {
       final service = ref.read(incidentServiceProvider);
+      final syncRepo = ref.read(syncRepositoryProvider);
+      final WriteOutcome outcome;
       if (state.id != null) {
         final update = IncidentUpdate(
           id: state.id,
@@ -300,7 +307,14 @@ class IncidentFormController extends _$IncidentFormController {
           supplyFullyStopped: state.supplyFullyStopped,
         );
 
-        await service.updateIncident(state.id!, update);
+        // OFFLINE: без сети (или связь пропала в момент сохранения) правка
+        // ложится в очередь и сразу видна в локальной БД.
+        outcome = await offlineAwareWrite(
+          isOffline: ref.read(isOfflineProvider),
+          canEditOffline: ref.read(canEditOfflineProvider),
+          online: () => service.updateIncident(state.id!, update),
+          offline: () => syncRepo.updateIncidentOffline(update),
+        );
       } else {
         final create = IncidentCreate(
           boilerHouseId: state.boilerHouseId!,
@@ -322,14 +336,30 @@ class IncidentFormController extends _$IncidentFormController {
           supplyFullyStopped: state.supplyFullyStopped,
         );
 
-        final createdIncident = await service.createIncident(create);
+        IncidentResponse? createdIncident;
+        int? offlineId;
+        outcome = await offlineAwareWrite(
+          isOffline: ref.read(isOfflineProvider),
+          canEditOffline: ref.read(canEditOfflineProvider),
+          online: () async => createdIncident = await service.createIncident(create),
+          offline: () async => offlineId = await syncRepo.saveIncidentOffline(create: create),
+        );
 
         // Загружаем pending фото после успешного создания инцидента
         if (state.pendingPhotoPaths.isNotEmpty) {
           for (final photoPath in state.pendingPhotoPaths) {
             try {
-              await service.uploadIncidentPhoto(createdIncident.id, photoPath);
-              debugPrint('📸 [IncidentFormController] Uploaded photo: $photoPath for incident ${createdIncident.id}');
+              if (createdIncident != null) {
+                await service.uploadIncidentPhoto(createdIncident!.id, photoPath);
+                debugPrint('📸 [IncidentFormController] Uploaded photo: $photoPath for incident ${createdIncident!.id}');
+              } else if (offlineId != null) {
+                // Инцидент создан без сети — фото ждут вместе с ним.
+                await syncRepo.savePhotoOffline(
+                  incidentId: offlineId!,
+                  sourcePath: photoPath,
+                  pendingDir: await pendingPhotosDirectory(),
+                );
+              }
             } catch (e) {
               debugPrint('⚠️ [IncidentFormController] Failed to upload photo $photoPath: $e');
               // Не прерываем — продолжаем загрузку остальных
@@ -337,8 +367,17 @@ class IncidentFormController extends _$IncidentFormController {
           }
         }
       }
+      if (outcome == WriteOutcome.queued) {
+        showGlobalSnack(
+          ref.read(isOfflineProvider) ? offlineSavedMessage : offlineLostMessage,
+          color: Colors.orange,
+        );
+      }
       state = state.copyWith(isSaving: false, pendingPhotoPaths: []);
       return true;
+    } on OfflineWriteNotPermitted {
+      state = state.copyWith(isSaving: false, errorMessage: offlineNotPermittedMessage);
+      return false;
     } on DioException catch (e) {
       final statusCode = e.response?.statusCode;
       final detail = e.response?.data;

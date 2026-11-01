@@ -14,6 +14,7 @@ import '../services/user_service.dart';
 import 'chat_read_service.dart';
 import 'location_service.dart';
 import '../utils/app_logger.dart';
+import 'offline_cache_store.dart';
 
 final dataSyncServiceProvider = Provider<DataSyncService>((ref) {
   ref.keepAlive();
@@ -200,13 +201,16 @@ class DataSyncService {
           await _handleComment(actionType, entityIdRaw, entityData);
           break;
         case 'management_company':
-          // TODO: implement if/when MC models are added
-          dev.log('[DataSync] management_company action - skipping (not implemented)', name: 'SYNC');
+          // OFFLINE: держим в актуальном состоянии предзагруженные УК.
+          await _applyToOfflineRecords(
+              OfflineCollections.managementCompany, actionType, entityIdRaw, entityData);
           break;
         case 'account':
-          // Лицевые счета не хранятся в локальном кэше целиком — экран
-          // читает их прямо из API. Поэтому здесь только сигнал
-          // «перечитай», чтобы открытый список обновился сам.
+          // Лицевые счета экран читает прямо из API — сигнал «перечитай»,
+          // чтобы открытый список обновился сам. OFFLINE: и правим
+          // предзагруженную копию, чтобы без сети не показалось старое.
+          await _applyToOfflineRecords(
+              OfflineCollections.account, actionType, entityIdRaw, entityData);
           _notifyReload('account', entityIdRaw);
           break;
         case 'resident':
@@ -214,6 +218,16 @@ class DataSyncService {
           _notifyReload('resident', entityIdRaw);
           break;
         case 'user':
+          // OFFLINE: если администратор изменил МЕНЯ (в т.ч. включил или
+          // выключил «offline-доступ»), перечитываем свой профиль — он же
+          // обновит кэш UserCacheService. Без этого флаг canEditOffline
+          // оставался прежним до перезапуска приложения.
+          final myId = _ref.read(currentUserIdProvider);
+          if (myId != null && _parseInt(entityIdRaw) == myId) {
+            _ref.invalidate(currentUserProvider);
+          }
+          await _applyToOfflineRecords(
+              OfflineCollections.user, actionType, entityIdRaw, entityData);
           _notifyReload('user', entityIdRaw);
           break;
         default:
@@ -226,6 +240,39 @@ class DataSyncService {
     } catch (e) {
       dev.log('❌ [DataSync] Failed to process $actionType $entityType: $e', name: 'SYNC');
       return false;
+    }
+  }
+
+  /// OFFLINE: событие сервера → запись офлайн-кэша (если коллекция
+  /// предзагружена). Данные события накладываются на сохранённую запись:
+  /// в событии бывают не все поля полного ответа API.
+  Future<void> _applyToOfflineRecords(
+    String collection,
+    String actionType,
+    dynamic entityIdRaw,
+    dynamic entityData,
+  ) async {
+    final id = _parseInt(entityIdRaw);
+    if (id == null || id <= 0) return;
+    try {
+      final store = _ref.read(offlineCacheStoreProvider);
+      if (actionType == 'delete') {
+        await store.deleteRecord(collection, '$id');
+        return;
+      }
+      if (entityData is! Map) return;
+      final changes = Map<String, dynamic>.from(entityData);
+      final merged = await store.mergeRecord(collection, '$id', changes);
+      if (merged == null && actionType == 'create' && await store.hasCollection(collection)) {
+        await store.putRecords(collection, [
+          OfflineRecord('$id', {...changes, 'id': id},
+              parentId: collection == OfflineCollections.account
+                  ? _parseInt(changes['location_id'])
+                  : null),
+        ]);
+      }
+    } catch (e) {
+      dev.log('⚠️ [DataSync] offline record update failed: $e', name: 'SYNC');
     }
   }
 

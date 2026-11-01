@@ -9,8 +9,13 @@ import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../services/realtime_service.dart';
 import '../services/event_service.dart';
+import '../services/offline_cache_store.dart';
+import '../repositories/sync_repository.dart';
+import '../services/user_cache_service.dart';
+import '../services/user_service.dart';
 import '../utils/constants.dart';
 import '../utils/app_logger.dart';
+import '../utils/network_errors.dart';
 
 part 'auth_providers.g.dart';
 
@@ -58,6 +63,8 @@ class Auth extends _$Auth {
         logDebug('🔑 [Auth] Received logout event — redirecting to login');
         // Сессия истекла (401 + неудачный refresh) — права тоже недействительны.
         ref.read(permissionStateProvider.notifier).clear();
+        UserCacheService.clear();
+        ref.invalidate(currentUserProvider);
         state = AuthState(status: AuthStatus.unauthenticated);
       } else if (event == AppEvent.permissionsStale) {
         // Сервер отказал по правам → наш снэпшот устарел. Перечитываем, и
@@ -122,23 +129,65 @@ class Auth extends _$Auth {
             if (newRefresh != null) await storage.saveRefreshToken(newRefresh);
             logDebug('✅ [Auth] Token refreshed at startup');
             state = state.copyWith(status: AuthStatus.authenticated, isLoading: false);
-            _loadPermissions();
+            _onAuthenticated();
             return;
           }
         } catch (e) {
           logDebug('❌ [Auth] Refresh failed: $e');
+          final status = e is DioException ? e.response?.statusCode : null;
+          final serverDidNotAnswer =
+              isNetworkError(e) || (status != null && status >= 500);
+          if (serverDidNotAnswer) {
+            // OFFLINE: сервер не ответил — сессия, возможно, жива. Токены
+            // НЕ стираем: при появлении сети AuthInterceptor обновит их сам.
+            final cachedUser = await UserCacheService.getCachedUser();
+            if (UserCacheService.hasOfflineAccess(cachedUser)) {
+              // Пользователю разрешена работа без сети — пускаем на
+              // кэшированных данных и правах. Права грузятся из кэша
+              // SharedPreferences (PermissionStateNotifier._loadCached).
+              logDebug('📴 [Auth] Offline start with cached session (${cachedUser!.username})');
+              state = state.copyWith(status: AuthStatus.authenticated, isLoading: false);
+              _onAuthenticated();
+              return;
+            }
+            // Без offline-права войти нельзя, но и сессию не уничтожаем:
+            // с появлением сети следующий запуск обновит токен без пароля.
+            logDebug('📴 [Auth] Server unreachable, no offline access — login screen, tokens kept');
+            state = state.copyWith(
+              status: AuthStatus.unauthenticated,
+              isLoading: false,
+              errorMessage: 'Нет связи с сервером. Работа без интернета для вашей учётной записи не разрешена.',
+            );
+            return;
+          }
         }
       }
       // Refresh не помог — очищаем и на логин
       logDebug('❌ [Auth] Forcing re-login');
       await storage.clearAuthData();
+      await UserCacheService.clear();
       state = state.copyWith(status: AuthStatus.unauthenticated, isLoading: false);
       return;
     }
 
     // Токен валиден
     state = state.copyWith(status: AuthStatus.authenticated, isLoading: false);
+    _onAuthenticated();
+  }
+
+  /// Всё, что нужно для КАЖДОГО пути, который даёт authenticated.
+  void _onAuthenticated() {
     _loadPermissions();
+    _warmCurrentUser();
+  }
+
+  /// Загружает профиль и тем самым кладёт его в UserCacheService.
+  ///
+  /// OFFLINE: currentUserProvider до этого читался только отдельными
+  /// экранами. Если пользователь их не открывал, профиля в кэше не было, и
+  /// при пропаже сети право offline-работы определить было не из чего.
+  void _warmCurrentUser() {
+    ref.read(currentUserProvider.future).ignore();
   }
 
   /// Загружает права с сервера — для КАЖДОГО пути, который даёт
@@ -165,7 +214,11 @@ class Auth extends _$Auth {
     state = state.copyWith(isLoading: true, errorMessage: null);
     try {
       final authService = ref.read(authServiceProvider);
+      // Профиль предыдущего пользователя (и его право работать без сети)
+      // не должен пережить вход другого человека на этом устройстве.
+      await UserCacheService.clear();
       await authService.login(username, password);
+      ref.invalidate(currentUserProvider);
       // Кэш прав один на устройство и не привязан к пользователю. Если
       // предыдущий сеанс завершился некорректно (приложение убили, logout
       // не прошёл), в кэше лежат права ДРУГОГО человека — и новый
@@ -183,7 +236,7 @@ class Auth extends _$Auth {
       // перезапуска приложения.
       ref.invalidate(mapDataProvider);
       state = state.copyWith(status: AuthStatus.authenticated, isLoading: false);
-      _loadPermissions();
+      _onAuthenticated();
     } catch (e) {
       logDebug('🔥 [AuthProvider] Caught error: $e, type: ${e.runtimeType}');
       String errorMessage = 'Произошла непредвиденная ошибка: $e';
@@ -227,11 +280,25 @@ class Auth extends _$Auth {
       // RealtimeService может быть не инициализирован — не критично
     }
     
+    // OFFLINE: офлайн-данные собраны с правами вышедшего пользователя, а
+    // неотправленные изменения иначе ушли бы на сервер от имени того, кто
+    // войдёт следующим. Пользователь предупреждён об этом при выходе
+    // (confirmLogout). Чистим ДО authService.logout: он сбрасывает
+    // организацию, а с ней — выбор файла БД.
+    try {
+      await ref.read(offlineCacheStoreProvider).clearAll();
+      await ref.read(syncRepositoryProvider).clearPendingQueue();
+    } catch (e) {
+      logDebug('⚠️ [Auth] Offline data cleanup failed: $e');
+    }
+
     final authService = ref.read(authServiceProvider);
     await authService.logout();
     // Права — часть сессии: без сброса следующий пользователь на этой машине
     // получил бы их из кэша предыдущего.
     ref.read(permissionStateProvider.notifier).clear();
+    await UserCacheService.clear();
+    ref.invalidate(currentUserProvider);
     ref.read(currentOrganizationProvider.notifier).set(null);
     state = AuthState(status: AuthStatus.unauthenticated);
   }

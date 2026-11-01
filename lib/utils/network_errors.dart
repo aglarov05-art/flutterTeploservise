@@ -1,0 +1,107 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:dio/dio.dart';
+
+/// Классификация ошибок для offline-режима.
+///
+/// Главное различие: «сервер не ответил» против «сервер ответил отказом».
+/// Первое — повод работать локально и повторить позже. Второе (401, 403,
+/// 400, 409, 422) — окончательный ответ: повторять бессмысленно, а
+/// выкидывать пользователя на логин из-за пропавшего Wi-Fi — нельзя.
+
+/// Ответ от сервера не получен: нет сети, таймаут, обрыв, DNS, TLS-обрыв,
+/// либо прокси/балансировщик сообщил, что бэкенд недоступен (502/503/504).
+bool isNetworkError(Object error) {
+  if (error is SocketException ||
+      error is TimeoutException ||
+      error is HttpException ||
+      error is HandshakeException) {
+    return true;
+  }
+  if (error is DioException) {
+    switch (error.type) {
+      case DioExceptionType.connectionTimeout:
+      case DioExceptionType.sendTimeout:
+      case DioExceptionType.receiveTimeout:
+      case DioExceptionType.connectionError:
+        return true;
+      case DioExceptionType.unknown:
+        final inner = error.error;
+        return inner is SocketException ||
+            inner is HttpException ||
+            inner is HandshakeException ||
+            inner is TimeoutException;
+      case DioExceptionType.badResponse:
+        return isServerUnavailableStatus(error.response?.statusCode);
+      case DioExceptionType.cancel:
+      case DioExceptionType.badCertificate:
+        return false;
+    }
+  }
+  return false;
+}
+
+/// Запрос ТОЧНО не обработан сервером: соединение не установилось, или
+/// прокси сообщил, что бэкенд недоступен.
+///
+/// Уже ушедший запрос, ответ на который не дошёл (receiveTimeout, 504),
+/// сюда не относится: сервер мог его выполнить, и повтор создания из
+/// offline-очереди дал бы дубль. Используется, чтобы решить, можно ли
+/// после неудачной попытки онлайн молча сохранить действие в очередь.
+bool wasNotDelivered(Object error) {
+  if (error is SocketException) return true;
+  if (error is DioException) {
+    switch (error.type) {
+      case DioExceptionType.connectionTimeout:
+      case DioExceptionType.connectionError:
+        return true;
+      case DioExceptionType.unknown:
+        return error.error is SocketException;
+      case DioExceptionType.badResponse:
+        final status = error.response?.statusCode;
+        return status == 502 || status == 503;
+      default:
+        return false;
+    }
+  }
+  return false;
+}
+
+/// Статусы, которые означают «бэкенд недоступен», а не «запрос плохой».
+bool isServerUnavailableStatus(int? status) =>
+    status == 502 || status == 503 || status == 504;
+
+/// Сервер ответил окончательным отказом — повтор не поможет.
+/// 401 сюда НЕ входит: его обрабатывает AuthInterceptor (refresh).
+bool isPermanentError(Object error) {
+  if (error is! DioException) return false;
+  final status = error.response?.statusCode;
+  if (status == null) return false;
+  return status == 400 ||
+      status == 403 ||
+      status == 404 ||
+      status == 409 ||
+      status == 410 ||
+      status == 422;
+}
+
+/// Человекочитаемое описание ошибки сервера (поле `detail` FastAPI).
+String humanizeError(Object error) {
+  if (error is DioException) {
+    final data = error.response?.data;
+    if (data is Map && data['detail'] != null) {
+      final detail = data['detail'];
+      if (detail is String) return detail;
+      if (detail is List && detail.isNotEmpty) {
+        final first = detail.first;
+        if (first is Map && first['msg'] != null) return first['msg'].toString();
+      }
+      return detail.toString();
+    }
+    final status = error.response?.statusCode;
+    if (status != null) return 'HTTP $status';
+    if (isNetworkError(error)) return 'нет связи с сервером';
+  }
+  return error.toString();
+}
+

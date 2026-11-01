@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:dio/dio.dart';
 import '../providers/incident_providers.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
@@ -17,6 +16,8 @@ import '../widgets/incident_detail/incident_chat_card.dart';
 import '../widgets/incident_detail/incident_activity_card.dart';
 import '../widgets/incident_detail/incident_photos_card.dart';
 import '../providers/offline_edit_permission.dart';
+import '../providers/connectivity_provider.dart';
+import '../utils/offline_write.dart';
 import '../services/chat_read_service.dart';
 import 'incident_form_screen.dart';
 
@@ -79,7 +80,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                     if (!canWrite) {
                       if (context.mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Нет интернета и у вас нет прав на редактирование без сети'), backgroundColor: Colors.red),
+                          const SnackBar(content: Text(offlineNotPermittedMessage), backgroundColor: Colors.red),
                         );
                       }
                       return;
@@ -90,50 +91,38 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                     final newStatus = isClosed ? IncidentStatus.open : IncidentStatus.resolved;
 
                     try {
-                      if (isClosed) {
-                        // КРИТИЧНО: При возобновлении используем resumeIncident,
-                        // чтобы отправить finishedAt=null и autoResolveOnFinish=false.
-                        await service.resumeIncident(widget.incidentId);
-                      } else {
-                        await service.updateIncident(widget.incidentId, IncidentUpdate(id: widget.incidentId, status: newStatus));
-                      }
-                    } on DioException catch (e) {
-                      // Нет сети — сохраняем оффлайн для синхронизации позже
-                      if (e.type == DioExceptionType.connectionError ||
-                          e.type == DioExceptionType.connectionTimeout ||
-                          e.type == DioExceptionType.sendTimeout ||
-                          e.type == DioExceptionType.receiveTimeout ||
-                          e.type == DioExceptionType.unknown) {
-                        await syncRepo.saveIncidentOffline(
-                          update: IncidentUpdate(
+                      final outcome = await offlineAwareWrite(
+                        isOffline: ref.read(isOfflineProvider),
+                        canEditOffline: ref.read(canEditOfflineProvider),
+                        online: () async {
+                          if (isClosed) {
+                            // КРИТИЧНО: При возобновлении используем resumeIncident,
+                            // чтобы отправить finishedAt=null и autoResolveOnFinish=false.
+                            await service.resumeIncident(widget.incidentId);
+                          } else {
+                            await service.updateIncident(widget.incidentId, IncidentUpdate(id: widget.incidentId, status: newStatus));
+                          }
+                        },
+                        // Нет сети — сохраняем оффлайн для синхронизации позже.
+                        // Отправляется только смена статуса: остальные поля
+                        // инцидента не трогаем, чтобы не затереть чужие правки.
+                        offline: () => syncRepo.updateIncidentOffline(
+                          IncidentUpdate(
                             id: widget.incidentId,
                             status: newStatus,
-                            boilerHouseId: incident.boilerHouseId,
-                            title: incident.title,
-                            description: incident.description,
-                            severity: incident.severity,
-                            resourceHotWaterStopped: incident.resourceHotWaterStopped,
-                            resourceHeatingStopped: incident.resourceHeatingStopped,
-                            affectedHouseIds: incident.affectedHouseIds,
-                            assignedTo: incident.assignedTo,
-                            startedAt: isClosed ? DateTime.now().toUtc().toIso8601String() : null,
-                            autoResolveOnFinish: isClosed ? false : null,
                             resolvedAt: newStatus == IncidentStatus.resolved
-                                ? DateTime.now().toIso8601String() : null,
+                                ? DateTime.now().toUtc().toIso8601String() : null,
+                          ),
+                          resume: isClosed,
+                        ),
+                      );
+                      if (outcome == WriteOutcome.queued && context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(offlineSavedMessage),
+                            backgroundColor: Colors.orange,
                           ),
                         );
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Сохранено оффлайн. Синхронизируется при подключении.'),
-                              backgroundColor: Colors.orange,
-                            ),
-                          );
-                        }
-                      } else {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка обновления статуса: $e')));
-                        }
                       }
                     } catch (e) {
                       if (context.mounted) {

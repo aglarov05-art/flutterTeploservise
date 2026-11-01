@@ -9,6 +9,7 @@ import '../repositories/sync_repository.dart';
 import '../services/boiler_house_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/network_errors.dart';
 
 class BoilerHouseFormDialog extends ConsumerStatefulWidget {
   final LatLng position;
@@ -122,7 +123,46 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
     try {
       final isEditing = widget.initialBoilerHouse != null;
 
-      if (isOffline) {
+      // OFFLINE: связь пропала в момент сохранения — не теряем введённое,
+      // а кладём в очередь так же, как без сети.
+      var saveOffline = isOffline;
+      if (!saveOffline) {
+        try {
+          dynamic result;
+          if (isEditing) {
+            final update = BoilerHouseUpdate(
+              address: _addressController.text,
+              latitude: double.parse(_latController.text),
+              longitude: double.parse(_lngController.text),
+              siteNumber: _siteNumberController.text.isNotEmpty ? _siteNumberController.text : null,
+              siteManager: _selectedSiteManager,
+              siteManagerId: _selectedSiteManagerId,
+              totalBoilersCount: _totalBoilersCount,
+            );
+            result = await ref.read(boilerHouseServiceProvider).updateBoilerHouse(widget.initialBoilerHouse!.id, update);
+          } else {
+            final boilerHouse = BoilerHouseCreate(
+              address: _addressController.text,
+              latitude: double.parse(_latController.text),
+              longitude: double.parse(_lngController.text),
+              siteNumber: _siteNumberController.text.isNotEmpty ? _siteNumberController.text : null,
+              siteManager: _selectedSiteManager,
+              siteManagerId: _selectedSiteManagerId,
+              totalBoilersCount: _totalBoilersCount,
+            );
+            result = await ref.read(boilerHouseServiceProvider).createBoilerHouse(boilerHouse);
+          }
+
+          if (mounted) {
+            Navigator.of(context).pop(result);
+          }
+        } catch (e) {
+          if (!ref.read(canEditOfflineProvider) || !wasNotDelivered(e)) rethrow;
+          saveOffline = true;
+        }
+      }
+
+      if (saveOffline) {
         // OFFLINE MODE: сохраняем в PendingChangesQueue
         final payload = <String, dynamic>{
           'name': _addressController.text,
@@ -140,6 +180,8 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
           entityId: isEditing ? widget.initialBoilerHouse!.id : null,
           actionType: isEditing ? 'update' : 'create',
           payload: payload,
+          // Версия, поверх которой правим: чужая правка за это время → 409.
+          baseVersion: isEditing ? widget.initialBoilerHouse!.updatedAt : null,
         );
 
         // Также обновляем локальный кэш в Drift если это update
@@ -170,36 +212,6 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
             ),
           );
           Navigator.of(context).pop(widget.initialBoilerHouse);
-        }
-      } else {
-        // ONLINE MODE: прямой API-вызов (как было)
-        dynamic result;
-        if (isEditing) {
-          final update = BoilerHouseUpdate(
-            address: _addressController.text,
-            latitude: double.parse(_latController.text),
-            longitude: double.parse(_lngController.text),
-            siteNumber: _siteNumberController.text.isNotEmpty ? _siteNumberController.text : null,
-            siteManager: _selectedSiteManager,
-            siteManagerId: _selectedSiteManagerId,
-            totalBoilersCount: _totalBoilersCount,
-          );
-          result = await ref.read(boilerHouseServiceProvider).updateBoilerHouse(widget.initialBoilerHouse!.id, update);
-        } else {
-          final boilerHouse = BoilerHouseCreate(
-            address: _addressController.text,
-            latitude: double.parse(_latController.text),
-            longitude: double.parse(_lngController.text),
-            siteNumber: _siteNumberController.text.isNotEmpty ? _siteNumberController.text : null,
-            siteManager: _selectedSiteManager,
-            siteManagerId: _selectedSiteManagerId,
-            totalBoilersCount: _totalBoilersCount,
-          );
-          result = await ref.read(boilerHouseServiceProvider).createBoilerHouse(boilerHouse);
-        }
-
-        if (mounted) {
-          Navigator.of(context).pop(result);
         }
       }
     } catch (e) {

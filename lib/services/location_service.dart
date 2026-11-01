@@ -5,6 +5,7 @@ import '../models/location_models.dart';
 import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
 import 'base_api_service.dart';
+import '../utils/offline_write.dart';
 
 final locationServiceProvider = Provider<LocationService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -99,8 +100,9 @@ class LocationService {
     return result;
   }
 
-  Future<SavedLocationResponse> updateSavedLocation(int id, SavedLocationUpdate update) async {
-    final response = await _dio.put('/locations/$id', data: update.toJson());
+  Future<SavedLocationResponse> updateSavedLocation(int id, SavedLocationUpdate update, {String? ifUnmodifiedSince}) async {
+    final response = await _dio.put('/locations/$id', data: update.toJson(),
+        options: offlineWriteOptions(ifUnmodifiedSince: ifUnmodifiedSince));
     final result = SavedLocationResponse.fromJson(response.data);
     
     // Cache to local DB so map UI updates immediately on this device
