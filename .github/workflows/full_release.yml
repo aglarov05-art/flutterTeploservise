@@ -116,7 +116,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            installer/*_Setup.exe
+            installer/*.exe
             build/windows/**/runner/Release/*.msix
           generate_release_notes: true
         env:
