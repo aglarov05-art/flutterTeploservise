@@ -14,6 +14,7 @@ import '../services/file_export_helper.dart';
 import '../utils/cp1251.dart';
 import 'cashier_help_screen.dart';
 import 'pd_extra_screen.dart';
+import '../utils/pdf_qr.dart';
 
 /// Экран деталей платёжного документа — рабочее место кассира
 class CashierDetailScreen extends ConsumerStatefulWidget {
@@ -1356,15 +1357,19 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
 
   // ═══════ Диалог оплаты ═══════
 
-  /// Диалог оплаты. Два режима:
+  /// Диалог оплаты. Три режима:
   ///
-  ///   * «умный» (по умолчанию) — кассир вводит ОДНУ сумму от жильца, бэкенд
-  ///     считает, какие месяцы она закроет, и сам ставит период от/до;
-  ///   * «ручной» — прежнее поведение: период руками + сумма по каждой услуге.
+  ///   * «по услуге» (по умолчанию) — кассир выбирает из списка ОДНУ услугу
+  ///     (техобслуживание, отопление, домофон…) и сумму; бэкенд считает,
+  ///     за какие месяцы ЭТОЙ услуги идут деньги. Жилец часто гасит не всё,
+  ///     а конкретную услугу — раньше диалог открывался «одной суммой», и
+  ///     выбрать услугу было нельзя;
+  ///   * «одной суммой» — сумма от жильца по всему долгу, бэкенд раскладывает
+  ///     её по месяцам и услугам;
+  ///   * «ручной» — период руками + сумма по каждой услуге.
   ///
-  /// Раньше был только ручной: кассир должен был сам прикинуть, на сколько
-  /// месяцев хватит денег, и наугад разнести суммы по услугам.
-  void _showPayDialog() {
+  /// [initialMode]: `_payModeService`, `_payModeSmart` или `_payModeManual`.
+  void _showPayDialog({String initialMode = _payModeService}) {
     final allServices = (_details?['services'] as List?) ?? [];
     final debtServices = allServices.where((s) => (s['debt_end'] ?? 0) > 0).toList();
     // Долгов может не быть — это оплата вперёд, её блокировать нельзя.
@@ -1383,14 +1388,32 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     /// правилу «сначала самая ранняя задолженность».
     bool strictPeriod = false;
 
+    String payMode = initialMode;
     // Умный режим: расчёт с бэкенда.
-    bool smartMode = true;
     Map<String, dynamic>? plan;
     bool planLoading = false;
     String? planError;
     Timer? debounce;
     String lastQueried = '';
     bool sheetClosed = false;
+
+    // Режим «По услуге»: кассир выбирает услугу и сумму, бэкенд считает,
+    // за какие месяцы ЭТОЙ услуги идут деньги (FIFO внутри услуги).
+    // Список — все услуги жильца, включая дополнительные (домофон,
+    // автостоянка): сначала те, по которым есть долг.
+    final serviceOptions = List<Map<String, dynamic>>.from(
+      allServices.map((s) => Map<String, dynamic>.from(s as Map)),
+    )..sort((a, b) {
+        final da = ((a['debt_end'] as num?)?.toDouble() ?? 0) > 0.01 ? 0 : 1;
+        final db = ((b['debt_end'] as num?)?.toDouble() ?? 0) > 0.01 ? 0 : 1;
+        return da.compareTo(db);
+      });
+    String? payService = serviceOptions.isNotEmpty ? serviceOptions.first['key'] as String? : null;
+    final serviceAmountCtrl = TextEditingController();
+    Map<String, dynamic>? servicePlan;
+    bool servicePlanLoading = false;
+    String? servicePlanError;
+    String lastServiceQuery = '';
 
     // Период из текущего документа
     final periodStr = _details?['period_date'] as String?;
@@ -1497,6 +1520,53 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       });
     }
 
+    Future<void> loadServicePlan(StateSetter setSheetState) async {
+      void apply(VoidCallback fn) {
+        if (sheetClosed) return;
+        setSheetState(fn);
+      }
+
+      final amount = double.tryParse(serviceAmountCtrl.text.replaceAll(',', '.'));
+      final service = payService;
+      if (service == null || amount == null || amount <= 0) {
+        apply(() { servicePlan = null; servicePlanError = null; servicePlanLoading = false; });
+        return;
+      }
+      apply(() { servicePlanLoading = true; servicePlanError = null; });
+      try {
+        final dio = ref.read(dioProvider);
+        final resp = await dio.post(
+          '/payment-documents/${widget.docId}/calculate-service-payment',
+          data: {'service': service, 'amount': amount},
+        );
+        // Пока считалось, кассир мог сменить услугу или сумму.
+        if (payService != service ||
+            double.tryParse(serviceAmountCtrl.text.replaceAll(',', '.')) != amount) {
+          return;
+        }
+        apply(() {
+          servicePlan = resp.data as Map<String, dynamic>;
+          servicePlanLoading = false;
+        });
+      } catch (e) {
+        apply(() {
+          servicePlan = null;
+          servicePlanLoading = false;
+          servicePlanError = 'Не удалось рассчитать: ${_errorDetail(e)}';
+        });
+      }
+    }
+
+    void scheduleServiceRecalc(StateSetter setSheetState, {bool force = false}) {
+      final query = '$payService|${serviceAmountCtrl.text}';
+      if (!force && query == lastServiceQuery) return;
+      lastServiceQuery = query;
+      debounce?.cancel();
+      debounce = Timer(const Duration(milliseconds: 500), () {
+        if (!sheetClosed) loadServicePlan(setSheetState);
+      });
+    }
+
     final sheet = _showStyledSheet(
       title: 'Оплата',
       icon: Icons.payments,
@@ -1505,7 +1575,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       actionLabel: 'Оплатить',
       onAction: () async {
         final body = <String, dynamic>{};
-        if (smartMode) {
+        if (payMode == _payModeService) {
+          // Одна услуга: сумма целиком на неё. Период не отправляем по той же
+          // причине, что и в режиме «одной суммой»: месяцы — результат
+          // зачёта внутри услуги, чек посчитает их по актуальным данным.
+          final amount = double.tryParse(serviceAmountCtrl.text.replaceAll(',', '.'));
+          if (payService == null || amount == null || amount <= 0) return;
+          body['paid_$payService'] = amount;
+        } else if (payMode == _payModeSmart) {
           final dist = plan?['distribution'] as Map<String, dynamic>?;
           if (dist == null || dist.isEmpty) return;
           dist.forEach((key, value) {
@@ -1553,13 +1630,93 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       },
       bodyBuilder: (ctx, setSheetState) {
         // В ручном режиме — подтянуть долг за estimated период, как раньше.
-        if (!smartMode && !loading && estimatedStr != null && periodServices == currentServices) {
+        if (payMode == _payModeManual && !loading && estimatedStr != null && periodServices == currentServices) {
           Future.microtask(() => loadPeriodDebt(setSheetState));
         }
         return Column(mainAxisSize: MainAxisSize.min, children: [
-          _payModeToggle(ctx, smartMode, (v) => setSheetState(() => smartMode = v)),
+          _payModeToggle(ctx, payMode, (v) => setSheetState(() => payMode = v)),
           const SizedBox(height: 12),
-          if (smartMode) ...[
+          if (payMode == _payModeService) ...[
+            if (serviceOptions.isEmpty)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 12),
+                child: Text('У документа нет услуг', style: TextStyle(color: Colors.red)),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: DropdownButtonFormField<String>(
+                  initialValue: payService,
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: 'Услуга',
+                    filled: true,
+                    fillColor: Theme.of(ctx).colorScheme.surfaceContainerHighest.withAlpha(40),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Theme.of(ctx).colorScheme.outlineVariant.withAlpha(80))),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  ),
+                  items: serviceOptions.map((s) {
+                    final debt = (s['debt_end'] as num?)?.toDouble() ?? 0;
+                    final debtText = debt > 0.01
+                        ? 'долг ${_fmt(debt)} ₽'
+                        : (debt < -0.01 ? 'переплата ${_fmt(-debt)} ₽' : 'долга нет');
+                    return DropdownMenuItem<String>(
+                      value: s['key'] as String,
+                      child: Row(children: [
+                        Expanded(child: Text(
+                          '${s['label'] ?? s['key']}${s['is_extra'] == true ? ' (доп.)' : ''}',
+                          overflow: TextOverflow.ellipsis,
+                        )),
+                        const SizedBox(width: 8),
+                        Text(debtText, style: TextStyle(
+                          fontSize: 12,
+                          color: debt > 0.01 ? Colors.red.shade700 : Colors.green.shade700,
+                        )),
+                      ]),
+                    );
+                  }).toList(),
+                  onChanged: (v) {
+                    setSheetState(() { payService = v; servicePlan = null; });
+                    scheduleServiceRecalc(setSheetState, force: true);
+                  },
+                ),
+              ),
+            _styledInput(serviceAmountCtrl, 'Сумма оплаты по услуге', suffix: '₽'),
+            _OnceListener(
+              controller: serviceAmountCtrl,
+              onChanged: () => scheduleServiceRecalc(setSheetState),
+            ),
+            // «Весь долг» — частый случай: жилец гасит услугу целиком.
+            Builder(builder: (_) {
+              final selected = serviceOptions.where((s) => s['key'] == payService).firstOrNull;
+              final debt = (selected?['debt_end'] as num?)?.toDouble() ?? 0;
+              if (debt <= 0.01) return const SizedBox.shrink();
+              return Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () {
+                    serviceAmountCtrl.text = debt.toStringAsFixed(2);
+                    scheduleServiceRecalc(setSheetState, force: true);
+                  },
+                  icon: const Icon(Icons.done_all, size: 16),
+                  label: Text('Весь долг по услуге: ${_fmt(debt)} ₽'),
+                ),
+              );
+            }),
+            if (servicePlanLoading)
+              const Padding(
+                padding: EdgeInsets.all(12),
+                child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))),
+              )
+            else if (servicePlanError != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text(servicePlanError!, style: const TextStyle(fontSize: 12, color: Colors.red)),
+              )
+            else if (servicePlan != null)
+              _servicePayPreview(ctx, servicePlan!),
+          ] else if (payMode == _payModeSmart) ...[
             _styledInput(totalCtrl, 'Сумма от жильца', suffix: '₽'),
             // _styledInput не принимает onChanged — подписываемся отдельным
             // виджетом, чтобы слушатель не копился на каждый rebuild.
@@ -1650,12 +1807,17 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     });
   }
 
-  Widget _payModeToggle(BuildContext ctx, bool smart, ValueChanged<bool> onChanged) {
-    Widget tab(String label, IconData icon, bool active, VoidCallback onTap) {
+  static const _payModeService = 'service';
+  static const _payModeSmart = 'smart';
+  static const _payModeManual = 'manual';
+
+  Widget _payModeToggle(BuildContext ctx, String mode, ValueChanged<String> onChanged) {
+    Widget tab(String label, IconData icon, String value) {
       final theme = Theme.of(ctx);
+      final active = mode == value;
       return Expanded(
         child: InkWell(
-          onTap: onTap,
+          onTap: () => onChanged(value),
           borderRadius: BorderRadius.circular(8),
           child: Container(
             padding: const EdgeInsets.symmetric(vertical: 9),
@@ -1666,11 +1828,11 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
             child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
               Icon(icon, size: 15, color: active ? Colors.green.shade800 : Colors.grey.shade600),
               const SizedBox(width: 6),
-              Text(label, style: TextStyle(
+              Flexible(child: Text(label, overflow: TextOverflow.ellipsis, style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: active ? FontWeight.w700 : FontWeight.w500,
                 color: active ? Colors.green.shade800 : theme.colorScheme.onSurfaceVariant,
-              )),
+              ))),
             ]),
           ),
         ),
@@ -1684,10 +1846,72 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         borderRadius: BorderRadius.circular(10),
       ),
       child: Row(children: [
-        tab('Одной суммой', Icons.auto_awesome, smart, () => onChanged(true)),
-        tab('Ручной ввод', Icons.tune, !smart, () => onChanged(false)),
+        tab('По услуге', Icons.list_alt, _payModeService),
+        tab('Одной суммой', Icons.auto_awesome, _payModeSmart),
+        tab('Ручной ввод', Icons.tune, _payModeManual),
       ]),
     );
+  }
+
+  /// Что закроет оплата одной услуги: её месяцы, аванс, остаток.
+  Widget _servicePayPreview(BuildContext ctx, Map<String, dynamic> plan) {
+    final coverage = (plan['coverage'] as List? ?? []).cast<Map<String, dynamic>>();
+    final advance = (plan['advance'] as num?)?.toDouble() ?? 0;
+    final debtAfter = (plan['debt_after'] as num?)?.toDouble() ?? 0;
+    final coveredText = plan['covered_text'] as String? ?? '';
+    final label = plan['label'] as String? ?? '';
+    final months = coverage.where((c) => c['kind'] == 'period').toList();
+    final full = months.where((c) => c['status'] == 'full').length;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Theme.of(ctx).colorScheme.surfaceContainerHighest.withAlpha(60),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(
+          coveredText.isNotEmpty ? '$label: $coveredText' : (plan['summary'] as String? ?? ''),
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        if (months.isNotEmpty) ...[
+          _coverageBar(full, months.length),
+          const SizedBox(height: 4),
+          Text('Закрыто полностью: $full из ${months.length} мес. долга по услуге',
+              style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+          const SizedBox(height: 10),
+        ],
+        ...coverage.map((c) => _coverageRow(c)),
+        if (advance > 0.01) ...[
+          const SizedBox(height: 8),
+          Row(children: [
+            Icon(Icons.savings, size: 15, color: Colors.teal.shade700),
+            const SizedBox(width: 6),
+            Expanded(child: Text(
+              'Аванс ${_fmt(advance)} ₽ по услуге — зачтётся в следующих месяцах',
+              style: TextStyle(fontSize: 12, color: Colors.teal.shade800, fontWeight: FontWeight.w600),
+            )),
+          ]),
+        ],
+        if (debtAfter > 0.01) ...[
+          const SizedBox(height: 6),
+          Text('Остаток долга по услуге: ${_fmt(debtAfter)} ₽',
+              style: TextStyle(fontSize: 12, color: Colors.red.shade700, fontWeight: FontWeight.w600)),
+        ],
+      ]),
+    );
+  }
+
+  /// Текст ошибки сервера (`detail`) вместо дампа исключения.
+  String _errorDetail(Object e) {
+    if (e is DioException) {
+      final data = e.response?.data;
+      if (data is Map && data['detail'] != null) return data['detail'].toString();
+      return e.message ?? e.toString();
+    }
+    return e.toString();
   }
 
   /// «Имеется аванс X ₽ — будет учтён при расчёте».
@@ -2214,6 +2438,12 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     // тогда periodLines пусты. Без этой строки долг «уменьшается сам собой».
     final recalcLines = (receiptData?['recalc_lines'] as List? ?? [])
         .cast<Map<String, dynamic>>();
+    // За какие месяцы оплачена КАЖДАЯ услуга — считает бэкенд внутри услуги
+    // (оплата «по услуге»: жилец гасит, например, только техобслуживание).
+    final servicePeriods = <String, String>{
+      for (final l in (receiptData?['service_payment_lines'] as List? ?? []).cast<Map>())
+        if ((l['periods'] as String? ?? '').isNotEmpty) l['key'] as String: l['periods'] as String,
+    };
     // Периоды, за которые долг остался (уже сгруппированы бэкендом).
     final debtPeriodLabel = receiptData?['debt_period_label'] as String? ?? '';
     final overpayment = (receiptData?['overpayment'] as num?)?.toDouble() ?? 0;
@@ -2314,9 +2544,19 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                       child: Row(
                         children: [
                           Expanded(
-                            child: Text(
-                              s['label'] ?? s['key'] ?? '',
-                              style: const TextStyle(fontSize: 12, color: Colors.black87),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  s['label'] ?? s['key'] ?? '',
+                                  style: const TextStyle(fontSize: 12, color: Colors.black87),
+                                ),
+                                if (paid > 0 && servicePeriods[s['key']] != null)
+                                  Text(
+                                    servicePeriods[s['key']]!,
+                                    style: TextStyle(fontSize: 10.5, color: Colors.grey.shade700),
+                                  ),
+                              ],
                             ),
                           ),
                           if (paid > 0)
@@ -2468,7 +2708,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                             // Те же строки, что в диалоге: PDF и экран обязаны
                             // показывать жильцу один и тот же период.
                             periodLines: periodLines, debtPeriodLabel: debtPeriodLabel,
-                            recalcLines: recalcLines,
+                            recalcLines: recalcLines, servicePeriods: servicePeriods,
                           ),
                           icon: const Icon(Icons.picture_as_pdf, size: 16),
                           label: const Text('PDF'),
@@ -2566,21 +2806,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     );
   }
 
-  /// Генерация QR-кода как PNG байтов (для вставки в PDF). Те же байты.
-  Future<Uint8List> _generateQrPng(String? qrBytesB64, String? qrString, {double size = 200}) async {
-    final bytes = _qrPayload(qrBytesB64, qrString);
-    if (bytes == null) {
-      throw StateError('Нет данных для QR-кода');
-    }
-    final qr = QrCode.fromUint8List(
-      data: bytes,
-      errorCorrectLevel: QrErrorCorrectLevel.M,
-    );
-    final painter = QrPainter.withQr(qr: qr, gapless: true);
-    final imageData = await painter.toImageData(size);
-    return imageData!.buffer.asUint8List();
-  }
-
   Future<void> _generateAndSharePdf(
     Map<String, dynamic> d, List services, double totalPaid, String date, String time, {
     String? qrString, String? qrBytesB64, double? qrAmount, String? qrError, double totalDebt = 0,
@@ -2588,6 +2813,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     // Период оплаты и долга приходят готовыми строками с бэкенда, чтобы PDF и
     // диалог не пересчитывали их по-разному.
     List<Map<String, dynamic>> periodLines = const [],
+    Map<String, String> servicePeriods = const {},
     List<Map<String, dynamic>> recalcLines = const [],
     String debtPeriodLabel = '',
   }) async {
@@ -2603,13 +2829,11 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       // Fallback по sum(debt_end) недопустим: при переплате он даёт ложный долг.
       final debtEnd = totalDebt;
 
-      // Генерируем QR PNG если есть строка и долг
-      pw.MemoryImage? qrImage;
-      if (qrString != null && qrString.isNotEmpty && debtEnd > 0.01) {
-        try {
-          final qrPng = await _generateQrPng(qrBytesB64, qrString, size: 300);
-          qrImage = pw.MemoryImage(qrPng);
-        } catch (_) {}
+      // QR — векторный, из тех же CP1251-байтов (см. pdfQrCode: PNG с
+      // прозрачным фоном и без тихой зоны банки не читали).
+      Uint8List? qrPdfBytes;
+      if (debtEnd > 0.01) {
+        qrPdfBytes = _qrPayload(qrBytesB64, qrString);
       }
       final qrSum = qrAmount ?? debtEnd;
 
@@ -2679,7 +2903,15 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                       ),
                       ...paidServices.map((s) => pw.TableRow(
                         children: [
-                          pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Text(s['label'] ?? s['key'] ?? '', style: pw.TextStyle(font: ttf, fontSize: 9))),
+                          pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Column(
+                            crossAxisAlignment: pw.CrossAxisAlignment.start,
+                            children: [
+                              pw.Text(s['label'] ?? s['key'] ?? '', style: pw.TextStyle(font: ttf, fontSize: 9)),
+                              // За какие месяцы этой услуги внесены деньги.
+                              if (servicePeriods[s['key']] != null)
+                                pw.Text(servicePeriods[s['key']]!, style: pw.TextStyle(font: ttf, fontSize: 7.5, color: PdfColors.grey700)),
+                            ],
+                          )),
                           pw.Padding(padding: const pw.EdgeInsets.all(5), child: pw.Text('${_fmt(s['paid'])} р.', style: pw.TextStyle(font: ttf, fontSize: 9), textAlign: pw.TextAlign.right)),
                         ],
                       )),
@@ -2741,8 +2973,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                   pw.SizedBox(height: 4),
                   pw.Center(child: pw.Text('Оплата по QR-коду', style: pw.TextStyle(font: ttf, fontSize: 10, fontWeight: pw.FontWeight.bold))),
                   pw.SizedBox(height: 4),
-                  if (qrImage != null) ...[
-                    pw.Center(child: pw.Image(qrImage, width: 80, height: 80)),
+                  if (qrPdfBytes != null) ...[
+                    pw.Center(child: pdfQrCode(qrPdfBytes)),
                     pw.SizedBox(height: 2),
                     pw.Center(child: pw.Text('Отсканируйте для оплаты • ${_fmt(qrSum)} р.', style: pw.TextStyle(font: ttf, fontSize: 8, color: PdfColors.grey600))),
                   ] else
