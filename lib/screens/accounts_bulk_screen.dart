@@ -8,6 +8,8 @@ import '../services/base_api_service.dart';
 import '../services/gis_details_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
+import '../widgets/account_update_options_card.dart';
+import '../widgets/copyable_reasons.dart';
 
 /// Откуда брать номера квартир.
 enum _Source { range, list, file }
@@ -68,6 +70,17 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
   bool _busy = false;
   Map<String, dynamic>? _result;
   String? _error;
+
+  /// Из файла: дополнять пустые поля уже существующих счетов (по
+  /// умолчанию — повторная загрузка дополняет базу, а не дублирует).
+  bool _fillEmpty = true;
+
+  /// Из файла: поля существующих счетов, перезаписываемые значениями файла.
+  final Set<String> _updateFields = {};
+
+  /// Из файла: полная замена ранее загруженных счетов дома. Удаляет
+  /// записи — поэтому выключено и подтверждается отдельно.
+  bool _replaceExisting = false;
 
   @override
   void initState() {
@@ -145,7 +158,10 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
     return b - a + 1;
   }
 
-  Future<void> _generate() async {
+  /// [dryRun] — «Предварительный расчёт»: сервер считает то же самое
+  /// тем же планировщиком, но ничего не записывает. Видно заранее, что
+  /// создастся, что найдётся среди существующих и почему пропущено.
+  Future<void> _generate({bool dryRun = false}) async {
     if (_plannedCount == 0) {
       setState(() => _error = 'Укажите диапазон или список номеров квартир');
       return;
@@ -161,27 +177,41 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
     }
 
     // Создание десятков записей — подтверждаем, чтобы случайное нажатие
-    // не наплодило счетов, которые придётся удалять по одному.
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Создать лицевые счета?'),
-        content: Text(
-          'Будет создано до $_plannedCount счетов по дому '
-          '«${widget.locationName ?? ''}».\n\n'
-          'Помещения, для которых счёт уже есть, пропускаются.',
+    // не наплодило счетов, которые придётся удалять по одному. Расчёт
+    // ничего не меняет — его не подтверждаем.
+    final replace = _source == _Source.file && _replaceExisting;
+    if (!dryRun) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(replace ? 'Заменить лицевые счета дома?' : 'Создать лицевые счета?'),
+          content: Text(
+            replace
+                ? 'Ранее загруженные счета дома «${widget.locationName ?? ''}» '
+                    'будут заменены данными файла ($_plannedCount строк): '
+                    'счета, которых нет в файле, удалятся, остальные '
+                    'перезапишутся. Счета с платежами не удаляются — '
+                    'обновляются.\n\nСначала посмотрите «Предварительный расчёт».'
+                : 'Будет создано до $_plannedCount счетов по дому '
+                    '«${widget.locationName ?? ''}».\n\n'
+                    'Помещения, для которых счёт уже есть, не дублируются: '
+                    '${_source == _Source.file ? 'они дополняются данными файла по выбранным правилам.' : 'они пропускаются.'}',
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Отмена')),
+            FilledButton(
+                style: replace
+                    ? FilledButton.styleFrom(backgroundColor: AppTheme.warningOrange)
+                    : null,
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(replace ? 'Заменить' : 'Создать')),
+          ],
         ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Отмена')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Создать')),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
+      );
+      if (confirmed != true) return;
+    }
 
     setState(() {
       _busy = true;
@@ -218,6 +248,13 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
                 if (_premisesCharacteristic != null)
                   'premises_characteristic': _premisesCharacteristic,
                 'prefer_file_numbers': true,
+                'dry_run': dryRun,
+                'replace_existing': replace,
+                // Правила для уже существующих счетов. При замене поля не
+                // выбираются: перезаписывается всё.
+                'fill_empty': _fillEmpty,
+                if (!replace && _updateFields.isNotEmpty)
+                  'update_fields': _updateFields.join(','),
               },
               options: Options(
                 receiveTimeout: const Duration(minutes: 5),
@@ -248,10 +285,19 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
                 if (_area.text.trim().isNotEmpty)
                   'area':
                       double.tryParse(_area.text.trim().replaceAll(',', '.')),
+                'dry_run': dryRun,
               },
               options: Options(receiveTimeout: const Duration(minutes: 5)),
             );
-      setState(() => _result = (response.data as Map).cast<String, dynamic>());
+      final data = (response.data as Map).cast<String, dynamic>();
+      // Старый сервер молча проигнорировал бы `replace_existing` и ДОБАВИЛ
+      // счета к прежним. Его ответ без `replaced` — говорим об этом прямо.
+      if (replace && data['replaced'] != true) {
+        setState(() => _error = 'Сервер не поддерживает замену счетов — '
+            'обновите сервер. Ничего не заменено${dryRun ? '' : ', но счета могли добавиться'}.');
+        return;
+      }
+      setState(() => _result = data);
     } catch (e) {
       setState(() => _error = _errorText(e));
     } finally {
@@ -322,8 +368,22 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
           else if (_source == _Source.list)
             _field(_list, 'Номера через запятую',
                 hint: '1, 2, 3а, 4, 11/1', maxLines: 3)
-          else
+          else ...[
             _filePicker(cs),
+            _replaceSwitch(cs),
+            if (!_replaceExisting)
+              AccountUpdateOptionsCard(
+                fields: _updateFields,
+                fillEmpty: _fillEmpty,
+                enabled: !_busy,
+                onFillEmptyChanged: (v) => setState(() {
+                  _fillEmpty = v;
+                  _result = null;
+                }),
+                onFieldsChanged: () => setState(() => _result = null),
+              ),
+            const SizedBox(height: 12),
+          ],
 
           if (_plannedCount > 0)
             Padding(
@@ -482,13 +542,34 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
           if (_result != null) _resultBlock(cs),
 
           const SizedBox(height: 10),
-          SizedBox(
-            height: 48,
-            child: ElevatedButton.icon(
-              onPressed: _busy ? null : _generate,
-              icon: const Icon(Icons.playlist_add),
-              label: const Text('Создать счета'),
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: 48,
+                  child: OutlinedButton.icon(
+                    onPressed: _busy ? null : () => _generate(dryRun: true),
+                    icon: const Icon(Icons.calculate_outlined),
+                    label: const Text('Предварительный расчёт'),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: SizedBox(
+                  height: 48,
+                  child: ElevatedButton.icon(
+                    onPressed: _busy ? null : () => _generate(),
+                    icon: Icon(_source == _Source.file && _replaceExisting
+                        ? Icons.swap_horiz
+                        : Icons.playlist_add),
+                    label: Text(_source == _Source.file && _replaceExisting
+                        ? 'Заменить счета'
+                        : 'Создать счета'),
+                  ),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 20),
         ],
@@ -570,19 +651,12 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
           ),
         ],
         if (_fileWarnings.isNotEmpty) ...[
-          const SizedBox(height: 10),
-          Text('Замечания разбора (${_fileWarnings.length}):',
-              style: TextStyle(
-                  fontSize: 11.5, color: cs.onSurface.withAlpha(165))),
-          const SizedBox(height: 2),
-          for (final w in _fileWarnings.take(5))
-            Text('• $w',
-                style: TextStyle(
-                    fontSize: 11, color: cs.onSurface.withAlpha(165))),
-          if (_fileWarnings.length > 5)
-            Text('…и ещё ${_fileWarnings.length - 5}',
-                style: TextStyle(
-                    fontSize: 11, color: cs.onSurface.withAlpha(140))),
+          const SizedBox(height: 6),
+          CopyableReasons(
+            title: 'Замечания разбора',
+            items: _fileWarnings,
+            accent: AppTheme.warningOrange,
+          ),
         ],
         if (_fileColumns.isNotEmpty) ...[
           const SizedBox(height: 10),
@@ -692,46 +766,102 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
 
   Widget _resultBlock(ColorScheme cs) {
     final r = _result!;
-    final created = (r['created'] as num?)?.toInt() ?? 0;
-    final skipped = (r['skipped'] as num?)?.toInt() ?? 0;
+    final dry = r['dry_run'] == true;
+    int n(String key) => (r[key] as num?)?.toInt() ?? 0;
+    final created = dry ? n('would_create') : n('created');
+    final skipped = n('skipped');
+    final updated = n('updated');
+    final unchanged = n('unchanged');
+    final deleted = n('deleted');
+    final replaced = r['replaced'] == true;
     final accounts =
         ((r['accounts'] as List?) ?? const []).cast<Map<String, dynamic>>();
     final warnings =
         ((r['warnings'] as List?) ?? const []).map((e) => e.toString()).toList();
+    final warningsTotal = (r['warnings_total'] as num?)?.toInt();
+
+    Widget line(String text, {Color? color, bool bold = false}) => Text(text,
+        style: TextStyle(
+            fontSize: 13,
+            color: color,
+            fontWeight: bold ? FontWeight.w600 : null));
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest,
+        color: dry ? cs.surfaceContainerHighest : AppTheme.successGreen.withAlpha(28),
         borderRadius: BorderRadius.circular(10),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Создано: $created',
-              style: const TextStyle(
-                  fontWeight: FontWeight.w600, color: AppTheme.successGreen)),
+          if (dry)
+            line('Предварительный расчёт — ничего не изменено', bold: true),
+          line(dry ? 'Будет создано: $created' : 'Создано: $created',
+              color: AppTheme.successGreen, bold: !dry),
+          if (replaced && deleted > 0)
+            line(dry ? 'Будет удалено: $deleted' : 'Удалено: $deleted',
+                color: AppTheme.warningOrange),
+          if (updated > 0)
+            line(dry ? 'Будет обновлено: $updated' : 'Обновлено: $updated'),
+          if (unchanged > 0) line('Без изменений: $unchanged'),
           if (skipped > 0)
-            Text('Пропущено: $skipped',
-                style: const TextStyle(color: AppTheme.warningOrange)),
+            line('Пропущено: $skipped', color: AppTheme.warningOrange),
           if (accounts.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Text(
-              accounts
-                  .take(12)
-                  .map((a) => a['account_number']?.toString() ?? '')
-                  .join(', ') +
-                  (accounts.length > 12 ? ' …' : ''),
-              style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(170)),
+            const SizedBox(height: 6),
+            CopyableReasons(
+              title: dry ? 'Номера будущих счетов' : 'Номера созданных счетов',
+              items: [
+                for (final a in accounts)
+                  [
+                    a['account_number']?.toString() ?? '',
+                    if (a['apartment'] != null) 'кв. ${a['apartment']}',
+                    if (a['fio'] != null) a['fio'].toString(),
+                  ].join(' · '),
+              ],
+              total: created > accounts.length ? created : null,
             ),
           ],
           if (warnings.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            ...warnings.take(6).map((w) => Text('• $w',
-                style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(150)))),
+            const SizedBox(height: 4),
+            CopyableReasons(
+              title: 'Причины',
+              items: warnings,
+              total: warningsTotal,
+              initiallyExpanded: warnings.length <= 10,
+            ),
           ],
         ],
+      ),
+    );
+  }
+
+  /// Полная замена ранее загруженных счетов дома — единственное место
+  /// экрана, которое УДАЛЯЕТ записи, поэтому оранжевым и выключено.
+  Widget _replaceSwitch(ColorScheme cs) {
+    return Card(
+      margin: const EdgeInsets.only(top: 4),
+      color: _replaceExisting ? AppTheme.warningOrange.withAlpha(30) : null,
+      child: SwitchListTile(
+        value: _replaceExisting,
+        onChanged: _busy
+            ? null
+            : (v) => setState(() {
+                  _replaceExisting = v;
+                  _result = null;
+                }),
+        title: const Text('Полная замена счетов дома',
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+        subtitle: Text(
+          _replaceExisting
+              ? 'Счета, которых нет в файле, удалятся, остальные '
+                  'перезапишутся. Счета с платежами не удаляются — '
+                  'обновляются. Сначала сделайте предварительный расчёт.'
+              : 'Выключено: существующие счета не удаляются, а '
+                  'дополняются по правилам ниже',
+          style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(170)),
+        ),
       ),
     );
   }

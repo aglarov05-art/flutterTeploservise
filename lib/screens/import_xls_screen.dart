@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
 import '../services/base_api_service.dart';
+import '../widgets/copyable_reasons.dart';
 
 /// Экран импорта XLS файла с лицевыми счетами и платежными документами
 class ImportXlsScreen extends ConsumerStatefulWidget {
@@ -27,6 +28,11 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
   /// начислениям, `off` — не заводить, иначе код услуги.
   String _tariffService = 'auto';
   String _tariffServiceOdn = 'auto';
+
+  /// Что делать с найденным лицевым счётом: `full` — обновить поля,
+  /// `merge` — дополнить только пустые, `skip` — только начисления.
+  /// Коды совпадают с `UPDATE_MODE_*` на бэкенде.
+  String _updateMode = 'merge';
 
   /// Варианты для обоих выпадающих списков. Коды должны совпадать с
   /// `_TARIFF_SERVICE_CHOICES` на бэкенде, иначе импорт ответит 400.
@@ -121,6 +127,7 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
           filename: _selectedFileName ?? 'import.xls',
         ),
         'period_date': periodStr,
+        'update_mode': _updateMode,
       };
 
       // Второй файл (необязательный)
@@ -504,6 +511,64 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
                 ),
               ),
             ),
+            const SizedBox(height: 16),
+
+            // Шаг 3: Что делать с уже существующими лицевыми счетами
+            Card(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              elevation: 2,
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.merge_type, color: theme.colorScheme.primary, size: 28),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Text('3. Существующие лицевые счета',
+                              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Счёт ищется по номеру, затем по дому и квартире. '
+                      'Найденный счёт не дублируется.',
+                      style: TextStyle(fontSize: 13, color: Colors.grey),
+                    ),
+                    RadioGroup<String>(
+                      groupValue: _updateMode,
+                      onChanged: (v) {
+                        if (!_isImporting) setState(() => _updateMode = v ?? 'merge');
+                      },
+                      child: const Column(
+                        children: [
+                          RadioListTile<String>(
+                            value: 'merge',
+                            contentPadding: EdgeInsets.zero,
+                            title: Text('Дополнить пустые поля'),
+                            subtitle: Text('Ваши данные не затираются'),
+                          ),
+                          RadioListTile<String>(
+                            value: 'full',
+                            contentPadding: EdgeInsets.zero,
+                            title: Text('Обновить поля из файла'),
+                          ),
+                          RadioListTile<String>(
+                            value: 'skip',
+                            contentPadding: EdgeInsets.zero,
+                            title: Text('Не трогать счета'),
+                            subtitle: Text('Загрузить только начисления'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
             const SizedBox(height: 24),
 
             // Кнопка импорта
@@ -585,19 +650,18 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
             const Divider(height: 12),
             _buildStatRow('Лицевых счетов создано', stats['accounts_created'], color: Colors.blue),
             _buildStatRow('Лицевых счетов обновлено', stats['accounts_updated'], color: Colors.orange),
+            if ((stats['accounts_matched_by_address'] ?? 0) != 0)
+              _buildStatRow('  из них найдено по дому и квартире',
+                  stats['accounts_matched_by_address'], color: Colors.blueGrey),
             const Divider(height: 12),
             _buildStatRow('Платежных документов создано', stats['payment_docs_created'], color: Colors.blue),
             _buildStatRow('Платежных документов обновлено', stats['payment_docs_updated'], color: Colors.orange),
 
             if (errors.isNotEmpty) ...[
               const SizedBox(height: 12),
-              ExpansionTile(
-                title: Text('Ошибки (${errors.length})', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.w500)),
-                children: errors.take(20).map((e) => Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-                  child: Text(e, style: const TextStyle(fontSize: 12, color: Colors.red)),
-                )).toList(),
-              ),
+              // Все строки с поиском и копированием: раньше показывались
+              // первые 20, и при сотнях ошибок разобрать файл было нельзя.
+              CopyableReasons(title: 'Ошибки', items: errors, accent: Colors.red),
             ],
           ],
         ),
@@ -640,13 +704,7 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
 
             if (errors.isNotEmpty) ...[
               const SizedBox(height: 8),
-              ExpansionTile(
-                title: Text('Ошибки (${errors.length})', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.w500, fontSize: 13)),
-                children: errors.take(20).map((e) => Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-                  child: Text(e, style: const TextStyle(fontSize: 11, color: Colors.red)),
-                )).toList(),
-              ),
+              CopyableReasons(title: 'Ошибки', items: errors, accent: Colors.red),
             ],
           ],
         ),
@@ -732,18 +790,10 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
             style: const TextStyle(fontSize: 11, color: Colors.orange)),
       ],
       if (conflicts.isNotEmpty)
-        ExpansionTile(
-          tilePadding: EdgeInsets.zero,
-          title: Text('Разные ставки в файле (${conflicts.length})',
-              style: const TextStyle(
-                  color: Colors.orange, fontWeight: FontWeight.w500, fontSize: 13)),
-          children: conflicts
-              .take(20)
-              .map((c) => Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-                    child: Text(c, style: const TextStyle(fontSize: 11)),
-                  ))
-              .toList(),
+        CopyableReasons(
+          title: 'Разные ставки в файле',
+          items: conflicts,
+          accent: Colors.orange,
         ),
     ];
   }

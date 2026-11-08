@@ -95,6 +95,12 @@ class BulkResult {
   /// Оставлено, хотя в файле их нет: за ними деньги.
   final int keptWithHistory;
 
+  /// Найдено существующих и не потребовавших изменений.
+  final int unchanged;
+
+  /// Сколько причин было на сервере всего (в `warnings` — не больше предела).
+  final int warningsTotal;
+
   const BulkResult({
     required this.dryRun,
     required this.created,
@@ -108,7 +114,9 @@ class BulkResult {
     this.deletedAbsent = 0,
     this.updated = 0,
     this.keptWithHistory = 0,
-  });
+    this.unchanged = 0,
+    int? warningsTotal,
+  }) : warningsTotal = warningsTotal ?? warnings.length;
 
   factory BulkResult.fromJson(Map<String, dynamic> json) => BulkResult(
         dryRun: json['dry_run'] as bool? ?? false,
@@ -118,6 +126,8 @@ class BulkResult {
         warnings: ((json['warnings'] as List?) ?? const [])
             .map((e) => e.toString())
             .toList(),
+        warningsTotal: (json['warnings_total'] as num?)?.toInt(),
+        unchanged: (json['unchanged'] as num?)?.toInt() ?? 0,
         houses: ((json['houses'] as List?) ?? const [])
             .map((e) => BulkHouseResult.fromJson((e as Map).cast()))
             .toList(),
@@ -437,6 +447,8 @@ class AccountsBulkService {
     bool preferFileNumbers = true,
     bool replaceExisting = false,
     bool dryRun = false,
+    Set<String> updateFields = const {},
+    bool fillEmpty = true,
   }) async {
     final form = FormData.fromMap({
       'file': await MultipartFile.fromFile(filePath),
@@ -454,6 +466,10 @@ class AccountsBulkService {
         'prefer_file_numbers': preferFileNumbers,
         'replace_existing': replaceExisting,
         'dry_run': dryRun,
+        // Поля существующих счетов, обновляемые из файла. Пусто —
+        // существующие пропускаются.
+        if (updateFields.isNotEmpty) 'update_fields': updateFields.join(','),
+        'fill_empty': fillEmpty,
       },
       options: Options(receiveTimeout: _long, sendTimeout: _long),
     );

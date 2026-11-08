@@ -10,6 +10,8 @@ import '../services/permission_service.dart';
 import '../utils/address_search_helper.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
+import '../widgets/account_update_options_card.dart';
+import '../widgets/copyable_reasons.dart';
 
 /// Откуда брать помещения.
 enum _Mode {
@@ -58,6 +60,16 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
   /// Выключено по умолчанию: обычная загрузка только добавляет, а
   /// замена удаляет записи — такое не должно включаться само.
   bool _replaceExisting = false;
+
+  /// Поля существующих счетов, которые обновить из файла. Пусто —
+  /// существующие помещения пропускаются. Коды = `ALLOWED_UPDATE_FIELDS`
+  /// на бэкенде.
+  final Set<String> _updateFields = {};
+
+  /// Дополнять пустые поля существующих счетов данными файла. Включено
+  /// по умолчанию: повторная загрузка дополняет базу, а не создаёт дубли
+  /// и не затирает заполненное.
+  bool _fillEmpty = true;
   String _premisesType = gisPremisesTypes.first;
   String _accountType = gisAccountTypes.first;
 
@@ -587,6 +599,9 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
               accountType: _accountType,
               replaceExisting: _replaceExisting,
               dryRun: dryRun,
+              // При замене поля не выбираются: перезаписывается всё.
+              updateFields: _replaceExisting ? const {} : _updateFields,
+              fillEmpty: _fillEmpty,
             )
           : await service.generateByHouses(
               locationIds: _selected.toList(),
@@ -1256,7 +1271,24 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
         ],
         const SizedBox(height: 12),
         _buildReplaceSwitch(),
+        if (!_replaceExisting) _buildUpdateFieldsCard(),
       ],
+    );
+  }
+
+  /// Что делать с уже существующими счетами: дополнять пустое и/или
+  /// перезаписать выбранные поля. Общий виджет с экраном одного дома —
+  /// правила должны совпадать.
+  Widget _buildUpdateFieldsCard() {
+    return AccountUpdateOptionsCard(
+      fields: _updateFields,
+      fillEmpty: _fillEmpty,
+      enabled: !_busy,
+      onFillEmptyChanged: (v) => setState(() {
+        _fillEmpty = v;
+        _result = null;
+      }),
+      onFieldsChanged: () => setState(() => _result = null),
     );
   }
 
@@ -1377,11 +1409,11 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
           ],
           if (parsed.warnings.isNotEmpty) ...[
             const SizedBox(height: 8),
-            for (final w in parsed.warnings.take(5))
-              Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: Text('⚠ $w', style: const TextStyle(fontSize: 11)),
-              ),
+            CopyableReasons(
+              title: 'Замечания разбора',
+              items: parsed.warnings,
+              accent: AppTheme.warningOrange,
+            ),
           ],
         ],
       ),
@@ -1635,6 +1667,19 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
                 style: const TextStyle(fontSize: 12),
               ),
           ],
+          // Без замены: существующие счета дополнены/обновлены на месте
+          // или совпали с файлом — оператор должен видеть, что они
+          // найдены, а не созданы заново и не потеряны.
+          if (!result.replaced && result.updated > 0)
+            Text(
+              result.dryRun
+                  ? 'Будет обновлено: ${result.updated}'
+                  : 'Обновлено: ${result.updated}',
+              style: const TextStyle(fontSize: 13),
+            ),
+          if (result.unchanged > 0)
+            Text('Без изменений: ${result.unchanged}',
+                style: const TextStyle(fontSize: 13)),
           if (result.skipped > 0)
             Text('Пропущено: ${result.skipped}',
                 style: const TextStyle(fontSize: 13)),
@@ -1685,9 +1730,13 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
                 ),
               ),
             if (result.unresolvedAddresses.length > 8)
-              Text(
-                  '…и ещё ${result.unresolvedAddresses.length - 8} адресов',
-                  style: const TextStyle(fontSize: 12)),
+              CopyableReasons(
+                title: 'Все ненайденные адреса',
+                items: [
+                  for (final a in result.unresolvedAddresses)
+                    if (_reasonFor(result, a) case final r?) '$a — $r' else a,
+                ],
+              ),
             const SizedBox(height: 4),
             const Text(
               'Если адрес в приложении выглядит точно так же — проверьте '
@@ -1730,18 +1779,10 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
             const SizedBox(height: 8),
             // Причины показываем всегда: «создано меньше, чем ожидал» —
             // первый вопрос оператора, и ответ должен быть на экране.
-            ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              childrenPadding: EdgeInsets.zero,
-              title: Text('Причины (${result.warnings.length})',
-                  style: const TextStyle(fontSize: 13)),
-              children: [
-                for (final w in result.warnings.take(50))
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: Text('• $w', style: const TextStyle(fontSize: 11)),
-                  ),
-              ],
+            CopyableReasons(
+              title: 'Причины',
+              items: result.warnings,
+              total: result.warningsTotal,
             ),
           ],
         ],
@@ -1780,11 +1821,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
             ),
           if (result.warnings.isNotEmpty) ...[
             const SizedBox(height: 8),
-            for (final w in result.warnings.take(10))
-              Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: Text('• $w', style: const TextStyle(fontSize: 11)),
-              ),
+            CopyableReasons(title: 'Причины', items: result.warnings),
           ],
         ],
       ),
