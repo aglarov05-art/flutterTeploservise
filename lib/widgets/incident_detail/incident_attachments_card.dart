@@ -1,9 +1,16 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../services/base_api_service.dart';
+import '../../services/file_export_helper.dart';
+import '../../utils/safe_filename.dart';
 
 import '../../utils/app_theme.dart';
 
@@ -31,6 +38,10 @@ class _IncidentAttachmentsCardState
   List<Map<String, dynamic>> _items = const [];
   bool _loading = true;
   bool _busy = false;
+
+  /// id вложения, которое сейчас скачивается — показываем спиннер в его
+  /// строке и блокируем повторный тап.
+  int? _openingId;
 
   @override
   void initState() {
@@ -114,6 +125,98 @@ class _IncidentAttachmentsCardState
       await _load();
     } catch (_) {
       _toast('Не удалось удалить', AppTheme.errorRed);
+    }
+  }
+
+  /// Скачивает вложение во временную папку.
+  ///
+  /// Через Dio с токеном: эндпоинт под авторизацией и tenant-guard,
+  /// поэтому открыть его ссылкой в браузере нельзя.
+  Future<File?> _download(Map<String, dynamic> item) async {
+    final id = item['id'];
+    final name = safeFileName(item['filename']?.toString(),
+        fallback: 'document_$id');
+    setState(() => _openingId = id as int?);
+    try {
+      final dir = await getTemporaryDirectory();
+      final target =
+          Directory('${dir.path}/incident_attachments/${widget.incidentId}');
+      await target.create(recursive: true);
+      final file = File('${target.path}/${id}_$name');
+      // Вложение после загрузки не меняется (правка = удалить и загрузить
+      // заново, с новым id), поэтому скачанный ранее файл переиспользуем.
+      if (await file.exists() && await file.length() > 0) return file;
+
+      final resp = await ref.read(dioProvider).get<List<int>>(
+            '/incidents/${widget.incidentId}/attachments/$id/file',
+            options: Options(responseType: ResponseType.bytes),
+          );
+      await file.writeAsBytes(resp.data ?? const [], flush: true);
+      return file;
+    } on DioException catch (e) {
+      final detail = e.response?.data;
+      String msg = 'Не удалось скачать документ';
+      if (e.response?.statusCode == 404) {
+        msg = 'Файл не найден на сервере';
+      } else if (detail is Map && detail['detail'] != null) {
+        msg = detail['detail'].toString();
+      }
+      _toast(msg, AppTheme.errorRed);
+      return null;
+    } catch (e) {
+      _toast('Не удалось скачать документ: $e', AppTheme.errorRed);
+      return null;
+    } finally {
+      if (mounted) setState(() => _openingId = null);
+    }
+  }
+
+  static bool get _isDesktop =>
+      Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+
+  /// Открыть документ в системном приложении.
+  ///
+  /// Десктоп — программа по умолчанию для типа файла. На мобильных
+  /// `file://` через url_launcher не открывается (Android запрещает
+  /// отдавать file-URI другим приложениям), поэтому системное меню
+  /// «Открыть в…/Поделиться».
+  Future<void> _open(Map<String, dynamic> item) async {
+    final file = await _download(item);
+    if (file == null || !mounted) return;
+    try {
+      if (_isDesktop) {
+        final ok = await launchUrl(Uri.file(file.path));
+        if (!ok) _toast('Нет программы для открытия файла', AppTheme.errorRed);
+      } else {
+        final box = context.findRenderObject() as RenderBox?;
+        await SharePlus.instance.share(ShareParams(
+          files: [
+            XFile(file.path, mimeType: item['content_type']?.toString()),
+          ],
+          // iPad без точки привязки падает.
+          sharePositionOrigin: box != null
+              ? box.localToGlobal(Offset.zero) & box.size
+              : const Rect.fromLTWH(0, 0, 100, 100),
+        ));
+      }
+    } catch (e) {
+      _toast('Не удалось открыть документ: $e', AppTheme.errorRed);
+    }
+  }
+
+  /// Сохранить копию: десктоп — «Сохранить как», мобильные — share.
+  Future<void> _save(Map<String, dynamic> item) async {
+    final file = await _download(item);
+    if (file == null || !mounted) return;
+    try {
+      final saved = await FileExportHelper.exportFile(
+        sourceFile: file,
+        fileName: item['filename']?.toString() ?? 'document',
+        mimeType: item['content_type']?.toString(),
+      );
+      if (saved != null) _toast('Сохранено', AppTheme.successGreen);
+    } catch (e) {
+      _toast('Не удалось сохранить: $e', AppTheme.errorRed);
     }
   }
 
@@ -215,25 +318,53 @@ class _IncidentAttachmentsCardState
 
   Widget _tile(Map<String, dynamic> item) {
     final name = item['filename']?.toString() ?? 'Документ';
+    final loading = _openingId != null && _openingId == item['id'];
+    final locked = _openingId != null;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Row(children: [
-        Icon(_icon(name), size: 20, color: Colors.blue.shade400),
-        const SizedBox(width: 10),
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(name,
-                  style: const TextStyle(fontSize: 13),
-                  overflow: TextOverflow.ellipsis),
-              Text(_size(item['file_size']),
-                  style:
-                      TextStyle(fontSize: 11, color: Colors.grey.shade500)),
-            ],
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: locked ? null : () => _open(item),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(children: [
+                if (loading)
+                  const SizedBox(
+                      width: 20, height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                else
+                  Icon(_icon(name), size: 20, color: Colors.blue.shade400),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(name,
+                          style: const TextStyle(
+                              fontSize: 13, color: AppTheme.primaryBlue),
+                          overflow: TextOverflow.ellipsis),
+                      Text(_size(item['file_size']),
+                          style: TextStyle(
+                              fontSize: 11, color: Colors.grey.shade500)),
+                    ],
+                  ),
+                ),
+              ]),
+            ),
           ),
         ),
         IconButton(
+          tooltip: 'Сохранить',
+          icon: Icon(Icons.download_rounded,
+              size: 20, color: Colors.blue.shade300),
+          onPressed: locked ? null : () => _save(item),
+          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          padding: EdgeInsets.zero,
+        ),
+        IconButton(
+          tooltip: 'Удалить',
           icon: Icon(Icons.delete_outline,
               size: 20, color: Colors.red.shade300),
           onPressed: () => _remove(item),
