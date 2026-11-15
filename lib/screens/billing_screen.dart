@@ -22,6 +22,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
   String _selectedLocationName = 'Все дома';
   final Set<String> _selectedServices = {};
   bool _selectAll = true;
+  bool _copyPrevious = false;  // Копировать начисления из прошлого месяца
 
   // Результат
   bool _isCharging = false;
@@ -116,6 +117,12 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                   ? 'Все (${serviceLabels.length})'
                   : _selectedServices.map((s) => serviceLabels[s] ?? s).join(', '),
             ),
+            const SizedBox(height: 8),
+            _infoRow(
+              Icons.content_copy,
+              'Режим',
+              _copyPrevious ? 'Копия прошлого месяца' : 'Расчёт по тарифам',
+            ),
             const SizedBox(height: 16),
             Container(
               padding: const EdgeInsets.all(12),
@@ -130,16 +137,17 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                   SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Начисление добавит суммы к существующим документам. '
-                      'Убедитесь, что тарифы настроены корректно.',
+                      _copyPrevious
+                          ? 'Начисление скопирует суммы из предыдущего периода. '
+                            'Долг увеличится на сумму начислений.'
+                          : 'Начисление добавит суммы к существующим документам. '
+                            'Убедитесь, что тарифы настроены корректно.',
                       style: TextStyle(fontSize: 12),
                     ),
                   ),
                 ],
               ),
             ),
-          ],
-        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
           FilledButton.icon(
@@ -161,8 +169,16 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
       };
       if (_selectedLocationId != null) body['location_id'] = _selectedLocationId;
       if (services != null) body['services'] = services;
+      if (_copyPrevious) body['copy_previous'] = true;
 
-      final resp = await dio.post('/tariffs/mass-charge', data: body);
+      final resp = await dio.post(
+        '/tariffs/mass-charge',
+        data: body,
+        options: Options(
+          sendTimeout: const Duration(seconds: 180),
+          receiveTimeout: const Duration(seconds: 180),
+        ),
+      );
       if (resp.statusCode == 200) {
         setState(() => _result = resp.data as Map<String, dynamic>);
       }
@@ -216,8 +232,6 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                 ],
               ),
             ),
-          ],
-        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Нет')),
           FilledButton.icon(
@@ -240,7 +254,14 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
       };
       if (_selectedLocationId != null) body['location_id'] = _selectedLocationId;
 
-      final resp = await dio.post('/tariffs/mass-charge/undo', data: body);
+      final resp = await dio.post(
+        '/tariffs/mass-charge/undo',
+        data: body,
+        options: Options(
+          sendTimeout: const Duration(seconds: 180),
+          receiveTimeout: const Duration(seconds: 180),
+        ),
+      );
       if (resp.statusCode == 200) {
         setState(() => _undoResult = resp.data as Map<String, dynamic>);
       }
@@ -443,6 +464,39 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                 ),
               ),
             ),
+            const SizedBox(height: 16),
+            // ── Режим начисления ──
+            Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: _copyPrevious ? Colors.deepPurple.withAlpha(120) : theme.dividerColor,
+                ),
+                color: _copyPrevious ? Colors.deepPurple.withAlpha(15) : null,
+              ),
+              child: SwitchListTile(
+                title: Text(
+                  _copyPrevious ? 'Как прошлый месяц' : 'По тарифам',
+                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                ),
+                subtitle: Text(
+                  _copyPrevious
+                      ? 'Суммы копируются из предыдущего периода'
+                      : 'Расчёт по текущим тарифам и площади',
+                  style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurfaceVariant),
+                ),
+                secondary: Icon(
+                  _copyPrevious ? Icons.content_copy : Icons.calculate,
+                  color: _copyPrevious ? Colors.deepPurple : AppTheme.primaryBlue,
+                  size: 22,
+                ),
+                value: _copyPrevious,
+                onChanged: (v) => setState(() => _copyPrevious = v),
+                activeColor: Colors.deepPurple,
+                dense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+            ),
           ],
         ),
       ),
@@ -639,8 +693,6 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                 fontSize: 20, fontWeight: FontWeight.w800, color: Colors.orange,
               ),
             ),
-          ],
-        ),
       ),
     );
   }
@@ -669,8 +721,6 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                 ],
               ),
             ),
-          ],
-        ),
       ),
     );
   }
