@@ -90,6 +90,10 @@ class GisExportResult {
   /// ним портал не примет (INT043021), пока их не взяли в работу.
   final int notInWork;
 
+  /// Платёжные документы (или услуги), не вошедшие в файл ПД: нет ЖКУ,
+  /// тарифа или услуг. Их список отдаёт отдельный файл проблем.
+  final int problems;
+
   const GisExportResult({
     required this.file,
     required this.exported,
@@ -97,6 +101,7 @@ class GisExportResult {
     required this.warnings,
     this.warningsTotal = 0,
     this.notInWork = 0,
+    this.problems = 0,
   });
 
   /// Предупреждения, не поместившиеся в заголовок ответа.
@@ -188,6 +193,8 @@ class GisService {
       // по ним портал не примет (INT043021), пока не взяли в работу.
       notInWork:
           int.tryParse(response.headers.value('x-export-not-in-work') ?? '') ?? 0,
+      problems:
+          int.tryParse(response.headers.value('x-export-problems') ?? '') ?? 0,
       warnings: warnings,
       warningsTotal:
           int.tryParse(response.headers.value('x-export-warnings-total') ?? '')
@@ -226,6 +233,15 @@ class GisService {
 
   Future<GisExportResult> exportPaymentDocuments({DateTime? period, List<int>? accountIds}) =>
       _download('/gis/export/payment-documents', query: {
+        if (period != null) 'period': _date(period),
+        ..._ids('account_ids', accountIds),
+      });
+
+  /// Файл «Проблемные платежные документы»: что не вошло в файл ПД и
+  /// почему (нет ЖКУ, тарифа, услуг) — с подсказкой, что исправить.
+  Future<GisExportResult> exportPaymentDocumentsProblems(
+          {DateTime? period, List<int>? accountIds}) =>
+      _download('/gis/export/payment-documents/problems', query: {
         if (period != null) 'period': _date(period),
         ..._ids('account_ids', accountIds),
       });

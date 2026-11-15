@@ -218,6 +218,14 @@ class _GisScreenState extends ConsumerState<GisScreen> {
               const SizedBox(height: 4),
               Text('Пропущено: ${r.skipped}',
                   style: const TextStyle(color: AppTheme.warningOrange)),
+              if (r.problems > 0) ...[
+                const SizedBox(height: 4),
+                // Документы без ЖКУ, тарифа или услуг портал отклонил бы
+                // (INT008207, INT008051), поэтому они вынесены в отдельный
+                // файл с причиной и подсказкой.
+                Text('В файле проблем: ${r.problems}',
+                    style: const TextStyle(color: AppTheme.errorRed)),
+              ],
               const SizedBox(height: 10),
               const Text(
                 'Портал сопоставляет записи по идентификаторам. Без них '
@@ -245,11 +253,39 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           ),
         ),
         actions: [
+          if (r.problems > 0)
+            TextButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                _downloadPdProblems();
+              },
+              child: const Text('Скачать файл проблем'),
+            ),
           TextButton(
               onPressed: () => Navigator.pop(ctx), child: const Text('Понятно')),
         ],
       ),
     );
+  }
+
+  /// Файл «Проблемные платежные документы» за выбранный период.
+  Future<void> _downloadPdProblems() async {
+    setState(() => _busyKind = 'export_pd_problems');
+    try {
+      final result = await ref
+          .read(gisServiceProvider)
+          .exportPaymentDocumentsProblems(period: _pdPeriod);
+      await FileExportHelper.exportFile(
+        sourceFile: result.file,
+        fileName: result.file.uri.pathSegments.last,
+        mimeType: _mime,
+        subject: 'Проблемные платежные документы',
+      );
+    } catch (e) {
+      _toast(_errorText(e), AppTheme.errorRed);
+    } finally {
+      if (mounted) setState(() => _busyKind = null);
+    }
   }
 
   Future<void> _downloadBlank(String kind, String title) async {
