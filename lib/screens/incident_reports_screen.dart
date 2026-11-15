@@ -7,15 +7,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/api_models.dart';
 import '../services/file_export_helper.dart';
 import '../services/incident_report_service.dart';
+import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 
 final shiftsProvider = FutureProvider<List<ShiftInfo>>((ref) async {
+  ref.watch(currentOrganizationProvider); // сброс кэша при смене организации
   return ref.watch(incidentReportServiceProvider).getShifts();
 });
 
 /// Сотрудники — для выбора диспетчера смены и главного инженера.
 final reportStaffProvider = FutureProvider<List<APIUserResponse>>((ref) async {
+  ref.watch(currentOrganizationProvider); // сброс кэша при смене организации
   return ref.watch(userServiceProvider).getAllUsers();
 });
 

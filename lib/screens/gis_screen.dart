@@ -11,6 +11,7 @@ import '../services/boiler_house_service.dart';
 import '../services/file_export_helper.dart';
 import '../services/gis_service.dart';
 import '../services/permission_service.dart';
+import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import 'gis_transfer_screen.dart';
 import 'gis_executors_screen.dart';
@@ -22,6 +23,7 @@ final gisTemplatesProvider = FutureProvider<List<GisTemplateInfo>>((ref) async {
 /// Котельные для выбора при загрузке шаблонов МКД и ЛС.
 final gisBoilerHousesProvider =
     FutureProvider<List<BoilerHouseResponse>>((ref) async {
+  ref.watch(currentOrganizationProvider); // сброс кэша при смене организации
   return ref.watch(boilerHouseServiceProvider).getAllBoilerHouses();
 });
 

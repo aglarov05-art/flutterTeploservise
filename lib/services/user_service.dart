@@ -6,6 +6,7 @@ import 'auth_service.dart';
 import 'base_api_service.dart';
 import 'offline_cache_store.dart';
 import 'user_cache_service.dart';
+import 'tenant_service.dart';
 import '../utils/network_errors.dart';
 
 final userServiceProvider = Provider<UserService>((ref) {
@@ -153,6 +154,7 @@ class UserService {
 
 // Provider to hold and cache the list of users
 final usersProvider = FutureProvider<List<APIUserResponse>>((ref) async {
+  ref.watch(currentOrganizationProvider); // сброс кэша при смене организации
   final userService = ref.watch(userServiceProvider);
   return await userService.getAllUsers();
 });

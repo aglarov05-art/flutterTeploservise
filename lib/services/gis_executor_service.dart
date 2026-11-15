@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'base_api_service.dart';
+import 'tenant_service.dart';
 
 /// Исполнитель ГИС ЖКХ — от кого уходит ответ на обращение.
 ///
@@ -66,8 +67,14 @@ final gisExecutorServiceProvider = Provider<GisExecutorService>((ref) {
 });
 
 /// Справочник исполнителей организации (свой у каждого тенанта).
+///
+/// Зависит от [currentOrganizationProvider]: провайдер не autoDispose, и
+/// без этой зависимости после выхода и входа в другую организацию в
+/// карточке обращения оставался список ПРЕЖНЕЙ компании (плюс текущий
+/// исполнитель отдельным пунктом «нет в справочнике»).
 final gisExecutorsProvider =
     FutureProvider<List<GisExecutor>>((ref) async {
+  ref.watch(currentOrganizationProvider);
   return ref.watch(gisExecutorServiceProvider).list();
 });
 
