@@ -131,10 +131,10 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(color: Colors.amber.withAlpha(80)),
               ),
-              child: const Row(
+              child: Row(
                 children: [
-                  Icon(Icons.warning_amber, color: Colors.amber, size: 20),
-                  SizedBox(width: 8),
+                  const Icon(Icons.warning_amber, color: Colors.amber, size: 20),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       _copyPrevious
@@ -142,12 +142,14 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                             'Долг увеличится на сумму начислений.'
                           : 'Начисление добавит суммы к существующим документам. '
                             'Убедитесь, что тарифы настроены корректно.',
-                      style: TextStyle(fontSize: 12),
+                      style: const TextStyle(fontSize: 12),
                     ),
                   ),
                 ],
               ),
             ),
+          ],
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
           FilledButton.icon(
@@ -232,6 +234,8 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                 ],
               ),
             ),
+          ],
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Нет')),
           FilledButton.icon(
@@ -693,6 +697,8 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                 fontSize: 20, fontWeight: FontWeight.w800, color: Colors.orange,
               ),
             ),
+          ],
+        ),
       ),
     );
   }
@@ -721,6 +727,8 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                 ],
               ),
             ),
+          ],
+        ),
       ),
     );
   }
