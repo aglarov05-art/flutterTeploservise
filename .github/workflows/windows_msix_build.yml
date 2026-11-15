@@ -33,3 +33,5 @@ jobs:
         with:
           name: pulse-msix
           path: build\windows\**\*.msix
+          retention-days: 1
+          overwrite: true
