@@ -50,8 +50,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   double? _maxDebt;
 
   // Сортировка
-  String _sortBy = 'debt_end';
-  String _sortOrder = 'desc';
+  String _sortBy = 'address';
+  String _sortOrder = 'asc';
 
   // Статистика
   Map<String, dynamic> _stats = {};
@@ -1401,10 +1401,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       'period': 'Период',
       'fio': 'ФИО',
       'account_number': 'Л/С',
+      'address': 'Адрес',
     };
 
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: horizontalPad, vertical: 2),
+      padding: EdgeInsets.symmetric(horizontal: horizontalPad, vertical: 6),
       child: Row(
         children: [
           Container(
@@ -1416,21 +1417,36 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             child: Text('$_totalCount док.', style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.w600)),
           ),
           const Spacer(),
-          Icon(Icons.sort, size: 16, color: Theme.of(context).colorScheme.onSurfaceVariant),
+          Icon(Icons.sort, size: 18, color: Theme.of(context).colorScheme.primary),
           const SizedBox(width: 4),
-          DropdownButton<String>(
-            value: _sortBy,
-            underline: const SizedBox.shrink(),
-            isDense: true,
-            style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurface),
-            items: sortLabels.entries.map((e) => DropdownMenuItem(value: e.key, child: Text(e.value))).toList(),
-            onChanged: (v) { if (v != null) { setState(() => _sortBy = v); _loadDocuments(); } },
+          Text('Сортировка:', style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+          const SizedBox(width: 4),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            decoration: BoxDecoration(
+              border: Border.all(color: Theme.of(context).colorScheme.outline.withAlpha(80)),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: DropdownButton<String>(
+              value: _sortBy,
+              underline: const SizedBox.shrink(),
+              isDense: true,
+              style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w500),
+              items: sortLabels.entries.map((e) => DropdownMenuItem(value: e.key, child: Text(e.value))).toList(),
+              onChanged: (v) { if (v != null) { setState(() => _sortBy = v); _loadDocuments(); } },
+            ),
           ),
+          const SizedBox(width: 4),
           IconButton(
-            icon: Icon(_sortOrder == 'desc' ? Icons.arrow_downward : Icons.arrow_upward, size: 16),
+            icon: Icon(
+              _sortOrder == 'desc' ? Icons.arrow_downward : Icons.arrow_upward,
+              size: 18,
+              color: Theme.of(context).colorScheme.primary,
+            ),
+            tooltip: _sortOrder == 'desc' ? 'По убыванию' : 'По возрастанию',
             onPressed: () { setState(() => _sortOrder = _sortOrder == 'desc' ? 'asc' : 'desc'); _loadDocuments(); },
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
           ),
         ],
       ),
@@ -1652,8 +1668,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       _hasOverpayment = false;
       _minDebt = null;
       _maxDebt = null;
-      _sortBy = 'debt_end';
-      _sortOrder = 'desc';
+      _sortBy = 'address';
+      _sortOrder = 'asc';
     });
     _loadDocuments();
   }
