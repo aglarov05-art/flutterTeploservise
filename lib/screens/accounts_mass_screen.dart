@@ -175,7 +175,8 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
   Map<String, List<BulkHouse>> get _grouped {
     final out = <String, List<BulkHouse>>{};
     for (final house in _visible) {
-      final key = house.boilerHouseName ?? 'Без котельной';
+      final key = house.boilerHouseName ??
+          (house.isOrphan ? 'Без котельной (импорт)' : 'Без котельной');
       out.putIfAbsent(key, () => []).add(house);
     }
     return Map.fromEntries(

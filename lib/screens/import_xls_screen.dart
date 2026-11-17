@@ -34,6 +34,44 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
   /// Коды совпадают с `UPDATE_MODE_*` на бэкенде.
   String _updateMode = 'merge';
 
+  /// Котельная для привязки НОВЫХ домов (null = без привязки).
+  int? _selectedBoilerHouseId;
+
+  /// Список котельных для dropdown.
+  List<_BoilerHouseItem> _boilerHouses = [];
+  bool _loadingBoilerHouses = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBoilerHouses();
+  }
+
+  Future<void> _loadBoilerHouses() async {
+    try {
+      final dio = ref.read(dioProvider);
+      final response = await dio.get('/boiler-houses/', queryParameters: {
+        'skip': 0,
+        'limit': 500,
+      });
+      final list = (response.data as List)
+          .map((e) => _BoilerHouseItem(
+                id: e['id'] as int,
+                address: e['address']?.toString() ?? '',
+              ))
+          .toList()
+        ..sort((a, b) => a.address.compareTo(b.address));
+      if (mounted) {
+        setState(() {
+          _boilerHouses = list;
+          _loadingBoilerHouses = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingBoilerHouses = false);
+    }
+  }
+
   /// Варианты для обоих выпадающих списков. Коды должны совпадать с
   /// `_TARIFF_SERVICE_CHOICES` на бэкенде, иначе импорт ответит 400.
   static const List<DropdownMenuItem<String>> _tariffServiceItems = [
@@ -129,6 +167,11 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
         'period_date': periodStr,
         'update_mode': _updateMode,
       };
+
+      // Котельная для привязки новых домов
+      if (_selectedBoilerHouseId != null) {
+        formMap['boiler_house_id'] = _selectedBoilerHouseId.toString();
+      }
 
       // Второй файл (необязательный)
       if (_selectedFile2Path != null) {
@@ -569,6 +612,77 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
                 ),
               ),
             ),
+            const SizedBox(height: 16),
+
+            // Шаг 4: Привязка к котельной
+            Card(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              elevation: 2,
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.local_fire_department,
+                            color: theme.colorScheme.primary, size: 28),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Text('4. Котельная для новых домов',
+                              style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold)),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Если адрес из файла не найден в базе — будет создан '
+                      'новый дом. Выберите котельную, к которой привязать '
+                      'такие дома. Без привязки тарифы не заведутся.',
+                      style: TextStyle(fontSize: 13, color: Colors.grey),
+                    ),
+                    const SizedBox(height: 16),
+                    if (_loadingBoilerHouses)
+                      const Center(
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      )
+                    else
+                      DropdownButtonFormField<int?>(
+                        value: _selectedBoilerHouseId,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Котельная',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: [
+                          const DropdownMenuItem<int?>(
+                            value: null,
+                            child: Text('Не привязывать',
+                                style: TextStyle(color: Colors.grey)),
+                          ),
+                          ..._boilerHouses.map((bh) =>
+                              DropdownMenuItem<int?>(
+                                value: bh.id,
+                                child: Text(bh.address,
+                                    overflow: TextOverflow.ellipsis),
+                              )),
+                        ],
+                        onChanged: _isImporting
+                            ? null
+                            : (v) => setState(
+                                () => _selectedBoilerHouseId = v),
+                      ),
+                  ],
+                ),
+              ),
+            ),
             const SizedBox(height: 24),
 
             // Кнопка импорта
@@ -813,4 +927,12 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
       ),
     );
   }
+}
+
+
+/// Элемент списка котельных для dropdown.
+class _BoilerHouseItem {
+  final int id;
+  final String address;
+  const _BoilerHouseItem({required this.id, required this.address});
 }

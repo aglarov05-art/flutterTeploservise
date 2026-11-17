@@ -34,6 +34,9 @@ class BulkHouse {
 
   final String? cadastralNumber;
 
+  /// Дом без котельной, но с лицевыми счетами (например, из XLS-импорта).
+  final bool isOrphan;
+
   const BulkHouse({
     required this.id,
     required this.name,
@@ -42,6 +45,7 @@ class BulkHouse {
     this.apartments,
     this.accountsCount = 0,
     this.cadastralNumber,
+    this.isOrphan = false,
   });
 
   factory BulkHouse.fromJson(Map<String, dynamic> json) => BulkHouse(
@@ -52,6 +56,7 @@ class BulkHouse {
         apartments: json['apartments'] as int?,
         accountsCount: (json['accounts_count'] as num?)?.toInt() ?? 0,
         cadastralNumber: json['cadastral_number'] as String?,
+        isOrphan: json['is_orphan'] as bool? ?? false,
       );
 
   /// Счета уже созданы — дом по умолчанию не отмечается.
