@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/auth_providers.dart';
 import '../services/server_manager.dart';
+import '../services/saved_credentials_service.dart';
 import '../utils/app_theme.dart';
 import 'server_list_screen.dart';
 import 'add_server_screen.dart';
@@ -20,6 +21,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
   final _passwordController = TextEditingController();
   bool _firstBuild = true;
   bool _obscurePassword = true;
+  bool _rememberMe = false;
+  List<SavedCredential> _savedCredentials = [];
 
   late final AnimationController _pulseController;
   late final Animation<double> _pulseAnimation;
@@ -35,6 +38,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     _pulseAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
       CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
     );
+    _loadSavedCredentials();
+  }
+
+  Future<void> _loadSavedCredentials() async {
+    final svc = ref.read(savedCredentialsServiceProvider);
+    final creds = await svc.getAll();
+    if (mounted) setState(() => _savedCredentials = creds);
   }
 
   @override
@@ -53,6 +63,22 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
           );
 
       final state = ref.read(authProvider);
+      // Сохраняем credentials если пользователь выбрал «Запомнить»
+      if (state.status == AuthStatus.authenticated && _rememberMe) {
+        final serverState = ref.read(serverStateProvider).value ??
+            ref.read(serverManagerProvider).state;
+        final server = serverState.activeServer;
+        if (server != null) {
+          final svc = ref.read(savedCredentialsServiceProvider);
+          await svc.save(SavedCredential(
+            serverId: server.id,
+            serverName: server.name,
+            username: _usernameController.text.trim(),
+            password: _passwordController.text,
+          ));
+          _loadSavedCredentials();
+        }
+      }
       if (state.errorMessage != null && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -287,8 +313,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                         ),
                         const SizedBox(height: 32),
 
+                        // ── Запомнить меня ──
+                        _buildRememberMe(colorScheme, isDark, accentCyan),
+                        const SizedBox(height: 24),
+
                         // ── Login button ──
                         _buildLoginButton(authState, isDark, accentCyan),
+                        const SizedBox(height: 20),
+
+                        // ── Сохранённые аккаунты ──
+                        if (_savedCredentials.isNotEmpty)
+                          _buildSavedAccountsList(isDark, accentCyan, colorScheme),
                         const SizedBox(height: 40),
                       ],
                     ),
@@ -493,7 +528,224 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     );
   }
 
-  Widget _buildLoginButton(dynamic authState, bool isDark, Color accentCyan) {
+  Widget _buildRememberMe(ColorScheme colorScheme, bool isDark, Color accentCyan) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 24,
+          height: 24,
+          child: Checkbox(
+            value: _rememberMe,
+            onChanged: (v) => setState(() => _rememberMe = v ?? false),
+            activeColor: accentCyan,
+            side: BorderSide(
+              color: colorScheme.onSurface.withValues(alpha: 0.3),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        GestureDetector(
+          onTap: () => setState(() => _rememberMe = !_rememberMe),
+          child: Text(
+            'Запомнить логин и пароль',
+            style: TextStyle(
+              color: colorScheme.onSurface.withValues(alpha: 0.7),
+              fontSize: 14,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSavedAccountsList(bool isDark, Color accentCyan, ColorScheme colorScheme) {
+    const mediumNavy = Color(0xFF142D4A);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(Icons.people_outline, size: 18, color: accentCyan.withValues(alpha: 0.7)),
+            const SizedBox(width: 8),
+            Text(
+              'Сохранённые аккаунты',
+              style: TextStyle(
+                color: colorScheme.onSurface.withValues(alpha: 0.6),
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const Spacer(),
+            TextButton.icon(
+              onPressed: _confirmDeleteAll,
+              icon: Icon(Icons.delete_outline, size: 16,
+                  color: Colors.red.withValues(alpha: 0.7)),
+              label: Text('Очистить',
+                  style: TextStyle(fontSize: 12,
+                      color: Colors.red.withValues(alpha: 0.7))),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        ..._savedCredentials.map((cred) => _buildSavedAccountTile(
+              cred, isDark, accentCyan, colorScheme, mediumNavy)),
+      ],
+    );
+  }
+
+  Widget _buildSavedAccountTile(
+    SavedCredential cred,
+    bool isDark,
+    Color accentCyan,
+    ColorScheme colorScheme,
+    Color mediumNavy,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: isDark
+            ? mediumNavy.withValues(alpha: 0.4)
+            : Colors.white.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => _loginWithSaved(cred),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: accentCyan.withValues(alpha: isDark ? 0.15 : 0.1),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(Icons.person, size: 20, color: accentCyan),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        cred.username,
+                        style: TextStyle(
+                          color: colorScheme.onSurface,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        cred.serverName,
+                        style: TextStyle(
+                          color: colorScheme.onSurface.withValues(alpha: 0.5),
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  icon: Icon(Icons.close, size: 18,
+                      color: colorScheme.onSurface.withValues(alpha: 0.3)),
+                  onPressed: () => _deleteSavedCredential(cred),
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _loginWithSaved(SavedCredential cred) async {
+    // Переключаемся на нужный сервер
+    final serverManager = ref.read(serverManagerProvider);
+    final serverState = serverManager.state;
+    final server = serverState.servers.cast<ServerEntry?>().firstWhere(
+          (s) => s!.id == cred.serverId,
+          orElse: () => null,
+        );
+    if (server == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Сервер «${cred.serverName}» удалён'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+      // Удаляем credential для несуществующего сервера
+      final svc = ref.read(savedCredentialsServiceProvider);
+      await svc.delete(cred.serverId, cred.username);
+      _loadSavedCredentials();
+      return;
+    }
+    if (serverState.activeServerId != cred.serverId) {
+      await serverManager.selectServer(cred.serverId);
+    }
+    // Заполняем поля и логинимся
+    _usernameController.text = cred.username;
+    _passwordController.text = cred.password;
+    _rememberMe = true;
+    _handleLogin();
+  }
+
+  Future<void> _deleteSavedCredential(SavedCredential cred) async {
+    final svc = ref.read(savedCredentialsServiceProvider);
+    await svc.delete(cred.serverId, cred.username);
+    _loadSavedCredentials();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Удалён: ${cred.username} @ ${cred.serverName}'),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  void _confirmDeleteAll() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        icon: const Icon(Icons.delete_forever, size: 40, color: Colors.red),
+        title: const Text('Удалить все сохранённые?'),
+        content: const Text(
+          'Все сохранённые логины и пароли будут удалены. '
+          'При следующем входе потребуется ввести их заново.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final svc = ref.read(savedCredentialsServiceProvider);
+              await svc.deleteAll();
+              _loadSavedCredentials();
+            },
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            child: const Text('Удалить все'),
+          ),
+        ],
+      ),
+    );
+  }
+
+    Widget _buildLoginButton(dynamic authState, bool isDark, Color accentCyan) {
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(14),
