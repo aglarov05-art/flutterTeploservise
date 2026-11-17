@@ -64,6 +64,7 @@ APILoginResponse _$APILoginResponseFromJson(Map<String, dynamic> json) =>
       refreshToken: json['refresh_token'] as String?,
       tokenType: json['token_type'] as String,
       organizationId: (json['organization_id'] as num?)?.toInt(),
+      organizationName: json['organization_name'] as String?,
       isSuperadmin: json['is_superadmin'] as bool? ?? false,
     );
 
@@ -73,5 +74,6 @@ Map<String, dynamic> _$APILoginResponseToJson(APILoginResponse instance) =>
       'refresh_token': instance.refreshToken,
       'token_type': instance.tokenType,
       'organization_id': instance.organizationId,
+      'organization_name': instance.organizationName,
       'is_superadmin': instance.isSuperadmin,
     };

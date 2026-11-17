@@ -112,6 +112,8 @@ class APILoginResponse {
   /// чужой организации.
   @JsonKey(name: 'organization_id')
   final int? organizationId;
+  @JsonKey(name: 'organization_name')
+  final String? organizationName;
   @JsonKey(name: 'is_superadmin', defaultValue: false)
   final bool isSuperadmin;
 
@@ -120,6 +122,7 @@ class APILoginResponse {
     this.refreshToken,
     required this.tokenType,
     this.organizationId,
+    this.organizationName,
     this.isSuperadmin = false,
   });
 

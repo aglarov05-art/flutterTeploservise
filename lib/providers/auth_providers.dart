@@ -29,22 +29,26 @@ class AuthState {
   final AuthStatus status;
   final String? errorMessage;
   final bool isLoading;
+  final String? organizationName;
 
   AuthState({
     required this.status,
     this.errorMessage,
     this.isLoading = false,
+    this.organizationName,
   });
 
   AuthState copyWith({
     AuthStatus? status,
     String? errorMessage,
     bool? isLoading,
+    String? organizationName,
   }) {
     return AuthState(
       status: status ?? this.status,
       errorMessage: errorMessage ?? this.errorMessage,
       isLoading: isLoading ?? this.isLoading,
+      organizationName: organizationName ?? this.organizationName,
     );
   }
 }
@@ -217,7 +221,7 @@ class Auth extends _$Auth {
       // Профиль предыдущего пользователя (и его право работать без сети)
       // не должен пережить вход другого человека на этом устройстве.
       await UserCacheService.clear();
-      await authService.login(username, password);
+      final loginResponse = await authService.login(username, password);
       ref.invalidate(currentUserProvider);
       // Кэш прав один на устройство и не привязан к пользователю. Если
       // предыдущий сеанс завершился некорректно (приложение убили, logout
@@ -235,7 +239,11 @@ class Auth extends _$Auth {
       // стечении обстоятельств он оставался с пустым кэшем до
       // перезапуска приложения.
       ref.invalidate(mapDataProvider);
-      state = state.copyWith(status: AuthStatus.authenticated, isLoading: false);
+      state = state.copyWith(
+        status: AuthStatus.authenticated,
+        isLoading: false,
+        organizationName: loginResponse.organizationName,
+      );
       _onAuthenticated();
     } catch (e) {
       logDebug('🔥 [AuthProvider] Caught error: $e, type: ${e.runtimeType}');

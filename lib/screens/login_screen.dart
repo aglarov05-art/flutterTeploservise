@@ -72,7 +72,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
           final svc = ref.read(savedCredentialsServiceProvider);
           await svc.save(SavedCredential(
             serverId: server.id,
-            serverName: server.name,
+            serverName: state.organizationName ?? server.name,
             username: _usernameController.text.trim(),
             password: _passwordController.text,
           ));
