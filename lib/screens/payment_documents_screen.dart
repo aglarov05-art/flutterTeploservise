@@ -83,16 +83,16 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     if (widget.accountId != null) params['account_id'] = widget.accountId;
     if (_selectedPeriod != null) params['period_date'] = _selectedPeriod;
     if (_selectedLocationId != null) params['location_id'] = _selectedLocationId;
-    if (_searchController.text.trim().isNotEmpty) {
-      params['search'] = _searchController.text.trim();
-      // При поиске дом,кв — сортировать по квартире
-      if (RegExp(r'^\d+\s*[,.]\s*\d+$').hasMatch(_searchController.text.trim())) {
+    params['sort_by'] = _sortBy;
+    params['sort_order'] = _sortOrder;
+    final searchText = _searchController.text.trim();
+    if (searchText.isNotEmpty) {
+      params['search'] = searchText;
+      // При поиске дом,кв (включая литеру, напр. «150а,10») — сортировать по квартире
+      if (RegExp(r'^\d+[а-яёa-zA-Z]?\s*[,.]\s*\d+[а-яёa-zA-Z]?$').hasMatch(searchText)) {
         params['sort_by'] = 'apartment';
         params['sort_order'] = 'asc';
       }
-    } else {
-      params['sort_by'] = _sortBy;
-      params['sort_order'] = _sortOrder;
     }
     if (_hasDebt) params['has_debt'] = true;
     if (_hasOverpayment) params['has_overpayment'] = true;
