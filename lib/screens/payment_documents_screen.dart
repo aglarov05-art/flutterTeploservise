@@ -145,7 +145,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       final params = _buildQueryParams();
       params['limit'] = 200;
       
-      final response = await dio.get('/payment-documents/', queryParameters: params);
+      final response = await dio.get(
+        '/payment-documents/',
+        queryParameters: params,
+        options: Options(receiveTimeout: const Duration(minutes: 5)),
+      );
 
       if (response.statusCode == 200) {
         final data = response.data as Map<String, dynamic>;
@@ -1503,8 +1507,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      '${doc['account_number'] ?? '-'}  •  ${doc['address'] ?? ''}',
+                      '${doc['account_number'] ?? '-'}  •  ${doc['address'] ?? doc['location_name'] ?? ''}',
                       style: TextStyle(fontSize: isWide ? 12 : 11, color: theme.colorScheme.onSurfaceVariant),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: 6),
                     // Мини-баланс

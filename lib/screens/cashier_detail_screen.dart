@@ -250,7 +250,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       const SizedBox(height: 8),
       _infoRow(Icons.credit_card, d['account_number'] ?? '—', theme),
       const SizedBox(height: 4),
-      _infoRow(Icons.location_on, d['address'] ?? '—', theme),
+      _infoRow(Icons.location_on, d['address'] ?? d['location_name'] ?? '—', theme),
       const SizedBox(height: 4),
       _infoRow(Icons.calendar_today, _formatPeriod(d['period_date']), theme, bold: true),
       if (d['area'] != null) ...[
