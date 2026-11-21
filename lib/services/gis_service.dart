@@ -413,8 +413,11 @@ class GisService {
         // передаём только если оператор её выбрал.
         'boiler_house_id': ?boilerHouseId,
       },
-      // Разбор большого файла на сервере может занять минуту.
-      options: Options(receiveTimeout: const Duration(minutes: 3)),
+      // Разбор большого файла на сервере (10k+ ЛС) может занять несколько минут.
+      options: Options(
+        sendTimeout: const Duration(minutes: 5),
+        receiveTimeout: const Duration(minutes: 10),
+      ),
     );
     return GisImportResult.fromJson(response.data as Map<String, dynamic>);
   }
