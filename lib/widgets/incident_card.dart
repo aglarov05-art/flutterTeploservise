@@ -26,6 +26,10 @@ class IncidentCard extends StatefulWidget {
   final int unreadChatCount;
   final int incidentId;
   final String? affectedHousesText;
+  final String? description;
+  final String? lastChatMessageText;
+  final String? lastChatMessageAuthor;
+  final String? lastChatMessageTime;
   /// Какие поля показывать — ключи из `kIncidentCardFields`.
   /// Отсутствующий ключ = показывать: скрыто только то, что пользователь
   /// скрыл осознанно.
@@ -55,6 +59,10 @@ class IncidentCard extends StatefulWidget {
     this.unreadChatCount = 0,
     this.incidentId = 0,
     this.affectedHousesText,
+    this.description,
+    this.lastChatMessageText,
+    this.lastChatMessageAuthor,
+    this.lastChatMessageTime,
     this.fieldVisibility = const {},
     this.onTap,
   });
@@ -419,6 +427,11 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
   List<Widget> _buildSections(BuildContext context) {
     final sections = <Widget>[];
 
+    if (_shows('description') &&
+        widget.description != null &&
+        widget.description!.trim().isNotEmpty) {
+      sections.add(_buildDescriptionSection(context));
+    }
     if (_shows('assignee')) {
       sections.add(_buildActionRow(
         context,
@@ -451,6 +464,11 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
         icon: Icons.people,
         text: 'Без услуг: ${widget.affectedPopulationCount} чел.',
       ));
+    }
+    if (_shows('lastChatMessage') &&
+        widget.lastChatMessageText != null &&
+        widget.lastChatMessageText!.trim().isNotEmpty) {
+      sections.add(_buildLastChatMessageSection(context));
     }
 
     if (sections.isEmpty) return const [];
@@ -676,6 +694,129 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     );
   }
 
+
+  Widget _buildDescriptionSection(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12.0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1.0),
+            child: Icon(
+              Icons.description_outlined,
+              size: 18,
+              color: onSurface.withAlpha(140),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              widget.description!.trim(),
+              style: TextStyle(
+                color: onSurface.withAlpha(210),
+                fontSize: 13.5,
+                height: 1.35,
+              ),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLastChatMessageSection(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final hasUnread = widget.unreadChatCount > 0;
+    final accentColor = hasUnread ? AppTheme.primaryBlue : onSurface.withAlpha(140);
+    final hasAuthor = widget.lastChatMessageAuthor != null &&
+        widget.lastChatMessageAuthor!.isNotEmpty;
+    final hasTime = widget.lastChatMessageTime != null &&
+        widget.lastChatMessageTime!.isNotEmpty;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10.0),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: hasUnread
+              ? AppTheme.primaryBlue.withAlpha(isDark ? 35 : 18)
+              : onSurface.withAlpha(isDark ? 15 : 10),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 2.0),
+              child: Icon(
+                Icons.chat_bubble_outline,
+                size: 16,
+                color: accentColor,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (hasAuthor || hasTime) ...[
+                    Row(
+                      children: [
+                        if (hasAuthor)
+                          Expanded(
+                            child: Text(
+                              widget.lastChatMessageAuthor!,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: hasUnread
+                                    ? AppTheme.primaryBlue
+                                    : onSurface.withAlpha(160),
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          )
+                        else
+                          const Spacer(),
+                        if (hasTime) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            widget.lastChatMessageTime!,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: onSurface.withAlpha(110),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                  ],
+                  Text(
+                    widget.lastChatMessageText!.trim(),
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: onSurface.withAlpha(220),
+                      height: 1.3,
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _buildActionRow(
     BuildContext context, {

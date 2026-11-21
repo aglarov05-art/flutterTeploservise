@@ -156,6 +156,11 @@ IncidentResponse _$IncidentResponseFromJson(Map<String, dynamic> json) =>
       supplyFullyStopped: json['supply_fully_stopped'] as bool?,
       colorStatus: json['color_status'] as String?,
       autoResolveOnFinish: json['auto_resolve_on_finish'] as bool? ?? false,
+      lastComment: json['last_comment'] == null
+          ? null
+          : IncidentComment.fromJson(
+              json['last_comment'] as Map<String, dynamic>,
+            ),
       gisAppealGuid: json['gis_appeal_guid'] as String?,
       gisAppealNumber: json['gis_appeal_number'] as String?,
       gisAppealDate: json['gis_appeal_date'] as String?,
@@ -210,6 +215,7 @@ Map<String, dynamic> _$IncidentResponseToJson(IncidentResponse instance) =>
       'supply_fully_stopped': instance.supplyFullyStopped,
       'color_status': instance.colorStatus,
       'auto_resolve_on_finish': instance.autoResolveOnFinish,
+      'last_comment': instance.lastComment,
       'gis_appeal_guid': instance.gisAppealGuid,
       'gis_appeal_number': instance.gisAppealNumber,
       'gis_appeal_date': instance.gisAppealDate,

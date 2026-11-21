@@ -26,7 +26,10 @@ class SyncRepository {
   // Incidents
   // ----------------------------------------------------------------------
 
-  Future<void> upsertIncidents(List<IncidentResponse> incidents) async {
+  Future<void> upsertIncidents(
+    List<IncidentResponse> incidents, {
+    bool reconcileLastComments = false,
+  }) async {
     if (incidents.isEmpty) return;
 
     // OFFLINE: у инцидента есть правка, сделанная без сети и ещё не
@@ -62,6 +65,30 @@ class SyncRepository {
               ..where((t) => t.incidentId.isIn(incidentIdsWithPhotos) &
                   t.backendId.isBiggerThanValue(0)))
             .go();
+      }
+
+      if (reconcileLastComments) {
+        final noCommentIds = incidents
+            .where((i) => i.lastComment == null)
+            .map((i) => i.id)
+            .toList();
+        if (noCommentIds.isNotEmpty) {
+          await (_db.delete(_db.incidentComments)
+                ..where((t) =>
+                    t.incidentId.isIn(noCommentIds) &
+                    t.backendId.isBiggerThanValue(0)))
+              .go();
+        }
+        for (final incident in incidents) {
+          final lc = incident.lastComment;
+          if (lc != null) {
+            await (_db.delete(_db.incidentComments)
+                  ..where((t) =>
+                      t.incidentId.equals(incident.id) &
+                      t.backendId.isBiggerThanValue(lc.id)))
+                .go();
+          }
+        }
       }
 
       // 1.5. Clean up temporary offline duplicate rows that have the same incidentUUID
@@ -129,11 +156,81 @@ class SyncRepository {
               );
             }
           }
+
+          if (incident.lastComment != null) {
+            final lc = incident.lastComment!;
+            batch.insert(
+              _db.incidentComments,
+              IncidentCommentsCompanion.insert(
+                backendId: Value(lc.id),
+                incidentId: Value(incident.id),
+                commentText: lc.text,
+                createdAt: DateTime.tryParse(lc.createdAt) ?? DateTime.now(),
+                isSystemMessage: Value(lc.isSystemMessage),
+                userId: Value(lc.userId),
+                authorName: Value(_extractCommentAuthorName(lc)),
+                authorPosition: const Value(null),
+                authorAvatarUrl: Value(lc.author?.avatarUrl),
+                id: lc.id.toString(),
+              ),
+              mode: InsertMode.insertOrReplace,
+            );
+          }
         }
       });
     });
     
     dev.log('✅ [SyncRepo] Upserted ${incidents.length} incidents', name: 'SYNC');
+  }
+
+  String? _extractCommentAuthorName(IncidentComment comment) {
+    String? fromAuthor(IncidentCommentAuthor? a) {
+      if (a == null) return null;
+      final parts = [
+        a.lastName?.trim(),
+        a.firstName?.trim(),
+        a.middleName?.trim(),
+      ].where((s) => s != null && s.isNotEmpty).cast<String>().toList();
+      if (parts.isNotEmpty) return parts.join(' ');
+      if (a.fullName != null && a.fullName!.trim().isNotEmpty) {
+        return a.fullName!.trim();
+      }
+      return null;
+    }
+
+    return fromAuthor(comment.author) ??
+        fromAuthor(comment.residentAuthor) ??
+        (comment.senderName != null && comment.senderName!.trim().isNotEmpty
+            ? comment.senderName!.trim()
+            : null);
+  }
+
+  IncidentComment _mapCommentDbToModel(IncidentCommentDb row) {
+    final uid = row.userId;
+    final isStaff = uid != null && uid != 0;
+    return IncidentComment(
+      id: row.backendId,
+      incidentId: row.incidentId ?? 0,
+      text: row.commentText,
+      createdAt: row.createdAt.toIso8601String(),
+      // Сохраняем «пусто» как пусто: userId == 0 для жильца означало бы
+      // сотрудника с нулевым id, и `isMine` в чате сравнивал бы 0 == 0.
+      userId: isStaff ? uid : null,
+      // author только для сотрудника. Раньше он создавался всегда, и у
+      // сообщения жильца получался автор с id=0 и пустым именем —
+      // displayName выводил «ID 0» вместо имени.
+      author: isStaff
+          ? IncidentCommentAuthor(
+              id: uid,
+              fullName: row.authorName,
+              avatarUrl: row.authorAvatarUrl,
+            )
+          : null,
+      // Для жильца имя лежит в authorName — отдаём как senderName,
+      // displayName подхватит его.
+      senderName: isStaff ? null : row.authorName,
+      isSystemMessage: row.isSystemMessage,
+    );
   }
 
   Future<void> upsertComments(int incidentId, List<IncidentComment> comments) async {
@@ -147,16 +244,14 @@ class SyncRepository {
             backendId: Value(comment.id),
             incidentId: Value(comment.incidentId),
             commentText: comment.text,
-            createdAt: DateTime.parse(comment.createdAt),
+            createdAt: DateTime.tryParse(comment.createdAt) ?? DateTime.now(),
             isSystemMessage: Value(comment.isSystemMessage),
             userId: Value(comment.userId),
             // Имя берём по цепочке сотрудник → жилец → имя в самом
             // сообщении. Раньше сохранялся только author?.fullName, поэтому
             // автор-жилец терялся при записи в локальную БД, и чат, который
             // читает из Drift (а не из API), подписывал его «ID 0».
-            authorName: Value(comment.author?.fullName ??
-                comment.residentAuthor?.fullName ??
-                comment.senderName),
+            authorName: Value(_extractCommentAuthorName(comment)),
             authorPosition: Value(null),
             authorAvatarUrl: Value(comment.author?.avatarUrl),
             id: comment.id.toString(),
@@ -180,35 +275,7 @@ class SyncRepository {
           ..where((t) => t.incidentId.equals(incidentId))
           ..orderBy([(t) => OrderingTerm(expression: t.createdAt, mode: OrderingMode.asc)]))
         .watch()
-        .map((rows) {
-      return rows.map((row) {
-        final uid = row.userId;
-        final isStaff = uid != null && uid != 0;
-        return IncidentComment(
-          id: row.backendId,
-          incidentId: row.incidentId ?? 0,
-          text: row.commentText,
-          createdAt: row.createdAt.toIso8601String(),
-          // Сохраняем «пусто» как пусто: userId == 0 для жильца означало бы
-          // сотрудника с нулевым id, и `isMine` в чате сравнивал бы 0 == 0.
-          userId: isStaff ? uid : null,
-          // author только для сотрудника. Раньше он создавался всегда, и у
-          // сообщения жильца получался автор с id=0 и пустым именем —
-          // displayName выводил «ID 0» вместо имени.
-          author: isStaff
-              ? IncidentCommentAuthor(
-                  id: uid,
-                  fullName: row.authorName,
-                  avatarUrl: row.authorAvatarUrl,
-                )
-              : null,
-          // Для жильца имя лежит в authorName — отдаём как senderName,
-          // displayName подхватит его.
-          senderName: isStaff ? null : row.authorName,
-          isSystemMessage: row.isSystemMessage,
-        );
-      }).toList();
-    });
+        .map((rows) => rows.map(_mapCommentDbToModel).toList());
   }
 
   Future<void> upsertIncidentPhotos(int incidentId, List<PhotoInfo> photos) async {
@@ -244,6 +311,7 @@ class SyncRepository {
         _db.incidentPhotos,
         _db.affectedHouses,
         _db.savedLocations,
+        _db.incidentComments,
       },
     ).watch()
       .transform(_DebounceStreamTransformer(const Duration(milliseconds: 300), leading: true))
@@ -264,12 +332,20 @@ class SyncRepository {
           (_db.select(_db.affectedHouses).join([
             innerJoin(_db.savedLocations, _db.savedLocations.backendId.equalsExp(_db.affectedHouses.savedLocationId)),
           ])..where(_db.affectedHouses.incidentId.isIn(incidentIds))).get(),
+          // Latest chat message per incident
+          (_db.select(_db.incidentComments)
+            ..where((t) => t.incidentId.isIn(incidentIds))
+            ..orderBy([
+              (t) => OrderingTerm(expression: t.createdAt, mode: OrderingMode.desc),
+              (t) => OrderingTerm(expression: t.backendId, mode: OrderingMode.desc),
+            ])).get(),
         ]);
 
         final fetchMs = stopwatch.elapsedMilliseconds;
         
         final allPhotos = results[0] as List<IncidentPhotoDb>;
         final allAffectedHouses = results[1] as List<TypedResult>;
+        final allComments = results[2] as List<IncidentCommentDb>;
 
         // Organize relations by incident ID for O(1) access
         final photosByIncident = <int, List<IncidentPhotoDb>>{};
@@ -284,6 +360,14 @@ class SyncRepository {
           housesByIncident.putIfAbsent(id, () => []).add(row);
         }
 
+        final lastCommentByIncident = <int, IncidentComment>{};
+        for (final c in allComments) {
+          final id = c.incidentId;
+          if (id != null) {
+            lastCommentByIncident.putIfAbsent(id, () => _mapCommentDbToModel(c));
+          }
+        }
+
         final responses = <IncidentResponse>[];
         for (final row in rows) {
           final inc = row.readTable(_db.incidents);
@@ -295,6 +379,7 @@ class SyncRepository {
             boilerHouse: bh,
             affectedHousesRows: housesByIncident[incidentId] ?? [],
             photos: photosByIncident[incidentId] ?? [],
+            lastComment: lastCommentByIncident[incidentId],
           );
 
           responses.add(res);
@@ -1467,6 +1552,7 @@ class SyncRepository {
     BoilerHouseDb? boilerHouse,
     required List<TypedResult> affectedHousesRows,
     required List<IncidentPhotoDb> photos,
+    IncidentComment? lastComment,
   }) {
     final baseUrlPrefix = AppConstants.baseUrl.split('/api/v1')[0];
 
@@ -1521,6 +1607,7 @@ class SyncRepository {
       inactiveBoilerNumbers: _parseInactiveBoilerNumbers(incident.inactiveBoilerNumbers),
       supplyFullyStopped: incident.supplyFullyStopped,
       colorStatus: incident.colorStatus,
+      lastComment: lastComment,
       // ─── ГИС ЖКХ ───
       gisAppealGuid: incident.gisAppealGuid,
       gisAppealNumber: incident.gisAppealNumber,

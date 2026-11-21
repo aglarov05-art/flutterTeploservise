@@ -51,6 +51,12 @@ const List<IncidentCardField> kIncidentCardFields = [
     icon: Icons.home_outlined,
   ),
   IncidentCardField(
+    key: 'description',
+    label: 'Описание инцидента',
+    description: 'Текст описания в карточке',
+    icon: Icons.description_outlined,
+  ),
+  IncidentCardField(
     key: 'assignee',
     label: 'Ответственный',
     description: 'Кто назначен на инцидент',
@@ -79,6 +85,12 @@ const List<IncidentCardField> kIncidentCardFields = [
     label: 'Население',
     description: 'Сколько людей без услуг',
     icon: Icons.people,
+  ),
+  IncidentCardField(
+    key: 'lastChatMessage',
+    label: 'Последнее сообщение чата',
+    description: 'Последнее сообщение из чата, если оно есть',
+    icon: Icons.chat_bubble_outline,
   ),
 ];
 

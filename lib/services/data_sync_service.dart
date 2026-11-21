@@ -461,8 +461,13 @@ class DataSyncService {
   }
 
   Future<void> _handleComment(String actionType, dynamic entityId, Map<String, dynamic>? entityData) async {
-    // We only care about creates/updates for now
-    if (actionType == 'delete') return;
+    if (actionType == 'delete') {
+      final id = _parseInt(entityId) ?? _parseInt(entityData?['id']);
+      if (id != null && id > 0) {
+        await _syncRepo.deleteComment(id);
+      }
+      return;
+    }
 
     if (entityData != null) {
       try {

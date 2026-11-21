@@ -148,6 +148,12 @@ class IncidentViewModel {
   final String resolvedColorStatus;
   /// Полные названия домов, включённых в инцидент
   final String? affectedHousesText;
+  /// Описание инцидента (если заполнено)
+  final String? descriptionText;
+  /// Последнее сообщение из чата инцидента (если есть)
+  final String? lastChatMessageText;
+  final String? lastChatMessageAuthor;
+  final String? lastChatMessageTime;
 
   IncidentViewModel({
     required this.raw,
@@ -163,6 +169,10 @@ class IncidentViewModel {
     this.supplyFullyStopped = false,
     required this.resolvedColorStatus,
     this.affectedHousesText,
+    this.descriptionText,
+    this.lastChatMessageText,
+    this.lastChatMessageAuthor,
+    this.lastChatMessageTime,
   });
 }
 
@@ -315,6 +325,48 @@ IncidentViewModel _createViewModel(IncidentResponse inc, String? boilerHouseDeta
     }
   }
 
+  // 10. Описание инцидента
+  final rawDescription = inc.description?.trim();
+  final descriptionText =
+      (rawDescription != null && rawDescription.isNotEmpty) ? rawDescription : null;
+
+  // 11. Последнее сообщение чата (если есть)
+  String? lastChatMessageText;
+  String? lastChatMessageAuthor;
+  String? lastChatMessageTime;
+  final lc = inc.lastComment;
+  if (lc != null && lc.text.trim().isNotEmpty) {
+    lastChatMessageText = lc.text.trim();
+    final hasExplicitAuthorName =
+        (lc.author?.firstName?.trim().isNotEmpty ?? false) ||
+        (lc.author?.lastName?.trim().isNotEmpty ?? false) ||
+        (lc.author?.fullName?.trim().isNotEmpty ?? false) ||
+        (lc.residentAuthor?.firstName?.trim().isNotEmpty ?? false) ||
+        (lc.residentAuthor?.lastName?.trim().isNotEmpty ?? false) ||
+        (lc.residentAuthor?.fullName?.trim().isNotEmpty ?? false) ||
+        (lc.senderName?.trim().isNotEmpty ?? false);
+    if (hasExplicitAuthorName) {
+      lastChatMessageAuthor = lc.displayName;
+    } else if (lc.userId != null && usersMap[lc.userId] != null) {
+      lastChatMessageAuthor = usersMap[lc.userId].formattedDisplayName;
+    } else {
+      lastChatMessageAuthor = lc.displayName;
+    }
+    final dt = DateTime.tryParse(lc.createdAt)?.toLocal();
+    if (dt != null) {
+      final now = DateTime.now();
+      final hh = dt.hour.toString().padLeft(2, '0');
+      final mm = dt.minute.toString().padLeft(2, '0');
+      if (dt.year == now.year && dt.month == now.month && dt.day == now.day) {
+        lastChatMessageTime = '$hh:$mm';
+      } else {
+        final dd = dt.day.toString().padLeft(2, '0');
+        final mo = dt.month.toString().padLeft(2, '0');
+        lastChatMessageTime = '$dd.$mo $hh:$mm';
+      }
+    }
+  }
+
   return IncidentViewModel(
     raw: inc,
     boilerHouseDetail: boilerHouseDetail,
@@ -329,6 +381,10 @@ IncidentViewModel _createViewModel(IncidentResponse inc, String? boilerHouseDeta
     supplyFullyStopped: inc.supplyFullyStopped ?? false,
     resolvedColorStatus: resolvedColorStatus,
     affectedHousesText: affectedHousesText,
+    descriptionText: descriptionText,
+    lastChatMessageText: lastChatMessageText,
+    lastChatMessageAuthor: lastChatMessageAuthor,
+    lastChatMessageTime: lastChatMessageTime,
   );
 }
 

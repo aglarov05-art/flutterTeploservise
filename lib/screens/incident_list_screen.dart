@@ -114,6 +114,12 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       ),
       body: RefreshIndicator(
         onRefresh: () async {
+          if (!ref.read(isOfflineProvider)) {
+            try {
+              await ref.read(incidentServiceProvider).getAllIncidents();
+            } catch (_) {}
+            await ref.read(unreadCountsProvider.notifier).fetchAll();
+          }
           ref.invalidate(allIncidentsProvider);
         },
         child: viewModelsAsync.when(
@@ -323,6 +329,10 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             isOverdue: sortedInc.isOverdue,
             boilerHouseDetail: sortedVm.boilerHouseDetail,
             affectedHousesText: sortedVm.affectedHousesText,
+            description: sortedVm.descriptionText,
+            lastChatMessageText: sortedVm.lastChatMessageText,
+            lastChatMessageAuthor: sortedVm.lastChatMessageAuthor,
+            lastChatMessageTime: sortedVm.lastChatMessageTime,
             unreadChatCount: unreadCounts[sortedInc.id] ?? 0,
             incidentId: sortedInc.id,
             onTap: () {

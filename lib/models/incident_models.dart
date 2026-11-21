@@ -210,6 +210,9 @@ class IncidentResponse {
   /// Автоматически завершить инцидент по наступлении finishedAt
   final bool autoResolveOnFinish;
 
+  /// Последнее сообщение из чата инцидента (если есть)
+  final IncidentComment? lastComment;
+
   // ─── ГИС ЖКХ: обращение с портала ───
   //
   // Заполнено ТОЛЬКО у инцидентов, загруженных из выгрузки обращений.
@@ -280,6 +283,7 @@ class IncidentResponse {
     this.supplyFullyStopped,
     this.colorStatus,
     this.autoResolveOnFinish = false,
+    this.lastComment,
     this.gisAppealGuid,
     this.gisAppealNumber,
     this.gisAppealDate,

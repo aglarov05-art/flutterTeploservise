@@ -23,12 +23,19 @@ class IncidentService {
 
   Future<List<IncidentResponse>> getAllIncidents() async {
     final response = await _dio.get('/incidents/');
-    final incidents = (response.data as List)
+    final rawList = response.data as List;
+    final hasLastCommentField = rawList.isNotEmpty &&
+        rawList.first is Map &&
+        (rawList.first as Map).containsKey('last_comment');
+    final incidents = rawList
         .map((e) => IncidentResponse.fromJson(e))
         .toList();
     
     // Cache to local DB
-    await _syncRepository.upsertIncidents(incidents);
+    await _syncRepository.upsertIncidents(
+      incidents,
+      reconcileLastComments: hasLastCommentField,
+    );
     
     // Remove local incidents that no longer exist on the server
     await _syncRepository.reconcileIncidents(incidents.map((i) => i.id).toList());
