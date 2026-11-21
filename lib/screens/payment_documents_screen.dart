@@ -11,6 +11,46 @@ import '../services/base_api_service.dart';
 import 'cashier_detail_screen.dart';
 import 'cashier_help_screen.dart';
 
+/// Собирает query-параметры для GET `/payment-documents/` и `/statistics`.
+///
+/// Вынесено в чистую функцию для unit-тестов: при поиске (напр. `150а`)
+/// выбранная сортировка сохраняется, а для формата `дом,кв` (`25,10`,
+/// `150а,10`) принудительно сортируется по квартире по возрастанию.
+Map<String, dynamic> buildPaymentDocumentsQueryParams({
+  int? accountId,
+  String? periodDate,
+  int? locationId,
+  String search = '',
+  required String sortBy,
+  required String sortOrder,
+  bool hasDebt = false,
+  bool hasOverpayment = false,
+  double? minDebt,
+  double? maxDebt,
+}) {
+  final params = <String, dynamic>{};
+  if (accountId != null) params['account_id'] = accountId;
+  if (periodDate != null) params['period_date'] = periodDate;
+  if (locationId != null) params['location_id'] = locationId;
+  params['sort_by'] = sortBy;
+  params['sort_order'] = sortOrder;
+  final searchText = search.trim();
+  if (searchText.isNotEmpty) {
+    params['search'] = searchText;
+    // При поиске дом,кв (включая литеру, напр. «150а,10») — сортировать по квартире
+    if (RegExp(r'^\d+[а-яёА-ЯЁa-zA-Z]?\s*[,.]\s*\d+[а-яёА-ЯЁa-zA-Z]?$')
+        .hasMatch(searchText)) {
+      params['sort_by'] = 'apartment';
+      params['sort_order'] = 'asc';
+    }
+  }
+  if (hasDebt) params['has_debt'] = true;
+  if (hasOverpayment) params['has_overpayment'] = true;
+  if (minDebt != null) params['min_debt'] = minDebt;
+  if (maxDebt != null) params['max_debt'] = maxDebt;
+  return params;
+}
+
 /// Экран платежных документов с поиском, фильтрами, сортировкой и экспортом
 class PaymentDocumentsScreen extends ConsumerStatefulWidget {
   final int? accountId;
@@ -78,28 +118,18 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     super.dispose();
   }
 
-  Map<String, dynamic> _buildQueryParams() {
-    final params = <String, dynamic>{};
-    if (widget.accountId != null) params['account_id'] = widget.accountId;
-    if (_selectedPeriod != null) params['period_date'] = _selectedPeriod;
-    if (_selectedLocationId != null) params['location_id'] = _selectedLocationId;
-    params['sort_by'] = _sortBy;
-    params['sort_order'] = _sortOrder;
-    final searchText = _searchController.text.trim();
-    if (searchText.isNotEmpty) {
-      params['search'] = searchText;
-      // При поиске дом,кв (включая литеру, напр. «150а,10») — сортировать по квартире
-      if (RegExp(r'^\d+[а-яёa-zA-Z]?\s*[,.]\s*\d+[а-яёa-zA-Z]?$').hasMatch(searchText)) {
-        params['sort_by'] = 'apartment';
-        params['sort_order'] = 'asc';
-      }
-    }
-    if (_hasDebt) params['has_debt'] = true;
-    if (_hasOverpayment) params['has_overpayment'] = true;
-    if (_minDebt != null) params['min_debt'] = _minDebt;
-    if (_maxDebt != null) params['max_debt'] = _maxDebt;
-    return params;
-  }
+  Map<String, dynamic> _buildQueryParams() => buildPaymentDocumentsQueryParams(
+        accountId: widget.accountId,
+        periodDate: _selectedPeriod,
+        locationId: _selectedLocationId,
+        search: _searchController.text,
+        sortBy: _sortBy,
+        sortOrder: _sortOrder,
+        hasDebt: _hasDebt,
+        hasOverpayment: _hasOverpayment,
+        minDebt: _minDebt,
+        maxDebt: _maxDebt,
+      );
 
   Future<void> _loadPeriods() async {
     try {

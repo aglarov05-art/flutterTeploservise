@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:path_provider/path_provider.dart';
 import '../services/incident_schedule_manager.dart';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -34,7 +33,6 @@ import '../services/permission_service.dart';
 import '../services/base_api_service.dart';
 import '../utils/address_search_helper.dart';
 import '../utils/app_theme.dart';
-import '../utils/constants.dart';
 import '../providers/map_tile_provider.dart';
 import '../services/chat_read_service.dart';
 import '../widgets/base_card.dart';
@@ -2887,8 +2885,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
         options: Options(responseType: ResponseType.bytes),
       );
 
-      // Определяем расширение из имени файла
-      final ext = title.contains('.') ? title.substring(title.lastIndexOf('.')) : '';
       final bytes = response.data as List<int>;
       
       // Диалог «Сохранить как»

@@ -4,19 +4,10 @@
 // план работ: для каждой работы — значения по месяцам (дата/кол-во),
 // автозаполнение по характеристикам дома.
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:dio/dio.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
-
-/// Значения одного месяца плана.
-class _MonthValue {
-  final int month;
-  String? value; // число 0-99 или даты DD.MM.YYYY через ";"
-
-  _MonthValue({required this.month, this.value});
-}
 
 /// Данные одной работы плана.
 class _PlanItem {
