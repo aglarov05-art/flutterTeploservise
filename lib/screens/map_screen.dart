@@ -17,9 +17,10 @@ import 'action_log_list_screen.dart';
 import 'profile_screen.dart';
 import 'settings_screen.dart';
 import 'incident_reports_screen.dart';
-import 'data_import_screen.dart';
-import 'management_company_list_screen.dart';
+import 'reports_screen.dart';
+import 'custom_report_screen.dart';
 import 'accounts_list_screen.dart';
+import 'payment_documents_screen.dart';
 import '../providers/offline_edit_permission.dart';
 import '../widgets/connectivity_banner.dart';
 import '../providers/map_providers.dart';
@@ -50,6 +51,7 @@ import '../providers/connectivity_provider.dart';
 import '../utils/offline_write.dart';
 import '../widgets/sync_status_badge.dart';
 import '../widgets/offline_guard.dart';
+import '../widgets/map_floating_menu.dart';
 
 class MapScreen extends ConsumerStatefulWidget {
   const MapScreen({super.key});
@@ -73,7 +75,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
   LatLng? _tappedPosition;
 
   final DraggableScrollableController _sheetController = DraggableScrollableController();
-  bool _isSheetHidden = false;
   bool _isMenuOpen = false;
 
   /// Предзагрузка тайлов соседних уровней зума
@@ -245,9 +246,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   void _onMapTap() {
-    setState(() {
-      _isMenuOpen = false;
-    });
+    if (_isMenuOpen) {
+      _closeMenu();
+      return;
+    }
 
     if (_tappedItem != null) {
       _dismissPopup();
@@ -375,18 +377,52 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   void _toggleSheet() {
+    if (!_sheetController.isAttached) return;
     if (_sheetController.size > 0.1) {
-      _sheetController.animateTo(0.05, duration: const Duration(milliseconds: 300), curve: Curves.easeInOut);
-      setState(() => _isSheetHidden = true);
+      _collapseSheet();
     } else {
-      _sheetController.animateTo(0.5, duration: const Duration(milliseconds: 300), curve: Curves.easeInOut);
-      setState(() => _isSheetHidden = false);
+      _expandSheet();
+    }
+  }
+
+  void _collapseSheet() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (_sheetController.isAttached && _sheetController.size > 0.06) {
+      _sheetController.animateTo(
+        0.05,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+      );
     }
   }
 
   void _expandSheet() {
-    _sheetController.animateTo(0.5, duration: const Duration(milliseconds: 300), curve: Curves.easeInOut);
-    setState(() => _isSheetHidden = false);
+    if (_sheetController.isAttached) {
+      _sheetController.animateTo(
+        0.5,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  void _toggleMenu() {
+    final willOpen = !_isMenuOpen;
+    setState(() {
+      _isMenuOpen = willOpen;
+      if (willOpen) {
+        _tappedItem = null;
+        _tappedPosition = null;
+      }
+    });
+    if (willOpen) {
+      _collapseSheet();
+    }
+  }
+
+  void _closeMenu() {
+    if (!_isMenuOpen) return;
+    setState(() => _isMenuOpen = false);
   }
 
   void _clearBoilerHouseFilter() {
@@ -568,15 +604,32 @@ class _MapScreenState extends ConsumerState<MapScreen>
             ),
           ),
 
-          // 4. Top-Right Floating Menu Button
+          // 4. Draggable Bottom Sheet with Search Bar Inside
+          _buildDraggableSheet(mapData, sections),
+
+          // 5. Menu Backdrop — закрывает меню тапом вне панели, не дёргая карту
+          Positioned.fill(
+            child: IgnorePointer(
+              ignoring: !_isMenuOpen,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _closeMenu,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  color: _isMenuOpen
+                      ? Colors.black.withValues(alpha: 0.22)
+                      : Colors.transparent,
+                ),
+              ),
+            ),
+          ),
+
+          // 6. Top-Right Floating Menu Button (поверх таблицы и backdrop)
           Positioned(
             top: MediaQuery.of(context).padding.top + 12,
             right: 12,
             child: _buildFloatingMenu(),
           ),
-
-          // 5. Draggable Bottom Sheet with Search Bar Inside
-          _buildDraggableSheet(mapData, sections),
 
           if (mapData.isLoading)
             const Center(child: CircularProgressIndicator()),
@@ -631,216 +684,108 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   Widget _buildFloatingMenu() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        // Main trigger button
-        GestureDetector(
-          onTap: () {
-            setState(() {
-              _isMenuOpen = !_isMenuOpen;
-            });
-          },
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 250),
-            curve: Curves.easeOutCubic,
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              gradient: _isMenuOpen
-                  ? const LinearGradient(colors: [Color(0xFFFF6B6B), Color(0xFFEE5A24)])
-                  : const LinearGradient(colors: [AppTheme.primaryBlue, Color(0xFF4A90D9)]),
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: (_isMenuOpen ? const Color(0xFFFF6B6B) : AppTheme.primaryBlue).withValues(alpha: 0.4),
-                  blurRadius: 12,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 200),
-              transitionBuilder: (child, animation) => RotationTransition(
-                turns: Tween(begin: 0.5, end: 1.0).animate(animation),
-                child: FadeTransition(opacity: animation, child: child),
-              ),
-              child: Icon(
-                _isMenuOpen ? Icons.close_rounded : Icons.person_outline_rounded,
-                key: ValueKey(_isMenuOpen),
-                color: Colors.white,
-                size: 24,
-              ),
-            ),
-          ),
-        ),
-        
-        // Menu dropdown
-        AnimatedContainer(
-          duration: const Duration(milliseconds: 250),
-          curve: Curves.easeOutCubic,
-          height: _isMenuOpen ? null : 0,
-          clipBehavior: Clip.hardEdge,
-          decoration: const BoxDecoration(),
-          child: AnimatedOpacity(
-            duration: const Duration(milliseconds: 200),
-            opacity: _isMenuOpen ? 1.0 : 0.0,
-            child: Container(
-              margin: const EdgeInsets.only(top: 12),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.92),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(15),
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.25),
-                    blurRadius: 24,
-                    offset: const Offset(0, 8),
-                  ),
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.08),
-                    blurRadius: 4,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-                child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _buildDropdownItem(
-                      Icons.person_rounded,
-                      'Профиль',
-                      const Color(0xFF6C5CE7),
-                      () {
-                        Navigator.push(context, MaterialPageRoute(builder: (_) => const ProfileScreen()));
-                      },
-                    ),
-                    if (ref.read(permissionStateProvider).hasPermission(PermissionKey.managementCompanyRead)) ...[
-                      _buildDropdownDivider(),
-                      _buildDropdownItem(
-                        Icons.business_rounded,
-                        'Управляющие компании',
-                        const Color(0xFF00B894),
-                        () {
-                          Navigator.push(context, MaterialPageRoute(builder: (_) => const ManagementCompanyListScreen()));
-                        },
-                      ),
-                    ],
-                    // Отчёты диспетчера о дежурстве: главный сценарий —
-                    // сдача смены главному инженеру.
-                    if (ref.read(permissionStateProvider).hasPermission(PermissionKey.reportRead)) ...[
-                      _buildDropdownDivider(),
-                      _buildDropdownItem(
-                        Icons.assignment_outlined,
-                        'Отчёты',
-                        const Color(0xFFFDAA1D),
-                        () {
-                          Navigator.push(context, MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'Отчёты по инцидентам', child: const IncidentReportsScreen())));
-                        },
-                        trailing: Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(60), size: 20),
-                      ),
-                    ],
-                    if (ref.read(permissionStateProvider).hasPermission(PermissionKey.dataImport)) ...[
-                      _buildDropdownDivider(),
-                      _buildDropdownItem(
-                        Icons.cloud_upload_outlined,
-                        'Импорт данных',
-                        const Color(0xFF00B894),
-                        () {
-                          Navigator.push(context, MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'Импорт данных', child: const DataImportScreen())));
-                        },
-                        trailing: Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(60), size: 20),
-                      ),
-                    ],
-                    _buildDropdownDivider(),
-                    _buildDropdownItem(
-                      Icons.search_rounded,
-                      'Найти',
-                      const Color(0xFF0984E3),
-                      () {
-                        if (_isSheetHidden) _toggleSheet();
-                      },
-                    ),
-                    _buildDropdownDivider(),
-                    _buildDropdownItem(
-                      Icons.settings_rounded,
-                      'Настройки',
-                      const Color(0xFF636E72),
-                      () {
-                        Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
+    final perms = ref.watch(permissionStateProvider);
 
-  Widget _buildDropdownItem(IconData icon, String label, Color accentColor, VoidCallback onTap, {Widget? trailing}) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
+    final entries = <MapMenuEntry>[
+      MapMenuEntry(
+        icon: Icons.person_rounded,
+        label: 'Профиль',
+        accentColor: const Color(0xFF6C5CE7),
         onTap: () {
-          setState(() => _isMenuOpen = false);
-          onTap();
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const ProfileScreen()),
+          );
         },
-        borderRadius: BorderRadius.circular(12),
-        splashColor: accentColor.withValues(alpha: 0.1),
-        highlightColor: accentColor.withValues(alpha: 0.05),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: accentColor.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(icon, color: accentColor, size: 19),
-              ),
-              const SizedBox(width: 12),
-              Flexible(
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.onSurface,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: -0.2,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              if (trailing != null) ...[
-                const SizedBox(width: 8),
-                trailing,
-              ],
-            ],
-          ),
-        ),
       ),
-    );
-  }
+      if (perms.hasPermission(PermissionKey.accountRead))
+        MapMenuEntry(
+          icon: Icons.receipt_long_outlined,
+          label: 'Платёжные документы',
+          accentColor: const Color(0xFFAF52DE),
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const PaymentDocumentsScreen()),
+            );
+          },
+        ),
+      // Подменю отчётов: отчёты по инцидентам/сменам + реестры и конструктор из настроек.
+      MapMenuEntry(
+        icon: Icons.assignment_outlined,
+        label: 'Отчёты',
+        accentColor: const Color(0xFFFDAA1D),
+        children: [
+          if (perms.hasPermission(PermissionKey.reportRead))
+            MapMenuEntry(
+              icon: Icons.event_note_outlined,
+              label: 'По инцидентам',
+              accentColor: const Color(0xFFFDAA1D),
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => OfflineGuard(
+                      feature: 'Отчёты по инцидентам',
+                      child: const IncidentReportsScreen(),
+                    ),
+                  ),
+                );
+              },
+            ),
+          MapMenuEntry(
+            icon: Icons.assessment_outlined,
+            label: 'Реестры и отчёты',
+            accentColor: const Color(0xFF78909C),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => OfflineGuard(
+                    feature: 'Отчёты',
+                    child: const ReportsScreen(),
+                  ),
+                ),
+              );
+            },
+          ),
+          MapMenuEntry(
+            icon: Icons.auto_graph,
+            label: 'Конструктор отчётов',
+            accentColor: const Color(0xFF7C4DFF),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => OfflineGuard(
+                    feature: 'Конструктор отчётов',
+                    child: const CustomReportScreen(),
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+      MapMenuEntry(
+        icon: Icons.settings_rounded,
+        label: 'Настройки',
+        accentColor: const Color(0xFF8E8E93),
+        sectionBreakBefore: true,
+        onTap: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const SettingsScreen()),
+          );
+        },
+      ),
+    ];
 
-  Widget _buildDropdownDivider() {
-    return Divider(
-      height: 1,
-      thickness: 0.5,
-      color: Theme.of(context).colorScheme.onSurface.withAlpha(15),
-      indent: 60,
-      endIndent: 14,
+    return MapFloatingMenu(
+      isOpen: _isMenuOpen,
+      onToggle: _toggleMenu,
+      onClose: _closeMenu,
+      entries: entries,
     );
   }
 

@@ -32,6 +32,7 @@ import 'action_log_list_screen.dart';
 import 'permission_editor_screen.dart';
 import 'profile_screen.dart';
 import 'payment_documents_screen.dart';
+import 'data_import_screen.dart';
 import 'import_xls_screen.dart';
 import 'activity_monitor_screen.dart';
 import 'gis_screen.dart';
@@ -51,6 +52,7 @@ import 'archives_screen.dart';
 import 'custom_report_screen.dart';
 import 'audit_finance_screen.dart';
 import 'address_book_screen.dart';
+import 'management_company_list_screen.dart';
 import '../widgets/logout_confirm.dart';
 import '../providers/pending_count_provider.dart';
 import 'sync_queue_screen.dart';
@@ -593,12 +595,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           const SizedBox(height: 24),
         ],
 
-        // ═══════ ГИС ЖКХ ═══════
-        // Обмен официальными шаблонами портала. Видно тем, у кого есть
-        // хотя бы одно из прав на обмен данными.
+        // ═══════ Обмен данными и ГИС ЖКХ ═══════
+        // Обмен официальными шаблонами портала и импорт выгрузок. Видно тем,
+        // у кого есть хотя бы одно из прав на обмен данными.
         if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.dataExport) ||
             ref.watch(permissionStateProvider).hasPermission(PermissionKey.dataImport)) ...[
-          _buildSectionHeader('ГИС ЖКХ'),
+          _buildSectionHeader('Обмен данными и ГИС ЖКХ'),
           const SizedBox(height: 8),
           _buildCard([
             _buildNavRow(
@@ -613,9 +615,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 );
               },
             ),
+            if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.dataImport)) ...[
+              _buildDivider(),
+              _buildNavRow(
+                icon: Icons.cloud_upload_outlined,
+                iconColor: const Color(0xFF00A8CC),
+                title: 'Импорт данных',
+                subtitle: 'Загрузка котельных, домов и архивов (JSON, ZIP)',
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => OfflineGuard(
+                        feature: 'Импорт данных',
+                        child: const DataImportScreen(),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
           ]),
           _buildSectionFooter(
-              'Официальные шаблоны портала без изменения формата файлов'),
+              'Официальные шаблоны ГИС ЖКХ и импорт данных из выгрузок'),
           const SizedBox(height: 24),
         ],
 
@@ -928,25 +950,43 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
         const SizedBox(height: 24),
 
-        // ═══════ Справочник адресов ═══════
-        if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead)) ...[
-          _buildSectionHeader('Справочник'),
+        // ═══════ Справочники (адреса и управляющие компании) ═══════
+        if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead) ||
+            ref.watch(permissionStateProvider).hasPermission(PermissionKey.managementCompanyRead)) ...[
+          _buildSectionHeader('Справочники'),
           const SizedBox(height: 8),
           _buildCard([
-            _buildNavRow(
-              icon: Icons.home_work_outlined,
-              iconColor: Colors.cyan,
-              title: 'База адресов',
-              subtitle: 'Дома без привязки к котельной',
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const AddressBookScreen()),
-                );
-              },
-            ),
+            if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead))
+              _buildNavRow(
+                icon: Icons.home_work_outlined,
+                iconColor: Colors.cyan,
+                title: 'База адресов',
+                subtitle: 'Дома без привязки к котельной',
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const AddressBookScreen()),
+                  );
+                },
+              ),
+            if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead) &&
+                ref.watch(permissionStateProvider).hasPermission(PermissionKey.managementCompanyRead))
+              _buildDivider(),
+            if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.managementCompanyRead))
+              _buildNavRow(
+                icon: Icons.business_rounded,
+                iconColor: const Color(0xFF00B894),
+                title: 'Управляющие компании',
+                subtitle: 'Список УК, контакты и привязанные дома',
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const ManagementCompanyListScreen()),
+                  );
+                },
+              ),
           ]),
-          _buildSectionFooter('Добавление, редактирование и удаление адресов справочника'),
+          _buildSectionFooter('База адресов и управляющие компании'),
           const SizedBox(height: 24),
         ],
 
