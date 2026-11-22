@@ -212,6 +212,242 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
     }
   }
 
+  // ─── Audit log (GET /permissions/audit) ───
+
+  Future<void> _showAuditLog() async {
+    bool onlyThisUser = true;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final future = ref.read(dioProvider).get(
+            '/permissions/audit',
+            queryParameters: {
+              if (onlyThisUser) 'target_user_id': widget.userId,
+              'limit': 100,
+            },
+          );
+          return SizedBox(
+            height: MediaQuery.of(ctx).size.height * 0.78,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.history, color: Colors.indigo),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Журнал изменений прав',
+                          style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  child: SegmentedButton<bool>(
+                    segments: [
+                      ButtonSegment(value: true, label: Text(widget.userName, overflow: TextOverflow.ellipsis)),
+                      const ButtonSegment(value: false, label: Text('Все пользователи')),
+                    ],
+                    selected: {onlyThisUser},
+                    onSelectionChanged: (v) => setSheetState(() => onlyThisUser = v.first),
+                  ),
+                ),
+                const Divider(height: 12),
+                Expanded(
+                  child: FutureBuilder<Response>(
+                    future: future,
+                    builder: (ctx, snap) {
+                      if (snap.connectionState == ConnectionState.waiting) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+                      if (snap.hasError) {
+                        return Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Text('Ошибка: ${_serverError(snap.error!)}'),
+                          ),
+                        );
+                      }
+                      final rows = (snap.data?.data as List? ?? []).cast<Map<String, dynamic>>();
+                      if (rows.isEmpty) {
+                        return const Center(
+                          child: Text('Изменений прав не найдено', style: TextStyle(color: Colors.grey)),
+                        );
+                      }
+                      return ListView.separated(
+                        padding: const EdgeInsets.all(12),
+                        itemCount: rows.length,
+                        separatorBuilder: (_, _) => const Divider(height: 1),
+                        itemBuilder: (_, i) {
+                          final e = rows[i];
+                          final key = e['permission_key']?.toString() ?? '';
+                          final oldVal = e['old_value'] as bool?;
+                          final newVal = e['new_value'] == true;
+                          final admin = e['admin_username']?.toString() ?? '#${e['admin_user_id']}';
+                          final target = e['target_username']?.toString() ?? '#${e['target_user_id']}';
+                          final createdRaw = e['created_at']?.toString() ?? '';
+                          final createdShort = createdRaw.length >= 16
+                              ? createdRaw.substring(0, 16).replaceFirst('T', ' ')
+                              : createdRaw;
+                          final transition = '${oldVal == null ? "—" : (oldVal ? "Вкл" : "Выкл")} → ${newVal ? "Вкл" : "Выкл"}';
+                          return ListTile(
+                            dense: true,
+                            leading: Icon(
+                              newVal ? Icons.check_circle_outline : Icons.block,
+                              color: newVal ? Colors.green : Colors.red,
+                              size: 20,
+                            ),
+                            title: Text(
+                              '${_localizedAction(key)} ($key)',
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                            ),
+                            subtitle: Text(
+                              '$admin → $target · $createdShort',
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            trailing: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: (newVal ? Colors.green : Colors.red).withAlpha(25),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                transition,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: newVal ? Colors.green : Colors.red,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // ─── Role presets (GET /permissions/presets) ───
+
+  Future<void> _showPresetsSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.7,
+        child: FutureBuilder<Response>(
+          future: ref.read(dioProvider).get('/permissions/presets'),
+          builder: (ctx, snap) {
+            return Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.layers_outlined, color: Colors.indigo),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Применить пресет роли',
+                          style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: snap.connectionState == ConnectionState.waiting
+                      ? const Center(child: CircularProgressIndicator())
+                      : snap.hasError
+                          ? Center(child: Text('Ошибка: ${_serverError(snap.error!)}'))
+                          : Builder(builder: (_) {
+                              final presets = (snap.data?.data as List? ?? [])
+                                  .whereType<Map>()
+                                  .map((e) => Map<String, dynamic>.from(e))
+                                  .toList();
+                              if (presets.isEmpty) {
+                                return const Center(child: Text('Пресеты не найдены'));
+                              }
+                              return ListView.separated(
+                                padding: const EdgeInsets.all(12),
+                                itemCount: presets.length,
+                                separatorBuilder: (_, _) => const Divider(height: 1),
+                                itemBuilder: (_, i) {
+                                  final p = presets[i];
+                                  final perms = (p['permissions'] as Map?)
+                                          ?.map((k, v) => MapEntry(k.toString(), v == true)) ??
+                                      <String, bool>{};
+                                  final enabledCount = perms.values.where((v) => v).length;
+                                  final displayName = p['display_name']?.toString() ?? p['role_key']?.toString() ?? '';
+                                  final desc = p['description']?.toString() ?? '';
+                                  return ListTile(
+                                    leading: CircleAvatar(
+                                      backgroundColor: Colors.indigo.withAlpha(25),
+                                      child: const Icon(Icons.shield_outlined, color: Colors.indigo, size: 20),
+                                    ),
+                                    title: Text(displayName, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                    subtitle: Text(
+                                      '${desc.isNotEmpty ? '$desc · ' : ''}Включено $enabledCount из ${perms.length}',
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                    trailing: const Icon(Icons.chevron_right),
+                                    onTap: () {
+                                      Navigator.pop(ctx);
+                                      setState(() {
+                                        for (final entry in perms.entries) {
+                                          if (_values.containsKey(entry.key)) {
+                                            _values[entry.key] = entry.value;
+                                          }
+                                        }
+                                      });
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text('Применён пресет «$displayName». Нажмите «Сохранить».'),
+                                          backgroundColor: Colors.indigo,
+                                        ),
+                                      );
+                                    },
+                                  );
+                                },
+                              );
+                            }),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   // ─── Build ───
 
   @override
@@ -222,6 +458,16 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       appBar: AppBar(
         title: Text('Права: ${widget.userName}'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.layers_outlined),
+            tooltip: 'Пресеты ролей',
+            onPressed: _isSaving ? null : _showPresetsSheet,
+          ),
+          IconButton(
+            icon: const Icon(Icons.history),
+            tooltip: 'Журнал изменений прав',
+            onPressed: _showAuditLog,
+          ),
           if (_hasChanges)
             _isSaving
                 ? const Padding(

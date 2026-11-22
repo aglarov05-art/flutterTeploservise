@@ -7,7 +7,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:path_provider/path_provider.dart';
+import '../models/permission_key.dart';
 import '../services/base_api_service.dart';
+import '../services/permission_service.dart';
 import 'cashier_detail_screen.dart';
 import 'cashier_help_screen.dart';
 
@@ -1142,6 +1144,12 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       appBar: AppBar(
         title: const Text('Платежные документы'),
         actions: [
+          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountCreate))
+            IconButton(
+              icon: const Icon(Icons.add),
+              tooltip: 'Создать платёжный документ',
+              onPressed: _showCreateDocumentDialog,
+            ),
           // Экспорт
           PopupMenuButton<String>(
             icon: _isExporting
@@ -1736,9 +1744,201 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     return value.toStringAsFixed(0);
   }
 
-  // ═══════ Редактирование документа ═══════
+  // ═══════ Создание документа вручную (POST /payment-documents/) ═══════
 
+  Future<void> _showCreateDocumentDialog() async {
+    final dio = ref.read(dioProvider);
+    int? selectedLocId = _selectedLocationId;
+    int? selectedAccountId = widget.accountId;
+    List<Map<String, dynamic>> accounts = [];
+    bool loadingAccounts = false;
+    bool saving = false;
 
+    final now = DateTime.now();
+    DateTime periodDate;
+    if (_selectedPeriod != null && _selectedPeriod!.length >= 7) {
+      periodDate = DateTime.tryParse(_selectedPeriod!) ?? DateTime(now.year, now.month, 1);
+    } else {
+      periodDate = DateTime(now.year, now.month, 1);
+    }
+
+    // Если список домов для фильтра пустой (нет ПД), подгрузим справочник домов.
+    List<Map<String, dynamic>> houses = List<Map<String, dynamic>>.from(_locations);
+    if (houses.isEmpty) {
+      try {
+        final r = await dio.get('/locations/');
+        if (r.data is List) {
+          houses = (r.data as List)
+              .whereType<Map>()
+              .map((e) => {'id': e['id'], 'name': e['name'] ?? e['address'] ?? 'Дом #${e['id']}'})
+              .toList();
+        }
+      } catch (_) {}
+    }
+
+    if (!mounted) return;
+
+    Future<void> loadHouseAccounts(int locId, StateSetter setDlg) async {
+      setDlg(() {
+        loadingAccounts = true;
+        accounts = [];
+        selectedAccountId = null;
+      });
+      try {
+        final r = await dio.get('/accounts/', queryParameters: {'location_id': locId, 'limit': 1000});
+        final list = (r.data is List ? r.data as List : const [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        setDlg(() {
+          accounts = list;
+          loadingAccounts = false;
+        });
+      } catch (_) {
+        setDlg(() => loadingAccounts = false);
+      }
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) {
+          if (selectedLocId != null && accounts.isEmpty && !loadingAccounts && widget.accountId == null) {
+            Future.microtask(() => loadHouseAccounts(selectedLocId!, setDlg));
+          }
+          final periodStr = '${periodDate.year}-${periodDate.month.toString().padLeft(2, '0')}-01';
+          return AlertDialog(
+            title: const Text('Новый платёжный документ'),
+            content: SizedBox(
+              width: 420,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (widget.accountId == null) ...[
+                      DropdownButtonFormField<int>(
+                        initialValue: selectedLocId,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Дом',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: houses
+                            .map((h) => DropdownMenuItem<int>(
+                                  value: h['id'] as int,
+                                  child: Text(h['name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
+                                ))
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) {
+                            setDlg(() => selectedLocId = v);
+                            loadHouseAccounts(v, setDlg);
+                          }
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      if (loadingAccounts)
+                        const Padding(
+                          padding: EdgeInsets.all(8),
+                          child: LinearProgressIndicator(),
+                        )
+                      else
+                        DropdownButtonFormField<int>(
+                          initialValue: selectedAccountId,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Лицевой счёт',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                          items: accounts.map((a) {
+                            final numStr = a['account_number']?.toString() ?? '#${a['id']}';
+                            final fio = a['fio']?.toString() ?? '';
+                            return DropdownMenuItem<int>(
+                              value: a['id'] as int,
+                              child: Text(
+                                fio.isNotEmpty ? '$numStr — $fio' : numStr,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            );
+                          }).toList(),
+                          onChanged: (v) => setDlg(() => selectedAccountId = v),
+                        ),
+                      const SizedBox(height: 12),
+                    ],
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.calendar_month, color: Colors.indigo),
+                      title: const Text('Период'),
+                      subtitle: Text(_formatPeriod(periodStr)),
+                      trailing: const Icon(Icons.edit_calendar),
+                      onTap: () async {
+                        final picked = await showDatePicker(
+                          context: ctx,
+                          initialDate: periodDate,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2035),
+                        );
+                        if (picked != null) {
+                          setDlg(() => periodDate = DateTime(picked.year, picked.month, 1));
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.pop(ctx),
+                child: const Text('Отмена'),
+              ),
+              FilledButton.icon(
+                onPressed: (saving || selectedAccountId == null)
+                    ? null
+                    : () async {
+                        setDlg(() => saving = true);
+                        try {
+                          final resp = await dio.post(
+                            '/payment-documents/',
+                            data: {
+                              'account_id': selectedAccountId,
+                              'period_date': periodStr,
+                            },
+                          );
+                          final created = resp.data as Map<String, dynamic>?;
+                          final createdId = created?['id'] as int?;
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (!mounted) return;
+                          _loadDocuments();
+                          if (createdId != null) {
+                            await Navigator.push(
+                              context,
+                              MaterialPageRoute(builder: (_) => CashierDetailScreen(docId: createdId)),
+                            );
+                            if (mounted) _loadDocuments();
+                          }
+                        } catch (e) {
+                          setDlg(() => saving = false);
+                          if (ctx.mounted) {
+                            ScaffoldMessenger.of(ctx).showSnackBar(
+                              SnackBar(content: Text('Ошибка создания: $e'), backgroundColor: Colors.red),
+                            );
+                          }
+                        }
+                      },
+                icon: saving
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    : const Icon(Icons.add, size: 18),
+                label: const Text('Создать'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
 }
 
 

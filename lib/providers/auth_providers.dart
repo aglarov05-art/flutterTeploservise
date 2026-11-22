@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../services/auth_service.dart';
 import 'map_providers.dart';
+import 'user_presence_provider.dart';
 import '../services/secure_storage_service.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
@@ -239,6 +240,7 @@ class Auth extends _$Auth {
       // стечении обстоятельств он оставался с пустым кэшем до
       // перезапуска приложения.
       ref.invalidate(mapDataProvider);
+      ref.invalidate(usersWithPresenceProvider);
       state = state.copyWith(
         status: AuthStatus.authenticated,
         isLoading: false,
@@ -308,6 +310,7 @@ class Auth extends _$Auth {
     await UserCacheService.clear();
     ref.invalidate(currentUserProvider);
     ref.read(currentOrganizationProvider.notifier).set(null);
+    ref.invalidate(usersWithPresenceProvider);
     state = AuthState(status: AuthStatus.unauthenticated);
   }
 }

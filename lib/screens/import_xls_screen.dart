@@ -330,6 +330,103 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
     }
   }
 
+  Future<void> _showImportHistory() async {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.7,
+        child: FutureBuilder<Response>(
+          future: ref.read(dioProvider).get('/import/history'),
+          builder: (ctx, snap) {
+            return Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 8, 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.history, color: Colors.teal),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'История импортов',
+                          style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: snap.connectionState == ConnectionState.waiting
+                      ? const Center(child: CircularProgressIndicator())
+                      : snap.hasError
+                          ? Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(16),
+                                child: Text('Ошибка загрузки: ${snap.error}'),
+                              ),
+                            )
+                          : Builder(builder: (_) {
+                              final items = (snap.data?.data as List? ?? [])
+                                  .cast<Map<String, dynamic>>();
+                              if (items.isEmpty) {
+                                return const Center(
+                                  child: Text('Импортов ещё не было', style: TextStyle(color: Colors.grey)),
+                                );
+                              }
+                              return ListView.separated(
+                                padding: const EdgeInsets.all(12),
+                                itemCount: items.length,
+                                separatorBuilder: (_, _) => const Divider(height: 1),
+                                itemBuilder: (_, i) {
+                                  final row = items[i];
+                                  final period = row['period_date']?.toString() ?? '—';
+                                  final source = row['import_source']?.toString() ?? 'Без источника';
+                                  final count = row['documents_count'] ?? 0;
+                                  final updated = row['last_updated']?.toString();
+                                  final updatedShort = updated != null && updated.length >= 16
+                                      ? updated.substring(0, 16).replaceFirst('T', ' ')
+                                      : (updated ?? '');
+                                  return ListTile(
+                                    dense: true,
+                                    leading: CircleAvatar(
+                                      backgroundColor: Colors.teal.withAlpha(30),
+                                      child: const Icon(Icons.description_outlined, color: Colors.teal, size: 18),
+                                    ),
+                                    title: Text(source, maxLines: 1, overflow: TextOverflow.ellipsis),
+                                    subtitle: Text('Период: $period${updatedShort.isNotEmpty ? ' · $updatedShort' : ''}'),
+                                    trailing: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: Colors.teal.withAlpha(25),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        '$count док.',
+                                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.teal),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              );
+                            }),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -341,6 +438,13 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Импорт XLS'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.history),
+            tooltip: 'История импортов',
+            onPressed: _showImportHistory,
+          ),
+        ],
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),

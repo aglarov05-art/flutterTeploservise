@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
 import '../models/boiler_house_models.dart';
+import '../models/incident_models.dart';
 import '../models/user_role.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
@@ -10,6 +12,7 @@ import '../services/boiler_house_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/network_errors.dart';
+import 'fullscreen_image_viewer.dart';
 
 class BoilerHouseFormDialog extends ConsumerStatefulWidget {
   final LatLng position;
@@ -35,6 +38,11 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
   String _initialSnapshot = '';
   int _totalBoilersCount = 1;
 
+  List<PhotoInfo> _photos = [];
+  bool _loadingPhotos = false;
+  bool _uploadingPhoto = false;
+  final Set<int> _deletingPhotoIds = {};
+
   @override
   void initState() {
     super.initState();
@@ -47,6 +55,138 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
     _selectedSiteManagerId = initial?.siteManagerId;
     _totalBoilersCount = initial?.totalBoilersCount ?? 1;
     _initialSnapshot = _snapshot();
+    if (initial != null) {
+      _loadPhotos();
+    }
+  }
+
+  Future<void> _loadPhotos() async {
+    final bh = widget.initialBoilerHouse;
+    if (bh == null) return;
+    setState(() => _loadingPhotos = true);
+    try {
+      final photos = await ref.read(boilerHouseServiceProvider).getBoilerHousePhotos(bh.id);
+      if (mounted) {
+        setState(() {
+          _photos = photos;
+          _loadingPhotos = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingPhotos = false);
+    }
+  }
+
+  Future<void> _pickAndUploadPhoto() async {
+    final bh = widget.initialBoilerHouse;
+    if (bh == null) return;
+    if (ref.read(isOfflineProvider)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Загрузка фото котельной доступна только при связи с сервером'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library),
+              title: const Text('Галерея'),
+              onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+            ),
+            ListTile(
+              leading: const Icon(Icons.camera_alt),
+              title: const Text('Камера'),
+              onTap: () => Navigator.pop(ctx, ImageSource.camera),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+
+    try {
+      final image = await ImagePicker().pickImage(source: source, imageQuality: 75);
+      if (image == null || !mounted) return;
+
+      setState(() => _uploadingPhoto = true);
+      final photo = await ref.read(boilerHouseServiceProvider).uploadBoilerHousePhoto(bh.id, image.path);
+      if (mounted) {
+        setState(() {
+          _photos = [..._photos, photo];
+          _uploadingPhoto = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Фото котельной загружено'), backgroundColor: Colors.green),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _uploadingPhoto = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка загрузки фото: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  Future<void> _deletePhoto(int photoId) async {
+    final bh = widget.initialBoilerHouse;
+    if (bh == null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Удалить фото?'),
+        content: const Text('Фотография котельной будет удалена безвозвратно.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Удалить'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    setState(() => _deletingPhotoIds.add(photoId));
+    try {
+      await ref.read(boilerHouseServiceProvider).deleteBoilerHousePhoto(bh.id, photoId);
+      if (mounted) {
+        setState(() {
+          _photos.removeWhere((p) => p.id == photoId);
+          _deletingPhotoIds.remove(photoId);
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _deletingPhotoIds.remove(photoId));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка удаления фото: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  void _openFullscreenPhoto(int index) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => FullscreenImageViewer(
+          photos: _photos,
+          initialIndex: index,
+          title: 'Фото котельной',
+        ),
+      ),
+    );
   }
 
   /// Состояние полей одной строкой — для сравнения при выходе.
@@ -256,31 +396,42 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
           mainAxisSize: MainAxisSize.min,
           children: [
             _buildHeader(),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 30),
-              child: Form(
-                key: _formKey,
-                child: Container(
-                  clipBehavior: Clip.antiAlias,
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.onSurface.withAlpha(13),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Column(
-                    children: [
-                      _buildRow('Название', controller: _addressController, hint: 'Напр.: Котельная №1'),
-                      _buildDivider(),
-                      _buildRow('Широта', controller: _latController, keyboardType: const TextInputType.numberWithOptions(decimal: true)),
-                      _buildDivider(),
-                      _buildRow('Долгота', controller: _lngController, keyboardType: const TextInputType.numberWithOptions(decimal: true)),
-                      _buildDivider(),
-                      _buildRow('Номер участка', controller: _siteNumberController, hint: 'Напр.: 1'),
-                      _buildDivider(),
-                      _buildBoilersCountRow(),
-                      _buildDivider(),
-                      _buildManagerDropdown(),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Form(
+                      key: _formKey,
+                      child: Container(
+                        clipBehavior: Clip.antiAlias,
+                        decoration: BoxDecoration(
+                          color: Theme.of(context).colorScheme.onSurface.withAlpha(13),
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Column(
+                          children: [
+                            _buildRow('Название', controller: _addressController, hint: 'Напр.: Котельная №1'),
+                            _buildDivider(),
+                            _buildRow('Широта', controller: _latController, keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+                            _buildDivider(),
+                            _buildRow('Долгота', controller: _lngController, keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+                            _buildDivider(),
+                            _buildRow('Номер участка', controller: _siteNumberController, hint: 'Напр.: 1'),
+                            _buildDivider(),
+                            _buildBoilersCountRow(),
+                            _buildDivider(),
+                            _buildManagerDropdown(),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (widget.initialBoilerHouse != null) ...[
+                      const SizedBox(height: 16),
+                      _buildPhotosSection(),
                     ],
-                  ),
+                  ],
                 ),
               ),
             ),
@@ -511,6 +662,129 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
           error: (err, stack) => const SizedBox.shrink(),
         );
       },
+    );
+  }
+
+  Widget _buildPhotosSection() {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: cs.onSurface.withAlpha(13),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.photo_library_outlined, size: 18, color: cs.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Фотографии котельной (${_photos.length})',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: cs.onSurface),
+                ),
+              ),
+              if (_uploadingPhoto)
+                const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                TextButton.icon(
+                  onPressed: _pickAndUploadPhoto,
+                  icon: const Icon(Icons.add_a_photo_outlined, size: 16),
+                  label: const Text('Добавить', style: TextStyle(fontSize: 13)),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (_loadingPhotos)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))),
+            )
+          else if (_photos.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'Нет загруженных фотографий',
+                style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(120)),
+              ),
+            )
+          else
+            SizedBox(
+              height: 88,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _photos.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (_, idx) {
+                  final photo = _photos[idx];
+                  final isDeleting = _deletingPhotoIds.contains(photo.id);
+                  final imgUrl = (photo.thumbnailUrl != null && photo.thumbnailUrl!.isNotEmpty)
+                      ? photo.thumbnailUrl!
+                      : photo.url;
+                  return Stack(
+                    children: [
+                      InkWell(
+                        onTap: () => _openFullscreenPhoto(idx),
+                        borderRadius: BorderRadius.circular(10),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Image.network(
+                            imgUrl,
+                            width: 88,
+                            height: 88,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => Container(
+                              width: 88,
+                              height: 88,
+                              color: cs.onSurface.withAlpha(25),
+                              child: const Icon(Icons.broken_image_outlined, color: Colors.grey),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (isDeleting)
+                        Positioned.fill(
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: Colors.black45,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Center(
+                              child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                            ),
+                          ),
+                        )
+                      else
+                        Positioned(
+                          top: 3,
+                          right: 3,
+                          child: GestureDetector(
+                            onTap: () => _deletePhoto(photo.id),
+                            child: Container(
+                              padding: const EdgeInsets.all(3),
+                              decoration: const BoxDecoration(color: Colors.black54, shape: BoxShape.circle),
+                              child: const Icon(Icons.close, size: 14, color: Colors.white),
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
     );
   }
 

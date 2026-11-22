@@ -17,6 +17,7 @@ import '../utils/gis_dictionaries.dart';
 import '../providers/offline_edit_permission.dart';
 import '../screens/gis_params_screen.dart';
 import '../screens/house_structure_screen.dart';
+import 'house_document_upload_dialog.dart';
 import 'house_selection_dialog.dart';
 import 'management_company_selection_dialog.dart';
 import 'house_works_screen.dart';
@@ -286,18 +287,29 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     if (result == null || result.files.isEmpty) return;
 
     final file = result.files.first;
-    if (file.path == null) return;
+    if (file.path == null || !mounted) return;
+
+    final dio = ref.read(dioProvider);
+    final meta = await showHouseDocumentUploadDialog(
+      context,
+      dio,
+      initialTitle: file.name,
+    );
+    if (meta == null || !mounted) return;
 
     setState(() => _isUploadingDoc = true);
 
     try {
-      final dio = ref.read(dioProvider);
-      final formData = FormData.fromMap({
+      final formMap = <String, dynamic>{
         'location_id': locationId,
-        'document_type': 'commissioning',
-        'title': file.name,
+        'document_type': meta['document_type'] ?? 'other',
+        'title': meta['title'] ?? file.name,
         'file': await MultipartFile.fromFile(file.path!, filename: file.name),
-      });
+      };
+      if ((meta['description'] ?? '').isNotEmpty) {
+        formMap['description'] = meta['description'];
+      }
+      final formData = FormData.fromMap(formMap);
       await dio.post('/house-documents/upload', data: formData);
       await _loadDocuments(locationId);
       if (mounted) {

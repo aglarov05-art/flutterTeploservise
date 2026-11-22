@@ -3,6 +3,7 @@ import 'dart:developer' as dev;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/api_models.dart';
 import '../services/realtime_service.dart';
+import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 
 /// ─────────────────────────────────────────────────
@@ -137,15 +138,32 @@ class UsersNotifier extends Notifier<UsersState> {
 
   @override
   UsersState build() {
-    // Clean up subscriptions when provider is disposed
+    // КРИТИЧНО: следим за сменой организации и userService (смена сервера).
+    // Без этого при перелогине в другую организацию таблица пользователей
+    // продолжала показывать старых сотрудников до ручного pull-to-refresh.
+    final orgId = ref.watch(currentOrganizationProvider);
+    ref.watch(userServiceProvider);
+
+    // Clean up subscriptions when provider is disposed or rebuilt on org switch
     ref.onDispose(() {
       _wsSubscription?.cancel();
       _reconnectSubscription?.cancel();
+      _wsSubscription = null;
+      _reconnectSubscription = null;
     });
+
+    // На разлогиненной сессии (orgId == null и нет организации) всё равно
+    // не держим старых пользователей: при входе orgId обновится и build() перезапустится.
+    if (orgId == null && TenantService.currentOrganizationId == null) {
+      return const UsersState(isLoading: false);
+    }
 
     // IMPORTANT: Defer async work to after build() completes.
     // Setting state during synchronous build() execution causes silent failures.
-    Future.microtask(() => _init());
+    Future.microtask(() {
+      if (!ref.mounted) return;
+      _init();
+    });
 
     return const UsersState(); // isLoading: true by default
   }
@@ -153,8 +171,10 @@ class UsersNotifier extends Notifier<UsersState> {
   Future<void> _init() async {
     try {
       await loadUsers();
+      if (!ref.mounted) return;
       _subscribeToWebSocket();
     } catch (e, st) {
+      if (!ref.mounted) return;
       dev.log('UsersNotifier: _init() FAILED: $e\n$st', name: 'PRESENCE');
       state = state.copyWith(
         isLoading: false,
@@ -165,10 +185,15 @@ class UsersNotifier extends Notifier<UsersState> {
 
   /// Load all users from API
   Future<void> loadUsers() async {
+    if (!ref.mounted) return;
+    final requestedOrg = TenantService.currentOrganizationId;
     state = state.copyWith(isLoading: true, error: null);
     try {
       final userService = ref.read(userServiceProvider);
       final users = await userService.getAllUsers();
+      if (!ref.mounted || TenantService.currentOrganizationId != requestedOrg) {
+        return;
+      }
 
       // Initialize presence from API data
       final presenceMap = <int, UserPresence>{};
@@ -187,6 +212,38 @@ class UsersNotifier extends Notifier<UsersState> {
         );
       }
 
+      // Подгружаем свежие координаты активных сотрудников за 12 ч (GET /users/active).
+      try {
+        final activeLocs = await userService.getActiveUserLocations();
+        if (!ref.mounted || TenantService.currentOrganizationId != requestedOrg) {
+          return;
+        }
+        for (final loc in activeLocs) {
+          final uid = int.tryParse(loc['user_id']?.toString() ?? '');
+          final lat = (loc['latitude'] as num?)?.toDouble();
+          final lng = (loc['longitude'] as num?)?.toDouble();
+          if (uid == null || lat == null || lng == null) continue;
+          DateTime? ts;
+          final tsRaw = loc['timestamp']?.toString();
+          if (tsRaw != null) {
+            try {
+              ts = DateTime.parse(tsRaw);
+            } catch (_) {}
+          }
+          final prev = presenceMap[uid];
+          presenceMap[uid] = UserPresence(
+            isOnline: prev?.isOnline ?? false,
+            lastSeen: ts ?? prev?.lastSeen,
+            lastLatitude: lat,
+            lastLongitude: lng,
+          );
+        }
+      } catch (_) {}
+
+      if (!ref.mounted || TenantService.currentOrganizationId != requestedOrg) {
+        return;
+      }
+
       state = state.copyWith(
         users: users,
         presence: presenceMap,
@@ -194,6 +251,9 @@ class UsersNotifier extends Notifier<UsersState> {
       );
       dev.log('UsersNotifier: Loaded ${users.length} users', name: 'PRESENCE');
     } catch (e) {
+      if (!ref.mounted || TenantService.currentOrganizationId != requestedOrg) {
+        return;
+      }
       state = state.copyWith(
         isLoading: false,
         error: 'Ошибка загрузки пользователей: $e',
@@ -213,6 +273,10 @@ class UsersNotifier extends Notifier<UsersState> {
   }
 
   void _handleWsMessage(Map<String, dynamic> message) {
+    final data = message['data'] as Map<String, dynamic>?;
+    final eventOrgId = message['organization_id'] ?? data?['organization_id'];
+    if (!TenantService.belongsToCurrentOrg(eventOrgId)) return;
+
     final type = message['type'] as String?;
 
     // Handle presence events
@@ -226,6 +290,26 @@ class UsersNotifier extends Notifier<UsersState> {
     // устаревшие данные до прихода индивидуальных presence events.
     if (type == 'presence_snapshot') {
       _handlePresenceSnapshot(message);
+      return;
+    }
+
+    if (type == 'user_location') {
+      final data = message['data'] as Map<String, dynamic>?;
+      if (data != null) {
+        final uid = int.tryParse(data['user_id']?.toString() ?? '');
+        final lat = (data['latitude'] as num?)?.toDouble();
+        final lng = (data['longitude'] as num?)?.toDouble();
+        if (uid != null && lat != null && lng != null) {
+          DateTime? ts;
+          final tsRaw = data['timestamp']?.toString();
+          if (tsRaw != null) {
+            try {
+              ts = DateTime.parse(tsRaw);
+            } catch (_) {}
+          }
+          updateUserLocation(uid, lat, lng, timestamp: ts);
+        }
+      }
       return;
     }
 
@@ -330,19 +414,24 @@ class UsersNotifier extends Notifier<UsersState> {
     if (entityData == null) return;
 
     try {
+      final actionType = data['action_type']?.toString();
       final updatedUser = APIUserResponse.fromJson(entityData);
       final userId = updatedUser.id;
 
       dev.log(
-        'UsersNotifier: USER update: id=$userId, active=${updatedUser.isActive}, blocked=${updatedUser.isBlocked}',
+        'UsersNotifier: USER $actionType: id=$userId, active=${updatedUser.isActive}, blocked=${updatedUser.isBlocked}',
         name: 'PRESENCE',
       );
 
-      // Update user in list
-      final newUsers = state.users.map((u) {
-        if (u.id == userId) return updatedUser;
-        return u;
-      }).toList();
+      // Update, insert, or delete user in list
+      List<APIUserResponse> newUsers;
+      if (actionType == 'delete') {
+        newUsers = state.users.where((u) => u.id != userId).toList();
+      } else if (state.users.any((u) => u.id == userId)) {
+        newUsers = state.users.map((u) => u.id == userId ? updatedUser : u).toList();
+      } else {
+        newUsers = [...state.users, updatedUser];
+      }
 
       // Also update presence from entity_data
       final changes = data['changes'] as Map<String, dynamic>?;
@@ -371,6 +460,19 @@ class UsersNotifier extends Notifier<UsersState> {
     } catch (e) {
       dev.log('UsersNotifier: Error parsing user update: $e', name: 'PRESENCE');
     }
+  }
+
+  /// Точечно обновить координаты пользователя (например, после GET /users/{id}/latest-location).
+  void updateUserLocation(int userId, double lat, double lng, {DateTime? timestamp}) {
+    final existing = state.presence[userId];
+    final newPresence = Map<int, UserPresence>.from(state.presence);
+    newPresence[userId] = UserPresence(
+      isOnline: existing?.isOnline ?? false,
+      lastSeen: timestamp ?? existing?.lastSeen,
+      lastLatitude: lat,
+      lastLongitude: lng,
+    );
+    state = state.copyWith(presence: newPresence);
   }
 
   /// Force refresh from API

@@ -16,6 +16,7 @@ import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
 import 'account_details_screen.dart';
 import 'account_gis_screen.dart';
+import 'cashier_detail_screen.dart';
 
 /// Создание и правка лицевого счёта вручную.
 ///
@@ -490,6 +491,14 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
                   _extraSubtitle,
                   _openExtraServices,
                 ),
+                _divider(),
+                _buildLinkRow(
+                  Icons.receipt_long_outlined,
+                  Colors.green,
+                  'Платёжные документы',
+                  'история начислений и оплат по счёту',
+                  _openPaymentHistory,
+                ),
               ]),
             ] else
               _hint('Комнаты, основания договоров и остальные поля ГИС ЖКХ '
@@ -687,6 +696,115 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
       if (!mounted) return;
       setState(() => _extraLoading = false);
     }
+  }
+
+  Future<void> _openPaymentHistory() async {
+    final model = widget.account;
+    if (model == null) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.72,
+        child: FutureBuilder<Response>(
+          future: ref.read(dioProvider).get('/payment-documents/by-account/${model.id}'),
+          builder: (ctx, snap) {
+            return Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.receipt_long_outlined, color: Colors.green),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Платёжные документы: Л/С ${model.accountNumber}',
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: snap.connectionState == ConnectionState.waiting
+                      ? const Center(child: CircularProgressIndicator())
+                      : snap.hasError
+                          ? Center(child: Text('Ошибка: ${snap.error}'))
+                          : Builder(builder: (_) {
+                              final docs = (snap.data?.data as List? ?? [])
+                                  .whereType<Map>()
+                                  .map((e) => Map<String, dynamic>.from(e))
+                                  .toList();
+                              if (docs.isEmpty) {
+                                return const Center(
+                                  child: Text('Платёжных документов нет', style: TextStyle(color: Colors.grey)),
+                                );
+                              }
+                              return ListView.separated(
+                                padding: const EdgeInsets.all(12),
+                                itemCount: docs.length,
+                                separatorBuilder: (_, _) => const Divider(height: 1),
+                                itemBuilder: (_, i) {
+                                  final d = docs[i];
+                                  final id = d['id'] as int?;
+                                  final period = d['period_date']?.toString() ?? '—';
+                                  final charged = (d['total_charged'] as num?)?.toDouble() ?? 0;
+                                  final paid = (d['total_paid'] as num?)?.toDouble() ?? 0;
+                                  final debt = (d['total_debt_end'] as num?)?.toDouble() ?? 0;
+                                  return ListTile(
+                                    dense: true,
+                                    leading: CircleAvatar(
+                                      radius: 16,
+                                      backgroundColor: (debt > 0 ? Colors.red : Colors.green).withAlpha(25),
+                                      child: Icon(
+                                        debt > 0 ? Icons.warning_amber : Icons.check,
+                                        size: 16,
+                                        color: debt > 0 ? Colors.red : Colors.green,
+                                      ),
+                                    ),
+                                    title: Text(period, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                    subtitle: Text(
+                                      'Начислено: ${charged.toStringAsFixed(0)}₽ · Оплачено: ${paid.toStringAsFixed(0)}₽',
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                    trailing: Text(
+                                      '${debt.toStringAsFixed(0)} ₽',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        color: debt > 0 ? Colors.red : Colors.green,
+                                      ),
+                                    ),
+                                    onTap: id == null
+                                        ? null
+                                        : () {
+                                            Navigator.pop(ctx);
+                                            Navigator.of(context).push(
+                                              MaterialPageRoute(
+                                                builder: (_) => CashierDetailScreen(docId: id),
+                                              ),
+                                            );
+                                          },
+                                  );
+                                },
+                              );
+                            }),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
   }
 
   void _openDetails() {

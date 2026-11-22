@@ -27,8 +27,10 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
   // Результат
   bool _isCharging = false;
   bool _isUndoing = false;
+  bool _isClosingPeriod = false;
   Map<String, dynamic>? _result;
   Map<String, dynamic>? _undoResult;
+  Map<String, dynamic>? _closePeriodResult;
   String? _error;
 
   // История начислений (последние)
@@ -286,6 +288,91 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
     setState(() => _isUndoing = false);
   }
 
+  /// Закрытие текущего периода (POST /payment-documents/period/close):
+  /// создаёт платёжные документы следующего месяца, перенося долг конца → долг начала.
+  Future<void> _closePeriod() async {
+    final nextMonth = DateTime(_selectedDate.year, _selectedDate.month + 1, 1);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(Icons.event_available, size: 48, color: Colors.teal),
+        title: const Text('Закрыть период'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _infoRow(Icons.calendar_today, 'Текущий период', _formatPeriod(_selectedDate)),
+            const SizedBox(height: 8),
+            _infoRow(Icons.arrow_forward, 'Следующий период', _formatPeriod(nextMonth)),
+            const SizedBox(height: 8),
+            _infoRow(Icons.home, 'Дом', _selectedLocationName),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.teal.withAlpha(25),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.teal.withAlpha(80)),
+              ),
+              child: const Text(
+                'Создаст платёжные документы на следующий месяц с переносом '
+                'конечного долга в начальный. Уже созданные документы будут пропущены.',
+                style: TextStyle(fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.lock_clock, size: 18),
+            label: const Text('Закрыть период'),
+            style: FilledButton.styleFrom(backgroundColor: Colors.teal),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    setState(() {
+      _isClosingPeriod = true;
+      _closePeriodResult = null;
+      _error = null;
+    });
+
+    try {
+      final dio = ref.read(dioProvider);
+      final body = <String, dynamic>{
+        'current_period': _selectedDate.toIso8601String().substring(0, 10),
+      };
+      if (_selectedLocationId != null) body['location_id'] = _selectedLocationId;
+      final resp = await dio.post(
+        '/payment-documents/period/close',
+        data: body,
+        options: Options(
+          sendTimeout: const Duration(seconds: 180),
+          receiveTimeout: const Duration(seconds: 180),
+        ),
+      );
+      if (resp.statusCode == 200 && mounted) {
+        setState(() => _closePeriodResult = Map<String, dynamic>.from(resp.data as Map));
+        _loadRecentPeriods();
+      }
+    } on DioException catch (e) {
+      final detail = e.response?.data;
+      final msg = detail is Map && detail.containsKey('detail')
+          ? detail['detail'].toString()
+          : (detail is String && detail.isNotEmpty
+              ? detail
+              : 'Ошибка сервера: ${e.response?.statusCode ?? "нет ответа"}');
+      if (mounted) setState(() => _error = msg);
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    }
+    if (mounted) setState(() => _isClosingPeriod = false);
+  }
+
   String _formatPeriod(DateTime d) {
     const months = [
       '', 'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
@@ -356,12 +443,35 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
 
             const SizedBox(height: 12),
 
+            // ═══════ Кнопка закрытия периода ═══════
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: OutlinedButton.icon(
+                onPressed: (_isClosingPeriod || _isCharging || _isUndoing) ? null : _closePeriod,
+                icon: _isClosingPeriod
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.lock_clock, size: 20),
+                label: Text(
+                  _isClosingPeriod ? 'Закрытие периода...' : 'Закрыть период и перенести остатки',
+                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.teal,
+                  side: const BorderSide(color: Colors.teal),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 12),
+
             // ═══════ Кнопка отмены ═══════
             SizedBox(
               width: double.infinity,
               height: 48,
               child: OutlinedButton.icon(
-                onPressed: (_isUndoing || _isCharging) ? null : _undoMassCharge,
+                onPressed: (_isUndoing || _isCharging || _isClosingPeriod) ? null : _undoMassCharge,
                 icon: _isUndoing
                     ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.undo, size: 20),
@@ -381,6 +491,10 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
             if (_result != null) ...[
               const SizedBox(height: 24),
               _buildResultCard(theme, isDark),
+            ],
+            if (_closePeriodResult != null) ...[
+              const SizedBox(height: 24),
+              _buildClosePeriodResultCard(theme),
             ],
             if (_undoResult != null) ...[
               const SizedBox(height: 24),
@@ -648,6 +762,51 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                 );
               }),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildClosePeriodResultCard(ThemeData theme) {
+    final r = _closePeriodResult!;
+    final created = r['created'] ?? 0;
+    final skipped = r['skipped'] ?? 0;
+    final nextPeriod = r['next_period']?.toString() ?? '';
+
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: Colors.teal, width: 2),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.teal.withAlpha(30),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.event_available, color: Colors.teal, size: 24),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Период закрыт',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Colors.teal),
+                  ),
+                  Text(
+                    'Новый период: $nextPeriod · создано $created, пропущено $skipped',
+                    style: TextStyle(fontSize: 13, color: theme.colorScheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
       ),

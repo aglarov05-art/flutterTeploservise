@@ -126,6 +126,17 @@ class UserService {
     });
   }
 
+  /// Изменение собственного пароля текущего пользователя (POST /users/me/change-password)
+  Future<void> changeMyPassword({
+    required String oldPassword,
+    required String newPassword,
+  }) async {
+    await _dio.post('/users/me/change-password', data: {
+      'old_password': oldPassword,
+      'new_password': newPassword,
+    });
+  }
+
   /// Деактивация пользователя (POST /users/{id}/deactivate)
   Future<void> deactivateUser(int userId) async {
     await _dio.post('/users/$userId/deactivate');
@@ -149,6 +160,43 @@ class UserService {
   /// Удаление пользователя (DELETE /users/{id})
   Future<void> deleteUser(int userId) async {
     await _dio.delete('/users/$userId');
+  }
+
+  /// Активные геолокации сотрудников за последние 12 часов (GET /users/active)
+  Future<List<Map<String, dynamic>>> getActiveUserLocations() async {
+    final response = await _dio.get('/users/active');
+    return (response.data as List? ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
+
+  /// Последняя сохранённая геопозиция сотрудника (GET /users/{id}/latest-location)
+  Future<Map<String, dynamic>> getLatestUserLocation(int userId) async {
+    final response = await _dio.get('/users/$userId/latest-location');
+    return Map<String, dynamic>.from(response.data as Map);
+  }
+
+  /// Запросить актуальную геопозицию сотрудника через WS/Push (POST /users/{id}/ping-location)
+  Future<Map<String, dynamic>> pingUserLocation(int userId) async {
+    final response = await _dio.post('/users/$userId/ping-location');
+    return Map<String, dynamic>.from(response.data as Map);
+  }
+
+  /// История изменений учётной записи пользователя (GET /users/{id}/activity)
+  Future<List<Map<String, dynamic>>> getUserActivity(
+    int userId, {
+    int skip = 0,
+    int limit = 100,
+  }) async {
+    final response = await _dio.get(
+      '/users/$userId/activity',
+      queryParameters: {'skip': skip, 'limit': limit},
+    );
+    return (response.data as List? ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
   }
 }
 

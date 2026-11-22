@@ -26,6 +26,8 @@ class _ReceiptGenerationScreenState extends ConsumerState<ReceiptGenerationScree
 
   List<Map<String, dynamic>> _orgs = [];
   Map<String, dynamic>? _selectedOrg;
+  List<Map<String, dynamic>> _templates = [];
+  String _selectedTemplate = 'standard';
 
   final _accountIdCtrl = TextEditingController();
 
@@ -35,6 +37,23 @@ class _ReceiptGenerationScreenState extends ConsumerState<ReceiptGenerationScree
     _loadLocations();
     _loadPeriods();
     _loadOrgs();
+    _loadTemplates();
+  }
+
+  Future<void> _loadTemplates() async {
+    try {
+      final dio = ref.read(dioProvider);
+      final resp = await dio.get('/receipts/templates');
+      if (mounted && resp.data is List) {
+        final list = (resp.data as List).cast<Map<String, dynamic>>();
+        setState(() {
+          _templates = list;
+          if (list.isNotEmpty && !list.any((t) => t['key'] == _selectedTemplate)) {
+            _selectedTemplate = list.first['key']?.toString() ?? 'standard';
+          }
+        });
+      }
+    } catch (_) {}
   }
 
   @override
@@ -412,6 +431,31 @@ class _ReceiptGenerationScreenState extends ConsumerState<ReceiptGenerationScree
                       },
                     ),
                   if (_orgs.isNotEmpty) const SizedBox(height: 12),
+
+                  if (_templates.isNotEmpty) ...[
+                    DropdownButtonFormField<String>(
+                      initialValue: _selectedTemplate,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: 'Шаблон квитанции',
+                        prefixIcon: const Icon(Icons.description_outlined),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      items: _templates
+                          .map((t) => DropdownMenuItem<String>(
+                                value: t['key']?.toString() ?? 'standard',
+                                child: Text(
+                                  '${t['label'] ?? t['key']} — ${t['description'] ?? ''}',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setState(() => _selectedTemplate = v);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                  ],
 
                   if (_generationType == 'by_house') ...[
                     // Дом — с поиском

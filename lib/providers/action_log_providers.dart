@@ -1,11 +1,14 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/action_log_models.dart';
 import '../services/action_log_service.dart';
+import '../services/tenant_service.dart';
 
 /// Provider that fetches action logs from the server.
 /// Supports optional filters — pass them via the family key.
 final actionLogListProvider = FutureProvider.autoDispose
     .family<List<ActionLogEntry>, ActionLogFilter>((ref, filter) async {
+  // Перезапрашивать журнал при смене организации (multi-tenancy)
+  ref.watch(currentOrganizationProvider);
   final service = ref.watch(actionLogServiceProvider);
   return service.getActionLogs(
     limit: filter.limit,
@@ -20,6 +23,7 @@ final actionLogListProvider = FutureProvider.autoDispose
 /// Provider that fetches the list of users who have action log entries.
 final actionLogUsersProvider =
     FutureProvider.autoDispose<List<ActionLogUser>>((ref) async {
+  ref.watch(currentOrganizationProvider);
   final service = ref.watch(actionLogServiceProvider);
   return service.getActionLogUsers();
 });

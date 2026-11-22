@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/boiler_house_models.dart';
 import '../models/permission_key.dart';
+import '../services/base_api_service.dart';
 import '../services/boiler_house_service.dart';
 import '../services/file_export_helper.dart';
 import '../services/gis_service.dart';
@@ -1071,6 +1072,107 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     );
   }
 
+  /// Сводка заполненности перечней работ по домам (GET /house-works/summary).
+  Future<void> _showWorksSummary() async {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.72,
+        child: FutureBuilder<Response>(
+          future: ref.read(dioProvider).get('/house-works/summary'),
+          builder: (ctx, snap) {
+            return Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.checklist, color: Colors.deepPurple),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Сводка перечней работ по домам',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: snap.connectionState == ConnectionState.waiting
+                      ? const Center(child: CircularProgressIndicator())
+                      : snap.hasError
+                          ? Center(child: Text('Ошибка: ${snap.error}'))
+                          : Builder(builder: (_) {
+                              final data = snap.data?.data as Map<String, dynamic>? ?? {};
+                              final items = (data['items'] as List? ?? [])
+                                  .cast<Map<String, dynamic>>();
+                              if (items.isEmpty) {
+                                return const Center(
+                                  child: Text('Перечни работ пока не заполнены ни у одного дома',
+                                      style: TextStyle(color: Colors.grey)),
+                                );
+                              }
+                              return ListView.separated(
+                                padding: const EdgeInsets.all(12),
+                                itemCount: items.length,
+                                separatorBuilder: (_, _) => const Divider(height: 1),
+                                itemBuilder: (_, i) {
+                                  final h = items[i];
+                                  final hasFias = h['has_fias'] == true;
+                                  final worksCount = h['works'] ?? 0;
+                                  return ListTile(
+                                    dense: true,
+                                    leading: Icon(
+                                      hasFias ? Icons.verified : Icons.warning_amber,
+                                      color: hasFias ? Colors.green : Colors.orange,
+                                      size: 20,
+                                    ),
+                                    title: Text(h['name']?.toString() ?? 'Дом #${h['location_id']}'),
+                                    subtitle: Text(
+                                      hasFias ? 'ФИАС заполнен' : 'Нет GUID ФИАС',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: hasFias ? Colors.green : Colors.orange,
+                                      ),
+                                    ),
+                                    trailing: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: Colors.deepPurple.withAlpha(25),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        '$worksCount работ',
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.deepPurple,
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              );
+                            }),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   Widget _worksExportEntry() {
     final isBusy = _busyKind == 'export_works';
     final isUploading = _busyKind == 'upload_works_templates';
@@ -1110,6 +1212,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                   ),
                 ),
                 const SizedBox(width: 8),
+                IconButton(
+                  icon: const Icon(Icons.summarize_outlined, color: Colors.deepPurple),
+                  tooltip: 'Сводка по домам',
+                  onPressed: _showWorksSummary,
+                ),
                 isBusy
                     ? const SizedBox(
                         width: 36, height: 36,

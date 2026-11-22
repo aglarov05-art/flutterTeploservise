@@ -1,21 +1,45 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/boiler_house_models.dart';
+import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
 import 'base_api_service.dart';
+import 'device_id_service.dart';
 import '../utils/offline_write.dart';
 
 final boilerHouseServiceProvider = Provider<BoilerHouseService>((ref) {
   final dio = ref.watch(dioProvider);
   final syncRepository = ref.watch(syncRepositoryProvider);
-  return BoilerHouseService(dio, syncRepository);
+  final deviceIdService = ref.watch(deviceIdServiceProvider);
+  return BoilerHouseService(dio, syncRepository, deviceIdService);
 });
 
 class BoilerHouseService {
   final Dio _dio;
   final SyncRepository _syncRepository;
+  final DeviceIdService? _deviceIdService;
 
-  BoilerHouseService(this._dio, this._syncRepository);
+  BoilerHouseService(this._dio, this._syncRepository, [this._deviceIdService]);
+
+  String _resolveMediaUrl(String path) {
+    if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('file:')) {
+      return path;
+    }
+    final root = _dio.options.baseUrl.replaceFirst(RegExp(r'/api/v1/?$'), '');
+    if (root.isEmpty) return path;
+    return path.startsWith('/') ? '$root$path' : '$root/$path';
+  }
+
+  PhotoInfo _normalizePhotoUrls(PhotoInfo p) {
+    return PhotoInfo(
+      id: p.id,
+      url: _resolveMediaUrl(p.url),
+      thumbnailUrl: (p.thumbnailUrl != null && p.thumbnailUrl!.isNotEmpty)
+          ? _resolveMediaUrl(p.thumbnailUrl!)
+          : null,
+      createdAt: p.createdAt,
+    );
+  }
 
   Future<int> countBoilerHouses({bool useCache = true}) async {
     final response = await _dio.get('/boiler-houses/count', queryParameters: {'use_cache': useCache});
@@ -110,6 +134,50 @@ class BoilerHouseService {
       'new_site_number': ?newSiteNumber,
     });
     return ReassignManagerResult.fromJson(response.data);
+  }
+
+  /// Список фотографий котельной (GET /boiler-houses/{id}/photos/).
+  Future<List<PhotoInfo>> getBoilerHousePhotos(int boilerHouseId) async {
+    final response = await _dio.get('/boiler-houses/$boilerHouseId/photos/');
+    return (response.data as List? ?? [])
+        .map((e) => _normalizePhotoUrls(PhotoInfo.fromJson(e as Map<String, dynamic>)))
+        .toList();
+  }
+
+  /// Загрузить фотографию котельной (POST /boiler-houses/{id}/photos/).
+  Future<PhotoInfo> uploadBoilerHousePhoto(
+    int boilerHouseId,
+    String filePath, {
+    String? deviceId,
+  }) async {
+    final devId = deviceId ?? (await _deviceIdService?.getDeviceId()) ?? 'flutter-client';
+    final formData = FormData.fromMap({
+      'file': await MultipartFile.fromFile(filePath),
+      'device_id': devId,
+    });
+    final response = await _dio.post(
+      '/boiler-houses/$boilerHouseId/photos/',
+      data: formData,
+    );
+    return _normalizePhotoUrls(PhotoInfo.fromJson(response.data as Map<String, dynamic>));
+  }
+
+  /// Удалить фотографию котельной (DELETE /boiler-houses/{id}/photos/{photo_id}).
+  Future<void> deleteBoilerHousePhoto(
+    int boilerHouseId,
+    int photoId, {
+    String? deviceId,
+  }) async {
+    final devId = deviceId ?? (await _deviceIdService?.getDeviceId()) ?? 'flutter-client';
+    try {
+      await _dio.delete(
+        '/boiler-houses/$boilerHouseId/photos/$photoId',
+        queryParameters: {'device_id': devId},
+      );
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) return;
+      rethrow;
+    }
   }
 }
 

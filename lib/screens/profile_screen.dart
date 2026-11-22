@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -76,6 +77,138 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         });
       }
     }
+  }
+
+  Future<void> _showChangePasswordDialog() async {
+    final oldCtrl = TextEditingController();
+    final newCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+    bool obscureOld = true;
+    bool obscureNew = true;
+    bool saving = false;
+    String? localError;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text('Смена пароля'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: oldCtrl,
+                  obscureText: obscureOld,
+                  decoration: InputDecoration(
+                    labelText: 'Текущий пароль',
+                    border: const OutlineInputBorder(),
+                    isDense: true,
+                    suffixIcon: IconButton(
+                      icon: Icon(obscureOld ? Icons.visibility : Icons.visibility_off, size: 18),
+                      onPressed: () => setDlgState(() => obscureOld = !obscureOld),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: newCtrl,
+                  obscureText: obscureNew,
+                  decoration: InputDecoration(
+                    labelText: 'Новый пароль',
+                    border: const OutlineInputBorder(),
+                    isDense: true,
+                    suffixIcon: IconButton(
+                      icon: Icon(obscureNew ? Icons.visibility : Icons.visibility_off, size: 18),
+                      onPressed: () => setDlgState(() => obscureNew = !obscureNew),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: confirmCtrl,
+                  obscureText: obscureNew,
+                  decoration: const InputDecoration(
+                    labelText: 'Подтвердите новый пароль',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                if (localError != null) ...[
+                  const SizedBox(height: 10),
+                  Text(localError!, style: const TextStyle(color: AppTheme.errorRed, fontSize: 12)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: saving ? null : () => Navigator.pop(ctx),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final oldPass = oldCtrl.text;
+                      final newPass = newCtrl.text;
+                      final confirm = confirmCtrl.text;
+                      if (oldPass.isEmpty || newPass.isEmpty) {
+                        setDlgState(() => localError = 'Заполните оба поля пароля');
+                        return;
+                      }
+                      if (newPass != confirm) {
+                        setDlgState(() => localError = 'Новый пароль и подтверждение не совпадают');
+                        return;
+                      }
+                      setDlgState(() {
+                        saving = true;
+                        localError = null;
+                      });
+                      try {
+                        await ref.read(userServiceProvider).changeMyPassword(
+                              oldPassword: oldPass,
+                              newPassword: newPass,
+                            );
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('✅ Пароль успешно изменён'),
+                              backgroundColor: AppTheme.successGreen,
+                            ),
+                          );
+                        }
+                      } on DioException catch (e) {
+                        final data = e.response?.data;
+                        final detail = data is Map && data['detail'] != null
+                            ? data['detail'].toString()
+                            : (e.message ?? 'Ошибка смены пароля');
+                        setDlgState(() {
+                          saving = false;
+                          localError = detail == 'Incorrect old password'
+                              ? 'Неверный текущий пароль'
+                              : detail;
+                        });
+                      } catch (e) {
+                        setDlgState(() {
+                          saving = false;
+                          localError = e.toString();
+                        });
+                      }
+                    },
+              child: saving
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Text('Сохранить'),
+            ),
+          ],
+        ),
+      ),
+    );
+    oldCtrl.dispose();
+    newCtrl.dispose();
+    confirmCtrl.dispose();
   }
 
   Future<void> _handleLogout() async {
@@ -384,7 +517,28 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             ]);
           }),
 
-          const SizedBox(height: 40),
+          const SizedBox(height: 24),
+
+          // ======== Смена пароля ========
+          SizedBox(
+            width: double.infinity,
+            height: 50,
+            child: OutlinedButton.icon(
+              onPressed: _showChangePasswordDialog,
+              icon: const Icon(Icons.lock_reset, size: 20),
+              label: const Text('Сменить пароль',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppTheme.primaryBlue,
+                side: BorderSide(color: AppTheme.primaryBlue.withAlpha(100)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 12),
 
           // ======== Кнопка Выйти (нижняя) ========
           SizedBox(

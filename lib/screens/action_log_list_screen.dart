@@ -44,6 +44,8 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
 
   static const List<_EntityOption> _actionOptions = [
     _EntityOption('Все', null),
+    _EntityOption('Вход', 'login'),
+    _EntityOption('Выход', 'logout'),
     _EntityOption('Создание', 'create'),
     _EntityOption('Обновление', 'update'),
     _EntityOption('Удаление', 'delete'),
@@ -573,7 +575,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
       case 'delete':
         return AppTheme.errorRed;
       case 'login':
-        return AppTheme.warningOrange;
+        return AppTheme.successGreen;
       case 'logout':
         return AppTheme.warningOrange;
       default:

@@ -25,6 +25,8 @@ import '../repositories/sync_repository.dart';
 import '../utils/app_theme.dart';
 import '../utils/time_formatter.dart';
 import '../widgets/user_avatar_widget.dart';
+import '../widgets/create_user_sheet.dart';
+import '../widgets/websocket_diagnostics_sheet.dart';
 import 'accounts_mass_screen.dart';
 import 'action_log_list_screen.dart';
 import 'permission_editor_screen.dart';
@@ -975,6 +977,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             );
           }),
+          if (ref.watch(permissionStateProvider).isAdmin) ...[
+            _buildDivider(),
+            _buildNavRow(
+              icon: Icons.hub_outlined,
+              iconColor: Colors.teal,
+              title: 'Диагностика WebSocket',
+              subtitle: 'Активные подключения, устройства и очереди доставки',
+              onTap: _showWebSocketStatsDialog,
+            ),
+          ],
         ]),
         _buildSectionFooter('Полная пересинхронизация данных с сервером'),
 
@@ -1294,6 +1306,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       ),
     );
   }
+  Future<void> _showWebSocketStatsDialog() {
+    return showWebSocketDiagnosticsSheet(context);
+  }
 }
 
 // ═══════════════════════════════════════════════════
@@ -1382,13 +1397,12 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        leading: TextButton(
+        leading: IconButton(
+          icon: Icon(Icons.arrow_back_ios, color: Theme.of(context).colorScheme.onSurface, size: 20),
+          tooltip: 'Назад',
           onPressed: () => Navigator.pop(context),
-          child: const Text('Закрыть',
-              style: TextStyle(color: AppTheme.primaryBlue, fontSize: 15)),
         ),
-        leadingWidth: 80,
-        title: Text('Управление пользователями',
+        title: Text('Пользователи',
             style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w600, fontSize: 17)),
         centerTitle: true,
         actions: [
@@ -1397,7 +1411,7 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
           // заполненная форма упиралась в 403 на отправке.
           if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.userCreate))
             IconButton(
-              icon: const Icon(Icons.add, color: AppTheme.primaryBlue, size: 28),
+              icon: const Icon(Icons.person_add_alt_1_outlined, color: AppTheme.primaryBlue, size: 24),
               tooltip: 'Создать пользователя',
               onPressed: () => _showCreateUserDialog(context),
             ),
@@ -1808,192 +1822,19 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
   }
 
   // ═══════════════════════════════════════════════════
-  // Create User Dialog
+  // Create User Sheet
   // ═══════════════════════════════════════════════════
 
-  void _showCreateUserDialog(BuildContext context) {
-    final usernameCtrl = TextEditingController();
-    final emailCtrl = TextEditingController();
-    final passwordCtrl = TextEditingController();
-    final lastNameCtrl = TextEditingController();
-    final firstNameCtrl = TextEditingController();
-    final middleNameCtrl = TextEditingController();
-    final phoneCtrl = TextEditingController();
-    final positionCtrl = TextEditingController();
-    final notesCtrl = TextEditingController();
-    UserRole selectedRole = UserRole.viewer;
-    bool isLoading = false;
-    String? errorMessage;
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          return AlertDialog(
-            backgroundColor: Theme.of(context).colorScheme.surface,
-            title: Text('Новый пользователь', style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w600)),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (errorMessage != null)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(8),
-                      margin: const EdgeInsets.only(bottom: 12),
-                      decoration: BoxDecoration(
-                        color: AppTheme.errorRed.withAlpha(20),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(errorMessage!, style: const TextStyle(color: AppTheme.errorRed, fontSize: 13)),
-                    ),
-                  _buildDialogField(usernameCtrl, 'Логин *', TextInputType.text, autocapitalize: false),
-                  _buildDialogField(emailCtrl, 'Email *', TextInputType.emailAddress, autocapitalize: false),
-                  _buildDialogField(passwordCtrl, 'Пароль *', TextInputType.visiblePassword, obscure: true),
-                  const SizedBox(height: 8),
-                  _buildDialogField(lastNameCtrl, 'Фамилия', TextInputType.name),
-                  _buildDialogField(firstNameCtrl, 'Имя', TextInputType.name),
-                  _buildDialogField(middleNameCtrl, 'Отчество', TextInputType.name),
-                  _buildDialogField(phoneCtrl, 'Телефон', TextInputType.phone),
-                  _buildDialogField(positionCtrl, 'Должность', TextInputType.text),
-                  _buildDialogField(notesCtrl, 'Заметки', TextInputType.multiline, maxLines: 2),
-                  const SizedBox(height: 8),
-                  // Role selector
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: Theme.of(context).colorScheme.onSurface.withAlpha(40)),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<UserRole>(
-                        value: selectedRole,
-                        isExpanded: true,
-                        dropdownColor: Theme.of(context).colorScheme.surface,
-                        style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15),
-                        items: UserRole.values.map((r) => DropdownMenuItem(
-                          value: r,
-                          child: Text(r.title),
-                        )).toList(),
-                        onChanged: (r) {
-                          if (r != null) setDialogState(() => selectedRole = r);
-                        },
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: isLoading ? null : () => Navigator.pop(ctx),
-                child: const Text('Отмена'),
-              ),
-              ElevatedButton(
-                onPressed: isLoading ? null : () async {
-                  final username = usernameCtrl.text.trim();
-                  final email = emailCtrl.text.trim();
-                  final password = passwordCtrl.text;
-
-                  if (username.isEmpty || email.isEmpty || password.isEmpty) {
-                    setDialogState(() => errorMessage = 'Логин, Email и Пароль обязательны');
-                    return;
-                  }
-                  if (password.length < 8) {
-                    setDialogState(() => errorMessage = 'Пароль должен содержать минимум 8 символов');
-                    return;
-                  }
-
-                  setDialogState(() { isLoading = true; errorMessage = null; });
-
-                  try {
-                    final userService = ref.read(userServiceProvider);
-                    await userService.registerUser(
-                      username: username,
-                      email: email,
-                      password: password,
-                      lastName: lastNameCtrl.text.trim(),
-                      firstName: firstNameCtrl.text.trim(),
-                      middleName: middleNameCtrl.text.trim(),
-                      phoneNumber: phoneCtrl.text.trim(),
-                      position: positionCtrl.text.trim(),
-                      notes: notesCtrl.text.trim(),
-                      role: selectedRole.serverValue,
-                    );
-
-                    if (ctx.mounted) Navigator.pop(ctx);
-                    // Refresh the user list
-                    ref.read(usersWithPresenceProvider.notifier).refresh();
-
-                    // context здесь — параметр _showCreateUserDialog, а не
-                    // State.context, поэтому проверять нужно именно его.
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text('Пользователь $username создан'),
-                          backgroundColor: AppTheme.successGreen,
-                        ),
-                      );
-                    }
-                  } on DioException catch (e) {
-                    final detail = e.response?.data is Map ? (e.response?.data['detail'] ?? e.message) : e.message;
-                    setDialogState(() {
-                      isLoading = false;
-                      errorMessage = detail?.toString() ?? 'Ошибка сервера';
-                    });
-                  } catch (e) {
-                    setDialogState(() {
-                      isLoading = false;
-                      errorMessage = e.toString();
-                    });
-                  }
-                },
-                style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primaryBlue),
-                child: isLoading
-                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                    : const Text('Создать', style: TextStyle(color: Colors.white)),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildDialogField(
-    TextEditingController controller,
-    String label,
-    TextInputType keyboardType, {
-    bool obscure = false,
-    bool autocapitalize = true,
-    int maxLines = 1,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: TextField(
-        controller: controller,
-        keyboardType: keyboardType,
-        obscureText: obscure,
-        maxLines: maxLines,
-        textCapitalization: autocapitalize ? TextCapitalization.words : TextCapitalization.none,
-        style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15),
-        decoration: InputDecoration(
-          labelText: label,
-          labelStyle: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(130), fontSize: 14),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
-            borderSide: BorderSide(color: Theme.of(context).colorScheme.onSurface.withAlpha(40)),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
-            borderSide: const BorderSide(color: AppTheme.primaryBlue),
-          ),
+  Future<void> _showCreateUserDialog(BuildContext context) async {
+    final createdUsername = await showCreateUserSheet(context);
+    if (createdUsername != null && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Пользователь $createdUsername создан'),
+          backgroundColor: AppTheme.successGreen,
         ),
-      ),
-    );
+      );
+    }
   }
 }
 
@@ -2144,9 +1985,49 @@ class UserProfileScreen extends ConsumerWidget {
             style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w600)),
         centerTitle: true,
         actions: [
-          IconButton(
-            icon: Icon(Icons.more_horiz, color: Theme.of(context).colorScheme.onSurface.withAlpha(140), size: 24),
-            onPressed: () {},
+          PopupMenuButton<String>(
+            icon: Icon(Icons.more_horiz, color: Theme.of(context).colorScheme.onSurface.withAlpha(180), size: 24),
+            onSelected: (value) {
+              if (value == 'activity') {
+                _showUserAccountActivity(context, ref);
+              } else if (value == 'ping_gps') {
+                _pingUserLocation(context, ref);
+              } else if (value == 'refresh_gps') {
+                _refreshLatestLocation(context, ref);
+              }
+            },
+            itemBuilder: (_) => [
+              if (perms.hasPermission(PermissionKey.userRead)) ...[
+                const PopupMenuItem(
+                  value: 'ping_gps',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.my_location, color: Colors.teal),
+                    title: Text('Запросить GPS (Ping)'),
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'refresh_gps',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.gps_fixed, color: Colors.blue),
+                    title: Text('Обновить координаты'),
+                  ),
+                ),
+              ],
+              if (perms.hasPermission(PermissionKey.actionLogRead))
+                const PopupMenuItem(
+                  value: 'activity',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.manage_history, color: Colors.indigo),
+                    title: Text('История учётной записи'),
+                  ),
+                ),
+            ],
           ),
         ],
       ),
@@ -2348,7 +2229,7 @@ class UserProfileScreen extends ConsumerWidget {
                   _buildRowDivider(context),
                   _buildDataRow(
                     context,
-                    'Последний\nвход',
+                    'Последний вход',
                     lastSeenText,
                     valueColor: isOnline ? AppTheme.successGreen : null,
                   ),
@@ -2356,6 +2237,82 @@ class UserProfileScreen extends ConsumerWidget {
                   if (hasLocation) ...[
                     _buildRowDivider(context),
                     _buildLocationRow(context, lat, lng),
+                  ],
+                  if (perms.hasPermission(PermissionKey.userRead)) ...[
+                    _buildRowDivider(context),
+                    InkWell(
+                      onTap: () => _pingUserLocation(context, ref),
+                      borderRadius: BorderRadius.circular(10),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: Colors.teal.withAlpha(25),
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                              child: const Icon(Icons.my_location_rounded, color: Colors.teal, size: 18),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text('Запросить координаты', style: TextStyle(color: Colors.teal, fontSize: 14.5, fontWeight: FontWeight.w600)),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Отправить запрос геопозиции на устройство',
+                                    style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurface.withAlpha(120)),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const Icon(Icons.send_rounded, color: Colors.teal, size: 16),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (perms.hasPermission(PermissionKey.actionLogRead)) ...[
+                    _buildRowDivider(context),
+                    InkWell(
+                      onTap: () => _showUserAccountActivity(context, ref),
+                      borderRadius: BorderRadius.circular(10),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: Colors.indigo.withAlpha(25),
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                              child: const Icon(Icons.manage_history_rounded, color: Colors.indigo, size: 18),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text('История изменений', style: TextStyle(color: Colors.indigo, fontSize: 14.5, fontWeight: FontWeight.w600)),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Входы, выходы и изменения профиля',
+                                    style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurface.withAlpha(120)),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const Icon(Icons.chevron_right_rounded, color: Colors.indigo, size: 20),
+                          ],
+                        ),
+                      ),
+                    ),
                   ],
                 ],
               ),
@@ -2368,21 +2325,537 @@ class UserProfileScreen extends ConsumerWidget {
     );
   }
 
+  Future<void> _pingUserLocation(BuildContext context, WidgetRef ref) async {
+    try {
+      final res = await ref.read(userServiceProvider).pingUserLocation(user.id);
+      if (!context.mounted) return;
+
+      final isOnline = res['is_online'] == true;
+      final apnsDevices = (res['apns_devices'] as num?)?.toInt() ?? 0;
+
+      late final String title;
+      late final String subtitle;
+      late final Color color;
+      late final IconData icon;
+
+      if (isOnline && apnsDevices > 0) {
+        title = 'Запрос координат отправлен';
+        subtitle = 'Сотрудник онлайн — координаты обновятся через несколько секунд. '
+            'Дополнительно push на $apnsDevices устр.';
+        color = AppTheme.successGreen;
+        icon = Icons.check_circle_outline_rounded;
+      } else if (isOnline) {
+        title = 'Запрос координат отправлен';
+        subtitle = 'Сотрудник онлайн — координаты обновятся через несколько секунд';
+        color = AppTheme.successGreen;
+        icon = Icons.check_circle_outline_rounded;
+      } else if (apnsDevices > 0) {
+        title = 'Push-уведомление отправлено';
+        subtitle = 'Сотрудник не в сети — тихий push на $apnsDevices устр. '
+            'Координаты придут, когда приложение проснётся (до 15 мин)';
+        color = AppTheme.warningOrange;
+        icon = Icons.notifications_active_outlined;
+      } else {
+        title = 'Запрос отправлен';
+        subtitle = 'Координаты обновятся при следующем подключении устройства';
+        color = AppTheme.primaryBlue;
+        icon = Icons.wifi_rounded;
+      }
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(icon, color: Colors.white, size: 22),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                    const SizedBox(height: 3),
+                    Text(subtitle, style: const TextStyle(fontSize: 12.5, color: Colors.white70)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          backgroundColor: color,
+          duration: const Duration(seconds: 5),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+      );
+      await Future.delayed(const Duration(seconds: 2));
+      await _refreshLatestLocation(context, ref, silentIfMissing: true);
+    } on DioException catch (e) {
+      if (!context.mounted) return;
+      final statusCode = e.response?.statusCode;
+      String msg;
+      if (statusCode == 404) {
+        msg = 'Сотрудник не в сети и устройства для push не найдены';
+      } else {
+        final detail = e.response?.data is Map
+            ? (e.response?.data['detail'] ?? e.message)
+            : e.message;
+        msg = 'Не удалось запросить координаты: $detail';
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              const Icon(Icons.location_off_rounded, color: Colors.white, size: 20),
+              const SizedBox(width: 10),
+              Expanded(child: Text(msg)),
+            ],
+          ),
+          backgroundColor: AppTheme.warningOrange,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Ошибка: $e'), backgroundColor: AppTheme.errorRed),
+      );
+    }
+  }
+
+  Future<void> _refreshLatestLocation(
+    BuildContext context,
+    WidgetRef ref, {
+    bool silentIfMissing = false,
+  }) async {
+    try {
+      final loc = await ref.read(userServiceProvider).getLatestUserLocation(user.id);
+      final lat = (loc['latitude'] as num?)?.toDouble();
+      final lng = (loc['longitude'] as num?)?.toDouble();
+      DateTime? ts;
+      if (loc['timestamp'] != null) {
+        ts = DateTime.tryParse(loc['timestamp'].toString());
+      }
+      if (lat != null && lng != null) {
+        ref.read(usersWithPresenceProvider.notifier).updateUserLocation(user.id, lat, lng, timestamp: ts);
+        if (!context.mounted || silentIfMissing) return;
+        final device = [loc['device_model'], loc['device_os']]
+            .where((x) => x != null && x.toString().isNotEmpty)
+            .join(' · ');
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '📍 ${lat.toStringAsFixed(5)}, ${lng.toStringAsFixed(5)}'
+              '${device.isNotEmpty ? ' ($device)' : ''}',
+            ),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+    } on DioException catch (e) {
+      if (silentIfMissing || !context.mounted) return;
+      final detail = e.response?.data is Map
+          ? (e.response?.data['detail'] ?? e.message)
+          : e.message;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Координаты недоступны: $detail'), backgroundColor: Colors.orange),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _showUserAccountActivity(BuildContext context, WidgetRef ref) async {
+    // Русские названия полей для fallback перевода
+    const userFieldLabels = <String, String>{
+      'last_name': 'Фамилия',
+      'first_name': 'Имя',
+      'middle_name': 'Отчество',
+      'phone_number': 'Телефон',
+      'position': 'Должность',
+      'role': 'Роль',
+      'username': 'Логин',
+      'email': 'Email',
+      'notes': 'Заметки',
+      'is_active': 'Активен',
+      'can_edit_offline': 'Офлайн-доступ',
+      'password': 'Пароль',
+      'organization_id': 'Организация',
+      'avatar': 'Аватар',
+    };
+
+    // Русские названия действий
+    const actionLabels = <String, String>{
+      'login': 'Вход в систему',
+      'logout': 'Выход из системы',
+      'create': 'Создание профиля',
+      'update': 'Изменение профиля',
+      'delete': 'Удаление профиля',
+    };
+
+    // Цвета и иконки для типов действий
+    Color actionColor(String action) {
+      switch (action) {
+        case 'login':
+        case 'create':
+          return AppTheme.successGreen;
+        case 'logout':
+          return AppTheme.warningOrange;
+        case 'delete':
+          return AppTheme.errorRed;
+        default:
+          return Colors.indigo;
+      }
+    }
+
+    IconData actionIcon(String action) {
+      switch (action) {
+        case 'login':
+          return Icons.login_rounded;
+        case 'logout':
+          return Icons.logout_rounded;
+        case 'create':
+          return Icons.person_add_rounded;
+        case 'update':
+          return Icons.edit_rounded;
+        case 'delete':
+          return Icons.person_remove_rounded;
+        default:
+          return Icons.history_rounded;
+      }
+    }
+
+    String formatTimestamp(String? raw) {
+      if (raw == null || raw.isEmpty) return '';
+      final dt = DateTime.tryParse(raw);
+      if (dt == null) return raw;
+      final local = dt.toLocal();
+      final d = local.day.toString().padLeft(2, '0');
+      final m = local.month.toString().padLeft(2, '0');
+      final y = local.year.toString().substring(2);
+      final h = local.hour.toString().padLeft(2, '0');
+      final min = local.minute.toString().padLeft(2, '0');
+      return '$d.$m.$y в $h:$min';
+    }
+
+    String formatFieldValue(dynamic v) {
+      if (v == null || (v is String && v.isEmpty)) return '—';
+      if (v is bool) return v ? 'Да' : 'Нет';
+      if (v == 'true') return 'Да';
+      if (v == 'false') return 'Нет';
+      return v.toString();
+    }
+
+    // Строит текст изменений: предпочитает message_details с бекенда
+    String buildChangeText(Map<String, dynamic> row) {
+      // Если бекенд уже вернул message_details — берём его
+      final msgDetails = row['message_details'];
+      if (msgDetails is String && msgDetails.isNotEmpty) return msgDetails;
+
+      // Fallback: формируем из changes
+      final changes = row['changes'];
+      if (changes is! Map || changes.isEmpty) return '';
+      final lines = <String>[];
+      for (final entry in changes.entries) {
+        final label = userFieldLabels[entry.key] ?? entry.key;
+        final val = entry.value;
+        if (val is Map && val.containsKey('old') && val.containsKey('new')) {
+          lines.add('$label: ${formatFieldValue(val['old'])} → ${formatFieldValue(val['new'])}');
+        } else {
+          lines.add('$label: ${formatFieldValue(val)}');
+        }
+      }
+      return lines.join('\n');
+    }
+
+    final surfaceColor = Theme.of(context).colorScheme.surface;
+    final onSurfaceColor = Theme.of(context).colorScheme.onSurface;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        height: MediaQuery.of(ctx).size.height * 0.75,
+        decoration: BoxDecoration(
+          color: surfaceColor,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        child: Column(
+          children: [
+            // Grab handle
+            Center(
+              child: Container(
+                margin: const EdgeInsets.only(top: 10, bottom: 6),
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: onSurfaceColor.withAlpha(50),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            // Header
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 8, 8),
+              child: Row(
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: Colors.indigo.withAlpha(25),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(Icons.manage_history_rounded, color: Colors.indigo, size: 20),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'История профиля',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _getFullName(),
+                          style: TextStyle(fontSize: 13, color: onSurfaceColor.withAlpha(150)),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ],
+              ),
+            ),
+            Divider(height: 1, color: onSurfaceColor.withAlpha(20)),
+            // Body
+            Expanded(
+              child: FutureBuilder<List<Map<String, dynamic>>>(
+                future: ref.read(userServiceProvider).getUserActivity(user.id),
+                builder: (ctx, snap) {
+                  if (snap.connectionState == ConnectionState.waiting) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+                  if (snap.hasError) {
+                    return Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.error_outline_rounded, size: 48, color: AppTheme.errorRed.withAlpha(180)),
+                            const SizedBox(height: 12),
+                            const Text('Не удалось загрузить историю', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+                            const SizedBox(height: 6),
+                            Text(
+                              '${snap.error}',
+                              style: TextStyle(fontSize: 12, color: onSurfaceColor.withAlpha(120)),
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }
+                  final items = snap.data ?? const [];
+                  if (items.isEmpty) {
+                    return Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.history_toggle_off_rounded, size: 48, color: onSurfaceColor.withAlpha(60)),
+                            const SizedBox(height: 12),
+                            const Text('Записей пока нет', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+                            const SizedBox(height: 6),
+                            Text(
+                              'История появится после первого входа\nили изменения профиля',
+                              style: TextStyle(fontSize: 13, color: onSurfaceColor.withAlpha(120)),
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }
+                  return ListView.builder(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    itemCount: items.length,
+                    itemBuilder: (_, i) {
+                      final row = items[i];
+                      final action = row['action_type']?.toString() ?? 'update';
+                      final color = actionColor(action);
+                      final icon = actionIcon(action);
+                      final label = row['message']?.toString() ?? actionLabels[action] ?? action;
+                      final ts = formatTimestamp(row['timestamp']?.toString());
+                      final actorName = row['user_name']?.toString() ?? '';
+                      final changeText = buildChangeText(row);
+                      final showActor = actorName.isNotEmpty && action != 'login' && action != 'logout';
+
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Card(
+                          elevation: 0,
+                          margin: EdgeInsets.zero,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          color: onSurfaceColor.withAlpha(12),
+                          child: IntrinsicHeight(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                // Цветная боковая полоска
+                                Container(
+                                  width: 4,
+                                  decoration: BoxDecoration(
+                                    color: color,
+                                    borderRadius: const BorderRadius.only(
+                                      topLeft: Radius.circular(12),
+                                      bottomLeft: Radius.circular(12),
+                                    ),
+                                  ),
+                                ),
+                                // Содержимое
+                                Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(12, 12, 14, 12),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        // Первая строка: иконка + название + время
+                                        Row(
+                                          children: [
+                                            Container(
+                                              width: 32,
+                                              height: 32,
+                                              decoration: BoxDecoration(
+                                                color: color.withAlpha(25),
+                                                borderRadius: BorderRadius.circular(8),
+                                              ),
+                                              child: Icon(icon, color: color, size: 17),
+                                            ),
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: Text(
+                                                label,
+                                                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 8),
+                                        // Мета-информация: время и автор
+                                        Row(
+                                          children: [
+                                            Icon(Icons.schedule_rounded, size: 13, color: onSurfaceColor.withAlpha(100)),
+                                            const SizedBox(width: 4),
+                                            Text(
+                                              ts,
+                                              style: TextStyle(fontSize: 12, color: onSurfaceColor.withAlpha(120)),
+                                            ),
+                                            if (showActor) ...[
+                                              const SizedBox(width: 14),
+                                              Icon(Icons.person_outline_rounded, size: 13, color: onSurfaceColor.withAlpha(100)),
+                                              const SizedBox(width: 4),
+                                              Expanded(
+                                                child: Text(
+                                                  actorName,
+                                                  style: TextStyle(fontSize: 12, color: onSurfaceColor.withAlpha(120)),
+                                                  overflow: TextOverflow.ellipsis,
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                        // Детали изменений
+                                        if (changeText.isNotEmpty) ...[
+                                          const SizedBox(height: 8),
+                                          Container(
+                                            width: double.infinity,
+                                            padding: const EdgeInsets.all(10),
+                                            decoration: BoxDecoration(
+                                              color: onSurfaceColor.withAlpha(8),
+                                              borderRadius: BorderRadius.circular(8),
+                                              border: Border.all(color: onSurfaceColor.withAlpha(15)),
+                                            ),
+                                            child: Text(
+                                              changeText,
+                                              style: TextStyle(fontSize: 12.5, color: onSurfaceColor.withAlpha(160), height: 1.5),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildLocationRow(BuildContext context, double lat, double lng) {
     return InkWell(
       onTap: () => _open2GIS(context, lat, lng),
+      borderRadius: BorderRadius.circular(10),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Row(
           children: [
-            const Icon(Icons.location_on, color: Colors.blue, size: 18),
-            const SizedBox(width: 8),
-            const Expanded(
-              child: Text('Последнее\nместоположение', style: TextStyle(color: Colors.blue, fontSize: 15)),
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: Colors.blue.withAlpha(25),
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: const Icon(Icons.location_on_rounded, color: Colors.blue, size: 18),
             ),
-            const Icon(Icons.open_in_new, color: Colors.blue, size: 16),
-            const SizedBox(width: 4),
-            const Text('Найти на 2GIS', style: TextStyle(color: Colors.blue, fontSize: 14)),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Последнее местоположение', style: TextStyle(color: Colors.blue, fontSize: 14.5, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${lat.toStringAsFixed(5)}, ${lng.toStringAsFixed(5)}',
+                    style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurface.withAlpha(120)),
+                  ),
+                ],
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: Colors.blue.withAlpha(22),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.open_in_new_rounded, color: Colors.blue, size: 14),
+                  SizedBox(width: 4),
+                  Text('2GIS', style: TextStyle(color: Colors.blue, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                ],
+              ),
+            ),
           ],
         ),
       ),

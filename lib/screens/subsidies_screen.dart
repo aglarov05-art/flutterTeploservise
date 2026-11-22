@@ -14,6 +14,20 @@ class SubsidiesScreen extends ConsumerStatefulWidget {
 class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen> {
   List<Map<String, dynamic>> _items = [];
   Map<String, dynamic> _stats = {};
+  Map<String, String> _sources = const {
+    'budget': 'Бюджет',
+    'social': 'Соцзащита',
+    'regional': 'Региональная',
+    'federal': 'Федеральная',
+    'other': 'Другое',
+  };
+  Map<String, String> _statuses = const {
+    'assigned': 'Назначена',
+    'applied': 'Учтена',
+    'paid': 'Выплачена',
+    'cancelled': 'Отменена',
+    'expired': 'Истекла',
+  };
   bool _isLoading = true;
   String? _error;
   String _searchQuery = '';
@@ -24,7 +38,41 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen> {
   @override
   void initState() {
     super.initState();
+    _loadDictionaries();
     _load();
+  }
+
+  Future<void> _loadDictionaries() async {
+    try {
+      final dio = ref.read(dioProvider);
+      final results = await Future.wait([
+        dio.get('/subsidies/sources'),
+        dio.get('/subsidies/statuses'),
+      ]);
+      if (!mounted) return;
+      final srcData = results[0].data;
+      final stData = results[1].data;
+      setState(() {
+        if (srcData is Map) {
+          _sources = srcData.map((k, v) => MapEntry(k.toString(), v.toString()));
+        } else if (srcData is List) {
+          _sources = {
+            for (final item in srcData.whereType<Map>())
+              (item['key'] ?? item['code'] ?? '').toString():
+                  (item['label'] ?? item['name'] ?? '').toString(),
+          }..remove('');
+        }
+        if (stData is Map) {
+          _statuses = stData.map((k, v) => MapEntry(k.toString(), v.toString()));
+        } else if (stData is List) {
+          _statuses = {
+            for (final item in stData.whereType<Map>())
+              (item['key'] ?? item['code'] ?? '').toString():
+                  (item['label'] ?? item['name'] ?? '').toString(),
+          }..remove('');
+        }
+      });
+    } catch (_) {}
   }
 
   @override
@@ -63,6 +111,11 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen> {
       appBar: AppBar(
         title: const Text('Субсидии'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.group_add),
+            tooltip: 'Массовое назначение по дому',
+            onPressed: _showMassAssignDialog,
+          ),
           IconButton(icon: const Icon(Icons.refresh), onPressed: _load),
         ],
       ),
@@ -109,11 +162,9 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen> {
                   },
                   itemBuilder: (_) => [
                     const PopupMenuItem(value: null, child: Text('Все статусы')),
-                    const PopupMenuItem(value: 'assigned', child: Text('📋 Назначена')),
-                    const PopupMenuItem(value: 'applied', child: Text('✅ Учтена')),
-                    const PopupMenuItem(value: 'paid', child: Text('💰 Выплачена')),
-                    const PopupMenuItem(value: 'cancelled', child: Text('❌ Отменена')),
-                    const PopupMenuItem(value: 'expired', child: Text('⏰ Истекла')),
+                    ..._statuses.entries.map(
+                      (e) => PopupMenuItem(value: e.key, child: Text(e.value)),
+                    ),
                   ],
                 ),
               ],
@@ -259,6 +310,216 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen> {
         Text(text, style: const TextStyle(fontSize: 12, color: Colors.grey)),
       ],
     );
+  }
+
+  // ─── Массовое назначение по дому (POST /subsidies/mass-assign) ─────────────
+
+  Future<void> _showMassAssignDialog() async {
+    final dio = ref.read(dioProvider);
+    List<Map<String, dynamic>> locations = [];
+    try {
+      final resp = await dio.get('/locations/', queryParameters: {'limit': 1000});
+      final data = resp.data;
+      if (data is List) {
+        locations = data.cast<Map<String, dynamic>>();
+      } else if (data is Map && data['items'] is List) {
+        locations = (data['items'] as List).cast<Map<String, dynamic>>();
+      }
+      locations.sort((a, b) => (a['name'] ?? '').toString().compareTo((b['name'] ?? '').toString()));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('❌ Не удалось загрузить список домов: $e'), backgroundColor: Colors.red),
+        );
+      }
+      return;
+    }
+
+    if (!mounted) return;
+    int? selectedLocationId = locations.isNotEmpty ? locations.first['id'] as int? : null;
+    final startCtrl = TextEditingController(
+      text: '${DateTime.now().year}-${DateTime.now().month.toString().padLeft(2, '0')}-01',
+    );
+    final endCtrl = TextEditingController();
+    final amountPerSqmCtrl = TextEditingController(text: '0');
+    String source = _sources.keys.isNotEmpty ? _sources.keys.first : 'budget';
+    bool submitting = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text('Массовое назначение субсидий'),
+          content: SizedBox(
+            width: 420,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DropdownButtonFormField<int>(
+                    initialValue: selectedLocationId,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Дом *',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                      prefixIcon: Icon(Icons.apartment, size: 18),
+                    ),
+                    items: locations
+                        .map((l) => DropdownMenuItem<int>(
+                              value: l['id'] as int,
+                              child: Text(
+                                (l['name'] ?? l['address'] ?? 'Дом #${l['id']}').toString(),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ))
+                        .toList(),
+                    onChanged: (v) => setDlgState(() => selectedLocationId = v),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: startCtrl,
+                          readOnly: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Начало периода *',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                          onTap: () async {
+                            final picked = await showDatePicker(
+                              context: ctx,
+                              initialDate: DateTime.tryParse(startCtrl.text) ?? DateTime.now(),
+                              firstDate: DateTime(2020),
+                              lastDate: DateTime(2035),
+                            );
+                            if (picked != null) {
+                              startCtrl.text =
+                                  '${picked.year}-${picked.month.toString().padLeft(2, '0')}-01';
+                            }
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: endCtrl,
+                          readOnly: true,
+                          decoration: InputDecoration(
+                            labelText: 'Конец (опц.)',
+                            border: const OutlineInputBorder(),
+                            isDense: true,
+                            suffixIcon: endCtrl.text.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(Icons.clear, size: 16),
+                                    onPressed: () => setDlgState(() => endCtrl.clear()),
+                                  )
+                                : null,
+                          ),
+                          onTap: () async {
+                            final picked = await showDatePicker(
+                              context: ctx,
+                              initialDate: DateTime.tryParse(endCtrl.text) ?? DateTime.now(),
+                              firstDate: DateTime(2020),
+                              lastDate: DateTime(2035),
+                            );
+                            if (picked != null) {
+                              setDlgState(() => endCtrl.text = picked.toIso8601String().substring(0, 10));
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: amountPerSqmCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Сумма субсидии на м² (₽)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                      prefixIcon: Icon(Icons.square_foot, size: 18),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: _sources.containsKey(source) ? source : _sources.keys.first,
+                    decoration: const InputDecoration(
+                      labelText: 'Источник',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                      prefixIcon: Icon(Icons.account_balance, size: 18),
+                    ),
+                    items: _sources.entries
+                        .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value)))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setDlgState(() => source = v);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: submitting ? null : () => Navigator.pop(ctx),
+              child: const Text('Отмена'),
+            ),
+            FilledButton.icon(
+              onPressed: (submitting || selectedLocationId == null)
+                  ? null
+                  : () async {
+                      setDlgState(() => submitting = true);
+                      try {
+                        final params = <String, dynamic>{
+                          'location_id': selectedLocationId,
+                          'period_start': startCtrl.text.trim(),
+                          'amount_per_sqm':
+                              double.tryParse(amountPerSqmCtrl.text.replaceAll(',', '.')) ?? 0,
+                          'source': source,
+                        };
+                        if (endCtrl.text.trim().isNotEmpty) {
+                          params['period_end'] = endCtrl.text.trim();
+                        }
+                        final resp = await dio.post('/subsidies/mass-assign', queryParameters: params);
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        if (!mounted) return;
+                        final d = resp.data as Map<String, dynamic>;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              '✅ Создано: ${d['created'] ?? 0}, пропущено: ${d['skipped'] ?? 0} (всего ЛС: ${d['total_accounts'] ?? 0})',
+                            ),
+                            backgroundColor: Colors.green,
+                          ),
+                        );
+                        _load();
+                      } catch (e) {
+                        setDlgState(() => submitting = false);
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('❌ Ошибка: $e'), backgroundColor: Colors.red),
+                          );
+                        }
+                      }
+                    },
+              icon: submitting
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.group_add, size: 18),
+              label: const Text('Назначить всем ЛС'),
+            ),
+          ],
+        ),
+      ),
+    );
+    startCtrl.dispose();
+    endCtrl.dispose();
+    amountPerSqmCtrl.dispose();
   }
 
   // ─── Создание ───────────────────────────────────────────────────────────────

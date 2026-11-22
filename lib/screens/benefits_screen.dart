@@ -237,6 +237,8 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen> {
     // Для нового — нужно выбрать ЛС
     int? accountId = existing?['account_id'] as int?;
     String accountLabel = existing != null ? '${existing['fio'] ?? ''} (ЛС: ${existing['account_number'] ?? ''})' : 'Выберите ЛС';
+    String? normFormula;
+    bool calculatingNorms = false;
 
     final result = await showDialog<bool>(
       context: context,
@@ -248,7 +250,11 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen> {
             child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
               if (isNew) ...[
                 InkWell(
-                  onTap: () => _pickAccount(ctx, (id, label) => ss(() { accountId = id; accountLabel = label; })),
+                  onTap: () => _pickAccount(ctx, (id, label) => ss(() {
+                    accountId = id;
+                    accountLabel = label;
+                    normFormula = null;
+                  })),
                   child: InputDecorator(
                     decoration: const InputDecoration(labelText: 'Лицевой счёт *', border: OutlineInputBorder(), isDense: true, prefixIcon: Icon(Icons.person, size: 20)),
                     child: Text(accountLabel, style: const TextStyle(fontSize: 14), overflow: TextOverflow.ellipsis),
@@ -260,8 +266,65 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen> {
                 initialValue: category,
                 decoration: const InputDecoration(labelText: 'Категория', border: OutlineInputBorder(), isDense: true, prefixIcon: Icon(Icons.category, size: 20)),
                 items: _categories.map((c) => DropdownMenuItem(value: c['code'] as String, child: Text(c['label'] as String, style: const TextStyle(fontSize: 14)))).toList(),
-                onChanged: (v) => ss(() => category = v!),
+                onChanged: (v) => ss(() {
+                  category = v!;
+                  normFormula = null;
+                }),
               ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: (accountId == null || calculatingNorms)
+                      ? null
+                      : () async {
+                          ss(() => calculatingNorms = true);
+                          try {
+                            final dio = ref.read(dioProvider);
+                            final resp = await dio.post(
+                              '/benefits/calculate-by-norms',
+                              queryParameters: {
+                                'account_id': accountId,
+                                'category': category,
+                              },
+                            );
+                            if (!ctx.mounted) return;
+                            final data = resp.data as Map<String, dynamic>;
+                            final discount = data['discount_percent'];
+                            if (discount != null) {
+                              pctCtrl.text = discount.toString();
+                            }
+                            ss(() {
+                              normFormula = data['formula']?.toString();
+                              calculatingNorms = false;
+                            });
+                          } catch (e) {
+                            if (!ctx.mounted) return;
+                            ss(() => calculatingNorms = false);
+                            ScaffoldMessenger.of(ctx).showSnackBar(
+                              SnackBar(content: Text('❌ Ошибка расчёта: $e'), backgroundColor: Colors.red),
+                            );
+                          }
+                        },
+                  icon: calculatingNorms
+                      ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.calculate_outlined, size: 18),
+                  label: const Text('Рассчитать по соц. нормам'),
+                ),
+              ),
+              if (normFormula != null && normFormula!.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.teal.withAlpha(20),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.teal.withAlpha(70)),
+                  ),
+                  child: Text(normFormula!, style: const TextStyle(fontSize: 12)),
+                ),
+              ],
               const SizedBox(height: 12),
               TextField(controller: pctCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Процент льготы (%)', border: OutlineInputBorder(), isDense: true, prefixIcon: Icon(Icons.percent, size: 20))),
               const SizedBox(height: 12),

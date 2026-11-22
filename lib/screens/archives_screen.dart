@@ -1,7 +1,10 @@
+import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
 import '../services/base_api_service.dart';
+import '../services/file_export_helper.dart';
 
 /// Экран архива начислений — аналог arh*.DBF / zaparh из FoxPro.
 /// Помесячные архивы, просмотр, экспорт (JSON/CSV).
@@ -184,6 +187,7 @@ class _PeriodDetailSheet extends StatefulWidget {
 class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
   List<Map<String, dynamic>> _items = [];
   bool _isLoading = true;
+  bool _isExporting = false;
   int _total = 0;
 
   @override
@@ -225,11 +229,35 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
                 const Icon(Icons.archive, color: Colors.blueGrey),
                 const SizedBox(width: 8),
                 Expanded(child: Text('${widget.label} ($_total)', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold))),
-                IconButton(
-                  icon: const Icon(Icons.download, color: Colors.indigo),
-                  tooltip: 'Экспорт CSV',
-                  onPressed: () => _export('csv'),
-                ),
+                _isExporting
+                    ? const SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : PopupMenuButton<String>(
+                        icon: const Icon(Icons.download, color: Colors.indigo),
+                        tooltip: 'Экспорт архива',
+                        onSelected: _export,
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: 'csv',
+                            child: ListTile(
+                              dense: true,
+                              leading: Icon(Icons.table_chart, color: Colors.green),
+                              title: Text('Экспорт CSV'),
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'json',
+                            child: ListTile(
+                              dense: true,
+                              leading: Icon(Icons.data_object, color: Colors.indigo),
+                              title: Text('Экспорт JSON'),
+                            ),
+                          ),
+                        ],
+                      ),
               ],
             ),
           ),
@@ -261,12 +289,45 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
     );
   }
 
-  void _export(String format) async {
+  Future<void> _export(String format) async {
+    if (_isExporting) return;
+    setState(() => _isExporting = true);
     try {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('📥 Экспорт...')));
-      // Export happens on backend, just open URL
+      final resp = await widget.dio.get(
+        '/archives/export/${widget.periodKey}',
+        queryParameters: {'format': format},
+        options: Options(
+          responseType: ResponseType.bytes,
+          receiveTimeout: const Duration(minutes: 3),
+        ),
+      );
+      final bytes = resp.data as List<int>;
+      final ext = format == 'csv' ? 'csv' : 'json';
+      final fileName = 'archive_${widget.periodKey}.$ext';
+      final tmpDir = await getTemporaryDirectory();
+      final tmpFile = File('${tmpDir.path}/$fileName');
+      await tmpFile.writeAsBytes(bytes);
+
+      final savedPath = await FileExportHelper.exportFile(
+        sourceFile: tmpFile,
+        fileName: fileName,
+        mimeType: format == 'csv' ? 'text/csv' : 'application/json',
+        subject: 'Архив начислений за ${widget.label}',
+      );
+      if (!mounted) return;
+      final msg = savedPath != null
+          ? '✅ Сохранено: $savedPath'
+          : '✅ Архив $fileName экспортирован';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg), backgroundColor: Colors.green),
+      );
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('❌ $e')));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('❌ Ошибка экспорта: $e'), backgroundColor: Colors.red),
+      );
+    } finally {
+      if (mounted) setState(() => _isExporting = false);
     }
   }
 }

@@ -9,8 +9,10 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:path_provider/path_provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import '../models/permission_key.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
+import '../services/permission_service.dart';
 import '../utils/cp1251.dart';
 import 'cashier_help_screen.dart';
 import 'pd_extra_screen.dart';
@@ -95,6 +97,12 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
             tooltip: 'Сведения для ГИС ЖКХ',
             onPressed: _details == null ? null : _openGisExtras,
           ),
+          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountCreate))
+            IconButton(
+              icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+              tooltip: 'Удалить документ',
+              onPressed: _details == null ? null : _deleteDocument,
+            ),
           IconButton(icon: const Icon(Icons.refresh), onPressed: _loadDetails),
         ],
       ),
@@ -108,6 +116,89 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                 ]))
               : _buildContent(theme),
     );
+  }
+
+  /// Серверная PDF-квитанция по документу (GET /receipts/preview/{doc_id}).
+  Future<void> _downloadServerReceiptPreview() async {
+    try {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('📄 Формирование PDF-квитанции...'), duration: Duration(seconds: 2)),
+      );
+      final dio = ref.read(dioProvider);
+      final resp = await dio.get(
+        '/receipts/preview/${widget.docId}',
+        options: Options(
+          responseType: ResponseType.bytes,
+          receiveTimeout: const Duration(minutes: 2),
+        ),
+      );
+      final bytes = resp.data as List<int>;
+      final fileName = 'receipt_${widget.docId}.pdf';
+      final tmpDir = await getTemporaryDirectory();
+      final tmpFile = File('${tmpDir.path}/$fileName');
+      await tmpFile.writeAsBytes(bytes);
+
+      final savedPath = await FileExportHelper.exportFile(
+        sourceFile: tmpFile,
+        fileName: fileName,
+        mimeType: 'application/pdf',
+        subject: 'Квитанция №${widget.docId}',
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(savedPath != null ? '✅ Сохранено: $savedPath' : '✅ Квитанция готова'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('❌ Ошибка формирования квитанции: $e'), backgroundColor: Colors.red),
+      );
+    }
+  }
+
+  /// Удаление текущего платёжного документа (DELETE /payment-documents/{doc_id}).
+  Future<void> _deleteDocument() async {
+    final doc = _details ?? const {};
+    final accNum = doc['account_number']?.toString() ?? '';
+    final period = doc['period_date']?.toString() ?? '';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Удалить платёжный документ?'),
+        content: Text(
+          'Документ №${widget.docId}'
+          '${accNum.isNotEmpty ? ' (Л/С $accNum' : ''}'
+          '${period.isNotEmpty ? ', период $period)' : (accNum.isNotEmpty ? ')' : '')} '
+          'будет удалён безвозвратно.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Удалить'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    try {
+      await ref.read(dioProvider).delete('/payment-documents/${widget.docId}');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('✅ Документ удалён'), backgroundColor: Colors.green),
+      );
+      Navigator.pop(context, true);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('❌ Ошибка удаления: $e'), backgroundColor: Colors.red),
+      );
+    }
   }
 
   /// Дополнительные сведения ПД для шаблона ГИС.
@@ -1041,6 +1132,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
             _actionTile(Icons.payments, '💰 Оплата по услуге', 'Внести оплату по конкретной услуге', Colors.green, () => _showPayDialog()),
             _actionTile(Icons.auto_fix_high, '🔄 Авто-оплата', 'Распределить общую сумму по долгам', Colors.teal, () => _showAutoPayDialog()),
             _actionTile(Icons.receipt_long, '🧾 Выдать чек', 'Сформировать чек об оплате', Colors.indigo, () => _showReceipt()),
+            _actionTile(Icons.picture_as_pdf, '📄 Квитанция PDF', 'Сформировать квитанцию с сервера с QR', Colors.deepPurple, () => _downloadServerReceiptPreview()),
             const Divider(height: 20),
             _actionTile(Icons.calculate, '📊 Перерасчёт', 'Увеличить или уменьшить начисление', Colors.blue, () => _showRecalcDialog()),
             _actionTile(Icons.add_circle_outline, '📝 Начисление', 'Добавить начисление по услуге', Colors.orange, () => _showChargeDialog()),

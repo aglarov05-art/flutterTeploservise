@@ -31,6 +31,8 @@ import '../models/permission_key.dart';
 import '../services/location_service.dart';
 import '../services/permission_service.dart';
 import '../services/base_api_service.dart';
+import '../services/user_service.dart';
+import '../widgets/house_document_upload_dialog.dart';
 import '../utils/address_search_helper.dart';
 import '../utils/app_theme.dart';
 import '../providers/map_tile_provider.dart';
@@ -1153,6 +1155,70 @@ class _MapScreenState extends ConsumerState<MapScreen>
               ],
             ),
             const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.my_location, size: 18),
+                    label: const Text('Запросить GPS'),
+                    onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      Navigator.pop(ctx);
+                      try {
+                        final res = await ref.read(userServiceProvider).pingUserLocation(user.id as int);
+                        messenger.showSnackBar(
+                          SnackBar(
+                            content: Text('📍 ${res['message'] ?? 'Запрос GPS отправлен'}'),
+                            backgroundColor: Colors.teal,
+                          ),
+                        );
+                      } catch (e) {
+                        messenger.showSnackBar(
+                          SnackBar(content: Text('Не удалось запросить GPS: $e'), backgroundColor: Colors.orange),
+                        );
+                      }
+                    },
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.refresh, size: 18),
+                    label: const Text('Обновить'),
+                    onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      Navigator.pop(ctx);
+                      try {
+                        final loc = await ref.read(userServiceProvider).getLatestUserLocation(user.id as int);
+                        final newLat = (loc['latitude'] as num?)?.toDouble();
+                        final newLng = (loc['longitude'] as num?)?.toDouble();
+                        if (newLat != null && newLng != null) {
+                          ref.read(usersWithPresenceProvider.notifier).updateUserLocation(
+                                user.id as int,
+                                newLat,
+                                newLng,
+                                timestamp: loc['timestamp'] != null
+                                    ? DateTime.tryParse(loc['timestamp'].toString())
+                                    : null,
+                              );
+                          messenger.showSnackBar(
+                            SnackBar(
+                              content: Text('📍 ${newLat.toStringAsFixed(5)}, ${newLng.toStringAsFixed(5)}'),
+                              backgroundColor: Colors.green,
+                            ),
+                          );
+                        }
+                      } catch (e) {
+                        messenger.showSnackBar(
+                          SnackBar(content: Text('Координаты недоступны: $e'), backgroundColor: Colors.orange),
+                        );
+                      }
+                    },
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
           ],
         ),
       ),
@@ -2642,16 +2708,27 @@ class _MapScreenState extends ConsumerState<MapScreen>
               );
               if (result == null || result.files.isEmpty) return;
               final file = result.files.first;
-              if (file.path == null) return;
+              if (file.path == null || !stfCtx.mounted) return;
+
+              final dio = ref.read(dioProvider);
+              final meta = await showHouseDocumentUploadDialog(
+                stfCtx,
+                dio,
+                initialTitle: file.name,
+              );
+              if (meta == null) return;
 
               try {
-                final dio = ref.read(dioProvider);
-                final formData = FormData.fromMap({
+                final formMap = <String, dynamic>{
                   'location_id': locationId,
-                  'document_type': 'commissioning',
-                  'title': file.name,
+                  'document_type': meta['document_type'] ?? 'other',
+                  'title': meta['title'] ?? file.name,
                   'file': await MultipartFile.fromFile(file.path!, filename: file.name),
-                });
+                };
+                if ((meta['description'] ?? '').isNotEmpty) {
+                  formMap['description'] = meta['description'];
+                }
+                final formData = FormData.fromMap(formMap);
                 await dio.post('/house-documents/upload', data: formData);
                 setSheetState(() {
                   docsFuture = _loadHouseDocuments(locationId);

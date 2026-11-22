@@ -383,6 +383,23 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         if (type == 'debtors') 'has_debt': true,
       });
 
+      // Серверная оборотная ведомость (включая дополнительные услуги и точное сальдо)
+      Map<String, dynamic>? serverTurnover;
+      if (type == 'turnover') {
+        try {
+          final tResp = await dio.get(
+            '/payment-documents/reports/turnover',
+            queryParameters: {
+              if (_selectedPeriod != null) 'period_date': _selectedPeriod,
+              if (_selectedLocationId != null) 'location_id': _selectedLocationId,
+            },
+          );
+          if (tResp.data is Map) {
+            serverTurnover = Map<String, dynamic>.from(tResp.data as Map);
+          }
+        } catch (_) {}
+      }
+
       final docsData = docsResp.data;
       final List docsList = docsData is List
           ? docsData
@@ -392,6 +409,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         _reportData = {
           'stats': resp.data,
           'docs': docsList,
+          'turnover': serverTurnover,
           'type': type,
         };
       });
@@ -517,10 +535,13 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
   Widget _buildTurnoverResult(ThemeData theme, bool isDark) {
     final docs = (_reportData?['docs'] as List?)?.cast<Map<String, dynamic>>() ?? [];
+    final serverTurnover = _reportData?['turnover'] as Map<String, dynamic>?;
+    final serverByService = (serverTurnover?['by_service'] as Map?)?.cast<String, dynamic>();
+    final serverTotal = (serverTurnover?['total'] as Map?)?.cast<String, dynamic>();
 
-    // Агрегируем итоги по каждой услуге
+    // Базовые услуги (для таблицы расшифровки по абонентам)
     const services = ['heating', 'hot_water', 'maintenance', 'waste', 'odn_electricity', 'odn_water'];
-    const serviceLabels = {
+    final serviceLabels = <String, String>{
       'heating': 'Отопление',
       'hot_water': 'ГВС',
       'maintenance': 'Содержание',
@@ -529,36 +550,59 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       'odn_water': 'ОДН (вода)',
     };
 
-    // Считаем итоги по услугам
+    // Итоги по услугам: предпочитаем серверную агрегацию (/reports/turnover),
+    // т.к. она включает доп. услуги и не ограничена лимитом выборки.
     final serviceTotals = <String, Map<String, double>>{};
-    for (final svc in services) {
-      double totalCharged = 0, totalPaid = 0, totalDebt = 0;
-      for (final doc in docs) {
-        totalCharged += (doc['charged_$svc'] as num?)?.toDouble() ?? 0;
-        totalPaid += (doc['paid_$svc'] as num?)?.toDouble() ?? 0;
-        totalDebt += (doc['debt_${svc}_end'] as num?)?.toDouble() ?? 0;
+    final displayServices = <String>[];
+    if (serverByService != null && serverByService.isNotEmpty) {
+      for (final entry in serverByService.entries) {
+        final svc = entry.key;
+        final m = (entry.value as Map?)?.cast<String, dynamic>() ?? {};
+        if (m['label'] != null) {
+          serviceLabels[svc] = m['label'].toString();
+        }
+        serviceTotals[svc] = {
+          'charged': (m['charged'] as num?)?.toDouble() ?? 0,
+          'paid': (m['paid'] as num?)?.toDouble() ?? 0,
+          'debt': (m['debt_end'] as num?)?.toDouble() ?? 0,
+        };
+        displayServices.add(svc);
       }
-      serviceTotals[svc] = {'charged': totalCharged, 'paid': totalPaid, 'debt': totalDebt};
+    } else {
+      for (final svc in services) {
+        double totalCharged = 0, totalPaid = 0, totalDebt = 0;
+        for (final doc in docs) {
+          totalCharged += (doc['charged_$svc'] as num?)?.toDouble() ?? 0;
+          totalPaid += (doc['paid_$svc'] as num?)?.toDouble() ?? 0;
+          totalDebt += (doc['debt_${svc}_end'] as num?)?.toDouble() ?? 0;
+        }
+        serviceTotals[svc] = {'charged': totalCharged, 'paid': totalPaid, 'debt': totalDebt};
+        displayServices.add(svc);
+      }
     }
+
+    final headerCount = serverTotal?['docs_count'] ?? docs.length;
+    final collRate = serverTotal?['collection_rate'];
+    final subtitleText = '${_formatPeriodString(_selectedPeriod ?? '')} • $headerCount Л/С'
+        '${collRate != null ? ' • Собираемость: $collRate%' : ''}';
 
     return Column(
       children: [
-        _reportHeader('Оборотная ведомость',
-          subtitle: '${_formatPeriodString(_selectedPeriod ?? '')} • ${docs.length} Л/С'),
+        _reportHeader('Оборотная ведомость', subtitle: subtitleText),
         const Divider(height: 1),
         // Сводка по услугам (горизонтально прокручиваемая)
         SizedBox(
-          height: 90,
+          height: 112,
           child: ListView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            children: services.where((svc) {
+            children: displayServices.where((svc) {
               final t = serviceTotals[svc]!;
               return (t['charged']! > 0 || t['debt']! != 0);
             }).map((svc) {
               final t = serviceTotals[svc]!;
               return Container(
-                width: 130,
+                width: 136,
                 margin: const EdgeInsets.only(right: 8),
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
@@ -569,7 +613,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(serviceLabels[svc] ?? svc, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                    Text(
+                      serviceLabels[svc] ?? svc,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                    ),
                     const Spacer(),
                     Text('${t['charged']!.toStringAsFixed(0)}₽', style: const TextStyle(fontSize: 12, color: Colors.blue)),
                     Text('${t['paid']!.toStringAsFixed(0)}₽', style: const TextStyle(fontSize: 12, color: Colors.green)),
