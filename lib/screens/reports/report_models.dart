@@ -13,37 +13,136 @@ class SectionDef {
 
 /// Все секции отчёта.
 final sectionDefinitions = <SectionDef>[
-  SectionDef('summary', Icons.pie_chart, Colors.blue, 'Общая сводка', 'Начислено, оплачено, долг, % собираемости'),
-  SectionDef('top_houses', Icons.apartment, Colors.orange, 'Топ домов по долгу', 'Рейтинг домов с наибольшей задолженностью'),
-  SectionDef('top_debtors', Icons.person_off, Colors.red, 'Топ должников', 'Абоненты с максимальным долгом'),
-  SectionDef('last_payments', Icons.payment, Colors.green, 'Последние оплаты', 'Абоненты с ненулевой оплатой за период'),
-  SectionDef('monthly_dynamics', Icons.show_chart, Colors.cyan, 'Динамика по периодам', 'Тренды начислений и оплат по месяцам'),
-  SectionDef('by_services', Icons.category, Colors.amber, 'Разбивка по услугам', 'Детализация: отопление, ГВС, ТБО, ОДН и др.'),
-  SectionDef('overpayments', Icons.trending_down, Colors.teal, 'Переплаты', 'Абоненты с отрицательным долгом'),
-  SectionDef('best_payers', Icons.star, Colors.purple, 'Лучшие плательщики', 'Топ по проценту оплаты'),
-  SectionDef('payment_trend', Icons.trending_up, Colors.indigo, 'Тренд собираемости', 'Рост/падение оплат между периодами'),
-  SectionDef('recalc_analysis', Icons.sync_alt, Colors.deepOrange, 'Анализ перерасчётов', 'Перерасчёты по услугам, аномалии'),
-  SectionDef('debt_aging', Icons.hourglass_bottom, Colors.brown, 'Группировка долгов', 'Распределение должников по суммам'),
-  SectionDef('location_comparison', Icons.compare_arrows, Colors.blueGrey, 'Сравнение домов', 'Таблица ключевых метрик по домам'),
+  SectionDef(
+    'summary',
+    Icons.pie_chart,
+    Colors.blue,
+    'Общая сводка',
+    'Баланс долга, текущая собираемость, охват ЛС и хроники',
+  ),
+  SectionDef(
+    'top_houses',
+    Icons.apartment,
+    Colors.orange,
+    'Топ домов по долгу',
+    'Валовой долг, текущая собираемость, охват и хроники по домам',
+  ),
+  SectionDef(
+    'top_debtors',
+    Icons.person_off,
+    Colors.red,
+    'Топ должников',
+    'Срок неоплаты, последняя оплата и долг в месяцах начислений',
+  ),
+  SectionDef(
+    'last_payments',
+    Icons.payment,
+    Colors.green,
+    'Крупнейшие оплаты',
+    'Крупнейшие платежи периода с расшифровкой (текущее / долг / аванс)',
+  ),
+  SectionDef(
+    'monthly_dynamics',
+    Icons.show_chart,
+    Colors.cyan,
+    'Динамика по периодам',
+    'Текущая собираемость, охват ЛС, структура оплат и движение долга',
+  ),
+  SectionDef(
+    'by_services',
+    Icons.category,
+    Colors.amber,
+    'Разбивка по услугам',
+    'Начисления, оплаты, текущая собираемость и сальдо по услугам',
+  ),
+  SectionDef(
+    'overpayments',
+    Icons.trending_down,
+    Colors.teal,
+    'Переплаты',
+    'Абоненты с авансом / отрицательным сальдо',
+  ),
+  SectionDef(
+    'best_payers',
+    Icons.star,
+    Colors.purple,
+    'Лучшие плательщики',
+    'Стабильные плательщики без долга за всю историю',
+  ),
+  SectionDef(
+    'payment_trend',
+    Icons.trending_up,
+    Colors.indigo,
+    'Тренд собираемости и долга',
+    'Изменение текущей собираемости, охвата ЛС и портфеля долга',
+  ),
+  SectionDef(
+    'recalc_analysis',
+    Icons.sync_alt,
+    Colors.deepOrange,
+    'Анализ перерасчётов',
+    'Перерасчёты по услугам и аномалии (>10%)',
+  ),
+  SectionDef(
+    'debt_aging',
+    Icons.hourglass_bottom,
+    Colors.brown,
+    'Старение долгов и дисциплина',
+    'Давность неоплаты (1–2, 3–5, 6–11, 12+ мес., никогда) и Парето',
+  ),
+  SectionDef(
+    'location_comparison',
+    Icons.compare_arrows,
+    Colors.blueGrey,
+    'Сравнение домов',
+    'ЛС, текущая собираемость, охват, ср. долг и доля хроников',
+  ),
 
   // ── Касса и платежи ──
-  // Раньше по кассе в конструкторе не было ни одной секции, хотя журнал
-  // операций хранит кассира, сумму, услугу и заявленный период.
-  SectionDef('cashier_shift', Icons.point_of_sale, Colors.green, 'Кассовая смена',
-      'Принято за день: по услугам и кассирам'),
-  SectionDef('payments_register', Icons.receipt_long, Colors.teal, 'Реестр платежей',
-      'Построчно: ЛС, плательщик, сумма, кассир'),
-  SectionDef('cashier_performance', Icons.badge, Colors.indigo, 'Работа кассиров',
-      'Принято, средний платёж, отмены по каждому'),
-  SectionDef('payment_structure', Icons.call_split, Colors.deepPurple, 'Структура поступлений',
-      'Текущие начисления, погашение долга, аванс'),
+  SectionDef(
+    'cashier_shift',
+    Icons.point_of_sale,
+    Colors.green,
+    'Кассовая смена',
+    'Принято за день: по услугам и кассирам',
+  ),
+  SectionDef(
+    'payments_register',
+    Icons.receipt_long,
+    Colors.teal,
+    'Реестр платежей',
+    'Построчно: ЛС, плательщик, сумма, кассир',
+  ),
+  SectionDef(
+    'cashier_performance',
+    Icons.badge,
+    Colors.indigo,
+    'Работа кассиров',
+    'Принято, средний платёж, отмены по каждому',
+  ),
+  SectionDef(
+    'payment_structure',
+    Icons.call_split,
+    Colors.deepPurple,
+    'Структура поступлений (касса)',
+    'Разбивка чеков кассы: текущее, погашение долга, аванс',
+  ),
 
   // ── Честные итоги по всей базе ──
-  SectionDef('collection_summary', Icons.account_balance_wallet, Colors.blue,
-      'Собираемость (расширенная)',
-      'Текущая и общая собираемость, куда пошли деньги'),
-  SectionDef('debt_distribution', Icons.bar_chart, Colors.red, 'Распределение долгов',
-      'Группы долга по ВСЕЙ базе, а не по топ-N'),
+  SectionDef(
+    'collection_summary',
+    Icons.account_balance_wallet,
+    Colors.blue,
+    'Собираемость (детально)',
+    'Текущая (0–100%), охват ЛС, приток/начисл., структура оплат',
+  ),
+  SectionDef(
+    'debt_distribution',
+    Icons.bar_chart,
+    Colors.red,
+    'Распределение долгов по суммам',
+    'Группы долга в рублях по всей базе',
+  ),
 ];
 
 /// Группы секций для конфигуратора.
@@ -53,13 +152,10 @@ const sectionGroups = <String, List<String>>{
     'cashier_shift', 'payments_register', 'cashier_performance', 'payment_structure',
   ],
   '📋 Детализация': ['top_houses', 'top_debtors', 'best_payers', 'last_payments', 'location_comparison'],
-  '🔍 Долги и услуги': ['debt_distribution', 'by_services', 'recalc_analysis', 'overpayments', 'debt_aging'],
+  '🔍 Долги и услуги': ['debt_aging', 'debt_distribution', 'by_services', 'recalc_analysis', 'overpayments'],
 };
 
 /// Пресеты по роли: что человеку реально нужно показать руководству.
-///
-/// Кассир закрывает день, бухгалтер сводит поступления и перерасчёты,
-/// директор смотрит динамику и собираемость, юрист — долги для взыскания.
 const reportPresets = <String, Map<String, List<String>>>{
   '💰 Кассиру': {'keys': [
     'cashier_shift', 'payments_register', 'payment_structure',
@@ -70,10 +166,10 @@ const reportPresets = <String, Map<String, List<String>>>{
   ]},
   '📊 Директору': {'keys': [
     'collection_summary', 'monthly_dynamics', 'payment_trend',
-    'debt_distribution', 'location_comparison', 'cashier_performance',
+    'debt_aging', 'debt_distribution', 'location_comparison', 'cashier_performance',
   ]},
   '⚖️ Юристу': {'keys': [
-    'top_debtors', 'debt_distribution', 'overpayments',
+    'debt_aging', 'top_debtors', 'debt_distribution', 'overpayments',
   ]},
   '🔍 Контроль кассы': {'keys': [
     'cashier_performance', 'payment_structure', 'recalc_analysis', 'overpayments',
@@ -81,7 +177,8 @@ const reportPresets = <String, Map<String, List<String>>>{
 };
 
 /// Секции-потомки — не делают сетевых запросов, вычисляются из данных других секций.
-const derivedSections = {'payment_trend', 'recalc_analysis', 'debt_aging', 'location_comparison'};
+/// `debt_aging` теперь серверная (по всей базе), а не производная от топ-N!
+const derivedSections = {'payment_trend', 'recalc_analysis', 'location_comparison'};
 
 /// Дефолтные значения секций.
 Map<String, bool> defaultSections() => {
@@ -95,14 +192,12 @@ Map<String, bool> defaultSections() => {
   'best_payers': false,
   'payment_trend': false,
   'recalc_analysis': false,
-  'debt_aging': false,
+  'debt_aging': true,
   'location_comparison': false,
   'cashier_shift': false,
   'payments_register': false,
   'cashier_performance': false,
   'payment_structure': false,
-  // По умолчанию включаем расширенную сводку и честное распределение
-  // долгов: это то, что чаще всего нужно и бухгалтеру, и директору.
   'collection_summary': true,
   'debt_distribution': false,
 };

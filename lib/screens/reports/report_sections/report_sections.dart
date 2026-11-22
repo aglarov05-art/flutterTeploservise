@@ -13,3 +13,4 @@ export 'recalc_section.dart';
 export 'debt_aging_section.dart';
 export 'comparison_section.dart';
 export 'cashier_sections.dart';
+export 'executive_summary_section.dart';

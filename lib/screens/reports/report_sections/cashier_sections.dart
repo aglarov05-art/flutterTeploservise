@@ -441,7 +441,7 @@ class PaymentStructureSection extends StatelessWidget {
   }
 }
 
-/// Расширенная сводка собираемости.
+/// Расширенная сводка собираемости (честные метрики без искажения >100%).
 class CollectionSummarySection extends StatelessWidget {
   final Map<String, dynamic> data;
 
@@ -450,14 +450,35 @@ class CollectionSummarySection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final current = (data['collection_current'] as num?)?.toDouble() ?? 0;
-    final total = (data['collection_total'] as num?)?.toDouble() ?? 0;
+    final payersShare = (data['payers_share'] as num?)?.toDouble() ?? 0;
+    final cashflow = (data['cashflow_ratio'] as num?)?.toDouble() ??
+        (data['collection_total'] as num?)?.toDouble() ?? 0;
+    final paidAccounts = (data['paid_accounts'] as num?)?.toInt() ?? 0;
+    final uniqueAccounts = (data['unique_accounts'] as num?)?.toInt() ?? 0;
+    final unpaidAccounts = (data['unpaid_accounts'] as num?)?.toInt() ?? 0;
+    final grossDebt = (data['gross_debt'] as num?)?.toDouble() ??
+        ((data['debt_end'] as num?)?.toDouble() ?? 0);
+    final debtDelta = (data['debt_delta'] as num?)?.toDouble() ?? 0;
+    final avgDebtDebtor = (data['avg_debt_per_debtor'] as num?)?.toDouble() ??
+        ((data['avg_debt'] as num?)?.toDouble() ?? 0);
+    final chronicCount = (data['chronic_debtors_count'] as num?)?.toInt() ?? 0;
+    final chronicSum = (data['chronic_debt_sum'] as num?)?.toDouble() ?? 0;
+    final chronicShare = (data['chronic_debt_share'] as num?)?.toDouble() ?? 0;
+    final top10Share = (data['top10_debt_share_pct'] as num?)?.toDouble() ?? 0;
+
+    final paidCur = (data['paid_current'] as num?)?.toDouble() ?? 0;
+    final paidDebt = (data['paid_old_debt'] as num?)?.toDouble() ??
+        (data['paid_debt'] as num?)?.toDouble() ?? 0;
+    final paidAdv = (data['paid_advance'] as num?)?.toDouble() ?? 0;
+    final paidSum = paidCur + paidDebt + paidAdv;
 
     return ReportSectionCard(
       icon: Icons.account_balance_wallet,
-      title: 'Собираемость',
+      title: 'Собираемость (детально)',
       color: Colors.blue,
-      subtitle: data['scope']?.toString() ?? 'вся база',
+      subtitle: '${uniqueAccounts > 0 ? "$uniqueAccounts ЛС · " : ""}${data['scope'] ?? 'вся база'}',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -465,64 +486,152 @@ class CollectionSummarySection extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              _Metric(label: 'Начислено', value: _money(data['charged'] as num?),
-                  color: Colors.blue),
-              _Metric(label: 'Оплачено', value: _money(data['paid'] as num?),
-                  color: Colors.green),
-              _Metric(label: 'Долг на конец',
-                  value: _money(data['debt_end'] as num?), color: Colors.red),
-              _Metric(label: 'Должников',
-                  value: '${(data['debtors_count'] as num?)?.toInt() ?? 0}',
-                  color: Colors.orange),
-              _Metric(label: 'Переплат',
-                  value: '${(data['overpaid_count'] as num?)?.toInt() ?? 0}',
-                  color: Colors.teal),
-              _Metric(label: 'Средний долг',
-                  value: _money(data['avg_debt'] as num?), color: Colors.brown),
+              _Metric(label: 'Начислено', value: _money(data['charged'] as num?), color: Colors.blue),
+              _Metric(label: 'Поступило', value: _money(data['paid'] as num?), color: Colors.green),
+              _Metric(label: 'Валовой долг', value: _money(grossDebt), color: Colors.red),
+              _Metric(
+                label: 'Изменение долга',
+                value: '${debtDelta >= 0 ? "+" : "−"}${_money(debtDelta.abs())}',
+                color: debtDelta <= 0.01 ? Colors.green : Colors.red,
+              ),
+              _Metric(
+                label: 'Должников',
+                value: '${(data['debtors_count'] as num?)?.toInt() ?? 0}',
+                color: Colors.orange,
+              ),
+              _Metric(
+                label: 'Ср. долг должника',
+                value: _money(avgDebtDebtor),
+                color: Colors.brown,
+              ),
             ],
           ),
           const SizedBox(height: 14),
-          // Две цифры вместо одной: общая собираемость может быть выше
-          // 100 %, когда гасят долги за прошлые месяцы, и раньше это
-          // выглядело ошибкой в отчёте.
-          _bar(context, 'Текущая собираемость', current, Colors.green,
-              'оплата в счёт начислений периода'),
-          const SizedBox(height: 8),
-          _bar(context, 'Общая собираемость', total, Colors.blue,
-              'все поступления к начисленному'),
+          _bar(
+            context,
+            'Текущая собираемость (0–100%)',
+            current,
+            current >= 80 ? Colors.green : current >= 50 ? Colors.orange : Colors.red,
+            'закрыто начислений периода (по каждому ЛС без учёта чужих переплат)',
+          ),
+          const SizedBox(height: 9),
+          _bar(
+            context,
+            'Охват плательщиков',
+            payersShare,
+            payersShare >= 70 ? Colors.green : payersShare >= 40 ? Colors.orange : Colors.red,
+            uniqueAccounts > 0
+                ? '$paidAccounts из $uniqueAccounts ЛС платили ($unpaidAccounts внесли 0 ₽)'
+                : 'доля лицевых счетов с оплатой',
+          ),
+          const SizedBox(height: 9),
+          _bar(
+            context,
+            'Поступления к начислениям',
+            cashflow,
+            Colors.indigo,
+            cashflow > 100
+                ? 'выше 100% за счёт погашения прошлых долгов и авансов'
+                : 'все живые деньги периода к начисленному',
+          ),
           const SizedBox(height: 12),
-          Text('Куда пошли деньги',
-              style: TextStyle(
-                  fontSize: 12, fontWeight: FontWeight.w600,
-                  color: cs.onSurface.withAlpha(175))),
-          const SizedBox(height: 6),
-          _line(context, 'Текущие начисления', data['paid_current'] as num?),
-          _line(context, 'Погашение долга', data['paid_debt'] as num?),
-          _line(context, 'Аванс', data['paid_advance'] as num?),
+          Text(
+            'Куда пошли поступления',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: cs.onSurface.withAlpha(185),
+            ),
+          ),
+          if (paidSum > 0.01) ...[
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(5),
+              child: Row(
+                children: [
+                  if (paidCur > 0.01)
+                    Expanded(
+                      flex: (paidCur / paidSum * 1000).round().clamp(1, 1000),
+                      child: Container(height: 8, color: Colors.green),
+                    ),
+                  if (paidDebt > 0.01)
+                    Expanded(
+                      flex: (paidDebt / paidSum * 1000).round().clamp(1, 1000),
+                      child: Container(height: 8, color: Colors.blue),
+                    ),
+                  if (paidAdv > 0.01)
+                    Expanded(
+                      flex: (paidAdv / paidSum * 1000).round().clamp(1, 1000),
+                      child: Container(height: 8, color: Colors.teal),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          _line(context, 'Текущие начисления', paidCur, color: Colors.green),
+          _line(context, 'Погашение прошлых долгов', paidDebt, color: Colors.blue),
+          _line(context, 'Аванс / переплата вперёд', paidAdv, color: Colors.teal),
+          if (chronicCount > 0 || top10Share > 0) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                color: Colors.red.withAlpha(isDark ? 22 : 12),
+                border: Border.all(color: Colors.red.withAlpha(45)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (chronicCount > 0)
+                    Text(
+                      'Хронические должники (6+ мес. без оплаты): $chronicCount ЛС · '
+                      '${_money(chronicSum)} (${chronicShare.toStringAsFixed(1)}% валового долга)',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: isDark ? Colors.red.shade200 : Colors.red.shade900,
+                      ),
+                    ),
+                  if (top10Share > 0) ...[
+                    if (chronicCount > 0) const SizedBox(height: 3),
+                    Text(
+                      'Концентрация: топ-10% должников держат ${top10Share.toStringAsFixed(1)}% всего долга',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: cs.onSurface.withAlpha(185),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
   }
 
-  Widget _bar(BuildContext context, String label, double pct, Color color,
-      String hint) {
+  Widget _bar(BuildContext context, String label, double pct, Color color, String hint) {
     final cs = Theme.of(context).colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
-            Expanded(child: Text(label, style: const TextStyle(fontSize: 12.5))),
-            Text('${pct.toStringAsFixed(1)} %',
-                style: TextStyle(
-                    fontSize: 13, fontWeight: FontWeight.w700, color: color)),
+            Expanded(child: Text(label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
+            Text(
+              '${pct.toStringAsFixed(1)} %',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: color),
+            ),
           ],
         ),
         const SizedBox(height: 4),
         ClipRRect(
           borderRadius: BorderRadius.circular(4),
           child: LinearProgressIndicator(
-            // Полоса не должна уезжать за край при >100 %.
             value: (pct / 100).clamp(0.0, 1.0),
             minHeight: 6,
             backgroundColor: cs.onSurface.withAlpha(18),
@@ -530,19 +639,25 @@ class CollectionSummarySection extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 2),
-        Text(hint,
-            style: TextStyle(fontSize: 10, color: cs.onSurface.withAlpha(130))),
+        Text(hint, style: TextStyle(fontSize: 10, color: cs.onSurface.withAlpha(140))),
       ],
     );
   }
 
-  Widget _line(BuildContext context, String label, num? value) => Padding(
+  Widget _line(BuildContext context, String label, num? value, {Color? color}) => Padding(
         padding: const EdgeInsets.only(bottom: 4),
         child: Row(
           children: [
+            if (color != null) ...[
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 6),
+            ],
             Expanded(child: Text(label, style: const TextStyle(fontSize: 12))),
-            Text(_money(value),
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+            Text(_money(value), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
           ],
         ),
       );

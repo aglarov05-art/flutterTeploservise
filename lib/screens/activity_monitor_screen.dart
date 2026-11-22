@@ -346,7 +346,9 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen> w
     final totalPeriods = item['total_periods'] ?? 0;
     final paidPeriods = item['paid_periods'] ?? 0;
     final hasPromise = item['has_active_promise'] == true;
-    final debtColor = debt > 0 ? Colors.red : Colors.green;
+    final neverPaid = item['never_paid'] == true;
+    final unpaidStreak = (item['unpaid_streak'] as num?)?.toInt() ?? 0;
+    final debtColor = debt > 0.01 ? Colors.red : Colors.green;
 
     return InkWell(
       borderRadius: BorderRadius.circular(8),
@@ -384,6 +386,13 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen> w
                   ),
                   const SizedBox(width: 6),
                   Text('$paidPeriods/$totalPeriods', style: TextStyle(fontSize: 9, color: Colors.grey.shade500)),
+                  if (neverPaid) ...[
+                    const SizedBox(width: 6),
+                    Text('никогда не платил', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w600, color: Colors.red.shade400)),
+                  ] else if (unpaidStreak >= 2) ...[
+                    const SizedBox(width: 6),
+                    Text('без опл. $unpaidStreak мес.', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w600, color: Colors.orange.shade400)),
+                  ],
                   if (hasPromise) ...[
                     const SizedBox(width: 8),
                     Icon(Icons.handshake, size: 12, color: Colors.blue.shade300),
@@ -392,9 +401,9 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen> w
               ]),
             ),
             const SizedBox(width: 8),
-            // Долг — просто текст без контейнера
+            // Долг или аванс — просто текст без контейнера
             Text(
-              '${debt.toStringAsFixed(0)} ₽',
+              debt < -0.01 ? 'Аванс ${(-debt).toStringAsFixed(0)} ₽' : '${debt.toStringAsFixed(0)} ₽',
               style: TextStyle(fontWeight: FontWeight.w700, fontSize: isWide ? 14 : 13, color: debtColor),
             ),
             const SizedBox(width: 4),
@@ -477,6 +486,12 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen> w
                   child: Column(children: [
                     _detailRow('Оплачено периодов', '${item['paid_periods']} из ${item['total_periods']}', Icons.calendar_today),
                     _detailRow('Процент оплаты', '${item['pay_ratio']}%', Icons.pie_chart),
+                    if (item['never_paid'] == true)
+                      _detailRow('Давность неоплаты', 'Никогда не платил', Icons.warning_amber)
+                    else if (((item['unpaid_streak'] as num?)?.toInt() ?? 0) > 0)
+                      _detailRow('Без оплаты подряд', '${item['unpaid_streak']} мес.', Icons.hourglass_bottom),
+                    if (item['last_paid_period'] != null)
+                      _detailRow('Последняя оплата', '${item['last_paid_period']}', Icons.event_available),
                     _detailRow('Всего начислено', '${(item['total_charged'] as num?)?.toStringAsFixed(2) ?? '0'} ₽', Icons.receipt_long),
                     _detailRow('Всего оплачено', '${(item['total_paid'] as num?)?.toStringAsFixed(2) ?? '0'} ₽', Icons.payments),
                   ]),

@@ -20,34 +20,41 @@ mixin ReportFetchers {
   };
 
   Future<void> fetchSummary(Dio dio) async {
-    final resp = await dio.get('/payment-documents/reports/statistics-range', queryParameters: periodRangeParams);
+    final resp = await dio.get(
+      '/payment-documents/reports/statistics-range',
+      queryParameters: periodRangeParams,
+    );
     reportResult['summary'] = resp.data;
   }
 
   Future<void> fetchTopHouses(Dio dio) async {
-    final resp = await dio.get('/payment-documents/reports/top-locations', queryParameters: {
-      ...periodRangeParams,
-      'limit': topN,
-      if (debtThreshold > 0) 'min_debt': debtThreshold,
-    });
+    final resp = await dio.get(
+      '/payment-documents/reports/top-locations',
+      queryParameters: {
+        ...periodRangeParams,
+        'limit': topN,
+        if (debtThreshold > 0) 'min_debt': debtThreshold,
+      },
+    );
     final data = resp.data;
     final List items = data is List ? data : [];
     reportResult['top_houses'] = items;
   }
 
   Future<void> fetchTopDebtors(Dio dio) async {
-    final params = <String, dynamic>{
-      'has_debt': true,
-      'sort_by': 'debt_end',
-      'sort_order': 'desc',
-      'limit': topN,
-      if (periodTo != null) 'period_date': periodTo,
-      if (selectedLocationId != null) 'location_id': selectedLocationId,
-      if (debtThreshold > 0) 'min_debt': debtThreshold,
-    };
-    final resp = await dio.get('/payment-documents/', queryParameters: params);
+    final resp = await dio.get(
+      '/payment-documents/reports/debtors',
+      queryParameters: {
+        if (periodTo != null) 'period_date': periodTo,
+        if (selectedLocationId != null) 'location_id': selectedLocationId,
+        if (debtThreshold > 0) 'min_debt': debtThreshold,
+        'limit': topN,
+      },
+    );
     final data = resp.data;
-    final List items = data is List ? data : (data is Map ? (data['items'] ?? []) : []);
+    final List items = data is Map
+        ? ((data['items'] as List?) ?? [])
+        : (data is List ? data : []);
     reportResult['top_debtors'] = items;
   }
 
@@ -69,28 +76,19 @@ mixin ReportFetchers {
   }
 
   Future<void> fetchMonthlyDynamics(Dio dio) async {
-    final params = <String, dynamic>{
-      if (selectedLocationId != null) 'location_id': selectedLocationId,
-    };
-    final resp = await dio.get('/archives/periods', queryParameters: params);
+    final resp = await dio.get(
+      '/payment-documents/reports/monthly-dynamics',
+      queryParameters: periodRangeParams,
+    );
     final List<dynamic> periods = resp.data is List ? resp.data : [];
-
-    final fromDt = DateTime.tryParse(periodFrom ?? '');
-    final toDt = DateTime.tryParse(periodTo ?? '');
-
-    final filtered = periods.where((p) {
-      final pDate = DateTime.tryParse(p['period']?.toString() ?? '');
-      if (pDate == null) return true;
-      if (fromDt != null && pDate.isBefore(fromDt)) return false;
-      if (toDt != null && pDate.isAfter(toDt.add(const Duration(days: 31)))) return false;
-      return true;
-    }).toList();
-
-    reportResult['monthly_dynamics'] = filtered;
+    reportResult['monthly_dynamics'] = periods;
   }
 
   Future<void> fetchByServices(Dio dio) async {
-    final resp = await dio.get('/payment-documents/reports/by-services', queryParameters: periodRangeParams);
+    final resp = await dio.get(
+      '/payment-documents/reports/by-services',
+      queryParameters: periodRangeParams,
+    );
     final data = resp.data;
     final List items = data is List ? data : [];
     reportResult['by_services'] = items;
@@ -112,32 +110,34 @@ mixin ReportFetchers {
   }
 
   Future<void> fetchBestPayers(Dio dio) async {
-    final fetchLimit = topN > 200 ? topN : 200;
-    final params = <String, dynamic>{
-      'sort_by': 'total_paid',
-      'sort_order': 'desc',
-      'limit': fetchLimit,
-      if (periodTo != null) 'period_date': periodTo,
-      if (selectedLocationId != null) 'location_id': selectedLocationId,
-    };
-    final resp = await dio.get('/payment-documents/', queryParameters: params);
+    final resp = await dio.get(
+      '/payment-documents/reports/best-payers',
+      queryParameters: {
+        if (periodTo != null) 'period_to': periodTo,
+        if (selectedLocationId != null) 'location_id': selectedLocationId,
+        'limit': topN,
+      },
+    );
     final data = resp.data;
-    final List items = data is List ? data : (data is Map ? (data['items'] ?? []) : []);
+    final List items = data is List ? data : [];
+    reportResult['best_payers'] = items;
+  }
 
-    final scored = items.map((d) {
-      final charged = (d['total_charged'] as num?)?.toDouble() ?? 0;
-      final paid = (d['total_paid'] as num?)?.toDouble() ?? 0;
-      final pct = charged > 0 ? (paid / charged * 100).clamp(0.0, 100.0) : 0.0;
-      return {...(d as Map<String, dynamic>), '_pay_percent': pct};
-    }).where((d) => (d['total_charged'] as num?)?.toDouble() != null && (d['total_charged'] as num).toDouble() > 0)
-    .toList();
-
-    scored.sort((a, b) => (b['_pay_percent'] as double).compareTo(a['_pay_percent'] as double));
-    reportResult['best_payers'] = scored.take(topN).toList();
+  /// Старение долгов по срокам неоплаты + сегменты дисциплины + Парето (вся база).
+  Future<void> fetchDebtAging(Dio dio) async {
+    final resp = await dio.get(
+      '/payment-documents/reports/debt-aging',
+      queryParameters: {
+        if (periodTo != null) 'period_date': periodTo,
+        if (selectedLocationId != null) 'location_id': selectedLocationId,
+      },
+    );
+    reportResult['debt_aging'] = resp.data is Map ? resp.data : <String, dynamic>{};
   }
 
   // ── Compute-методы (derived sections) ──
 
+  /// Честный тренд: по текущей собираемости (0–100%), охвату плательщиков и дельте долга.
   void computePaymentTrend() {
     final periods = (reportResult['monthly_dynamics'] as List?)?.cast<Map<String, dynamic>>() ?? [];
     if (periods.length < 2) {
@@ -152,15 +152,36 @@ mixin ReportFetchers {
       final currCharged = (curr['total_charged'] as num?)?.toDouble() ?? 0;
       final prevPaid = (prev['total_paid'] as num?)?.toDouble() ?? 0;
       final currPaid = (curr['total_paid'] as num?)?.toDouble() ?? 0;
-      final prevColl = prevCharged > 0 ? prevPaid / prevCharged * 100 : 0.0;
-      final currColl = currCharged > 0 ? currPaid / currCharged * 100 : 0.0;
-      final delta = currColl - prevColl;
+
+      // Берём честную текущую собираемость (0-100%) с бэкенда, fallback — paid/charged.
+      final prevColl = (prev['collection_current'] as num?)?.toDouble() ??
+          (prevCharged > 0 ? (prevPaid / prevCharged * 100).clamp(0.0, 100.0) : 0.0);
+      final currColl = (curr['collection_current'] as num?)?.toDouble() ??
+          (currCharged > 0 ? (currPaid / currCharged * 100).clamp(0.0, 100.0) : 0.0);
+
+      final prevPayers = (prev['payers_share'] as num?)?.toDouble() ?? 0.0;
+      final currPayers = (curr['payers_share'] as num?)?.toDouble() ?? 0.0;
+
+      final prevDebt = (prev['gross_debt'] as num?)?.toDouble() ??
+          (prev['total_debt'] as num?)?.toDouble() ?? 0.0;
+      final currDebt = (curr['gross_debt'] as num?)?.toDouble() ??
+          (curr['total_debt'] as num?)?.toDouble() ?? 0.0;
+
+      final cashflow = (curr['cashflow_ratio'] as num?)?.toDouble() ??
+          (currCharged > 0 ? currPaid / currCharged * 100 : 0.0);
+
       trends.add({
         'period': curr['period'] ?? '',
         'period_label': curr['period_label'] ?? formatPeriod(curr['period']?.toString()),
         'collection': currColl,
         'prev_collection': prevColl,
-        'delta': delta,
+        'delta': currColl - prevColl,
+        'payers_share': currPayers,
+        'prev_payers_share': prevPayers,
+        'payers_delta': currPayers - prevPayers,
+        'cashflow_ratio': cashflow,
+        'debt_change': currDebt - prevDebt,
+        'debt_delta': (curr['debt_delta'] as num?)?.toDouble() ?? (currDebt - prevDebt),
         'charged_change': prevCharged > 0 ? (currCharged - prevCharged) / prevCharged * 100 : 0.0,
         'paid_change': prevPaid > 0 ? (currPaid - prevPaid) / prevPaid * 100 : 0.0,
       });
@@ -183,66 +204,47 @@ mixin ReportFetchers {
         'is_anomaly': ratio > 10,
       };
     }).toList();
-    analysis.sort((a, b) => ((b['recalc'] as num?)?.toDouble() ?? 0).abs().compareTo(((a['recalc'] as num?)?.toDouble() ?? 0).abs()));
+    analysis.sort((a, b) => ((b['recalc'] as num?)?.toDouble() ?? 0)
+        .abs()
+        .compareTo(((a['recalc'] as num?)?.toDouble() ?? 0).abs()));
     reportResult['recalc_analysis'] = analysis;
-  }
-
-  void computeDebtAging() {
-    final items = (reportResult['top_debtors'] as List?) ?? [];
-    final groups = <Map<String, dynamic>>[
-      {'label': '0 — 1 000₽', 'min': 0.0, 'max': 1000.0, 'count': 0, 'total': 0.0},
-      {'label': '1 000 — 5 000₽', 'min': 1000.0, 'max': 5000.0, 'count': 0, 'total': 0.0},
-      {'label': '5 000 — 10 000₽', 'min': 5000.0, 'max': 10000.0, 'count': 0, 'total': 0.0},
-      {'label': '10 000 — 50 000₽', 'min': 10000.0, 'max': 50000.0, 'count': 0, 'total': 0.0},
-      {'label': '50 000+₽', 'min': 50000.0, 'max': double.infinity, 'count': 0, 'total': 0.0},
-    ];
-    for (final item in items) {
-      final debt = ((item as Map<String, dynamic>)['total_debt_end'] as num?)?.toDouble() ?? 0;
-      if (debt <= 0) continue;
-      for (final g in groups) {
-        if (debt > (g['min'] as double) && debt <= (g['max'] as double)) {
-          g['count'] = (g['count'] as int) + 1;
-          g['total'] = (g['total'] as double) + debt;
-          break;
-        }
-      }
-    }
-    reportResult['debt_aging'] = groups;
   }
 
   void computeLocationComparison() {
     final houses = (reportResult['top_houses'] as List?) ?? [];
     final comparison = houses.map((h) {
       final m = h as Map<String, dynamic>;
-      final count = (m['count'] as num?)?.toInt() ?? 1;
+      final count = (m['unique_accounts'] as num?)?.toInt() ??
+          (m['count'] as num?)?.toInt() ?? 1;
       final charged = (m['total_charged'] as num?)?.toDouble() ?? 0;
       final paid = (m['total_paid'] as num?)?.toDouble() ?? 0;
-      final debt = (m['total_debt'] as num?)?.toDouble() ?? 0;
+      final grossDebt = (m['gross_debt'] as num?)?.toDouble() ??
+          (m['total_debt'] as num?)?.toDouble() ?? 0;
       final debtors = (m['debtors_count'] as num?)?.toInt() ?? 0;
+      final collCurrent = (m['collection_current'] as num?)?.toDouble() ??
+          (charged > 0 ? (paid / charged * 100).clamp(0.0, 100.0) : 0.0);
+      final payersShare = (m['payers_share'] as num?)?.toDouble() ?? 0.0;
+      final chronicShare = (m['chronic_debt_share'] as num?)?.toDouble() ?? 0.0;
+      final avgDebtPerDebtor = (m['avg_debt_per_debtor'] as num?)?.toDouble() ??
+          (debtors > 0 ? grossDebt / debtors : 0.0);
       return {
         'name': m['name'] ?? '',
         'count': count,
-        'collection': charged > 0 ? (paid / charged * 100).clamp(0.0, 100.0) : 0.0,
-        'avg_debt': count > 0 ? debt / count : 0.0,
+        'collection': collCurrent,
+        'payers_share': payersShare,
+        'avg_debt': avgDebtPerDebtor,
         'debtors_pct': count > 0 ? debtors / count * 100 : 0.0,
-        'total_debt': debt,
+        'chronic_debt_share': chronicShare,
+        'total_debt': grossDebt,
       };
     }).toList();
     reportResult['location_comparison'] = comparison;
   }
 
-  /// Dispatch: вызывает нужный fetch/compute по ключу секции.
-
   // ═══════════════════════════════════════════════════════════════════
   // Касса и платежи: серверная агрегация
   // ═══════════════════════════════════════════════════════════════════
 
-  /// Даты для кассовых отчётов.
-  ///
-  /// Период конструктора задан периодами НАЧИСЛЕНИЙ (ММ.ГГГГ), а касса
-  /// фильтруется по дате платежа. Берём первое число начального периода
-  /// и последний день конечного — иначе платежи последнего месяца
-  /// отсекались бы.
   Map<String, dynamic> get cashierDateParams {
     final from = periodFrom;
     final to = periodTo;
@@ -262,12 +264,30 @@ mixin ReportFetchers {
   }
 
   Future<void> fetchCashierShift(Dio dio) async {
-    // Смена — это один день. Берём конец периода: обычно отчёт смотрят
-    // за последний день выбранного диапазона.
+    // Смена — один день. Если конец выбранного месяца ещё в будущем
+    // (например, выбран текущий месяц), берём сегодняшнюю дату, а не
+    // 30-е число, где операций ещё нет.
+    String? shiftDate;
     final to = periodTo;
+    if (to != null) {
+      final lastStr = _lastDayOf(to);
+      final lastDt = DateTime.tryParse(lastStr);
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+      if (lastDt != null && lastDt.isAfter(today)) {
+        shiftDate = '${today.year.toString().padLeft(4, '0')}-'
+            '${today.month.toString().padLeft(2, '0')}-'
+            '${today.day.toString().padLeft(2, '0')}';
+      } else {
+        shiftDate = lastStr;
+      }
+    }
     final resp = await dio.get(
       '/payment-documents/reports/cashier-shift',
-      queryParameters: {if (to != null) 'shift_date': _lastDayOf(to)},
+      queryParameters: {
+        'shift_date': ?shiftDate,
+        'location_id': ?selectedLocationId,
+      },
     );
     reportResult['cashier_shift'] = resp.data;
   }
@@ -287,7 +307,10 @@ mixin ReportFetchers {
   Future<void> fetchCashierPerformance(Dio dio) async {
     final resp = await dio.get(
       '/payment-documents/reports/cashier-performance',
-      queryParameters: cashierDateParams,
+      queryParameters: {
+        ...cashierDateParams,
+        'location_id': ?selectedLocationId,
+      },
     );
     reportResult['cashier_performance'] = resp.data;
   }
@@ -295,15 +318,14 @@ mixin ReportFetchers {
   Future<void> fetchPaymentStructure(Dio dio) async {
     final resp = await dio.get(
       '/payment-documents/reports/payment-structure',
-      queryParameters: cashierDateParams,
+      queryParameters: {
+        ...cashierDateParams,
+        'location_id': ?selectedLocationId,
+      },
     );
     reportResult['payment_structure'] = resp.data;
   }
 
-  /// Распределение долгов ПО ВСЕЙ БАЗЕ.
-  ///
-  /// Раньше считалось на клиенте из топ-N должников, и в отчёте стояли
-  /// суммы пятидесяти человек вместо итога по организации.
   Future<void> fetchDebtDistribution(Dio dio) async {
     final resp = await dio.get(
       '/payment-documents/reports/debt-distribution',
@@ -362,10 +384,7 @@ mixin ReportFetchers {
         computeRecalcAnalysis();
         break;
       case 'debt_aging':
-        if (!reportResult.containsKey('top_debtors')) {
-          await fetchTopDebtors(dio);
-        }
-        computeDebtAging();
+        await fetchDebtAging(dio);
         break;
       case 'location_comparison':
         if (!reportResult.containsKey('top_houses')) {

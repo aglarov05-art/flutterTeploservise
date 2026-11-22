@@ -128,6 +128,11 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
               )
             : null,
         actions: [
+          IconButton(
+            icon: const Icon(Icons.help_outline_rounded),
+            tooltip: 'Как читать отчёты',
+            onPressed: () => showFinanceGlossarySheet(context),
+          ),
           if (_showResult && !_isExporting) ...[
             IconButton(icon: const Icon(Icons.picture_as_pdf), tooltip: 'Экспорт PDF', onPressed: _exportPdf),
             IconButton(icon: const Icon(Icons.table_chart_outlined), tooltip: 'Экспорт CSV', onPressed: _exportCsv),
@@ -285,22 +290,28 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
                                   if (_allPeriods.isNotEmpty) setState(() { _periodFrom = _allPeriods.first; _periodTo = _allPeriods.first; });
                                 }),
                                 _periodPreset(theme, isDark, 'Последние 3', () {
-                                  if (_allPeriods.isNotEmpty) setState(() {
-                                    _periodTo = _allPeriods.first;
-                                    _periodFrom = _allPeriods.length >= 3 ? _allPeriods[2] : _allPeriods.last;
-                                  });
+                                  if (_allPeriods.isNotEmpty) {
+                                    setState(() {
+                                      _periodTo = _allPeriods.first;
+                                      _periodFrom = _allPeriods.length >= 3 ? _allPeriods[2] : _allPeriods.last;
+                                    });
+                                  }
                                 }),
                                 _periodPreset(theme, isDark, 'Полгода', () {
-                                  if (_allPeriods.isNotEmpty) setState(() {
-                                    _periodTo = _allPeriods.first;
-                                    _periodFrom = _allPeriods.length >= 6 ? _allPeriods[5] : _allPeriods.last;
-                                  });
+                                  if (_allPeriods.isNotEmpty) {
+                                    setState(() {
+                                      _periodTo = _allPeriods.first;
+                                      _periodFrom = _allPeriods.length >= 6 ? _allPeriods[5] : _allPeriods.last;
+                                    });
+                                  }
                                 }),
                                 _periodPreset(theme, isDark, 'Год', () {
-                                  if (_allPeriods.isNotEmpty) setState(() {
-                                    _periodTo = _allPeriods.first;
-                                    _periodFrom = _allPeriods.length >= 12 ? _allPeriods[11] : _allPeriods.last;
-                                  });
+                                  if (_allPeriods.isNotEmpty) {
+                                    setState(() {
+                                      _periodTo = _allPeriods.first;
+                                      _periodFrom = _allPeriods.length >= 12 ? _allPeriods[11] : _allPeriods.last;
+                                    });
+                                  }
                                 }),
                                 _periodPreset(theme, isDark, 'Все', () {
                                   if (_allPeriods.isNotEmpty) setState(() { _periodFrom = _allPeriods.last; _periodTo = _allPeriods.first; });
@@ -844,28 +855,44 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
           _buildAppliedFilters(theme, isDark),
           const SizedBox(height: 16),
 
-          // Секции — делегированы виджетам
+          // Управленческий порядок секций:
+          // 1. Авто-резюме «Коротко о главном»
+          ExecutiveInsightsCard(reportResult: _reportResult),
+
+          // 2. Обзор и собираемость
           if (_reportResult.containsKey('summary'))
             SummarySection(data: _reportResult['summary'] as Map<String, dynamic>? ?? {}),
+          if (_reportResult.containsKey('collection_summary'))
+            CollectionSummarySection(
+                data: _reportResult['collection_summary'] as Map<String, dynamic>? ?? {}),
+
+          // 3. Динамика и тренд
+          if (_reportResult.containsKey('monthly_dynamics'))
+            DynamicsSection(periods: (_reportResult['monthly_dynamics'] as List?)?.cast<Map<String, dynamic>>() ?? []),
+          if (_reportResult.containsKey('payment_trend'))
+            TrendSection(trends: (_reportResult['payment_trend'] as List?)?.cast<Map<String, dynamic>>() ?? []),
+
+          // 4. Структура и старение долга
+          if (_reportResult.containsKey('debt_aging'))
+            DebtAgingSection(data: _reportResult['debt_aging']),
+          if (_reportResult.containsKey('debt_distribution'))
+            DebtDistributionSection(
+                data: _reportResult['debt_distribution'] as Map<String, dynamic>? ?? {}),
+
+          // 5. Дома, услуги и перерасчёты
           if (_reportResult.containsKey('top_houses'))
             TopHousesSection(houses: (_reportResult['top_houses'] as List?)?.cast<Map<String, dynamic>>() ?? []),
+          if (_reportResult.containsKey('location_comparison'))
+            ComparisonSection(items: (_reportResult['location_comparison'] as List?)?.cast<Map<String, dynamic>>() ?? []),
+          if (_reportResult.containsKey('by_services'))
+            ServicesSection(services: (_reportResult['by_services'] as List?)?.cast<Map<String, dynamic>>() ?? []),
+          if (_reportResult.containsKey('recalc_analysis'))
+            RecalcSection(items: (_reportResult['recalc_analysis'] as List?)?.cast<Map<String, dynamic>>() ?? []),
+
+          // 6. Абоненты: должники, лучшие плательщики, оплаты, переплаты
           if (_reportResult.containsKey('top_debtors'))
             TopDebtorsSection(
               items: _filteredList('top_debtors'),
-              onPersonTap: _showPersonDetail,
-            ),
-          if (_reportResult.containsKey('last_payments'))
-            PaymentsSection(
-              items: _filteredList('last_payments'),
-              onPersonTap: _showPersonDetail,
-            ),
-          if (_reportResult.containsKey('monthly_dynamics'))
-            DynamicsSection(periods: (_reportResult['monthly_dynamics'] as List?)?.cast<Map<String, dynamic>>() ?? []),
-          if (_reportResult.containsKey('by_services'))
-            ServicesSection(services: (_reportResult['by_services'] as List?)?.cast<Map<String, dynamic>>() ?? []),
-          if (_reportResult.containsKey('overpayments'))
-            OverpaymentsSection(
-              items: _filteredList('overpayments'),
               onPersonTap: _showPersonDetail,
             ),
           if (_reportResult.containsKey('best_payers'))
@@ -873,36 +900,32 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
               items: _filteredList('best_payers'),
               onPersonTap: _showPersonDetail,
             ),
-          if (_reportResult.containsKey('payment_trend'))
-            TrendSection(trends: (_reportResult['payment_trend'] as List?)?.cast<Map<String, dynamic>>() ?? []),
-          if (_reportResult.containsKey('recalc_analysis'))
-            RecalcSection(items: (_reportResult['recalc_analysis'] as List?)?.cast<Map<String, dynamic>>() ?? []),
-          if (_reportResult.containsKey('debt_aging'))
-            DebtAgingSection(groups: (_reportResult['debt_aging'] as List?)?.cast<Map<String, dynamic>>() ?? []),
-          if (_reportResult.containsKey('location_comparison'))
-            ComparisonSection(items: (_reportResult['location_comparison'] as List?)?.cast<Map<String, dynamic>>() ?? []),
+          if (_reportResult.containsKey('last_payments'))
+            PaymentsSection(
+              items: _filteredList('last_payments'),
+              onPersonTap: _showPersonDetail,
+            ),
+          if (_reportResult.containsKey('overpayments'))
+            OverpaymentsSection(
+              items: _filteredList('overpayments'),
+              onPersonTap: _showPersonDetail,
+            ),
 
-          // ── Касса, платежи и честные итоги ──
-          if (_reportResult.containsKey('collection_summary'))
-            CollectionSummarySection(
-                data: _reportResult['collection_summary'] as Map<String, dynamic>? ?? {}),
+          // 7. Касса и платежи
           if (_reportResult.containsKey('cashier_shift'))
             CashierShiftSection(
                 data: _reportResult['cashier_shift'] as Map<String, dynamic>? ?? {}),
           if (_reportResult.containsKey('payment_structure'))
             PaymentStructureSection(
                 data: _reportResult['payment_structure'] as Map<String, dynamic>? ?? {}),
-          if (_reportResult.containsKey('payments_register'))
-            PaymentsRegisterSection(
-                data: _reportResult['payments_register'] as Map<String, dynamic>? ?? {}),
           if (_reportResult.containsKey('cashier_performance'))
             CashierPerformanceSection(
                 rows: (_reportResult['cashier_performance'] as List?)
                         ?.cast<Map<String, dynamic>>() ??
                     []),
-          if (_reportResult.containsKey('debt_distribution'))
-            DebtDistributionSection(
-                data: _reportResult['debt_distribution'] as Map<String, dynamic>? ?? {}),
+          if (_reportResult.containsKey('payments_register'))
+            PaymentsRegisterSection(
+                data: _reportResult['payments_register'] as Map<String, dynamic>? ?? {}),
 
           const SizedBox(height: 40),
         ],
@@ -1058,10 +1081,25 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
       'waste': 'ТБО', 'odn_electricity': 'ОДН (эл)', 'odn_water': 'ОДН (вода)',
     };
 
+    final totalDebtStart = (doc['total_debt_start'] as num?)?.toDouble();
     final totalCharged = (doc['total_charged'] as num?)?.toDouble() ?? 0;
+    final totalRecalc = (doc['total_recalc'] as num?)?.toDouble() ?? 0;
     final totalPaid = (doc['total_paid'] as num?)?.toDouble() ?? 0;
     final totalDebt = (doc['total_debt_end'] as num?)?.toDouble() ?? 0;
-    final collection = totalCharged > 0 ? (totalPaid / totalCharged * 100).clamp(0.0, 100.0) : 0.0;
+    final streak = (doc['unpaid_streak'] as num?)?.toInt();
+    final neverPaid = doc['never_paid'] == true;
+    final lastPaidLabel = doc['last_paid_label']?.toString();
+    final debtMonths = (doc['debt_in_months'] as num?)?.toDouble() ?? 0;
+    final regularity = (doc['regularity_pct'] as num?)?.toDouble();
+    final paidMonths = (doc['paid_months'] as num?)?.toInt();
+    final totalMonths = (doc['total_months'] as num?)?.toInt();
+    final disciplineLabel = doc['discipline_label']?.toString();
+
+    final visibleServices = services.where((svc) {
+      final ch = (doc['charged_$svc'] as num?)?.toDouble() ?? 0;
+      final de = (doc['debt_${svc}_end'] as num?)?.toDouble() ?? 0;
+      return ch != 0 || de != 0;
+    }).toList();
 
     showModalBottomSheet(
       context: context,
@@ -1083,13 +1121,42 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
             Text(doc['fio'] ?? 'Без имени', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
             if ((doc['location_name'] ?? '').toString().isNotEmpty)
-              _detailRow(Icons.apartment, 'Дом', doc['location_name']),
+              _detailRow(Icons.apartment, 'Дом', doc['location_name'].toString()),
             if ((doc['address'] ?? '').toString().isNotEmpty)
-              _detailRow(Icons.place, 'Адрес', doc['address']),
-            _detailRow(Icons.badge, 'Лицевой счёт', doc['account_number'] ?? '—'),
-            const SizedBox(height: 16), const Divider(), const SizedBox(height: 8),
-            Text('Финансы', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: theme.colorScheme.primary)),
+              _detailRow(Icons.place, 'Адрес', doc['address'].toString()),
+            _detailRow(Icons.badge, 'Лицевой счёт', doc['account_number']?.toString() ?? '—'),
+            if (disciplineLabel != null && disciplineLabel.isNotEmpty)
+              _detailRow(Icons.insights, 'Дисциплина', disciplineLabel),
+            if (neverPaid)
+              _detailRow(Icons.warning_amber_rounded, 'Статус оплат', 'Никогда не платил за всю историю')
+            else if (streak != null && streak > 0)
+              _detailRow(Icons.hourglass_bottom, 'Без оплаты подряд', '$streak мес.'),
+            if (lastPaidLabel != null && lastPaidLabel.isNotEmpty)
+              _detailRow(Icons.event_available, 'Последняя оплата', lastPaidLabel),
+            if (regularity != null && totalMonths != null && totalMonths > 0)
+              _detailRow(
+                Icons.calendar_month,
+                'Регулярность',
+                '${regularity.toStringAsFixed(0)}% ($paidMonths из $totalMonths мес.)',
+              ),
+            if (debtMonths > 0.1)
+              _detailRow(Icons.schedule, 'Глубина долга', '≈ ${debtMonths.toStringAsFixed(1)} мес. начислений'),
+            const SizedBox(height: 14), const Divider(), const SizedBox(height: 8),
+            Text('Баланс периода', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: theme.colorScheme.primary)),
             const SizedBox(height: 12),
+            if (totalDebtStart != null) ...[
+              Row(children: [
+                _detailMetric('Сальдо на начало', totalDebtStart, Colors.blueGrey, isDark),
+                const SizedBox(width: 8),
+                _detailMetric(
+                  totalRecalc >= 0 ? 'Перерасчёт (+)' : 'Перерасчёт (−)',
+                  totalRecalc,
+                  Colors.deepOrange,
+                  isDark,
+                ),
+              ]),
+              const SizedBox(height: 8),
+            ],
             Row(children: [
               _detailMetric('Начислено', totalCharged, Colors.blue, isDark),
               const SizedBox(width: 8),
@@ -1097,60 +1164,44 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
             ]),
             const SizedBox(height: 8),
             Row(children: [
-              _detailMetric('Долг', totalDebt, totalDebt > 0 ? Colors.red : Colors.green, isDark),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    color: (collection >= 80 ? Colors.green : Colors.red).withAlpha(isDark ? 20 : 12),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('${collection.toStringAsFixed(1)}%',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800,
-                              color: collection >= 80 ? Colors.green : Colors.red)),
-                      Text('Собираемость', style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant)),
-                    ],
-                  ),
-                ),
+              _detailMetric(
+                totalDebt < -0.01 ? 'Аванс (переплата)' : 'Долг на конец',
+                totalDebt < -0.01 ? totalDebt.abs() : totalDebt,
+                totalDebt > 0.01 ? Colors.red : (totalDebt < -0.01 ? Colors.teal : Colors.green),
+                isDark,
               ),
             ]),
-            const SizedBox(height: 16), const Divider(), const SizedBox(height: 8),
-            Text('По услугам', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: theme.colorScheme.primary)),
-            const SizedBox(height: 8),
-            ...services.where((svc) {
-              final ch = (doc['charged_$svc'] as num?)?.toDouble() ?? 0;
-              final de = (doc['debt_${svc}_end'] as num?)?.toDouble() ?? 0;
-              return ch != 0 || de != 0;
-            }).map((svc) {
-              final ch = (doc['charged_$svc'] as num?)?.toDouble() ?? 0;
-              final pd = (doc['paid_$svc'] as num?)?.toDouble() ?? 0;
-              final de = (doc['debt_${svc}_end'] as num?)?.toDouble() ?? 0;
-              return Container(
-                margin: const EdgeInsets.only(bottom: 6),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(10),
-                  color: isDark ? theme.colorScheme.surfaceContainerHigh : Colors.grey.shade50,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(flex: 3, child: Text(serviceLabels[svc] ?? svc,
-                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
-                    Expanded(flex: 2, child: Text('${ch.toStringAsFixed(0)}₽',
-                        style: const TextStyle(fontSize: 11, color: Colors.blue), textAlign: TextAlign.right)),
-                    Expanded(flex: 2, child: Text('${pd.toStringAsFixed(0)}₽',
-                        style: const TextStyle(fontSize: 11, color: Colors.green), textAlign: TextAlign.right)),
-                    Expanded(flex: 2, child: Text('${de.toStringAsFixed(0)}₽',
-                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600,
-                            color: de > 0 ? Colors.red : Colors.green), textAlign: TextAlign.right)),
-                  ],
-                ),
-              );
-            }),
+            if (visibleServices.isNotEmpty) ...[
+              const SizedBox(height: 16), const Divider(), const SizedBox(height: 8),
+              Text('По услугам', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: theme.colorScheme.primary)),
+              const SizedBox(height: 8),
+              ...visibleServices.map((svc) {
+                final ch = (doc['charged_$svc'] as num?)?.toDouble() ?? 0;
+                final pd = (doc['paid_$svc'] as num?)?.toDouble() ?? 0;
+                final de = (doc['debt_${svc}_end'] as num?)?.toDouble() ?? 0;
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    color: isDark ? theme.colorScheme.surfaceContainerHigh : Colors.grey.shade50,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(flex: 3, child: Text(serviceLabels[svc] ?? svc,
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
+                      Expanded(flex: 2, child: Text('${ch.toStringAsFixed(0)}₽',
+                          style: const TextStyle(fontSize: 11, color: Colors.blue), textAlign: TextAlign.right)),
+                      Expanded(flex: 2, child: Text('${pd.toStringAsFixed(0)}₽',
+                          style: const TextStyle(fontSize: 11, color: Colors.green), textAlign: TextAlign.right)),
+                      Expanded(flex: 2, child: Text('${de.toStringAsFixed(0)}₽',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600,
+                              color: de > 0 ? Colors.red : Colors.green), textAlign: TextAlign.right)),
+                    ],
+                  ),
+                );
+              }),
+            ],
           ],
         ),
       ),
