@@ -9,6 +9,7 @@ import '../../services/incident_service.dart';
 import '../../screens/gis_executors_screen.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
+import '../ios_ui.dart';
 
 /// Обращение ГИС ЖКХ и ответ оператора.
 ///
@@ -124,36 +125,30 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     final inc = widget.incident;
     final sent = inc.gisAnswerAt != null && !_dirty;
 
-    return Card(
-      elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(children: [
-              Icon(Icons.mark_email_unread,
-                  size: 20, color: theme.colorScheme.primary),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text('Обращение ГИС ЖКХ',
-                    style: theme.textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.bold)),
+    return IosGlassCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            IosSquircleIcon(
+              icon: Icons.mark_email_unread_rounded,
+              color: AppTheme.accent(context),
+              size: 32,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text('Обращение ГИС ЖКХ',
+                  style: theme.textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700)),
+            ),
+            if (inc.gisAppealStatus != null)
+              IosStatusPill(
+                label: inc.gisAppealStatus!,
+                color: AppTheme.accent(context),
               ),
-              if (inc.gisAppealStatus != null)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.primary.withAlpha(30),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(inc.gisAppealStatus!,
-                      style: const TextStyle(fontSize: 11)),
-                ),
-            ]),
-            const Divider(height: 20),
+          ]),
+          const Divider(height: 20),
 
             // Реквизиты обращения — только чтение: это данные портала.
             if (inc.gisAppealNumber != null)
@@ -230,7 +225,6 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
             _answerBlock(theme, sent),
           ],
         ),
-      ),
     );
   }
 
@@ -260,7 +254,6 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           maxLength: 10000,
           decoration: const InputDecoration(
             hintText: 'Что сделано по обращению — этот текст уйдёт заявителю',
-            border: OutlineInputBorder(),
             isDense: true,
           ),
         ),
@@ -271,33 +264,33 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         // получить отказ портала уже после загрузки файла.
         _executorPicker(theme),
         const SizedBox(height: 4),
-        CheckboxListTile(
+        SwitchListTile.adaptive(
           contentPadding: EdgeInsets.zero,
           dense: true,
           value: _markDone,
           onChanged: (v) => setState(() {
-            _markDone = v ?? false;
+            _markDone = v;
             _dirty = true;
           }),
           title: const Text('Отметить обращение исполненным',
-              style: TextStyle(fontSize: 13)),
+              style: TextStyle(fontSize: 13.5)),
           subtitle: const Text(
               'портал закроет обращение после приёма ответа',
-              style: TextStyle(fontSize: 11)),
+              style: TextStyle(fontSize: 11.5)),
         ),
-        CheckboxListTile(
+        SwitchListTile.adaptive(
           contentPadding: EdgeInsets.zero,
           dense: true,
           value: _autoSend,
           onChanged: (v) => setState(() {
-            _autoSend = v ?? false;
+            _autoSend = v;
             _dirty = true;
           }),
           title: const Text('Отправить ответ заявителю автоматически',
-              style: TextStyle(fontSize: 13)),
+              style: TextStyle(fontSize: 13.5)),
           subtitle: const Text(
               'иначе ответ только добавится, без отправки',
-              style: TextStyle(fontSize: 11)),
+              style: TextStyle(fontSize: 11.5)),
         ),
         const SizedBox(height: 4),
         SizedBox(
@@ -404,7 +397,6 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
             labelText: 'Исполнитель',
             helperText: 'Пусто — ответ уйдёт от текущего пользователя портала',
             helperMaxLines: 2,
-            border: OutlineInputBorder(),
             isDense: true,
           ),
           items: [

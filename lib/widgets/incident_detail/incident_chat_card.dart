@@ -3,7 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../providers/chat_providers.dart';
 import '../../models/incident_models.dart';
 import '../../services/user_service.dart';
+import '../../utils/app_theme.dart';
 import '../base_card.dart';
+import '../ios_ui.dart';
 import '../user_avatar_widget.dart';
 import '../user_profile_sheet.dart';
 
@@ -37,20 +39,28 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
   @override
   Widget build(BuildContext context) {
     final chatState = ref.watch(incidentChatProvider(widget.incidentId));
+    final accent = AppTheme.accent(context);
 
     return BaseCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'ЧАТ И ИСТОРИЯ',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
-                  color: Theme.of(context).colorScheme.onSurface,
+              IosSquircleIcon(
+                icon: Icons.chat_bubble_rounded,
+                color: accent,
+                size: 30,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Чат и история',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: Theme.of(context).colorScheme.onSurface,
+                  ),
                 ),
               ),
               GestureDetector(
@@ -69,30 +79,31 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                       'Открыть',
                       style: TextStyle(
                         fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                        color: Colors.blue,
+                        fontWeight: FontWeight.w600,
+                        color: accent,
                       ),
                     ),
-                    const SizedBox(width: 4),
-                    const Icon(Icons.chevron_right, size: 18, color: Colors.blue),
+                    const SizedBox(width: 2),
+                    Icon(Icons.chevron_right_rounded, size: 18, color: accent),
                   ],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           Container(
             height: 300,
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.2),
-              borderRadius: BorderRadius.circular(8),
+              color: AppTheme.subtleFill(context),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppTheme.glassBorder(context), width: 0.6),
             ),
             child: chatState.when(
               data: (comments) {
                 _scrollToBottom();
                 return ListView.builder(
                   controller: _scrollController,
-                  padding: const EdgeInsets.all(8),
+                  padding: const EdgeInsets.all(10),
                   itemCount: comments.length,
                   itemBuilder: (context, index) {
                     final comment = comments[index];
@@ -113,24 +124,32 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                   style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
                   decoration: InputDecoration(
                     hintText: 'Написать сообщение...',
-                    hintStyle: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(77)),
-                    filled: true,
-                    fillColor: Theme.of(context).colorScheme.onSurface.withAlpha(13),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                     border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(20),
                       borderSide: BorderSide.none,
                     ),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(20),
+                      borderSide: BorderSide(color: AppTheme.glassBorder(context), width: 0.7),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(20),
+                      borderSide: BorderSide(color: accent, width: 1.4),
+                    ),
                   ),
                   onSubmitted: (_) => _send(),
                 ),
               ),
               const SizedBox(width: 8),
-              IconButton(
-                onPressed: _send,
-                icon: const Icon(Icons.send, color: Colors.blue),
-                style: IconButton.styleFrom(
-                  backgroundColor: Colors.blue.withValues(alpha: 0.1),
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
+                child: IconButton(
+                  onPressed: _send,
+                  icon: const Icon(Icons.arrow_upward_rounded, color: Colors.white, size: 20),
+                  padding: EdgeInsets.zero,
                 ),
               ),
             ],

@@ -197,26 +197,24 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    
-    Widget cardWidget = Card(
-      clipBehavior: Clip.antiAlias,
-      margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      elevation: isDark ? 0 : 2,
-      shadowColor: isDark ? Colors.transparent : Colors.black.withAlpha(40),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: isDark 
-            ? Theme.of(context).colorScheme.onSurface.withAlpha(25) 
-            : const Color(0xFFD1D1D6), // iOS separator color
-          width: 1,
+    Widget cardWidget = Container(
+      margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surface,
+        borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: AppTheme.cardBorderWidth,
         ),
+        boxShadow: AppTheme.cardShadow(context),
       ),
-      color: Theme.of(context).colorScheme.surface,
-      child: InkWell(
-        onTap: widget.onTap,
-        child: IntrinsicHeight(
+      clipBehavior: Clip.antiAlias,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: widget.onTap,
+          borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius),
+          child: IntrinsicHeight(
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -375,6 +373,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
           ),
         ),
       ),
+      ),
     );
 
     // Пульсирующий оранжевый glow + подёргивание для просроченных инцидентов
@@ -393,7 +392,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
             return Container(
               margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius + 2),
                 boxShadow: [
                   BoxShadow(
                     color: Colors.orange.withAlpha((80 * _pulseAnimation.value).toInt()),

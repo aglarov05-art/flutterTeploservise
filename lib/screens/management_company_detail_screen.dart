@@ -5,6 +5,7 @@ import '../models/management_company_models.dart';
 import '../providers/management_company_providers.dart';
 import '../services/management_company_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 import 'management_company_form_screen.dart';
 
 class ManagementCompanyDetailScreen extends ConsumerStatefulWidget {
@@ -124,24 +125,14 @@ class _ManagementCompanyDetailScreenState
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        leading: IconButton(
-          icon:
-              Icon(Icons.arrow_back_ios, color: Theme.of(context).colorScheme.onSurface, size: 20),
-          onPressed: () => Navigator.pop(context),
-        ),
         title: Text(
           _company.name,
-          style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w600, fontSize: 17),
           overflow: TextOverflow.ellipsis,
         ),
-        centerTitle: true,
         actions: [
           IconButton(
-            icon: const Icon(Icons.edit_outlined, color: AppTheme.primaryBlue),
+            icon: Icon(Icons.edit_outlined, color: AppTheme.accent(context)),
             onPressed: _openEditForm,
             tooltip: 'Редактировать',
           ),
@@ -149,107 +140,110 @@ class _ManagementCompanyDetailScreenState
       ),
       body: RefreshIndicator(
         onRefresh: _refresh,
-        color: AppTheme.primaryBlue,
         child: SingleChildScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: 8),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 740),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const SizedBox(height: 10),
 
-              // Header card with icon and name
-              _buildHeaderCard(),
+                  // Header card with icon and name
+                  _buildHeaderCard(),
 
-              const SizedBox(height: 20),
+                  const SizedBox(height: 20),
 
-              // Contact info
-              _buildSectionHeader('Контактная информация'),
-              const SizedBox(height: 8),
-              _buildInfoCard([
-                if (_company.phone != null && _company.phone!.isNotEmpty)
-                  _buildInfoRow(
-                    icon: Icons.phone_outlined,
-                    label: 'Телефон',
-                    value: _company.phone!,
-                    onTap: () =>
-                        _copyToClipboard(_company.phone!, 'Телефон'),
-                  ),
-                if (_company.email != null && _company.email!.isNotEmpty)
-                  _buildInfoRow(
-                    icon: Icons.email_outlined,
-                    label: 'Email',
-                    value: _company.email!,
-                    onTap: () => _copyToClipboard(_company.email!, 'Email'),
-                  ),
-                if (_company.address != null && _company.address!.isNotEmpty)
-                  _buildInfoRow(
-                    icon: Icons.location_on_outlined,
-                    label: 'Адрес',
-                    value: _company.address!,
-                    onTap: () =>
-                        _copyToClipboard(_company.address!, 'Адрес'),
-                  ),
-                if (_company.director != null &&
-                    _company.director!.isNotEmpty)
-                  _buildInfoRow(
-                    icon: Icons.person_outline,
-                    label: 'Директор',
-                    value: _company.director!,
-                  ),
-              ]),
+                  // Contact info
+                  _buildSectionHeader('Контактная информация'),
+                  _buildInfoCard([
+                    if (_company.phone != null && _company.phone!.isNotEmpty)
+                      _buildInfoRow(
+                        icon: Icons.phone_rounded,
+                        iconColor: AppTheme.green(context),
+                        label: 'Телефон',
+                        value: _company.phone!,
+                        onTap: () =>
+                            _copyToClipboard(_company.phone!, 'Телефон'),
+                      ),
+                    if (_company.email != null && _company.email!.isNotEmpty)
+                      _buildInfoRow(
+                        icon: Icons.email_rounded,
+                        iconColor: AppTheme.accent(context),
+                        label: 'Email',
+                        value: _company.email!,
+                        onTap: () => _copyToClipboard(_company.email!, 'Email'),
+                      ),
+                    if (_company.address != null && _company.address!.isNotEmpty)
+                      _buildInfoRow(
+                        icon: Icons.location_on_rounded,
+                        iconColor: AppTheme.red(context),
+                        label: 'Адрес',
+                        value: _company.address!,
+                        onTap: () =>
+                            _copyToClipboard(_company.address!, 'Адрес'),
+                      ),
+                    if (_company.director != null &&
+                        _company.director!.isNotEmpty)
+                      _buildInfoRow(
+                        icon: Icons.person_rounded,
+                        iconColor: Colors.indigo,
+                        label: 'Директор',
+                        value: _company.director!,
+                      ),
+                  ]),
 
-              const SizedBox(height: 20),
+                  const SizedBox(height: 20),
 
-              // Statistics
-              _buildSectionHeader('Статистика'),
-              const SizedBox(height: 8),
-              _buildStatsRow(),
+                  // Statistics
+                  _buildSectionHeader('Статистика'),
+                  _buildStatsRow(),
 
-              // Notes
-              if (_company.notes != null && _company.notes!.isNotEmpty) ...[
-                const SizedBox(height: 20),
-                _buildSectionHeader('Заметки'),
-                const SizedBox(height: 8),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surface,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Text(
-                    _company.notes!,
-                    style: TextStyle(
-                        color: Theme.of(context).colorScheme.onSurface.withAlpha(180), fontSize: 15, height: 1.4),
-                  ),
-                ),
-              ],
+                  // Notes
+                  if (_company.notes != null && _company.notes!.isNotEmpty) ...[
+                    const SizedBox(height: 20),
+                    _buildSectionHeader('Заметки'),
+                    IosGlassCard(
+                      padding: const EdgeInsets.all(16),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: Text(
+                          _company.notes!,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.onSurface.withAlpha(190),
+                            fontSize: 15,
+                            height: 1.4,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
 
-              const SizedBox(height: 32),
+                  const SizedBox(height: 32),
 
-              // Delete button
-              SizedBox(
-                width: double.infinity,
-                height: 52,
-                child: OutlinedButton.icon(
-                  onPressed: _deleteCompany,
-                  icon: const Icon(Icons.delete_outline, size: 20),
-                  label: const Text('Удалить компанию',
-                      style: TextStyle(
-                          fontSize: 16, fontWeight: FontWeight.w600)),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: AppTheme.errorRed,
-                    side: BorderSide(color: AppTheme.errorRed.withAlpha(80)),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
+                  // Delete button
+                  SizedBox(
+                    width: double.infinity,
+                    height: 52,
+                    child: OutlinedButton.icon(
+                      onPressed: _deleteCompany,
+                      icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                      label: const Text('Удалить компанию',
+                          style: TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.w600)),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.red(context),
+                        side: BorderSide(color: AppTheme.red(context).withAlpha(90)),
+                      ),
                     ),
                   ),
-                ),
-              ),
 
-              const SizedBox(height: 40),
-            ],
+                  const SizedBox(height: 40),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -257,25 +251,15 @@ class _ManagementCompanyDetailScreenState
   }
 
   Widget _buildHeaderCard() {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Theme.of(context).colorScheme.onSurface.withAlpha(15)),
-      ),
+    return IosGlassCard(
+      padding: const EdgeInsets.all(18),
       child: Row(
         children: [
-          Container(
-            width: 56,
-            height: 56,
-            decoration: BoxDecoration(
-              color: AppTheme.primaryBlue.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: const Icon(Icons.business,
-                color: AppTheme.primaryBlue, size: 28),
+          IosSquircleIcon(
+            icon: Icons.business_rounded,
+            color: AppTheme.accent(context),
+            size: 54,
+            iconSize: 28,
           ),
           const SizedBox(width: 16),
           Expanded(
@@ -287,7 +271,8 @@ class _ManagementCompanyDetailScreenState
                   style: TextStyle(
                     color: Theme.of(context).colorScheme.onSurface,
                     fontSize: 18,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.2,
                   ),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
@@ -296,7 +281,7 @@ class _ManagementCompanyDetailScreenState
                 Text(
                   'ID: ${_company.id}',
                   style: TextStyle(
-                    color: Theme.of(context).colorScheme.onSurface.withAlpha(77),
+                    color: Theme.of(context).colorScheme.onSurface.withAlpha(110),
                     fontSize: 12,
                   ),
                 ),
@@ -309,99 +294,78 @@ class _ManagementCompanyDetailScreenState
   }
 
   Widget _buildSectionHeader(String title) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4),
-      child: Text(
-        title,
-        style: TextStyle(
-          color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-          fontSize: 13,
-          fontWeight: FontWeight.w500,
-        ),
-      ),
-    );
+    return IosSectionHeader(title);
   }
 
   Widget _buildInfoCard(List<Widget> children) {
-    // Filter out null widgets (empty conditions)
-    final nonNullChildren = children.where((w) => true).toList();
-    if (nonNullChildren.isEmpty) {
-      return Container(
-        width: double.infinity,
+    if (children.isEmpty) {
+      return IosGlassCard(
         padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Text(
-          'Нет контактной информации',
-          style:
-              TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(77), fontSize: 14),
+        child: SizedBox(
+          width: double.infinity,
+          child: Text(
+            'Нет контактной информации',
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurface.withAlpha(115),
+              fontSize: 14,
+            ),
+          ),
         ),
       );
     }
 
-    return Container(
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Column(
-        children: [
-          for (int i = 0; i < nonNullChildren.length; i++) ...[
-            nonNullChildren[i],
-            if (i < nonNullChildren.length - 1)
-              Divider(
-                height: 1,
-                color: Theme.of(context).colorScheme.onSurface.withAlpha(15),
-                indent: 52,
-                endIndent: 16,
-              ),
-          ],
-        ],
-      ),
+    return IosGroupedSection(
+      dividerIndent: 58,
+      children: children,
     );
   }
 
   Widget _buildInfoRow({
     required IconData icon,
+    required Color iconColor,
     required String label,
     required String value,
     VoidCallback? onTap,
   }) {
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: Row(
-          children: [
-            Icon(icon, color: AppTheme.primaryBlue, size: 20),
-            const SizedBox(width: 12),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.onSurface.withAlpha(100),
-                    fontSize: 12,
-                  ),
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              IosSquircleIcon(icon: icon, color: iconColor, size: 32),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      label,
+                      style: TextStyle(
+                        color: cs.onSurface.withAlpha(120),
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      value,
+                      style: TextStyle(
+                        color: cs.onSurface,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  value,
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.onSurface,
-                    fontSize: 15,
-                  ),
-                ),
-              ],
-            ),
-            const Spacer(),
-            if (onTap != null)
-              Icon(Icons.copy_outlined,
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(50), size: 16),
-          ],
+              ),
+              if (onTap != null)
+                Icon(Icons.copy_rounded,
+                    color: cs.onSurface.withAlpha(90), size: 17),
+            ],
+          ),
         ),
       ),
     );
@@ -414,10 +378,10 @@ class _ManagementCompanyDetailScreenState
       children: [
         Expanded(
           child: _buildStatCard(
-            icon: Icons.home_outlined,
+            icon: Icons.home_rounded,
             label: 'Домов',
             value: '$housesCount',
-            color: AppTheme.successGreen,
+            color: AppTheme.green(context),
           ),
         ),
       ],
@@ -430,24 +394,12 @@ class _ManagementCompanyDetailScreenState
     required String value,
     required Color color,
   }) {
-    return Container(
+    return IosGlassCard(
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(14),
-      ),
       child: Row(
         children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(icon, color: color, size: 20),
-          ),
-          const SizedBox(width: 12),
+          IosSquircleIcon(icon: icon, color: color, size: 42),
+          const SizedBox(width: 14),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -462,7 +414,7 @@ class _ManagementCompanyDetailScreenState
               Text(
                 label,
                 style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(100),
+                  color: Theme.of(context).colorScheme.onSurface.withAlpha(125),
                   fontSize: 13,
                 ),
               ),

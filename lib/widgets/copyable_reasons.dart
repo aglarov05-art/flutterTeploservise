@@ -87,20 +87,25 @@ class _CopyableReasonsState extends State<CopyableReasons> {
             Expanded(
               child: TextField(
                 controller: _search,
-                style: const TextStyle(fontSize: 12),
+                style: const TextStyle(fontSize: 12.5),
                 onChanged: (v) => setState(() => _query = v),
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   isDense: true,
-                  prefixIcon: Icon(Icons.search, size: 18),
+                  prefixIcon: const Icon(Icons.search_rounded, size: 18),
                   hintText: 'Поиск: квартира, номер, слово…',
-                  border: OutlineInputBorder(),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(18)),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(18),
+                    borderSide: BorderSide(color: cs.onSurface.withAlpha(28)),
+                  ),
                 ),
               ),
             ),
             const SizedBox(width: 8),
             FilledButton.tonalIcon(
               onPressed: visible.isEmpty ? null : () => _copy(visible),
-              icon: const Icon(Icons.copy_all, size: 18),
+              icon: const Icon(Icons.copy_all_rounded, size: 17),
               label: Text(
                 _query.trim().isEmpty
                     ? 'Копировать все'
@@ -118,12 +123,13 @@ class _CopyableReasonsState extends State<CopyableReasons> {
               style: TextStyle(fontSize: 11, color: cs.error),
             ),
           ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
         Container(
           constraints: const BoxConstraints(maxHeight: 340),
           decoration: BoxDecoration(
-            border: Border.all(color: cs.onSurface.withAlpha(40)),
-            borderRadius: BorderRadius.circular(8),
+            color: cs.surfaceContainerHighest.withAlpha(90),
+            border: Border.all(color: cs.onSurface.withAlpha(24)),
+            borderRadius: BorderRadius.circular(14),
           ),
           child: visible.isEmpty
               ? const Padding(

@@ -12,6 +12,7 @@ import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/gis_validators.dart';
+import '../widgets/ios_ui.dart';
 
 /// Правка полей ГИС ЖКХ у лицевого счёта.
 ///
@@ -239,7 +240,6 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
           labelText: label,
           hintText: 'ДД.ММ.ГГГГ',
           isDense: true,
-          border: const OutlineInputBorder(),
           suffixIcon: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -377,38 +377,54 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
       ),
       body: Form(
         key: _formKey,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: cs.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('ЛС ${widget.account.accountNumber}',
-                      style: const TextStyle(fontWeight: FontWeight.w600)),
-                  if (widget.account.fio != null)
-                    Text(widget.account.fio!,
-                        style: TextStyle(
-                            fontSize: 12, color: cs.onSurface.withAlpha(165))),
-                  if (widget.account.address != null)
-                    Text(widget.account.address!,
-                        style: TextStyle(
-                            fontSize: 12, color: cs.onSurface.withAlpha(140))),
-                  if (widget.account.gisStatus != null) ...[
-                    const SizedBox(height: 6),
-                    Text('Статус в ГИС: ${widget.account.gisStatus}',
-                        style: const TextStyle(
-                            fontSize: 12, color: AppTheme.primaryBlue)),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(height: 20),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 760),
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                IosGlassCard(
+                  tintColor: AppTheme.accent(context),
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      IosSquircleIcon(
+                        icon: Icons.account_balance_rounded,
+                        color: AppTheme.accent(context),
+                        size: 38,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('ЛС ${widget.account.accountNumber}',
+                                style: const TextStyle(
+                                    fontSize: 15, fontWeight: FontWeight.w700)),
+                            if (widget.account.fio != null)
+                              Text(widget.account.fio!,
+                                  style: TextStyle(
+                                      fontSize: 12.5, color: cs.onSurface.withAlpha(165))),
+                            if (widget.account.address != null)
+                              Text(widget.account.address!,
+                                  style: TextStyle(
+                                      fontSize: 12, color: cs.onSurface.withAlpha(135))),
+                            if (widget.account.gisStatus != null) ...[
+                              const SizedBox(height: 8),
+                              IosStatusPill(
+                                label: 'Статус в ГИС: ${widget.account.gisStatus}',
+                                color: AppTheme.accent(context),
+                                showDot: true,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 20),
 
             _header('Идентификаторы'),
             _field(_jku, 'Идентификатор ЖКУ', hint: '80РС558347-01'),
@@ -533,14 +549,12 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
             _header('Комнаты и основания'),
             // Отдельный экран: комнат и договоров у счёта может быть
             // несколько, в поля карточки они не укладываются.
-            Card(
-              margin: EdgeInsets.zero,
-              child: ListTile(
-                leading: const Icon(Icons.meeting_room, color: Colors.teal),
-                title: const Text('Комнаты, основания, параметры'),
-                subtitle: const Text(
-                    'листы «Комнаты», «Основания», «Информация о помещениях»'),
-                trailing: const Icon(Icons.chevron_right),
+            IosGlassCard(
+              child: IosNavTile(
+                icon: Icons.meeting_room_rounded,
+                iconColor: Colors.teal,
+                title: 'Комнаты, основания, параметры',
+                subtitle: 'листы «Комнаты», «Основания», «Информация о помещениях»',
                 onTap: () => Navigator.of(context).push(MaterialPageRoute(
                   builder: (_) => AccountDetailsScreen(
                     accountId: widget.account.id,
@@ -556,10 +570,11 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
             const SizedBox(height: 24),
             if (canEdit)
               SizedBox(
-                height: 48,
-                child: ElevatedButton(
+                height: 50,
+                child: FilledButton.icon(
                   onPressed: _saving ? null : _save,
-                  child: const Text('Сохранить'),
+                  icon: const Icon(Icons.check_rounded, size: 19),
+                  label: const Text('Сохранить'),
                 ),
               )
             else
@@ -567,22 +582,16 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
                   style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(150))),
             const SizedBox(height: 16),
           ],
+            ),
+          ),
         ),
       ),
     );
   }
 
-  Widget _header(String text) => Padding(
-        padding: const EdgeInsets.only(bottom: 10),
-        child: Text(
-          text.toUpperCase(),
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0.5,
-            color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-          ),
-        ),
+  Widget _header(String text) => IosSectionHeader(
+        text,
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
       );
 
   Widget _field(
@@ -610,7 +619,6 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
             hintText: hint,
             isDense: true,
             counterText: '',
-            border: const OutlineInputBorder(),
             errorStyle: const TextStyle(fontSize: 10.5, height: 1.1),
           ),
           validator: validator ??
@@ -645,7 +653,6 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
             labelText: label,
             helperText: emptyHint,
             isDense: true,
-            border: const OutlineInputBorder(),
           ),
           items: [
             DropdownMenuItem<String>(
@@ -665,18 +672,14 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
         child: Row(
           children: [
             Expanded(child: Text(label, style: const TextStyle(fontSize: 14))),
-            SegmentedButton<String>(
-              showSelectedIcon: false,
-              segments: const [
-                ButtonSegment(value: 'null', label: Text('—')),
-                ButtonSegment(value: 'yes', label: Text('Да')),
-                ButtonSegment(value: 'no', label: Text('Нет')),
-              ],
-              selected: {value == null ? 'null' : (value ? 'yes' : 'no')},
-              onSelectionChanged: (s) {
-                final v = s.first;
-                onChanged(v == 'null' ? null : v == 'yes');
-              },
+            const SizedBox(width: 10),
+            SizedBox(
+              width: 168,
+              child: IosSegmentedControl<String>(
+                segments: const {'null': '—', 'yes': 'Да', 'no': 'Нет'},
+                selected: value == null ? 'null' : (value ? 'yes' : 'no'),
+                onChanged: (v) => onChanged(v == 'null' ? null : v == 'yes'),
+              ),
             ),
           ],
         ),

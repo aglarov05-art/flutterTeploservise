@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../utils/app_theme.dart';
 import '../report_utils.dart';
 import 'section_card.dart';
 
@@ -13,7 +14,7 @@ class ComparisonSection extends StatelessWidget {
     return ReportSectionCard(
       icon: Icons.compare_arrows,
       title: 'Сравнение домов',
-      color: Colors.blueGrey,
+      color: AppTheme.accent(context),
       subtitle: '${items.length} домов · тек. собираемость, охват и хроники',
       child: items.isEmpty
           ? const Center(child: Text('Нет данных', style: TextStyle(fontSize: 13)))
@@ -54,7 +55,7 @@ class ComparisonSection extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
-                        color: coll >= 80 ? Colors.green : coll >= 50 ? Colors.orange : Colors.red,
+                        color: coll >= 80 ? AppTheme.green(context) : coll >= 50 ? AppTheme.orange(context) : AppTheme.red(context),
                       ),
                     )),
                     DataCell(Text(
@@ -62,7 +63,7 @@ class ComparisonSection extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
-                        color: payers >= 70 ? Colors.green : payers >= 40 ? Colors.orange : Colors.red,
+                        color: payers >= 70 ? AppTheme.green(context) : payers >= 40 ? AppTheme.orange(context) : AppTheme.red(context),
                       ),
                     )),
                     DataCell(Text('${fmtMoney(avgDebt)}₽', style: const TextStyle(fontSize: 11))),
@@ -71,7 +72,7 @@ class ComparisonSection extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
-                        color: chronicShare > 50 ? Colors.red : Colors.orange,
+                        color: chronicShare > 50 ? AppTheme.red(context) : AppTheme.orange(context),
                       ),
                     )),
                   ]);

@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/gis_details_models.dart';
 import '../services/gis_details_service.dart';
+import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 import '../widgets/select_with_custom_input.dart';
 import 'entrance_assignment_screen.dart';
 import 'gis_params_screen.dart';
@@ -124,7 +126,7 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
         _lifts.where((l) => l.entranceId == null).length;
 
     return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.surface,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         title: const Text('Подъезды и лифты'),
         bottom: PreferredSize(
@@ -139,10 +141,7 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 12,
-                  color: Theme.of(context)
-                      .appBarTheme
-                      .foregroundColor
-                      ?.withValues(alpha: 0.7),
+                  color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
                 ),
               ),
             ),
@@ -152,82 +151,80 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.error_outline,
-                            size: 48, color: Colors.orange),
-                        const SizedBox(height: 12),
-                        Text(_error!, textAlign: TextAlign.center),
-                        const SizedBox(height: 12),
-                        OutlinedButton(
-                            onPressed: _load, child: const Text('Повторить')),
-                      ],
-                    ),
+              ? IosEmptyState(
+                  icon: Icons.error_outline_rounded,
+                  iconColor: AppTheme.orange(context),
+                  title: 'Ошибка загрузки',
+                  subtitle: _error!,
+                  action: OutlinedButton(
+                    onPressed: _load,
+                    child: const Text('Повторить'),
                   ),
                 )
               : RefreshIndicator(
                   onRefresh: _load,
-                  child: ListView(
-                    padding: const EdgeInsets.only(bottom: 96),
-                    children: [
-                      if (liftsWithoutEntrance > 0)
-                        _warningBanner(
-                          'Лифтов без подъезда: $liftsWithoutEntrance. '
-                          'Портал требует номер подъезда — такие строки он '
-                          'не примет.',
-                        ),
-                      _header('Подъезды', _entrances.length,
-                          'лист «Подъезды» шаблона'),
-                      if (_entrances.isEmpty)
-                        _empty('Подъезды не заведены. В выгрузку попадёт '
-                            'нумерация 1..N по количеству из карточки дома.'),
-                      ..._entrances.map(_entranceCard),
-                      _addButton('Добавить подъезд', () => _editEntrance()),
-                      // Подъезд КАЖДОЙ квартиры — отдельная колонка
-                      // листа «Жилые помещения»: без неё портал считает
-                      // квартиру помещением с отдельным входом. В доме
-                      // их сотня, поэтому распределяем диапазонами.
-                      _addButton(
-                        'Квартиры по подъездам',
-                        _openAssignment,
-                        icon: Icons.format_list_numbered,
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 760),
+                      child: ListView(
+                        padding: const EdgeInsets.fromLTRB(0, 4, 0, 96),
+                        children: [
+                          if (liftsWithoutEntrance > 0)
+                            _warningBanner(
+                              'Лифтов без подъезда: $liftsWithoutEntrance. '
+                              'Портал требует номер подъезда — такие строки он '
+                              'не примет.',
+                            ),
+                          _header('Подъезды', _entrances.length,
+                              'лист «Подъезды» шаблона'),
+                          if (_entrances.isEmpty)
+                            _empty('Подъезды не заведены. В выгрузку попадёт '
+                                'нумерация 1..N по количеству из карточки дома.'),
+                          ..._entrances.map(_entranceCard),
+                          _addButton('Добавить подъезд', () => _editEntrance()),
+                          // Подъезд КАЖДОЙ квартиры — отдельная колонка
+                          // листа «Жилые помещения»: без неё портал считает
+                          // квартиру помещением с отдельным входом. В доме
+                          // их сотня, поэтому распределяем диапазонами.
+                          _addButton(
+                            'Квартиры по подъездам',
+                            _openAssignment,
+                            icon: Icons.format_list_numbered_rounded,
+                          ),
+                          const SizedBox(height: 12),
+                          _header('Лифты', _lifts.length,
+                              'листы «Лифты» и «Информация о лифтах»'),
+                          if (_lifts.isEmpty)
+                            _empty('Лифтов нет — лист «Лифты» останется пустым.'),
+                          ..._lifts.map(_liftCard),
+                          _addButton('Добавить лифт', () => _editLift()),
+                        ],
                       ),
-                      const SizedBox(height: 12),
-                      _header('Лифты', _lifts.length,
-                          'листы «Лифты» и «Информация о лифтах»'),
-                      if (_lifts.isEmpty)
-                        _empty('Лифтов нет — лист «Лифты» останется пустым.'),
-                      ..._lifts.map(_liftCard),
-                      _addButton('Добавить лифт', () => _editLift()),
-                    ],
+                    ),
                   ),
                 ),
     );
   }
 
-  Widget _warningBanner(String text) => Container(
-        margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: Colors.orange.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: Colors.orange.withValues(alpha: 0.4)),
-        ),
+  Widget _warningBanner(String text) => IosGlassCard(
+        margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+        padding: const EdgeInsets.all(14),
+        tintColor: AppTheme.orange(context),
         child: Row(
           children: [
-            const Icon(Icons.warning_amber, color: Colors.orange, size: 20),
-            const SizedBox(width: 10),
+            IosSquircleIcon(
+              icon: Icons.warning_amber_rounded,
+              color: AppTheme.orange(context),
+              size: 32,
+            ),
+            const SizedBox(width: 12),
             Expanded(child: Text(text, style: const TextStyle(fontSize: 13))),
           ],
         ),
       );
 
   Widget _header(String title, int count, String subtitle) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+        padding: const EdgeInsets.fromLTRB(18, 18, 18, 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -235,34 +232,32 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
               children: [
                 Text(title,
                     style: const TextStyle(
-                        fontSize: 16, fontWeight: FontWeight.w600)),
+                        fontSize: 17, fontWeight: FontWeight.w700, letterSpacing: -0.25)),
                 const SizedBox(width: 8),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context)
-                        .colorScheme
-                        .primary
-                        .withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text('$count',
-                      style: const TextStyle(
-                          fontSize: 12, fontWeight: FontWeight.w600)),
-                ),
+                IosStatusPill(label: '$count', color: AppTheme.accent(context)),
               ],
             ),
-            Text(subtitle,
-                style: TextStyle(fontSize: 11, color: Colors.grey[600])),
+            const SizedBox(height: 2),
+            Text(
+              subtitle,
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.onSurface.withAlpha(130),
+              ),
+            ),
           ],
         ),
       );
 
   Widget _empty(String text) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        child: Text(text,
-            style: TextStyle(fontSize: 12, color: Colors.grey[600])),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+        child: Text(
+          text,
+          style: TextStyle(
+            fontSize: 12.5,
+            color: Theme.of(context).colorScheme.onSurface.withAlpha(135),
+          ),
+        ),
       );
 
   /// Экран распределения квартир по подъездам.
@@ -334,56 +329,54 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
           Icons.elevator),
     ];
 
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-      child: InkWell(
-        onTap: _busy ? null : () => _editEntrance(item),
-        borderRadius: BorderRadius.circular(12),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 10, 4, 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return IosGlassCard(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+      onTap: _busy ? null : () => _editEntrance(item),
+      padding: const EdgeInsets.fromLTRB(14, 10, 6, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              Row(
-                children: [
-                  const Icon(Icons.door_front_door,
-                      color: Colors.brown, size: 20),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text('Подъезд №${item.number}',
-                        style: const TextStyle(
-                            fontSize: 15, fontWeight: FontWeight.w600)),
-                  ),
-                  _cardActions(
-                    onDuplicate: () => _duplicateEntrance(item),
-                    onDelete: () => _deleteEntrance(item),
-                  ),
-                ],
+              const IosSquircleIcon(
+                icon: Icons.door_front_door_rounded,
+                color: Colors.brown,
+                size: 32,
               ),
-              Padding(
-                padding: const EdgeInsets.only(left: 30, right: 10),
-                child: Wrap(spacing: 6, runSpacing: 6, children: chips),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text('Подъезд №${item.number}',
+                    style: const TextStyle(
+                        fontSize: 15.5, fontWeight: FontWeight.w600)),
               ),
-              if (yearBelowHouse)
-                Padding(
-                  padding: const EdgeInsets.only(left: 30, top: 6, right: 10),
-                  child: Text(
-                    'Год подъезда меньше года дома (${widget.houseYearBuilt}) '
-                    '— портал такую строку отклоняет, год не выгрузится.',
-                    style:
-                        TextStyle(fontSize: 11, color: Colors.orange.shade800),
-                  ),
-                ),
-              if (item.gisStatus != null && item.gisStatus!.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(left: 30, top: 6, right: 10),
-                  child: Text('Статус портала: ${item.gisStatus}',
-                      style: TextStyle(
-                          fontSize: 11, color: Colors.grey.shade600)),
-                ),
+              _cardActions(
+                onDuplicate: () => _duplicateEntrance(item),
+                onDelete: () => _deleteEntrance(item),
+              ),
             ],
           ),
-        ),
+          Padding(
+            padding: const EdgeInsets.only(left: 44, right: 10),
+            child: Wrap(spacing: 6, runSpacing: 6, children: chips),
+          ),
+          if (yearBelowHouse)
+            Padding(
+              padding: const EdgeInsets.only(left: 44, top: 6, right: 10),
+              child: Text(
+                'Год подъезда меньше года дома (${widget.houseYearBuilt}) '
+                '— портал такую строку отклоняет, год не выгрузится.',
+                style: TextStyle(fontSize: 11.5, color: AppTheme.orange(context)),
+              ),
+            ),
+          if (item.gisStatus != null && item.gisStatus!.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(left: 44, top: 6, right: 10),
+              child: Text('Статус портала: ${item.gisStatus}',
+                  style: TextStyle(
+                      fontSize: 11.5,
+                      color: Theme.of(context).colorScheme.onSurface.withAlpha(135))),
+            ),
+        ],
       ),
     );
   }
@@ -401,46 +394,46 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
         _chip('до ${item.serviceLifeUntil} г.', Icons.event_busy),
     ];
 
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-      child: InkWell(
-        onTap: _busy ? null : () => _editLift(item),
-        borderRadius: BorderRadius.circular(12),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 10, 4, 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return IosGlassCard(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+      onTap: _busy ? null : () => _editLift(item),
+      padding: const EdgeInsets.fromLTRB(14, 10, 6, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              Row(
-                children: [
-                  const Icon(Icons.elevator, color: Colors.indigo, size: 20),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text('№ ${item.factoryNumber}',
-                        style: const TextStyle(
-                            fontSize: 15, fontWeight: FontWeight.w600)),
-                  ),
-                  _cardActions(
-                    onDuplicate: () => _duplicateLift(item),
-                    onDelete: () => _deleteLift(item),
-                    onParams: () => _openLiftParams(item),
-                  ),
-                ],
+              const IosSquircleIcon(
+                icon: Icons.elevator_rounded,
+                color: Colors.indigo,
+                size: 32,
               ),
-              Padding(
-                padding: const EdgeInsets.only(left: 30, right: 10),
-                child: Wrap(spacing: 6, runSpacing: 6, children: chips),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text('№ ${item.factoryNumber}',
+                    style: const TextStyle(
+                        fontSize: 15.5, fontWeight: FontWeight.w600)),
               ),
-              if (item.gisStatus != null && item.gisStatus!.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(left: 30, top: 6, right: 10),
-                  child: Text('Статус портала: ${item.gisStatus}',
-                      style: TextStyle(
-                          fontSize: 11, color: Colors.grey.shade600)),
-                ),
+              _cardActions(
+                onDuplicate: () => _duplicateLift(item),
+                onDelete: () => _deleteLift(item),
+                onParams: () => _openLiftParams(item),
+              ),
             ],
           ),
-        ),
+          Padding(
+            padding: const EdgeInsets.only(left: 44, right: 10),
+            child: Wrap(spacing: 6, runSpacing: 6, children: chips),
+          ),
+          if (item.gisStatus != null && item.gisStatus!.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(left: 44, top: 6, right: 10),
+              child: Text('Статус портала: ${item.gisStatus}',
+                  style: TextStyle(
+                      fontSize: 11.5,
+                      color: Theme.of(context).colorScheme.onSurface.withAlpha(135))),
+            ),
+        ],
       ),
     );
   }
@@ -776,7 +769,7 @@ class _EntranceDialogState extends State<_EntranceDialog> {
                         TextStyle(fontSize: 11, color: Colors.orange.shade800),
                   ),
                 ),
-              SwitchListTile(
+              SwitchListTile.adaptive(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Информация подтверждена'),
                 subtitle: const Text(

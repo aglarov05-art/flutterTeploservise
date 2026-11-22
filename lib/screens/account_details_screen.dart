@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/gis_details_models.dart';
 import '../services/gis_details_service.dart';
+import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 import 'gis_params_screen.dart';
 
 /// Комнаты и основания лицевого счёта — листы «Комнаты», «Информация о
@@ -99,109 +101,118 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.surface,
       appBar: AppBar(
-        title: const Text('Сведения ГИС по счёту'),
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(20),
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: Text(widget.accountTitle,
-                style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context)
-                        .appBarTheme
-                        .foregroundColor
-                        ?.withAlpha(180))),
-          ),
+        title: Column(
+          children: [
+            const Text('Сведения ГИС по счёту'),
+            Text(
+              widget.accountTitle,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w400,
+                color: cs.onSurface.withAlpha(140),
+              ),
+            ),
+          ],
         ),
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(_error!, textAlign: TextAlign.center),
-                      const SizedBox(height: 12),
-                      OutlinedButton(
-                          onPressed: _load, child: const Text('Повторить')),
-                    ],
+              ? IosEmptyState(
+                  icon: Icons.error_outline_rounded,
+                  iconColor: AppTheme.red(context),
+                  title: 'Ошибка загрузки',
+                  subtitle: _error!,
+                  action: FilledButton.icon(
+                    onPressed: _load,
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Повторить'),
                   ),
                 )
               : RefreshIndicator(
                   onRefresh: _load,
-                  child: ListView(
-                    padding: const EdgeInsets.only(bottom: 80),
-                    children: [
-                      Card(
-                        margin: const EdgeInsets.all(16),
-                        child: ListTile(
-                          leading: const Icon(Icons.list_alt,
-                              color: Colors.deepPurple),
-                          title: const Text('Расширенные сведения'),
-                          subtitle: Text(_isNonLiving
-                              ? 'Назначение нежилого помещения'
-                              : 'Комнаты, проживающие'),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => GisParamsScreen(
-                                groupKey: _isNonLiving
-                                    ? 'nonliving_info'
-                                    : 'living_info',
-                                ownerType: 'premises',
-                                ownerId: widget.accountId,
-                                ownerTitle: widget.accountTitle,
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 760),
+                      child: ListView(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
+                        children: [
+                          IosGlassCard(
+                            margin: const EdgeInsets.only(bottom: 20),
+                            child: IosNavTile(
+                              icon: Icons.list_alt_rounded,
+                              iconColor: Colors.deepPurple,
+                              title: 'Расширенные сведения',
+                              subtitle: _isNonLiving
+                                  ? 'Назначение нежилого помещения'
+                                  : 'Комнаты, проживающие',
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => GisParamsScreen(
+                                    groupKey: _isNonLiving
+                                        ? 'nonliving_info'
+                                        : 'living_info',
+                                    ownerType: 'premises',
+                                    ownerId: widget.accountId,
+                                    ownerTitle: widget.accountTitle,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                        ),
+                          _header('Комнаты', _rooms.length),
+                          if (_rooms.isEmpty)
+                            const IosSectionFooter(
+                              'Комнаты нужны только для коммунальных '
+                              'квартир — лист «Комнаты» шаблона.',
+                              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                            ),
+                          ..._rooms.map(_roomTile),
+                          _addButton('Добавить комнату', _editRoom),
+                          const SizedBox(height: 20),
+                          _header('Основания', _bases.length),
+                          if (_bases.isEmpty)
+                            const IosSectionFooter(
+                              'Договор, по которому ведётся счёт — лист '
+                              '«Основания» шаблона лицевых счетов.',
+                              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                            ),
+                          ..._bases.map(_basisTile),
+                          _addButton('Добавить основание', _editBasis),
+                        ],
                       ),
-                      _header('Комнаты', _rooms.length),
-                      if (_rooms.isEmpty)
-                        _hint('Комнаты нужны только для коммунальных '
-                            'квартир — лист «Комнаты» шаблона.'),
-                      ..._rooms.map(_roomTile),
-                      _addButton('Добавить комнату', _editRoom),
-                      const SizedBox(height: 16),
-                      _header('Основания', _bases.length),
-                      if (_bases.isEmpty)
-                        _hint('Договор, по которому ведётся счёт — лист '
-                            '«Основания» шаблона лицевых счетов.'),
-                      ..._bases.map(_basisTile),
-                      _addButton('Добавить основание', _editBasis),
-                    ],
+                    ),
                   ),
                 ),
     );
   }
 
   Widget _header(String title, int count) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
         child: Row(
           children: [
-            Text(title,
-                style:
-                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+            Text(
+              title.toUpperCase(),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.6,
+                color: Theme.of(context).colorScheme.onSurface.withAlpha(135),
+              ),
+            ),
             const SizedBox(width: 8),
-            Text('$count', style: TextStyle(color: Colors.grey[600])),
+            IosStatusPill(label: '$count', color: AppTheme.accent(context)),
           ],
         ),
       );
 
-  Widget _hint(String text) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        child: Text(text,
-            style: TextStyle(fontSize: 12, color: Colors.grey[600])),
-      );
-
   Widget _addButton(String label, VoidCallback onTap) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        padding: const EdgeInsets.symmetric(vertical: 8),
         child: OutlinedButton.icon(
-          icon: const Icon(Icons.add),
+          icon: const Icon(Icons.add_rounded, size: 18),
           label: Text(label),
           onPressed: onTap,
         ),
@@ -212,11 +223,16 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen> {
       if (item.area != null) '${item.area} кв.м',
       if ((item.cadastralNumber ?? '').isNotEmpty) item.cadastralNumber!,
     ].join(' · ');
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+    return IosGlassCard(
+      margin: const EdgeInsets.only(bottom: 8),
       child: ListTile(
-        leading: const Icon(Icons.meeting_room, color: Colors.teal),
-        title: Text('Комната №${item.number}'),
+        leading: const IosSquircleIcon(
+          icon: Icons.meeting_room_rounded,
+          color: Colors.teal,
+          size: 34,
+        ),
+        title: Text('Комната №${item.number}',
+            style: const TextStyle(fontWeight: FontWeight.w600)),
         subtitle: details.isEmpty ? null : Text(details),
         trailing: PopupMenuButton<String>(
           onSelected: (value) {
@@ -255,11 +271,16 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen> {
         '${date.day.toString().padLeft(2, '0')}.'
             '${date.month.toString().padLeft(2, '0')}.${date.year}',
     ].join(' · ');
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+    return IosGlassCard(
+      margin: const EdgeInsets.only(bottom: 8),
       child: ListTile(
-        leading: const Icon(Icons.description, color: Colors.orange),
-        title: Text(item.basisType, style: const TextStyle(fontSize: 14)),
+        leading: IosSquircleIcon(
+          icon: Icons.description_rounded,
+          color: AppTheme.orange(context),
+          size: 34,
+        ),
+        title: Text(item.basisType,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
         subtitle: Text(details.isEmpty ? 'нет номера договора' : details),
         trailing: PopupMenuButton<String>(
           onSelected: (value) {
@@ -330,7 +351,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen> {
                     helperText: 'Пусто — выгрузится «отсутствует»',
                   ),
                 ),
-                SwitchListTile(
+                SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Информация подтверждена'),
                   value: confirmed,
@@ -494,7 +515,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen> {
                   ],
                   if (isSupply) ...[
                     const SizedBox(height: 8),
-                    SwitchListTile(
+                    SwitchListTile.adaptive(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Договор не публичный',
                           style: TextStyle(fontSize: 14)),

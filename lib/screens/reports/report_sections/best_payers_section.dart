@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../widgets/ios_ui.dart';
 import '../report_utils.dart';
 import 'section_card.dart';
 
@@ -12,8 +13,6 @@ class BestPayersSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
     return ReportSectionCard(
       icon: Icons.star,
       title: 'Лучшие плательщики',
@@ -40,90 +39,72 @@ class BestPayersSection extends StatelessWidget {
                 if (i == 1) medal = '🥈';
                 if (i == 2) medal = '🥉';
 
-                return InkWell(
-                  borderRadius: BorderRadius.circular(10),
+                return IosGlassCard(
+                  margin: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   onTap: onPersonTap != null ? () => onPersonTap!(d) : null,
-                  child: Container(
-                    margin: const EdgeInsets.only(bottom: 4),
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(10),
-                      color: i < 3 ? Colors.purple.withAlpha(isDark ? 15 : 8) : Colors.transparent,
-                    ),
-                    child: Row(
-                      children: [
-                        SizedBox(
-                          width: 30,
-                          child: Text(
-                            medal.isNotEmpty ? medal : '${i + 1}',
-                            style: TextStyle(
-                              fontSize: medal.isNotEmpty ? 18 : 11,
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 30,
+                        child: Text(
+                          medal.isNotEmpty ? medal : '${i + 1}',
+                          style: TextStyle(
+                            fontSize: medal.isNotEmpty ? 18 : 11,
+                            color: theme.colorScheme.onSurfaceVariant,
                           ),
                         ),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
+                      ),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              d['fio'] ?? '',
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (locationName.isNotEmpty)
                               Text(
-                                d['fio'] ?? '',
-                                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                '🏠 $locationName',
+                                style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
-                              if (locationName.isNotEmpty)
-                                Text(
-                                  '🏠 $locationName',
-                                  style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              if (address.isNotEmpty)
-                                Text(
-                                  '📍 $address',
-                                  style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
+                            if (address.isNotEmpty)
                               Text(
-                                'Оплачено всего: ${fmtMoney(paidAll)}₽'
-                                '${debtEnd < -0.01 ? ' · аванс ${fmtMoney(debtEnd.abs())}₽' : ' · без долга'}',
+                                '📍 $address',
                                 style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                            ],
-                          ),
-                        ),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: Colors.purple.withAlpha(22),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Text(
-                                '${regularity.toStringAsFixed(0)}%',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.purple,
-                                ),
-                              ),
+                            Text(
+                              'Оплачено всего: ${fmtMoney(paidAll)}₽'
+                              '${debtEnd < -0.01 ? ' · аванс ${fmtMoney(debtEnd.abs())}₽' : ' · без долга'}',
+                              style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
                             ),
-                            if (totalMonths > 0)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 2),
-                                child: Text(
-                                  '$paidMonths/$totalMonths мес.',
-                                  style: TextStyle(fontSize: 9.5, color: theme.colorScheme.onSurfaceVariant),
-                                ),
-                              ),
                           ],
                         ),
-                      ],
-                    ),
+                      ),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          IosStatusPill(
+                            label: '${regularity.toStringAsFixed(0)}%',
+                            color: Colors.purple,
+                          ),
+                          if (totalMonths > 0)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text(
+                                '$paidMonths/$totalMonths мес.',
+                                style: TextStyle(fontSize: 9.5, color: theme.colorScheme.onSurfaceVariant),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
                   ),
                 );
               }).toList(),

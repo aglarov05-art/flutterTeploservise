@@ -1,5 +1,7 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
+import '../../../widgets/ios_ui.dart';
+import '../../../utils/app_theme.dart';
 import '../report_utils.dart';
 import 'section_card.dart';
 
@@ -12,8 +14,6 @@ class TopHousesSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
     final maxDebt = houses.isNotEmpty
         ? houses
             .map((h) => (h['gross_debt'] as num?)?.toDouble() ??
@@ -24,7 +24,7 @@ class TopHousesSection extends StatelessWidget {
     return ReportSectionCard(
       icon: Icons.apartment,
       title: 'Топ домов по долгу',
-      color: Colors.orange,
+      color: AppTheme.orange(context),
       subtitle: '${houses.length} домов · сальдо на конец, сбор и хроники',
       child: houses.isEmpty
           ? const Center(child: Text('Нет данных', style: TextStyle(fontSize: 13)))
@@ -46,13 +46,9 @@ class TopHousesSection extends StatelessWidget {
                 final chronicCount = (h['chronic_debtors_count'] as num?)?.toInt() ?? 0;
                 final chronicShare = (h['chronic_debt_share'] as num?)?.toDouble() ?? 0;
 
-                return Container(
+                return IosGlassCard(
                   margin: const EdgeInsets.only(bottom: 8),
                   padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    color: theme.colorScheme.surfaceContainerHighest.withAlpha(isDark ? 40 : 28),
-                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -62,16 +58,16 @@ class TopHousesSection extends StatelessWidget {
                             width: 26,
                             height: 26,
                             decoration: BoxDecoration(
-                              color: Colors.orange.withAlpha(30),
+                              color: AppTheme.orange(context).withAlpha(30),
                               borderRadius: BorderRadius.circular(7),
                             ),
                             child: Center(
                               child: Text(
                                 '${i + 1}',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w700,
-                                  color: Colors.orange,
+                                  color: AppTheme.orange(context),
                                 ),
                               ),
                             ),
@@ -90,7 +86,7 @@ class TopHousesSection extends StatelessWidget {
                             style: TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w700,
-                              color: grossDebt > 0 ? Colors.red : Colors.green,
+                              color: grossDebt > 0 ? AppTheme.red(context) : AppTheme.green(context),
                             ),
                           ),
                         ],
@@ -101,7 +97,7 @@ class TopHousesSection extends StatelessWidget {
                         child: LinearProgressIndicator(
                           value: maxDebt > 0 ? (grossDebt / maxDebt).clamp(0.0, 1.0) : 0,
                           backgroundColor: Colors.grey.withAlpha(30),
-                          color: Colors.orange,
+                          color: AppTheme.orange(context),
                           minHeight: 5,
                         ),
                       ),
@@ -119,16 +115,16 @@ class TopHousesSection extends StatelessWidget {
                             style: TextStyle(
                               fontSize: 10,
                               fontWeight: FontWeight.w700,
-                              color: coll >= 80 ? Colors.green : coll >= 50 ? Colors.orange : Colors.red,
+                              color: coll >= 80 ? AppTheme.green(context) : coll >= 50 ? AppTheme.orange(context) : AppTheme.red(context),
                             ),
                           ),
                           if (chronicCount > 0)
                             Text(
                               'Хроники: $chronicCount (${chronicShare.toStringAsFixed(0)}% долга)',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 10,
                                 fontWeight: FontWeight.w600,
-                                color: Colors.red,
+                                color: AppTheme.red(context),
                               ),
                             ),
                         ],

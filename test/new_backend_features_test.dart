@@ -202,7 +202,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(adapter.calls, containsAll(['GET /api/v1/subsidies/sources', 'GET /api/v1/subsidies/statuses']));
-      expect(find.byIcon(Icons.group_add), findsOneWidget);
+      expect(find.byIcon(Icons.group_add_rounded), findsOneWidget);
     });
 
     testWidgets('ReceiptGenerationScreen: загружает /receipts/templates и показывает выбор шаблона', (tester) async {
@@ -241,7 +241,7 @@ void main() {
       await tester.pumpWidget(wrapWithDio(adapter, const ImportXlsScreen()));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(Icons.history));
+      await tester.tap(find.byIcon(Icons.history_rounded));
       await tester.pumpAndSettle();
 
       expect(adapter.calls, contains('GET /api/v1/import/history'));
@@ -385,7 +385,7 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(Icons.delete_outline));
+      await tester.tap(find.byIcon(Icons.delete_outline_rounded));
       await tester.pumpAndSettle();
       expect(find.text('Удалить платёжный документ?'), findsOneWidget);
 

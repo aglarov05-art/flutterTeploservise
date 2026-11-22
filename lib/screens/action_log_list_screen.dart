@@ -5,6 +5,7 @@ import '../models/action_log_models.dart';
 import '../providers/action_log_providers.dart';
 import '../services/action_log_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 import 'package:intl/intl.dart';
 
 class ActionLogListScreen extends ConsumerStatefulWidget {
@@ -158,36 +159,15 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
           ),
         ],
         bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(100),
+          preferredSize: const Size.fromHeight(106),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                child: TextField(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                child: IosSearchBar(
                   controller: _searchController,
-                  style: const TextStyle(fontSize: 14),
-                  decoration: InputDecoration(
-                    hintText: 'Поиск по журналу...',
-                    prefixIcon: const Icon(Icons.search, size: 20),
-                    suffixIcon: _searchQuery.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear, size: 18),
-                            onPressed: () {
-                              _searchController.clear();
-                              _searchDebounce?.cancel();
-                              setState(() => _searchQuery = '');
-                              _resetAndLoad();
-                            },
-                          )
-                        : null,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide(color: Theme.of(context).dividerColor),
-                    ),
-                  ),
+                  hintText: 'Поиск по журналу...',
                   onChanged: (text) {
                     _searchDebounce?.cancel();
                     _searchDebounce = Timer(const Duration(milliseconds: 400), () {
@@ -198,9 +178,14 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
                       }
                     });
                   },
-                  onSubmitted: (text) {
+                  onClear: () {
                     _searchDebounce?.cancel();
-                    final trimmed = text.trim();
+                    setState(() => _searchQuery = '');
+                    _resetAndLoad();
+                  },
+                  onSubmitted: () {
+                    _searchDebounce?.cancel();
+                    final trimmed = _searchController.text.trim();
                     if (trimmed != _searchQuery) {
                       setState(() => _searchQuery = trimmed);
                       _resetAndLoad();
@@ -323,11 +308,19 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     required ValueChanged<T?> onChanged,
     required String hint,
   }) {
+    final isActive = value != null;
+    final accent = AppTheme.accent(context);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(12),
+        color: isActive
+            ? accent.withAlpha(26)
+            : Theme.of(context).colorScheme.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: isActive ? accent.withAlpha(110) : AppTheme.glassBorder(context),
+          width: 0.8,
+        ),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<T>(
@@ -336,9 +329,18 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
           onChanged: onChanged,
           dropdownColor: Theme.of(context).colorScheme.surface,
           isDense: true,
-          hint: Text(hint,
-              style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurface.withAlpha(140))),
-          style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurface),
+          hint: Text(
+            hint,
+            style: TextStyle(
+              fontSize: 13,
+              color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
+            ),
+          ),
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
+            color: isActive ? accent : Theme.of(context).colorScheme.onSurface,
+          ),
         ),
       ),
     );
@@ -346,12 +348,10 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
 
   Widget _buildLogList() {
     if (_allLogs.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text('Журнал действий пуст',
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 16)),
-        ),
+      return const IosEmptyState(
+        icon: Icons.history_rounded,
+        title: 'Журнал действий пуст',
+        subtitle: 'По выбранным фильтрам записей не найдено',
       );
     }
 
@@ -360,20 +360,26 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
         _requestFlush();
         _resetAndLoad();
       },
-      child: ListView.builder(
-        controller: _scrollController,
-        physics: const AlwaysScrollableScrollPhysics(),
-        itemCount: _allLogs.length + (_hasMore ? 1 : 0),
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        itemBuilder: (context, index) {
-          if (index >= _allLogs.length) {
-            return const Padding(
-              padding: EdgeInsets.all(16),
-              child: Center(child: CircularProgressIndicator()),
-            );
-          }
-          return _buildLogTile(_allLogs[index]);
-        },
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: ListView.builder(
+            controller: _scrollController,
+            physics: const AlwaysScrollableScrollPhysics(),
+            itemCount: _allLogs.length + (_hasMore ? 1 : 0),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
+            itemBuilder: (context, index) {
+              if (index >= _allLogs.length) {
+                return const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Center(child: CircularProgressIndicator()),
+                );
+              }
+              return _buildLogTile(_allLogs[index]);
+            },
+          ),
+        ),
       ),
     );
   }
@@ -382,65 +388,63 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     final dateStr = DateFormat('dd.MM.yy HH:mm').format(log.timestamp.toLocal());
     final icon = _iconForAction(log.actionType);
     final iconColor = _colorForAction(log.actionType);
+    final onSurface = Theme.of(context).colorScheme.onSurface;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      child: Container(
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: Theme.of(context).colorScheme.onSurface.withAlpha(20),
-            width: 1,
-          ),
-        ),
-        child: ListTile(
-          contentPadding:
-              const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-          leading: Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: iconColor.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(icon, color: iconColor, size: 22),
-          ),
-          title: Text(
-            log.displayDescription,
-            style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
-                color: Theme.of(context).colorScheme.onSurface),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-          subtitle: Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Row(
-              children: [
-                Icon(Icons.person_outline,
-                    size: 14, color: Theme.of(context).colorScheme.onSurface.withAlpha(140)),
-                const SizedBox(width: 4),
-                Flexible(
-                  child: Text(
-                    log.userName ?? 'ID ${log.userId}',
+      padding: const EdgeInsets.only(bottom: 8),
+      child: IosGlassCard(
+        onTap: () => _showLogDetails(log),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            IosSquircleIcon(icon: icon, color: iconColor, size: 36),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    log.displayDescription,
                     style: TextStyle(
-                        fontSize: 12, color: Theme.of(context).colorScheme.onSurface.withAlpha(140)),
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                      color: onSurface,
+                    ),
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
-                ),
-                const SizedBox(width: 12),
-                Icon(Icons.access_time,
-                    size: 14, color: Theme.of(context).colorScheme.onSurface.withAlpha(140)),
-                const SizedBox(width: 4),
-                Text(dateStr,
-                    style: TextStyle(
-                        fontSize: 12, color: Theme.of(context).colorScheme.onSurface.withAlpha(140))),
-              ],
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Icon(Icons.person_outline_rounded,
+                          size: 13.5, color: onSurface.withAlpha(130)),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          log.userName ?? 'ID ${log.userId}',
+                          style: TextStyle(
+                              fontSize: 12, color: onSurface.withAlpha(140)),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Icon(Icons.schedule_rounded,
+                          size: 13.5, color: onSurface.withAlpha(130)),
+                      const SizedBox(width: 4),
+                      Text(
+                        dateStr,
+                        style: TextStyle(
+                            fontSize: 12, color: onSurface.withAlpha(140)),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
-          onTap: () => _showLogDetails(log),
+            const SizedBox(width: 6),
+            Icon(Icons.chevron_right_rounded,
+                size: 18, color: onSurface.withAlpha(80)),
+          ],
         ),
       ),
     );
@@ -449,95 +453,90 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
   void _showLogDetails(ActionLogEntry log) {
     final dateStr =
         DateFormat('dd.MM.yyyy HH:mm:ss').format(log.timestamp.toLocal());
+    final icon = _iconForAction(log.actionType);
+    final iconColor = _colorForAction(log.actionType);
+
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
       ),
       builder: (ctx) {
-        return Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.onSurface.withAlpha(60),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
+        final onSurface = Theme.of(ctx).colorScheme.onSurface;
+        return SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                IosSheetHeader(
+                  title: log.actionLabel,
+                  subtitle: dateStr,
+                  icon: icon,
+                  iconColor: iconColor,
                 ),
-              ),
-              const SizedBox(height: 16),
-              Text(log.displayDescription,
-                  style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      color: Theme.of(context).colorScheme.onSurface)),
-              const SizedBox(height: 12),
-              _detailRow('Пользователь',
-                  log.userName ?? 'ID ${log.userId}'),
-              _detailRow('Дата', dateStr),
-              _detailRow('Тип действия', log.actionLabel),
-              _detailRow('Тип объекта', log.entityLabel),
-              _detailRow('ID объекта', '${log.entityId}'),
-              if (log.deviceId != null)
-                _detailRow('Устройство', log.deviceId!),
-              if (log.changes != null && log.changes!.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text('Изменения:',
-                    style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: Theme.of(context).colorScheme.onSurface.withAlpha(180))),
-                const SizedBox(height: 4),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surface,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    _formatChanges(log.changes!),
-                    style: TextStyle(
-                        fontSize: 12,
-                        color: Theme.of(context).colorScheme.onSurface.withAlpha(153),
-                        fontFamily: 'monospace'),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        log.displayDescription,
+                        style: TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w600,
+                          color: onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      IosGroupedSection(
+                        dividerIndent: 16,
+                        children: [
+                          IosDetailRow(
+                            label: 'Пользователь',
+                            value: log.userName ?? 'ID ${log.userId}',
+                          ),
+                          IosDetailRow(label: 'Дата', value: dateStr),
+                          IosDetailRow(label: 'Тип действия', value: log.actionLabel),
+                          IosDetailRow(label: 'Тип объекта', value: log.entityLabel),
+                          IosDetailRow(label: 'ID объекта', value: '${log.entityId}'),
+                          if (log.deviceId != null)
+                            IosDetailRow(label: 'Устройство', value: log.deviceId!),
+                        ],
+                      ),
+                      if (log.changes != null && log.changes!.isNotEmpty) ...[
+                        const SizedBox(height: 16),
+                        const IosSectionHeader('Изменения'),
+                        IosGlassCard(
+                          padding: const EdgeInsets.all(12),
+                          child: SizedBox(
+                            width: double.infinity,
+                            child: Text(
+                              _formatChanges(log.changes!),
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: onSurface.withAlpha(175),
+                                fontFamily: 'monospace',
+                                height: 1.45,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ],
-              const SizedBox(height: 16),
-            ],
+            ),
           ),
         );
       },
-    );
-  }
-
-  Widget _detailRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 130,
-            child: Text(label,
-                style: TextStyle(
-                    fontSize: 13, color: Theme.of(context).colorScheme.onSurface.withAlpha(140))),
-          ),
-          Expanded(
-            child: Text(value,
-                style: TextStyle(
-                    fontSize: 13, color: Theme.of(context).colorScheme.onSurface)),
-          ),
-        ],
-      ),
     );
   }
 

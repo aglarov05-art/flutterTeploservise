@@ -9,6 +9,7 @@ import '../models/user_role.dart';
 import '../providers/user_presence_provider.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
+import 'ios_ui.dart';
 
 /// Нормализует телефон в E.164-совместимый формат для бэкенда (`^\+?[1-9]\d{1,14}$`).
 /// Превращает `8 (999) 123-45-67` → `+79991234567`, `+7 999 123-45-67` → `+79991234567`.
@@ -178,33 +179,17 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
   Future<void> _pickRole() async {
     final picked = await showModalBottomSheet<UserRole>(
       context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
+      showDragHandle: false,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              margin: const EdgeInsets.only(top: 10, bottom: 8),
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Theme.of(ctx).colorScheme.onSurface.withAlpha(50),
-                borderRadius: BorderRadius.circular(2),
-              ),
+            IosSheetHeader(
+              title: 'Выберите роль сотрудника',
+              icon: Icons.admin_panel_settings_rounded,
+              iconColor: AppTheme.accent(ctx),
+              onClose: () => Navigator.pop(ctx),
             ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 4, 20, 10),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  'Выберите роль сотрудника',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-                ),
-              ),
-            ),
-            const Divider(height: 1),
             Flexible(
               child: ListView.separated(
                 shrinkWrap: true,
@@ -215,14 +200,10 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
                   final selected = role == _selectedRole;
                   final color = _roleColor(role);
                   return ListTile(
-                    leading: Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: color.withAlpha(28),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(_roleIcon(role), color: color, size: 20),
+                    leading: IosSquircleIcon(
+                      icon: _roleIcon(role),
+                      color: color,
+                      size: 36,
                     ),
                     title: Text(
                       role.title,
@@ -235,7 +216,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
                       style: const TextStyle(fontSize: 12),
                     ),
                     trailing: selected
-                        ? const Icon(Icons.check_circle, color: AppTheme.primaryBlue)
+                        ? Icon(Icons.check_rounded, color: AppTheme.accent(ctx))
                         : null,
                     onTap: () => Navigator.pop(ctx, role),
                   );
@@ -326,70 +307,23 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
         child: Container(
           decoration: BoxDecoration(
             color: theme.scaffoldBackgroundColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(AppTheme.sheetCornerRadius)),
+            border: Border(
+              top: BorderSide(color: AppTheme.glassBorder(context), width: 0.9),
+            ),
           ),
+          clipBehavior: Clip.antiAlias,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              // Drag handle
-              Container(
-                margin: const EdgeInsets.only(top: 10, bottom: 6),
-                width: 38,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: cs.onSurface.withAlpha(45),
-                  borderRadius: BorderRadius.circular(2),
-                ),
+              IosSheetHeader(
+                title: 'Новый пользователь',
+                subtitle: 'Сотрудник текущей организации',
+                icon: Icons.person_add_alt_1_rounded,
+                iconColor: AppTheme.accent(context),
+                onClose: _isSaving ? null : () => Navigator.pop(context),
               ),
-              // Header
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 6, 12, 12),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: AppTheme.primaryBlue.withAlpha(28),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: const Icon(
-                        Icons.person_add_alt_1_rounded,
-                        color: AppTheme.primaryBlue,
-                        size: 22,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Новый пользователь',
-                            style: TextStyle(
-                              color: cs.onSurface,
-                              fontSize: 18,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Text(
-                            'Сотрудник текущей организации',
-                            style: TextStyle(
-                              color: cs.onSurface.withAlpha(130),
-                              fontSize: 12,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.close),
-                      onPressed: _isSaving ? null : () => Navigator.pop(context),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(height: 1),
 
               // Body
               Flexible(
@@ -432,53 +366,42 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
                         // Section 1: Role
                         _sectionLabel('РОЛЬ И ПРАВА ДОСТУПА'),
                         const SizedBox(height: 6),
-                        Material(
-                          color: cs.surface,
-                          borderRadius: BorderRadius.circular(14),
-                          clipBehavior: Clip.antiAlias,
-                          child: InkWell(
-                            onTap: _isSaving ? null : _pickRole,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                              child: Row(
-                                children: [
-                                  Container(
-                                    width: 40,
-                                    height: 40,
-                                    decoration: BoxDecoration(
-                                      color: roleColor.withAlpha(28),
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                    child: Icon(_roleIcon(_selectedRole), color: roleColor, size: 20),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          _selectedRole.title,
-                                          style: TextStyle(
-                                            color: cs.onSurface,
-                                            fontSize: 15,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          _roleDescription(_selectedRole),
-                                          style: TextStyle(
-                                            color: cs.onSurface.withAlpha(135),
-                                            fontSize: 12,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Icon(Icons.unfold_more, color: cs.onSurface.withAlpha(110), size: 20),
-                                ],
+                        IosGlassCard(
+                          onTap: _isSaving ? null : _pickRole,
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                          child: Row(
+                            children: [
+                              IosSquircleIcon(
+                                icon: _roleIcon(_selectedRole),
+                                color: roleColor,
+                                size: 38,
                               ),
-                            ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _selectedRole.title,
+                                      style: TextStyle(
+                                        color: cs.onSurface,
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      _roleDescription(_selectedRole),
+                                      style: TextStyle(
+                                        color: cs.onSurface.withAlpha(135),
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(Icons.unfold_more_rounded, color: cs.onSurface.withAlpha(110), size: 20),
+                            ],
                           ),
                         ),
                         const SizedBox(height: 18),
@@ -733,27 +656,14 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
   }
 
   Widget _sectionLabel(String text) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 11.5,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 0.4,
-          color: Theme.of(context).colorScheme.onSurface.withAlpha(135),
-        ),
-      ),
+    return IosSectionHeader(
+      text,
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 2),
     );
   }
 
   Widget _groupCard(ColorScheme cs, List<Widget> children) {
-    return Container(
-      decoration: BoxDecoration(
-        color: cs.surface,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      clipBehavior: Clip.antiAlias,
+    return IosGlassCard(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: children,

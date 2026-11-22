@@ -7,6 +7,8 @@ import '../services/permission_service.dart';
 import '../services/user_service.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/user_profile_sheet.dart';
+import '../widgets/ios_ui.dart';
+import '../utils/app_theme.dart';
 import '../utils/offline_write.dart';
 
 /// Полноэкранный чат для инцидента — iMessage-style.
@@ -60,16 +62,13 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     final myId = _currentUserId;
 
     return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF1C1C1E) : const Color(0xFFF2F2F7),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         title: const Text('Чат'),
         centerTitle: true,
-        backgroundColor: isDark ? const Color(0xFF2C2C2E) : Colors.white,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
         bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Divider(height: 1, color: Theme.of(context).dividerColor.withAlpha(40)),
+          preferredSize: const Size.fromHeight(0.8),
+          child: Divider(height: 0.8, color: AppTheme.glassBorder(context)),
         ),
       ),
       body: Column(
@@ -79,33 +78,11 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
               data: (comments) {
                 _scrollToBottom();
                 if (comments.isEmpty) {
-                  return Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.chat_bubble_outline,
-                          size: 64,
-                          color: Theme.of(context).colorScheme.onSurface.withAlpha(40),
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          'Нет сообщений',
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.onSurface.withAlpha(100),
-                            fontSize: 16,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Напишите первое сообщение',
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.onSurface.withAlpha(60),
-                            fontSize: 13,
-                          ),
-                        ),
-                      ],
-                    ),
+                  return IosEmptyState(
+                    icon: Icons.chat_bubble_outline_rounded,
+                    iconColor: AppTheme.accent(context),
+                    title: 'Нет сообщений',
+                    subtitle: 'Напишите первое сообщение по инциденту',
                   );
                 }
                 return ListView.builder(
@@ -169,17 +146,18 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   }
 
   Widget _buildInputBar(bool isDark) {
+    final accent = AppTheme.accent(context);
     return Container(
       padding: EdgeInsets.only(
         left: 12,
-        right: 8,
+        right: 10,
         top: 8,
         bottom: MediaQuery.of(context).padding.bottom + 8,
       ),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF2C2C2E) : Colors.white,
+        color: Theme.of(context).colorScheme.surface,
         border: Border(
-          top: BorderSide(color: Theme.of(context).dividerColor.withAlpha(40)),
+          top: BorderSide(color: AppTheme.glassBorder(context), width: 0.7),
         ),
       ),
       child: Row(
@@ -189,8 +167,9 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
             child: Container(
               constraints: const BoxConstraints(maxHeight: 120),
               decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF3A3A3C) : const Color(0xFFF2F2F7),
-                borderRadius: BorderRadius.circular(20),
+                color: isDark ? AppTheme.tertiaryDarkBackground : const Color(0xFFF2F2F7),
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(color: AppTheme.glassBorder(context), width: 0.7),
               ),
               child: TextField(
                 controller: _controller,
@@ -198,15 +177,18 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                 maxLines: null,
                 style: TextStyle(
                   color: Theme.of(context).colorScheme.onSurface,
-                  fontSize: 16,
+                  fontSize: 15.5,
                 ),
                 decoration: InputDecoration(
+                  filled: false,
                   hintText: 'Сообщение...',
                   hintStyle: TextStyle(
-                    color: Theme.of(context).colorScheme.onSurface.withAlpha(80),
-                    fontSize: 16,
+                    color: Theme.of(context).colorScheme.onSurface.withAlpha(95),
+                    fontSize: 15.5,
                   ),
                   border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
                   contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                 ),
                 textInputAction: TextInputAction.send,
@@ -214,22 +196,19 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
               ),
             ),
           ),
-          const SizedBox(width: 6),
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            child: Container(
-              width: 36,
-              height: 36,
-              margin: const EdgeInsets.only(bottom: 2),
-              decoration: const BoxDecoration(
-                color: Colors.blue,
-                shape: BoxShape.circle,
-              ),
-              child: IconButton(
-                onPressed: _send,
-                icon: const Icon(Icons.arrow_upward, color: Colors.white, size: 20),
-                padding: EdgeInsets.zero,
-              ),
+          const SizedBox(width: 8),
+          Container(
+            width: 38,
+            height: 38,
+            margin: const EdgeInsets.only(bottom: 1),
+            decoration: BoxDecoration(
+              color: accent,
+              shape: BoxShape.circle,
+            ),
+            child: IconButton(
+              onPressed: _send,
+              icon: const Icon(Icons.arrow_upward_rounded, color: Colors.white, size: 20),
+              padding: EdgeInsets.zero,
             ),
           ),
         ],

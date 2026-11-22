@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:dio/dio.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import 'ios_ui.dart';
 
 /// Данные одной работы из перечня дома.
 class _WorkItem {
@@ -346,59 +347,54 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.error_outline, size: 44, color: AppTheme.errorRed),
-                        const SizedBox(height: 12),
-                        Text(_error!, textAlign: TextAlign.center),
-                        const SizedBox(height: 16),
-                        OutlinedButton(
-                          onPressed: _load,
-                          child: const Text('Повторить'),
-                        ),
-                      ],
-                    ),
+              ? IosEmptyState(
+                  icon: Icons.error_outline_rounded,
+                  iconColor: AppTheme.red(context),
+                  title: 'Ошибка загрузки',
+                  subtitle: _error!,
+                  action: OutlinedButton(
+                    onPressed: _load,
+                    child: const Text('Повторить'),
                   ),
                 )
               : _items.isEmpty
                   ? _emptyState()
                   : _buildList(),
       bottomNavigationBar: _items.isNotEmpty
-          ? SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '${_items.length} работ · '
-                        '${_items.where((w) => w.complete).length} заполнены',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: cs.onSurface.withAlpha(150),
+          ? Container(
+              decoration: BoxDecoration(
+                color: cs.surface,
+                border: Border(
+                  top: BorderSide(color: AppTheme.glassBorder(context), width: 0.7),
+                ),
+              ),
+              child: SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${_items.length} работ · '
+                          '${_items.where((w) => w.complete).length} заполнены',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            color: cs.onSurface.withAlpha(155),
+                          ),
                         ),
                       ),
-                    ),
-                    _saving
-                        ? const SizedBox(
-                            width: 44, height: 44,
-                            child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
-                        : ElevatedButton.icon(
-                            onPressed: _dirty ? _save : null,
-                            icon: const Icon(Icons.save, size: 18),
-                            label: const Text('Сохранить'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppTheme.primaryBlue,
-                              foregroundColor: Colors.white,
-                              shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(20)),
+                      _saving
+                          ? const SizedBox(
+                              width: 44, height: 44,
+                              child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
+                          : FilledButton.icon(
+                              onPressed: _dirty ? _save : null,
+                              icon: const Icon(Icons.save_rounded, size: 18),
+                              label: const Text('Сохранить'),
                             ),
-                          ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             )
@@ -407,74 +403,54 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
   }
 
   Widget _emptyState() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.checklist, size: 64,
-                color: Theme.of(context).colorScheme.onSurface.withAlpha(60)),
-            const SizedBox(height: 16),
-            Text('Перечень работ пуст',
-                style: TextStyle(
-                  fontSize: 17, fontWeight: FontWeight.w600,
-                  color: Theme.of(context).colorScheme.onSurface,
-                )),
-            const SizedBox(height: 8),
-            Text(
-              'Добавьте работы из справочника ГИС ЖКХ\nили используйте автозаполнение',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 13,
-                color: Theme.of(context).colorScheme.onSurface.withAlpha(130),
-              ),
-            ),
-            const SizedBox(height: 20),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                OutlinedButton.icon(
-                  onPressed: _autoFill,
-                  icon: const Icon(Icons.auto_fix_high, size: 18),
-                  label: const Text('Автозаполнение'),
-                ),
-                const SizedBox(width: 12),
-                ElevatedButton.icon(
-                  onPressed: () => _showCatalogPicker(),
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('Добавить'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppTheme.primaryBlue,
-                    foregroundColor: Colors.white,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
+    return IosEmptyState(
+      icon: Icons.checklist_rounded,
+      iconColor: Colors.deepPurple,
+      title: 'Перечень работ пуст',
+      subtitle: 'Добавьте работы из справочника ГИС ЖКХ\nили используйте автозаполнение',
+      action: Wrap(
+        spacing: 10,
+        runSpacing: 8,
+        alignment: WrapAlignment.center,
+        children: [
+          OutlinedButton.icon(
+            onPressed: _autoFill,
+            icon: const Icon(Icons.auto_fix_high_rounded, size: 18),
+            label: const Text('Автозаполнение'),
+          ),
+          FilledButton.icon(
+            onPressed: () => _showCatalogPicker(),
+            icon: const Icon(Icons.add_rounded, size: 18),
+            label: const Text('Добавить'),
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildList() {
-    return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 80),
-      itemCount: _items.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 6),
-      itemBuilder: (context, index) {
-        final item = _items[index];
-        return _WorkCard(
-          item: item,
-          onChanged: () => setState(() => _dirty = true),
-          onRemove: () {
-            setState(() {
-              _items.removeAt(index);
-              _dirty = true;
-            });
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: ListView.separated(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 80),
+          itemCount: _items.length,
+          separatorBuilder: (_, _) => const SizedBox(height: 8),
+          itemBuilder: (context, index) {
+            final item = _items[index];
+            return _WorkCard(
+              item: item,
+              onChanged: () => setState(() => _dirty = true),
+              onRemove: () {
+                setState(() {
+                  _items.removeAt(index);
+                  _dirty = true;
+                });
+              },
+            );
           },
-        );
-      },
+        ),
+      ),
     );
   }
 
@@ -484,7 +460,7 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
       isScrollControlled: true,
       useSafeArea: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
       ),
       builder: (ctx) => _CatalogPicker(
         roots: _catalogRoots,
@@ -580,90 +556,83 @@ class _WorkCardState extends State<_WorkCard> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final item = widget.item;
-    return Card(
-      margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () => setState(() => _expanded = !_expanded),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return IosGlassCard(
+      onTap: () => setState(() => _expanded = !_expanded),
+      padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              Row(
-                children: [
-                  Icon(
-                    item.complete
-                        ? Icons.check_circle
-                        : Icons.radio_button_unchecked,
-                    size: 20,
-                    color: item.complete ? Colors.green : cs.onSurface.withAlpha(80),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          item.code.isNotEmpty ? item.code : item.title,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: cs.primary,
-                          ),
-                        ),
-                        Text(
-                          item.title,
-                          style: TextStyle(fontSize: 14, color: cs.onSurface),
-                          maxLines: _expanded ? 10 : 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    icon: Icon(Icons.close, size: 18,
-                        color: cs.onSurface.withAlpha(100)),
-                    onPressed: widget.onRemove,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                  ),
-                ],
+              Icon(
+                item.complete
+                    ? Icons.check_circle_rounded
+                    : Icons.radio_button_unchecked_rounded,
+                size: 21,
+                color: item.complete ? AppTheme.green(context) : cs.onSurface.withAlpha(80),
               ),
-              if (_expanded) ...[
-                const SizedBox(height: 10),
-                // Режим «Цена × Объём × Кол-во»
-                Row(
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(child: _field('Цена', _priceCtrl, decimal: true)),
-                    const SizedBox(width: 8),
-                    Expanded(child: _field('Объём', _volumeCtrl, decimal: true)),
-                    const SizedBox(width: 8),
-                    SizedBox(width: 70, child: _field('Кол-во', _qtyCtrl)),
+                    Text(
+                      item.code.isNotEmpty ? item.code : item.title,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppTheme.accent(context),
+                      ),
+                    ),
+                    Text(
+                      item.title,
+                      style: TextStyle(fontSize: 14.5, color: cs.onSurface),
+                      maxLines: _expanded ? 10 : 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                // Или «Итого»
-                Row(
-                  children: [
-                    Expanded(child: _field('Итого-стоимость', _totalCtrl, decimal: true)),
-                    const SizedBox(width: 8),
-                    // Пустота для выравнивания.
-                    const Expanded(child: SizedBox()),
-                    const SizedBox(width: 78),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Цена×Объём×Кол-во — или Итого отдельно',
-                  style: TextStyle(fontSize: 10,
-                      color: cs.onSurface.withAlpha(100)),
-                ),
-              ],
+              ),
+              IconButton(
+                icon: Icon(Icons.close_rounded, size: 18,
+                    color: cs.onSurface.withAlpha(110)),
+                onPressed: widget.onRemove,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              ),
             ],
           ),
-        ),
+          if (_expanded) ...[
+            const SizedBox(height: 12),
+            // Режим «Цена × Объём × Кол-во»
+            Row(
+              children: [
+                Expanded(child: _field('Цена', _priceCtrl, decimal: true)),
+                const SizedBox(width: 8),
+                Expanded(child: _field('Объём', _volumeCtrl, decimal: true)),
+                const SizedBox(width: 8),
+                SizedBox(width: 74, child: _field('Кол-во', _qtyCtrl)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            // Или «Итого»
+            Row(
+              children: [
+                Expanded(child: _field('Итого-стоимость', _totalCtrl, decimal: true)),
+                const SizedBox(width: 8),
+                // Пустота для выравнивания.
+                const Expanded(child: SizedBox()),
+                const SizedBox(width: 82),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Цена×Объём×Кол-во — или Итого отдельно',
+              style: TextStyle(fontSize: 11,
+                  color: cs.onSurface.withAlpha(115)),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -683,8 +652,7 @@ class _WorkCardState extends State<_WorkCard> {
         labelText: label,
         labelStyle: const TextStyle(fontSize: 12),
         isDense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
       ),
     );
   }
@@ -746,7 +714,6 @@ class _CatalogPickerState extends State<_CatalogPicker> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
     final filtered = _filtered(widget.roots);
     return DraggableScrollableSheet(
       initialChildSize: 0.85,
@@ -755,52 +722,27 @@ class _CatalogPickerState extends State<_CatalogPicker> {
       expand: false,
       builder: (context, scrollController) => Column(
         children: [
-          // Хэндл.
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Container(
-              width: 36, height: 4,
-              decoration: BoxDecoration(
-                color: cs.onSurface.withAlpha(40),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Text('Справочник работ и услуг',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600,
-                    color: cs.onSurface)),
+          const IosSheetHeader(
+            title: 'Справочник работ и услуг',
+            icon: Icons.checklist_rounded,
+            iconColor: Colors.deepPurple,
           ),
           // Поиск.
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: TextField(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+            child: IosSearchBar(
               controller: _searchController,
+              hintText: 'Поиск работы...',
               onChanged: (v) => setState(() => _searchQuery = v.toLowerCase()),
-              decoration: InputDecoration(
-                hintText: 'Поиск работы...',
-                prefixIcon: const Icon(Icons.search, size: 20),
-                suffixIcon: _searchQuery.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear, size: 18),
-                        onPressed: () {
-                          _searchController.clear();
-                          setState(() => _searchQuery = '');
-                        },
-                      )
-                    : null,
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-              ),
             ),
           ),
           Expanded(
             child: filtered.isEmpty
-                ? Center(
-                    child: Text('Ничего не найдено',
-                        style: TextStyle(color: cs.onSurface.withAlpha(120))))
+                ? const IosEmptyState(
+                    icon: Icons.search_off_rounded,
+                    iconColor: Colors.grey,
+                    title: 'Ничего не найдено',
+                  )
                 : ListView.builder(
                     controller: scrollController,
                     itemCount: filtered.length,

@@ -174,11 +174,11 @@ class _MapFloatingMenuState extends State<MapFloatingMenu>
             HapticFeedback.selectionClick();
             widget.onToggle();
           },
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(14),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(14),
             child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
                 curve: Curves.easeOutCubic,
@@ -186,8 +186,8 @@ class _MapFloatingMenuState extends State<MapFloatingMenu>
                 height: 40,
                 decoration: BoxDecoration(
                   color: bgColor,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: borderColor, width: 1),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: borderColor, width: 0.9),
                   boxShadow: [
                     BoxShadow(
                       color: (widget.isOpen ? activeBlue : Colors.black)
@@ -264,11 +264,11 @@ class _MapFloatingMenuState extends State<MapFloatingMenu>
       width: menuWidth,
       margin: const EdgeInsets.only(top: 8),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(18),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.16),
-            blurRadius: 22,
+            blurRadius: 24,
             offset: const Offset(0, 8),
           ),
           BoxShadow(
@@ -279,14 +279,14 @@ class _MapFloatingMenuState extends State<MapFloatingMenu>
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(18),
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
           child: Container(
             decoration: BoxDecoration(
               color: panelColor,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: borderColor, width: 1),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: borderColor, width: 0.9),
             ),
             child: ConstrainedBox(
               constraints: BoxConstraints(maxHeight: screenHeight * 0.65),

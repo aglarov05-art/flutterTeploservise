@@ -1,4 +1,6 @@
 /// Barrel export для всех секций отчёта.
+library;
+
 export 'section_card.dart';
 export 'summary_section.dart';
 export 'top_houses_section.dart';

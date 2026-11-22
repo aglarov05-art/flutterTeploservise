@@ -12,8 +12,10 @@ import '../services/permission_service.dart';
 import '../models/gis_details_models.dart';
 import '../services/base_api_service.dart';
 import '../services/gis_details_service.dart';
+import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
 import '../widgets/bulk_fields_sheet.dart';
+import '../widgets/ios_ui.dart';
 import 'account_form_screen.dart';
 import 'accounts_bulk_screen.dart';
 import 'account_gis_screen.dart';
@@ -395,102 +397,108 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
                   ],
                 )
               : null,
-      body: Column(
-        children: [
-          // Поиск
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-            child: TextField(
-              controller: _searchController,
-              decoration: InputDecoration(
-                hintText: 'Поиск по ФИО, Л/С, адресу...',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: _searchController.text.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear),
-                        onPressed: () => _searchController.clear(),
-                      )
-                    : null,
-                filled: true,
-                fillColor: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 840),
+          child: Column(
+            children: [
+              // Поиск
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                child: IosSearchBar(
+                  controller: _searchController,
+                  hintText: 'Поиск по ФИО, Л/С, адресу...',
+                ),
               ),
-            ),
-          ),
-          
-          // Пробелы в данных — чипами: по ним и собирается партия для
-          // массовой правки.
-          SizedBox(
-            height: 38,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              children: [
-                for (final entry in _gaps.entries)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: FilterChip(
-                      visualDensity: VisualDensity.compact,
-                      label: Text(
-                        '${entry.value} · '
-                        '${_filteredAccounts.where((a) => _isBlank(a, entry.key)).length}',
-                        style: const TextStyle(fontSize: 11.5),
+
+              // Пробелы в данных — чипами: по ним и собирается партия для
+              // массовой правки.
+              SizedBox(
+                height: 38,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  children: [
+                    for (final entry in _gaps.entries)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: FilterChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(
+                            '${entry.value} · '
+                            '${_filteredAccounts.where((a) => _isBlank(a, entry.key)).length}',
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          selected: _gapFilter == entry.key,
+                          onSelected: (on) => setState(
+                              () => _gapFilter = on ? entry.key : null),
+                        ),
                       ),
-                      selected: _gapFilter == entry.key,
-                      onSelected: (on) => setState(
-                          () => _gapFilter = on ? entry.key : null),
+                  ],
+                ),
+              ),
+
+              // Счётчик
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    _gapFilter == null
+                        ? 'Найдено: ${_visibleAccounts.length} из ${_accounts.length}'
+                        : 'Не заполнено «${_gaps[_gapFilter]!.replaceFirst('без ', '')}»: '
+                            '${_visibleAccounts.length} из ${_filteredAccounts.length}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.onSurface.withAlpha(135),
                     ),
                   ),
-              ],
-            ),
-          ),
-
-          // Счётчик
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                _gapFilter == null
-                    ? 'Найдено: ${_visibleAccounts.length} из ${_accounts.length}'
-                    : 'Не заполнено «${_gaps[_gapFilter]!.replaceFirst('без ', '')}»: '
-                        '${_visibleAccounts.length} из ${_filteredAccounts.length}',
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                ),
               ),
-            ),
-          ),
 
-          // Список
-          Expanded(
-            child: _isLoading
-                ? const Center(child: CircularProgressIndicator())
-                : _error != null
-                    ? Center(child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)))
-                    : _visibleAccounts.isEmpty
-                        ? const Center(child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.search_off, size: 64, color: Colors.grey),
-                              SizedBox(height: 12),
-                              Text('Лицевые счета не найдены', style: TextStyle(fontSize: 16, color: Colors.grey)),
-                            ],
-                          ))
-                        : RefreshIndicator(
-                            onRefresh: _loadAccounts,
-                            child: ListView.builder(
-                              // Снизу запас под кнопку «Лицевой счёт»:
-                              // иначе она накрывает последнюю карточку.
-                              padding: const EdgeInsets.fromLTRB(8, 0, 8, 80),
-                              itemCount: _visibleAccounts.length + 1,
-                              itemBuilder: (context, index) {
-                                if (index == 0) return _swipeHint();
-                                return _buildAccountCard(
-                                    _visibleAccounts[index - 1]);
-                              },
+              // Список
+              Expanded(
+                child: _isLoading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _error != null
+                        ? IosEmptyState(
+                            icon: Icons.error_outline_rounded,
+                            iconColor: AppTheme.red(context),
+                            title: 'Ошибка загрузки',
+                            subtitle: _error!,
+                            action: FilledButton.icon(
+                              onPressed: _loadAccounts,
+                              icon: const Icon(Icons.refresh_rounded, size: 18),
+                              label: const Text('Повторить'),
                             ),
-                          ),
+                          )
+                        : _visibleAccounts.isEmpty
+                            ? IosEmptyState(
+                                icon: Icons.search_off_rounded,
+                                iconColor: AppTheme.accent(context),
+                                title: 'Лицевые счета не найдены',
+                                subtitle: _searchController.text.isNotEmpty || _gapFilter != null
+                                    ? 'Попробуйте изменить запрос или снять фильтр'
+                                    : 'В этом доме пока нет лицевых счетов',
+                              )
+                            : RefreshIndicator(
+                                onRefresh: _loadAccounts,
+                                child: ListView.builder(
+                                  // Снизу запас под кнопку «Лицевой счёт»:
+                                  // иначе она накрывает последнюю карточку.
+                                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 92),
+                                  itemCount: _visibleAccounts.length + 1,
+                                  itemBuilder: (context, index) {
+                                    if (index == 0) return _swipeHint();
+                                    return _buildAccountCard(
+                                        _visibleAccounts[index - 1]);
+                                  },
+                                ),
+                              ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -606,12 +614,12 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
     required Alignment alignment,
   }) {
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 3),
+      margin: const EdgeInsets.symmetric(vertical: 4),
       padding: const EdgeInsets.symmetric(horizontal: 20),
       alignment: alignment,
       decoration: BoxDecoration(
         color: color,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -620,13 +628,15 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
           const SizedBox(width: 8),
           Text(label,
               style: const TextStyle(
-                  color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
+                  color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600)),
         ],
       ),
     );
   }
 
   Widget _buildAccountCardBody(Map<String, dynamic> account) {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final accountNumber = account['account_number'] ?? '-';
     final fio = account['fio'] ?? 'Без имени';
     final address = account['address'] ?? '';
@@ -635,155 +645,157 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
     final cadastral = account['cadastral_number'] ?? '';
     final accountId = account['id'] as int?;
     final resident = account['resident'] as Map<String, dynamic>?;
+    final isPending = account[offlinePendingField] == true;
+    final residentBlocked = resident?['is_blocked'] == true;
+    final residentColor = residentBlocked ? AppTheme.red(context) : AppTheme.green(context);
 
-    return Card(
-      margin: const EdgeInsets.symmetric(vertical: 3),
-      elevation: 1,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () {
-          if (accountId != null) {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => PaymentDocumentsScreen(
-                  accountId: accountId,
-                  accountNumber: accountNumber,
-                  fio: fio,
-                ),
+    return IosGlassCard(
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.all(14),
+      onTap: () {
+        if (accountId != null) {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => PaymentDocumentsScreen(
+                accountId: accountId,
+                accountNumber: accountNumber,
+                fio: fio,
               ),
-            );
-          }
-        },
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
-            children: [
-              // Иконка
-              Container(
-                width: 44, height: 44,
-                decoration: BoxDecoration(
-                  color: Colors.blue.shade50,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                // OFFLINE: правка счёта сделана без сети и ещё не ушла.
-                child: (account[offlinePendingField] == true)
-                    ? Tooltip(
-                        message: 'Ожидает синхронизации',
-                        child: Icon(Icons.cloud_upload, color: Colors.orange.shade700, size: 22),
-                      )
-                    : Icon(Icons.receipt_long, color: Colors.blue.shade700, size: 22),
+            ),
+          );
+        }
+      },
+      child: Row(
+        children: [
+          // Иконка
+          if (isPending)
+            Tooltip(
+              message: 'Ожидает синхронизации',
+              child: IosSquircleIcon(
+                icon: Icons.cloud_upload_rounded,
+                color: AppTheme.orange(context),
+                size: 42,
               ),
-              const SizedBox(width: 12),
-              // Инфо
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(fio, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14), overflow: TextOverflow.ellipsis),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Л/С: $accountNumber${jku.isNotEmpty ? '  •  ЖКУ: $jku' : ''}',
-                      style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+            )
+          else
+            IosSquircleIcon(
+              icon: Icons.receipt_long_rounded,
+              color: AppTheme.accent(context),
+              size: 42,
+            ),
+          const SizedBox(width: 12),
+          // Инфо
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  fio,
+                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Л/С: $accountNumber${jku.isNotEmpty ? '  •  ЖКУ: $jku' : ''}',
+                  style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(145)),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (address.isNotEmpty || area != null)
+                  Text(
+                    '${address.isNotEmpty ? address : ''}${area != null ? '  •  ${area.toStringAsFixed(1)} м²' : ''}',
+                    style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(120)),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                // Подъезд, помещение и ЕЛС — прямо в карточке: по
+                // ним видно, что ещё не заполнено перед выгрузкой в
+                // портал. Раньше это приходилось открывать по
+                // одному счёту.
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      _gisChip(
+                        'подъезд',
+                        (account['gis_entrance_number'] ?? '').toString(),
+                      ),
+                      _gisChip(
+                        'пом.',
+                        (account['gis_premises_number'] ?? '').toString(),
+                      ),
+                      _gisChip(
+                        'ЕЛС',
+                        (account['gis_els'] ?? '').toString(),
+                      ),
+                    ],
+                  ),
+                ),
+                if (cadastral.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      'Кадастр: $cadastral',
+                      style: const TextStyle(fontSize: 11, color: Colors.teal),
                       overflow: TextOverflow.ellipsis,
                     ),
-                    if (address.isNotEmpty || area != null)
-                      Text(
-                        '${address.isNotEmpty ? address : ''}${area != null ? '  •  ${area.toStringAsFixed(1)} м²' : ''}',
-                        style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    // Подъезд, помещение и ЕЛС — прямо в карточке: по
-                    // ним видно, что ещё не заполнено перед выгрузкой в
-                    // портал. Раньше это приходилось открывать по
-                    // одному счёту.
-                    Padding(
-                      padding: const EdgeInsets.only(top: 3),
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: [
-                          _gisChip(
-                            'подъезд',
-                            (account['gis_entrance_number'] ?? '').toString(),
-                          ),
-                          _gisChip(
-                            'пом.',
-                            (account['gis_premises_number'] ?? '').toString(),
-                          ),
-                          _gisChip(
-                            'ЕЛС',
-                            (account['gis_els'] ?? '').toString(),
-                          ),
-                        ],
+                  ),
+                const SizedBox(height: 6),
+                // Жилец
+                if (resident != null)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: residentColor.withAlpha(isDark ? 36 : 22),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: residentColor.withAlpha(isDark ? 70 : 45),
+                        width: 0.7,
                       ),
                     ),
-                    if (cadastral.isNotEmpty)
-                      Text(
-                        'Кадастр: $cadastral',
-                        style: TextStyle(fontSize: 11, color: Colors.teal.shade600),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    const SizedBox(height: 4),
-                    // Жилец
-                    if (resident != null) ...[
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: (resident['is_blocked'] == true) ? Colors.red.shade50 : Colors.green.shade50,
-                          borderRadius: BorderRadius.circular(6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          residentBlocked ? Icons.person_off_rounded : Icons.person_rounded,
+                          size: 12,
+                          color: residentColor,
                         ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              resident['is_blocked'] == true ? Icons.person_off : Icons.person,
-                              size: 12,
-                              color: resident['is_blocked'] == true ? Colors.red : Colors.green.shade700,
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            '${resident['full_name'] ?? resident['username'] ?? 'Жилец'}${resident['phone_number'] != null && resident['phone_number'].toString().isNotEmpty ? '  📱${resident['phone_number']}' : ''}',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: residentColor,
                             ),
-                            const SizedBox(width: 4),
-                            Flexible(
-                              child: Text(
-                                '${resident['full_name'] ?? resident['username'] ?? 'Жилец'}${resident['phone_number'] != null && resident['phone_number'].toString().isNotEmpty ? '  📱${resident['phone_number']}' : ''}',
-                                style: TextStyle(fontSize: 10, color: resident['is_blocked'] == true ? Colors.red : Colors.green.shade700),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
-                      ),
-                    ] else
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: Colors.orange.shade50,
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.person_outline, size: 12, color: Colors.orange.shade700),
-                            const SizedBox(width: 4),
-                            Text('Нет жильца', style: TextStyle(fontSize: 10, color: Colors.orange.shade700)),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              // Правка данных ГИС ЖКХ по этому лицевому счёту: ЕЛС, СНИЛС,
-              // площади и прочее из шаблона импорта ЛС.
-              IconButton(
-                icon: const Icon(Icons.account_balance_outlined,
-                    size: 18, color: Colors.teal),
-                tooltip: 'Данные ГИС ЖКХ',
-                onPressed: () => _openGis(account),
-              ),
-              const Icon(Icons.chevron_right, color: Colors.grey, size: 20),
-            ],
+                      ],
+                    ),
+                  )
+                else
+                  IosStatusPill(
+                    label: 'Нет жильца',
+                    icon: Icons.person_outline_rounded,
+                    color: AppTheme.orange(context),
+                  ),
+              ],
+            ),
           ),
-        ),
+          // Правка данных ГИС ЖКХ по этому лицевому счёту: ЕЛС, СНИЛС,
+          // площади и прочее из шаблона импорта ЛС.
+          IconButton(
+            icon: const Icon(Icons.account_balance_outlined,
+                size: 19, color: Colors.teal),
+            tooltip: 'Данные ГИС ЖКХ',
+            onPressed: () => _openGis(account),
+          ),
+          Icon(Icons.chevron_right_rounded, color: cs.onSurface.withAlpha(90), size: 20),
+        ],
       ),
     );
   }

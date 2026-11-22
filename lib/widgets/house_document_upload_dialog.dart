@@ -60,7 +60,6 @@ Future<Map<String, String>?> showHouseDocumentUploadDialog(
                   isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: 'Тип документа',
-                    border: OutlineInputBorder(),
                     isDense: true,
                   ),
                   items: types
@@ -78,7 +77,6 @@ Future<Map<String, String>?> showHouseDocumentUploadDialog(
                   controller: titleCtrl,
                   decoration: const InputDecoration(
                     labelText: 'Название документа',
-                    border: OutlineInputBorder(),
                     isDense: true,
                   ),
                 ),
@@ -88,7 +86,6 @@ Future<Map<String, String>?> showHouseDocumentUploadDialog(
                   maxLines: 2,
                   decoration: const InputDecoration(
                     labelText: 'Описание (необязательно)',
-                    border: OutlineInputBorder(),
                     isDense: true,
                   ),
                 ),

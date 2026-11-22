@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../../../widgets/ios_ui.dart';
+import '../../../utils/app_theme.dart';
 import '../report_utils.dart';
 
 /// Автоматическое управленческое резюме «Коротко о главном».
@@ -18,35 +20,21 @@ class ExecutiveInsightsCard extends StatelessWidget {
     if (insights.isEmpty) return const SizedBox.shrink();
 
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final cs = theme.colorScheme;
 
-    return Container(
+    return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: isDark
-              ? [const Color(0xFF1A2234), const Color(0xFF1C1C28)]
-              : [const Color(0xFFEEF4FF), const Color(0xFFF6F2FF)],
-        ),
-        border: Border.all(color: Colors.indigo.withAlpha(isDark ? 70 : 45)),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: Colors.indigo.withAlpha(28),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: const Icon(Icons.lightbulb_outline_rounded, color: Colors.indigo, size: 17),
+              const IosSquircleIcon(
+                icon: Icons.lightbulb_outline_rounded,
+                color: Colors.indigo,
+                size: 32,
+                iconSize: 18,
               ),
               const SizedBox(width: 8),
               const Expanded(
@@ -278,56 +266,23 @@ Future<void> showFinanceGlossarySheet(BuildContext context) {
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
+    ),
     builder: (ctx) => Container(
       height: MediaQuery.of(ctx).size.height * 0.78,
       decoration: BoxDecoration(
         color: cs.surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
       ),
       child: Column(
         children: [
-          Center(
-            child: Container(
-              margin: const EdgeInsets.only(top: 10, bottom: 6),
-              width: 38,
-              height: 4,
-              decoration: BoxDecoration(
-                color: cs.onSurface.withAlpha(45),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
+          IosSheetHeader(
+            title: 'Как читать отчёты',
+            icon: Icons.menu_book_rounded,
+            onClose: () => Navigator.pop(ctx),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 8, 8),
-            child: Row(
-              children: [
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: Colors.indigo.withAlpha(25),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(Icons.menu_book_rounded, color: Colors.indigo, size: 20),
-                ),
-                const SizedBox(width: 10),
-                const Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Как читать отчёты', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-                      Text('Понятная расшифровка финансовых показателей', style: TextStyle(fontSize: 12, color: Colors.grey)),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.close_rounded),
-                  onPressed: () => Navigator.pop(ctx),
-                ),
-              ],
-            ),
-          ),
-          const Divider(height: 1),
+          Divider(height: 1, color: AppTheme.glassBorder(context)),
           Expanded(
             child: ListView.separated(
               padding: const EdgeInsets.all(14),
@@ -335,25 +290,12 @@ Future<void> showFinanceGlossarySheet(BuildContext context) {
               separatorBuilder: (_, _) => const SizedBox(height: 10),
               itemBuilder: (_, i) {
                 final (icon, color, title, desc) = items[i];
-                return Container(
+                return IosGlassCard(
                   padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    color: color.withAlpha(14),
-                    border: Border.all(color: color.withAlpha(40)),
-                  ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Container(
-                        width: 32,
-                        height: 32,
-                        decoration: BoxDecoration(
-                          color: color.withAlpha(28),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Icon(icon, color: color, size: 17),
-                      ),
+                      IosSquircleIcon(icon: icon, color: color, size: 32, iconSize: 17),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Column(

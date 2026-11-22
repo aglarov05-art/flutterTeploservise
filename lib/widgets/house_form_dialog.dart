@@ -23,6 +23,7 @@ import 'management_company_selection_dialog.dart';
 import 'house_works_screen.dart';
 import 'house_work_plans_screen.dart';
 import 'house_work_reports_screen.dart';
+import 'ios_ui.dart';
 import '../repositories/sync_repository.dart';
 import '../providers/connectivity_provider.dart';
 import '../utils/offline_write.dart';
@@ -852,9 +853,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
         child: Container(
           width: 500,
           decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surface,
-            borderRadius: BorderRadius.circular(30),
-            border: Border.all(color: Theme.of(context).colorScheme.onSurface.withAlpha(25)),
+            color: Theme.of(context).scaffoldBackgroundColor,
+            borderRadius: BorderRadius.circular(26),
+            border: Border.all(color: AppTheme.glassBorder(context), width: 0.9),
+            boxShadow: AppTheme.cardShadow(context),
           ),
         child: Column(
           children: [
@@ -1282,34 +1284,38 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
 
   Widget _buildHeader() {
     return Padding(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          TextButton(
+          IosCircleIconButton(
+            icon: Icons.close_rounded,
+            tooltip: 'Закрыть',
             onPressed: () => Navigator.pop(context),
-            child: Text('Отмена', style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 17)),
           ),
-          Text(
-            widget.initialLocation != null ? 'Редактировать дом' : 'Новый дом',
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurface,
-              fontSize: 17,
-              fontWeight: FontWeight.w600,
+          Expanded(
+            child: Text(
+              widget.initialLocation != null ? 'Редактировать дом' : 'Новый дом',
+              textAlign: TextAlign.center,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurface,
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.25,
+              ),
             ),
           ),
           _isSaving 
             ? const SizedBox(width: 80, height: 36, child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
-            : ElevatedButton(
+            : FilledButton(
                 onPressed: _save,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppTheme.primaryBlue,
-                  foregroundColor: Colors.white,
-                  minimumSize: const Size(80, 42),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(21)),
-                  elevation: 0,
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(80, 36),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
                 ),
-                child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.bold)),
+                child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
               ),
         ],
       ),
@@ -1450,14 +1456,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           child: Row(
             children: [
-              Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: iconColor.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Icon(icon, size: 18, color: iconColor),
-              ),
+              IosSquircleIcon(icon: icon, color: iconColor, size: 28),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -1469,38 +1468,13 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                         Expanded(
                           child: Text(label,
                               style: TextStyle(
-                                  color: scheme.onSurface, fontSize: 16)),
+                                  color: scheme.onSurface, fontSize: 15.5, fontWeight: FontWeight.w500)),
                         ),
                         if (badge != null)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: complete
-                                  ? Colors.green.withValues(alpha: 0.15)
-                                  : scheme.onSurface.withAlpha(18),
-                              borderRadius: BorderRadius.circular(9),
-                            ),
-                            child: Row(
-                              children: [
-                                if (complete)
-                                  const Padding(
-                                    padding: EdgeInsets.only(right: 3),
-                                    child: Icon(Icons.check,
-                                        size: 10, color: Colors.green),
-                                  ),
-                                Text(
-                                  badge,
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w600,
-                                    color: complete
-                                        ? Colors.green.shade700
-                                        : scheme.onSurface.withAlpha(150),
-                                  ),
-                                ),
-                              ],
-                            ),
+                          IosStatusPill(
+                            label: badge,
+                            color: complete ? AppTheme.green(context) : scheme.onSurface.withAlpha(155),
+                            icon: complete ? Icons.check_rounded : null,
                           ),
                       ],
                     ),
@@ -1517,15 +1491,15 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                         padding: const EdgeInsets.only(top: 3),
                         child: Row(
                           children: [
-                            Icon(Icons.warning_amber,
-                                size: 12, color: Colors.orange.shade800),
+                            Icon(Icons.warning_amber_rounded,
+                                size: 13, color: AppTheme.orange(context)),
                             const SizedBox(width: 4),
                             Expanded(
                               child: Text(
                                 warning,
                                 style: TextStyle(
-                                    fontSize: 11,
-                                    color: Colors.orange.shade800),
+                                    fontSize: 11.5,
+                                    color: AppTheme.orange(context)),
                               ),
                             ),
                           ],
@@ -1534,8 +1508,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                   ],
                 ),
               ),
-              Icon(Icons.arrow_forward_ios,
-                  size: 14, color: scheme.onSurface.withAlpha(100)),
+              Icon(Icons.chevron_right_rounded,
+                  size: 19, color: scheme.onSurface.withAlpha(90)),
             ],
           ),
         ),
@@ -1786,41 +1760,24 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   ) {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       child: Row(
         children: [
-          Container(
-            padding: const EdgeInsets.all(4),
-            decoration: BoxDecoration(
-              color: iconColor.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(icon, size: 18, color: iconColor),
-          ),
+          IosSquircleIcon(icon: icon, color: iconColor, size: 28),
           const SizedBox(width: 12),
           Expanded(
             child: Text(label,
                 style: TextStyle(color: scheme.onSurface, fontSize: 15)),
           ),
           const SizedBox(width: 8),
-          SegmentedButton<String>(
-            style: const ButtonStyle(
-              visualDensity: VisualDensity(horizontal: -3, vertical: -3),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          SizedBox(
+            width: 124,
+            child: IosSegmentedControl<String>(
+              segments: const {'null': '—', 'yes': 'Да', 'no': 'Нет'},
+              selected: value == null ? 'null' : (value ? 'yes' : 'no'),
+              onChanged: (picked) =>
+                  onChanged(picked == 'null' ? null : picked == 'yes'),
             ),
-            showSelectedIcon: false,
-            segments: const [
-              ButtonSegment(value: 'null', label: Text('—')),
-              ButtonSegment(value: 'yes', label: Text('Да')),
-              ButtonSegment(value: 'no', label: Text('Нет')),
-            ],
-            selected: {
-              value == null ? 'null' : (value ? 'yes' : 'no'),
-            },
-            onSelectionChanged: (selected) {
-              final picked = selected.first;
-              onChanged(picked == 'null' ? null : picked == 'yes');
-            },
           ),
         ],
       ),
@@ -1828,12 +1785,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   }
 
   Widget _buildSection(List<Widget> children) {
-    return Container(
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.onSurface.withAlpha(13),
-        borderRadius: BorderRadius.circular(16),
-      ),
+    return IosGlassCard(
       child: Column(children: children),
     );
   }
@@ -1846,23 +1798,16 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   /// по «Описание полей шаблона импорта сведений о МКД».
   Widget _buildInputRow(IconData icon, Color iconColor, String label, TextEditingController controller, {String? hint, TextInputType? keyboardType, List<TextInputFormatter>? inputFormatters, String? Function(String?)? validator}) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       child: Row(
         children: [
-          Container(
-            padding: const EdgeInsets.all(4),
-            decoration: BoxDecoration(
-              color: iconColor.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(icon, size: 18, color: iconColor),
-          ),
+          IosSquircleIcon(icon: icon, color: iconColor, size: 28),
           const SizedBox(width: 12),
           Expanded(
             flex: 4,
             child: Text(
               label,
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16),
+              style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15.5),
             ),
           ),
           Expanded(
@@ -1879,13 +1824,16 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                   ? AutovalidateMode.disabled
                   : AutovalidateMode.onUserInteraction,
               textAlign: TextAlign.right,
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16, fontWeight: FontWeight.w500),
+              style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15.5, fontWeight: FontWeight.w500),
               decoration: InputDecoration(
+                filled: false,
                 hintText: hint,
-                hintStyle: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(77)),
+                hintStyle: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(90)),
                 isDense: true,
                 contentPadding: EdgeInsets.zero,
                 border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
                 errorStyle: const TextStyle(fontSize: 10.5, height: 1.1),
               ),
             ),
@@ -2010,17 +1958,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
         // явно показывает, что нажать нельзя.
         opacity: enabled ? 1 : 0.45,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
           child: Row(
             children: [
-              Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: iconColor.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Icon(icon, size: 18, color: iconColor),
-              ),
+              IosSquircleIcon(icon: icon, color: iconColor, size: 28),
               const SizedBox(width: 12),
               Expanded(
                 flex: 4,
@@ -2030,7 +1971,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                   children: [
                     Text(
                       label,
-                      style: TextStyle(color: scheme.onSurface, fontSize: 16),
+                      style: TextStyle(color: scheme.onSurface, fontSize: 15.5),
                     ),
                     if (subtitle != null)
                       Padding(
@@ -2060,7 +2001,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                     color: isEmpty
                         ? scheme.onSurface.withAlpha(105)
                         : scheme.onSurface,
-                    fontSize: 15,
+                    fontSize: 14.5,
                     fontWeight: isEmpty ? FontWeight.normal : FontWeight.w500,
                     fontStyle: isEmpty ? FontStyle.italic : FontStyle.normal,
                   ),
@@ -2073,9 +2014,9 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                 Padding(
                   padding: const EdgeInsets.only(left: 2),
                   child: Icon(
-                    isLink ? Icons.arrow_forward_ios : Icons.unfold_more,
-                    size: isLink ? 14 : 18,
-                    color: scheme.onSurface.withAlpha(100),
+                    isLink ? Icons.chevron_right_rounded : Icons.unfold_more_rounded,
+                    size: 18,
+                    color: scheme.onSurface.withAlpha(95),
                   ),
                 ),
             ],
@@ -2087,29 +2028,20 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
 
   Widget _buildSwitchRow(IconData icon, Color iconColor, String label, bool value, ValueChanged<bool> onChanged) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       child: Row(
         children: [
-          Container(
-            padding: const EdgeInsets.all(4),
-            decoration: BoxDecoration(
-              color: iconColor.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(icon, size: 18, color: iconColor),
-          ),
+          IosSquircleIcon(icon: icon, color: iconColor, size: 28),
           const SizedBox(width: 12),
           Expanded(
             child: Text(
               label,
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16),
+              style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15.5),
             ),
           ),
-          Switch(
+          Switch.adaptive(
             value: value,
             onChanged: onChanged,
-            activeTrackColor: iconColor.withValues(alpha: 0.5),
-            activeThumbColor: iconColor,
           ),
         ],
       ),
@@ -2124,22 +2056,15 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           data: (users) {
             final managers = users.where((u) => u.role == UserRole.manager).toList();
             return Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               child: Row(
                 children: [
-                  Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: Colors.grey.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Icon(Icons.person, size: 18, color: Colors.grey),
-                  ),
+                  const IosSquircleIcon(icon: Icons.person_rounded, color: Colors.blueGrey, size: 28),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
                       'Начальник участка',
-                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16),
+                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15.5),
                     ),
                   ),
                   DropdownButtonHideUnderline(

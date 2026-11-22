@@ -1,5 +1,7 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
+import '../../../widgets/ios_ui.dart';
+import '../../../utils/app_theme.dart';
 import '../report_utils.dart';
 import 'section_card.dart';
 
@@ -11,9 +13,6 @@ class ServicesSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
     final maxCharged = services.isNotEmpty
         ? services.map((s) => (s['charged'] as num?)?.toDouble() ?? 0).reduce(max)
         : 1.0;
@@ -30,7 +29,7 @@ class ServicesSection extends StatelessWidget {
     return ReportSectionCard(
       icon: Icons.category,
       title: 'Разбивка по услугам',
-      color: Colors.amber,
+      color: AppTheme.orange(context),
       subtitle: '${services.length} услуг · сальдо на конец и текущая собираемость',
       child: services.isEmpty
           ? const Center(child: Text('Нет данных', style: TextStyle(fontSize: 13)))
@@ -43,15 +42,11 @@ class ServicesSection extends StatelessWidget {
                 final collCurrent = (s['collection_current'] as num?)?.toDouble() ??
                     (charged > 0 ? (paid / charged * 100).clamp(0.0, 100.0) : 0.0);
                 final color = svcColors[s['key']] ?? Colors.teal;
+                final collColor = collCurrent >= 80 ? AppTheme.green(context) : collCurrent >= 50 ? AppTheme.orange(context) : AppTheme.red(context);
 
-                return Container(
+                return IosGlassCard(
                   margin: const EdgeInsets.only(bottom: 8),
                   padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    color: color.withAlpha(isDark ? 15 : 8),
-                    border: Border.all(color: color.withAlpha(30)),
-                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -69,20 +64,9 @@ class ServicesSection extends StatelessWidget {
                               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: color),
                             ),
                           ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: (collCurrent >= 80 ? Colors.green : collCurrent >= 50 ? Colors.orange : Colors.red).withAlpha(22),
-                              borderRadius: BorderRadius.circular(7),
-                            ),
-                            child: Text(
-                              'Тек. сбор ${collCurrent.toStringAsFixed(0)}%',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                color: collCurrent >= 80 ? Colors.green : collCurrent >= 50 ? Colors.orange : Colors.red,
-                              ),
-                            ),
+                          IosStatusPill(
+                            label: 'Тек. сбор ${collCurrent.toStringAsFixed(0)}%',
+                            color: collColor,
                           ),
                         ],
                       ),
@@ -102,13 +86,13 @@ class ServicesSection extends StatelessWidget {
                         runSpacing: 4,
                         children: [
                           Text('Начисл: ${fmtMoney(charged)}₽', style: TextStyle(fontSize: 10.5, color: color)),
-                          Text('Оплач: ${fmtMoney(paid)}₽', style: const TextStyle(fontSize: 10.5, color: Colors.green)),
+                          Text('Оплач: ${fmtMoney(paid)}₽', style: TextStyle(fontSize: 10.5, color: AppTheme.green(context))),
                           Text(
                             'Сальдо: ${fmtMoney(debt)}₽',
                             style: TextStyle(
                               fontSize: 10.5,
                               fontWeight: FontWeight.w700,
-                              color: debt > 0 ? Colors.red : Colors.green,
+                              color: debt > 0 ? AppTheme.red(context) : AppTheme.green(context),
                             ),
                           ),
                           if (debtDelta.abs() > 0.01)
@@ -117,7 +101,7 @@ class ServicesSection extends StatelessWidget {
                               style: TextStyle(
                                 fontSize: 10,
                                 fontWeight: FontWeight.w600,
-                                color: debtDelta <= 0 ? Colors.green : Colors.red,
+                                color: debtDelta <= 0 ? AppTheme.green(context) : AppTheme.red(context),
                               ),
                             ),
                         ],

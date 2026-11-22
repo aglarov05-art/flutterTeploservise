@@ -12,6 +12,7 @@ import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
 import '../widgets/account_update_options_card.dart';
 import '../widgets/copyable_reasons.dart';
+import '../widgets/ios_ui.dart';
 
 /// Откуда брать помещения.
 enum _Mode {
@@ -673,72 +674,71 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
     );
   }
 
-  Widget _buildLoadError() => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.cloud_off,
-                  size: 48,
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(90)),
-              const SizedBox(height: 12),
-              Text(_loadError!, textAlign: TextAlign.center),
-              const SizedBox(height: 16),
-              FilledButton(onPressed: _load, child: const Text('Повторить')),
-            ],
-          ),
+  Widget _buildLoadError() => IosEmptyState(
+        icon: Icons.cloud_off_rounded,
+        iconColor: AppTheme.red(context),
+        title: 'Ошибка загрузки',
+        subtitle: _loadError!,
+        action: FilledButton.icon(
+          onPressed: _load,
+          icon: const Icon(Icons.refresh_rounded, size: 18),
+          label: const Text('Повторить'),
         ),
       );
 
   Widget _buildBody(bool canCreate) {
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-      children: [
-        _buildModeSwitch(),
-        const SizedBox(height: 16),
-        if (_mode == _Mode.clear) ...[
-          _buildClearHeader(),
-          const SizedBox(height: 8),
-          _buildHousesList(),
-        ] else if (_mode == _Mode.byHouses) ...[
-          _buildHousesHeader(),
-          const SizedBox(height: 8),
-          _buildHousesList(),
-        ] else
-          _buildFileSection(),
-        // Нумерация и поля ГИС нужны только при создании: очистка
-        // ничего не создаёт.
-        if (_mode != _Mode.clear) ...[
-          const SizedBox(height: 20),
-          _buildNumbering(),
-          const SizedBox(height: 20),
-          _buildGisFields(),
-        ],
-        if (_error != null) ...[
-          const SizedBox(height: 16),
-          _buildError(_error!),
-        ],
-        if (_clearResult != null) ...[
-          const SizedBox(height: 16),
-          _buildClearResult(_clearResult!),
-        ],
-        if (_result != null) ...[
-          const SizedBox(height: 16),
-          _buildResult(_result!),
-        ],
-        if (!canCreate) ...[
-          const SizedBox(height: 16),
-          Text(
-            'Нет права на создание лицевых счетов — доступен только '
-            'предварительный расчёт.',
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.onSurface.withAlpha(150),
-            ),
-          ),
-        ],
-      ],
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 800),
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+          children: [
+            _buildModeSwitch(),
+            const SizedBox(height: 16),
+            if (_mode == _Mode.clear) ...[
+              _buildClearHeader(),
+              const SizedBox(height: 8),
+              _buildHousesList(),
+            ] else if (_mode == _Mode.byHouses) ...[
+              _buildHousesHeader(),
+              const SizedBox(height: 8),
+              _buildHousesList(),
+            ] else
+              _buildFileSection(),
+            // Нумерация и поля ГИС нужны только при создании: очистка
+            // ничего не создаёт.
+            if (_mode != _Mode.clear) ...[
+              const SizedBox(height: 20),
+              _buildNumbering(),
+              const SizedBox(height: 20),
+              _buildGisFields(),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 16),
+              _buildError(_error!),
+            ],
+            if (_clearResult != null) ...[
+              const SizedBox(height: 16),
+              _buildClearResult(_clearResult!),
+            ],
+            if (_result != null) ...[
+              const SizedBox(height: 16),
+              _buildResult(_result!),
+            ],
+            if (!canCreate) ...[
+              const SizedBox(height: 16),
+              Text(
+                'Нет права на создание лицевых счетов — доступен только '
+                'предварительный расчёт.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.onSurface.withAlpha(150),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -746,38 +746,25 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
     final canDelete = ref
         .watch(permissionStateProvider)
         .hasPermission(PermissionKey.accountDelete);
-    return SegmentedButton<_Mode>(
-      segments: [
-        const ButtonSegment(
-          value: _Mode.byHouses,
-          icon: Icon(Icons.apartment),
-          label: Text('По домам'),
-        ),
-        const ButtonSegment(
-          value: _Mode.fromFile,
-          icon: Icon(Icons.table_chart),
-          label: Text('Из файла'),
-        ),
-        // Очистка — только с правом на удаление счетов.
-        if (canDelete)
-          const ButtonSegment(
-            value: _Mode.clear,
-            icon: Icon(Icons.delete_sweep),
-            label: Text('Очистка'),
-          ),
-      ],
-      selected: {_mode},
-      onSelectionChanged: _busy
-          ? null
-          : (value) => setState(() {
-                _mode = value.first;
-                _result = null;
-                _clearResult = null;
-                _error = null;
-                // Выбор домов у режимов разный: в очистке отмечать
-                // надо дома СО счетами, а не без них.
-                _applyDefaultSelection();
-              }),
+    return IosSegmentedControl<_Mode>(
+      segments: {
+        _Mode.byHouses: 'По домам',
+        _Mode.fromFile: 'Из файла',
+        if (canDelete) _Mode.clear: 'Очистка',
+      },
+      selected: _mode,
+      onChanged: (value) {
+        if (_busy) return;
+        setState(() {
+          _mode = value;
+          _result = null;
+          _clearResult = null;
+          _error = null;
+          // Выбор домов у режимов разный: в очистке отмечать
+          // надо дома СО счетами, а не без них.
+          _applyDefaultSelection();
+        });
+      },
     );
   }
 
@@ -794,15 +781,12 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
     );
   }
 
-  Widget _buildError(String text) => Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: AppTheme.errorRed.withAlpha(30),
-          borderRadius: BorderRadius.circular(10),
-        ),
+  Widget _buildError(String text) => IosGlassCard(
+        tintColor: AppTheme.red(context),
+        padding: const EdgeInsets.all(14),
         child: Row(
           children: [
-            const Icon(Icons.error_outline, color: AppTheme.errorRed, size: 20),
+            Icon(Icons.error_outline_rounded, color: AppTheme.red(context), size: 20),
             const SizedBox(width: 10),
             Expanded(child: Text(text, style: const TextStyle(fontSize: 13))),
           ],
@@ -823,21 +807,10 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
           hint: 'Номера помещений — 1..N из поля «Квартир» карточки дома. '
               'Дома, где счета уже есть, сняты автоматически.',
         ),
-        TextField(
+        IosSearchBar(
           controller: _search,
+          hintText: 'Поиск по адресу, котельной, кадастру...',
           onChanged: (_) => setState(() {}),
-          decoration: InputDecoration(
-            hintText: 'Поиск по адресу, котельной, кадастровому номеру',
-            prefixIcon: const Icon(Icons.search, size: 20),
-            suffixIcon: _search.text.isEmpty
-                ? null
-                : IconButton(
-                    icon: const Icon(Icons.clear, size: 18),
-                    onPressed: () => setState(() => _search.clear()),
-                  ),
-            isDense: true,
-            border: const OutlineInputBorder(),
-          ),
         ),
         const SizedBox(height: 10),
         Wrap(
@@ -896,21 +869,10 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
               'Вместе со счётом уходят его квитанции, показания '
               'счётчиков, льготы и субсидии.',
         ),
-        TextField(
+        IosSearchBar(
           controller: _search,
+          hintText: 'Поиск по адресу, котельной, кадастру...',
           onChanged: (_) => setState(() {}),
-          decoration: InputDecoration(
-            hintText: 'Поиск по адресу, котельной, кадастровому номеру',
-            prefixIcon: const Icon(Icons.search, size: 20),
-            suffixIcon: _search.text.isEmpty
-                ? null
-                : IconButton(
-                    icon: const Icon(Icons.clear, size: 18),
-                    onPressed: () => setState(() => _search.clear()),
-                  ),
-            isDense: true,
-            border: const OutlineInputBorder(),
-          ),
         ),
         const SizedBox(height: 10),
         Wrap(
@@ -959,17 +921,9 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
   /// Удалять ли счета, за которыми платежи.
   Widget _buildForceSwitch() {
     final on = _clearForce;
-    return Container(
-      decoration: BoxDecoration(
-        color: on ? AppTheme.errorRed.withAlpha(22) : null,
-        border: Border.all(
-          color: on
-              ? AppTheme.errorRed.withAlpha(110)
-              : Theme.of(context).colorScheme.onSurface.withAlpha(40),
-        ),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: SwitchListTile(
+    return IosGlassCard(
+      tintColor: on ? AppTheme.red(context) : null,
+      child: SwitchListTile.adaptive(
         value: on,
         onChanged: _busy
             ? null
@@ -988,9 +942,10 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
               : 'Счета с платежами и квитанциями будут сохранены',
           style: const TextStyle(fontSize: 12),
         ),
-        secondary: Icon(
-          on ? Icons.warning_amber : Icons.shield_outlined,
-          color: on ? AppTheme.errorRed : AppTheme.successGreen,
+        secondary: IosSquircleIcon(
+          icon: on ? Icons.warning_amber_rounded : Icons.shield_outlined,
+          color: on ? AppTheme.red(context) : AppTheme.green(context),
+          size: 32,
         ),
       ),
     );
@@ -999,15 +954,11 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
   /// Счета в домах адресной базы — причина «номер уже занят».
   Widget _buildOrphansSwitch() {
     final on = _clearOrphans;
-    return Container(
-      decoration: BoxDecoration(
-        color: AppTheme.warningOrange.withAlpha(on ? 28 : 14),
-        border: Border.all(color: AppTheme.warningOrange.withAlpha(110)),
-        borderRadius: BorderRadius.circular(10),
-      ),
+    return IosGlassCard(
+      tintColor: AppTheme.orange(context),
       child: Column(
         children: [
-          SwitchListTile(
+          SwitchListTile.adaptive(
             value: on,
             onChanged: _busy
                 ? null
@@ -1026,21 +977,24 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
               'но номера занимают.',
               style: TextStyle(fontSize: 12),
             ),
-            secondary: const Icon(Icons.link_off,
-                color: AppTheme.warningOrange),
+            secondary: IosSquircleIcon(
+              icon: Icons.link_off_rounded,
+              color: AppTheme.orange(context),
+              size: 32,
+            ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: const [
-                Icon(Icons.info_outline, size: 16, color: Colors.indigo),
+              children: [
+                Icon(Icons.info_outline_rounded, size: 16, color: Colors.indigo),
                 SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     'Из-за них загрузка файла писала «номер уже занят», '
                     'хотя в домах котельных счетов не было.',
-                    style: TextStyle(fontSize: 11),
+                    style: TextStyle(fontSize: 11.5),
                   ),
                 ),
               ],
@@ -1058,19 +1012,15 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
         .hasPermission(PermissionKey.savedLocationDelete);
     if (!canDelete) return const SizedBox.shrink();
 
-    return Card(
-      margin: EdgeInsets.zero,
-      child: ListTile(
-        leading: const Icon(Icons.cleaning_services_outlined,
-            color: Colors.indigo),
-        title: const Text('Убрать дубли из общей базы'),
-        subtitle: const Text(
-          'Адресная база для кнопки «Копировать из…»: на один адрес '
-          'останется одна запись. Дома котельных и дома со счетами '
-          'не затрагиваются.',
-          style: TextStyle(fontSize: 12),
-        ),
-        trailing: const Icon(Icons.chevron_right),
+    return IosGlassCard(
+      child: IosNavTile(
+        icon: Icons.cleaning_services_rounded,
+        iconColor: Colors.indigo,
+        title: 'Убрать дубли из общей базы',
+        subtitle:
+            'Адресная база для кнопки «Копировать из…»: на один адрес '
+            'останется одна запись. Дома котельных и дома со счетами '
+            'не затрагиваются.',
         onTap: _busy ? null : _dedupe,
       ),
     );
@@ -1079,18 +1029,15 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
   Widget _buildHousesList() {
     final groups = _grouped;
     if (groups.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 32),
-        child: Center(
-          child: Text(
-            _houses.isEmpty
-                ? 'Нет домов, привязанных к котельным'
-                : 'Нет домов по запросу «${_search.text.trim()}»',
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-            ),
-          ),
-        ),
+      return IosEmptyState(
+        icon: Icons.apartment_rounded,
+        iconColor: AppTheme.accent(context),
+        title: _houses.isEmpty
+            ? 'Нет домов, привязанных к котельным'
+            : 'Ничего не найдено',
+        subtitle: _houses.isEmpty
+            ? null
+            : 'Нет домов по запросу «${_search.text.trim()}»',
       );
     }
 
@@ -1119,9 +1066,8 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
         ? houses.fold<int>(0, (sum, h) => sum + h.accountsCount)
         : houses.fold<int>(0, (sum, h) => sum + h.plannedCount);
 
-    return Card(
+    return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 10),
-      clipBehavior: Clip.antiAlias,
       child: Theme(
         // Убираем разделители ExpansionTile: в плотном списке они
         // спорят с границами карточки.
@@ -1224,47 +1170,33 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
               'дома». Номер лицевого счёта можно не заполнять — он '
               'соберётся из адреса и номера помещения.',
         ),
-        Card(
-          margin: EdgeInsets.zero,
-          child: Column(
-            children: [
-              ListTile(
-                leading: const Icon(Icons.download, color: Colors.teal),
-                title: const Text('Скачать шаблон'),
-                subtitle: const Text(
-                  'адреса домов и номера квартир уже подставлены',
-                  style: TextStyle(fontSize: 12),
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _busy ? null : _downloadTemplate,
-              ),
-              const Divider(height: 1),
-              ListTile(
-                leading: const Icon(Icons.help_outline, color: Colors.indigo),
-                title: const Text('Какие колонки заполнять'),
-                subtitle: const Text(
-                  'и куда каждая уходит в ГИС ЖКХ',
-                  style: TextStyle(fontSize: 12),
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _busy ? null : _showTemplateFields,
-              ),
-              const Divider(height: 1),
-              ListTile(
-                leading: const Icon(Icons.upload_file, color: Colors.orange),
-                title: Text(_fileName ?? 'Выбрать заполненный файл'),
-                subtitle: Text(
-                  parsed == null
-                      ? '.xlsx или .xlsm'
-                      : 'строк ${parsed.count}'
-                          '${parsed.multiHouse ? ', домов ${parsed.addresses.length}' : ''}',
-                  style: const TextStyle(fontSize: 12),
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _busy ? null : _pickFile,
-              ),
-            ],
-          ),
+        IosGroupedSection(
+          children: [
+            IosNavTile(
+              icon: Icons.download_rounded,
+              iconColor: Colors.teal,
+              title: 'Скачать шаблон',
+              subtitle: 'адреса домов и номера квартир уже подставлены',
+              onTap: _busy ? null : _downloadTemplate,
+            ),
+            IosNavTile(
+              icon: Icons.help_outline_rounded,
+              iconColor: Colors.indigo,
+              title: 'Какие колонки заполнять',
+              subtitle: 'и куда каждая уходит в ГИС ЖКХ',
+              onTap: _busy ? null : _showTemplateFields,
+            ),
+            IosNavTile(
+              icon: Icons.upload_file_rounded,
+              iconColor: AppTheme.orange(context),
+              title: _fileName ?? 'Выбрать заполненный файл',
+              subtitle: parsed == null
+                  ? '.xlsx или .xlsm'
+                  : 'строк ${parsed.count}'
+                      '${parsed.multiHouse ? ', домов ${parsed.addresses.length}' : ''}',
+              onTap: _busy ? null : _pickFile,
+            ),
+          ],
         ),
         if (parsed != null) ...[
           const SizedBox(height: 12),
@@ -1305,19 +1237,11 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
     if (!canDelete) return const SizedBox.shrink();
 
     final on = _replaceExisting;
-    return Container(
-      decoration: BoxDecoration(
-        color: on ? AppTheme.warningOrange.withAlpha(22) : null,
-        border: Border.all(
-          color: on
-              ? AppTheme.warningOrange.withAlpha(110)
-              : Theme.of(context).colorScheme.onSurface.withAlpha(40),
-        ),
-        borderRadius: BorderRadius.circular(10),
-      ),
+    return IosGlassCard(
+      tintColor: on ? AppTheme.orange(context) : null,
       child: Column(
         children: [
-          SwitchListTile(
+          SwitchListTile.adaptive(
             value: on,
             onChanged: _busy
                 ? null
@@ -1337,26 +1261,27 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
                   : 'Сейчас существующие помещения просто пропускаются',
               style: const TextStyle(fontSize: 12),
             ),
-            secondary: Icon(
-              on ? Icons.swap_horiz : Icons.playlist_add,
-              color: on ? AppTheme.warningOrange : Colors.teal,
+            secondary: IosSquircleIcon(
+              icon: on ? Icons.swap_horiz_rounded : Icons.playlist_add_rounded,
+              color: on ? AppTheme.orange(context) : Colors.teal,
+              size: 32,
             ),
           ),
           if (on)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Icon(Icons.shield_outlined,
+                  Icon(Icons.shield_outlined,
                       size: 16, color: AppTheme.successGreen),
-                  const SizedBox(width: 8),
-                  const Expanded(
+                  SizedBox(width: 8),
+                  Expanded(
                     child: Text(
                       'Счёт, по которому уже были платежи, квитанции или '
                       'кассовые операции, НЕ удаляется — он обновляется '
                       'данными из файла. История платежей сохраняется.',
-                      style: TextStyle(fontSize: 11),
+                      style: TextStyle(fontSize: 11.5),
                     ),
                   ),
                 ],
@@ -1368,18 +1293,13 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
   }
 
   Widget _buildParsedSummary(ParsedApartments parsed) {
-    final cs = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(10),
-      ),
+    return IosGlassCard(
+      padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Что нашлось в файле',
-              style: const TextStyle(fontWeight: FontWeight.w600)),
+          const Text('Что нашлось в файле',
+              style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 6),
           Text('Распознано колонок: ${parsed.columns.length}',
               style: const TextStyle(fontSize: 12)),
@@ -1427,7 +1347,6 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
         decoration: const InputDecoration(
           labelText: 'Дом для строк без адреса',
           isDense: true,
-          border: OutlineInputBorder(),
         ),
         items: [
           const DropdownMenuItem<int>(value: null, child: Text('— не выбран —')),
@@ -1449,63 +1368,68 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      showDragHandle: true,
+      showDragHandle: false,
       builder: (ctx) => DraggableScrollableSheet(
         expand: false,
         initialChildSize: 0.8,
-        builder: (ctx, controller) => ListView.separated(
-          controller: controller,
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-          itemCount: fields.length + 1,
-          separatorBuilder: (_, _) => const Divider(height: 12),
-          itemBuilder: (ctx, index) {
-            if (index == 0) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: const [
-                  Text('Колонки шаблона',
-                      style: TextStyle(
-                          fontSize: 16, fontWeight: FontWeight.w600)),
-                  SizedBox(height: 6),
-                  Text(
-                    'Заголовки распознаются по названию, порядок колонок '
-                    'не важен. Лишние колонки игнорируются.',
-                    style: TextStyle(fontSize: 12),
-                  ),
-                ],
-              );
-            }
-            final field = fields[index - 1];
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        field.title,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: field.required
-                              ? FontWeight.w700
-                              : FontWeight.w500,
-                        ),
+        builder: (ctx, controller) => Column(
+          children: [
+            IosSheetHeader(
+              title: 'Колонки шаблона',
+              subtitle: 'Порядок не важен, лишние игнорируются',
+              icon: Icons.table_chart_rounded,
+              iconColor: Colors.indigo,
+              onClose: () => Navigator.pop(ctx),
+            ),
+            Expanded(
+              child: ListView.separated(
+                controller: controller,
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                itemCount: fields.length,
+                separatorBuilder: (_, _) => const Divider(height: 16),
+                itemBuilder: (ctx, index) {
+                  final field = fields[index];
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              field.title,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: field.required
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          if (field.required)
+                            IosStatusPill(
+                              label: 'обязательна',
+                              color: AppTheme.orange(ctx),
+                            ),
+                        ],
                       ),
-                    ),
-                    if (field.required)
-                      const Text('обязательна',
+                      const SizedBox(height: 3),
+                      Text('→ ${field.gis}',
                           style: TextStyle(
-                              fontSize: 11, color: AppTheme.warningOrange)),
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Text('→ ${field.gis}', style: const TextStyle(fontSize: 11)),
-                if (field.example.isNotEmpty)
-                  Text('например: ${field.example}',
-                      style: const TextStyle(fontSize: 11)),
-              ],
-            );
-          },
+                            fontSize: 12,
+                            color: Theme.of(ctx).colorScheme.onSurface.withAlpha(155),
+                          )),
+                      if (field.example.isNotEmpty)
+                        Text('например: ${field.example}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: Theme.of(ctx).colorScheme.onSurface.withAlpha(125),
+                            )),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1543,7 +1467,6 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
             decoration: const InputDecoration(
               labelText: 'Шаблон номера лицевого счёта',
               isDense: true,
-              border: OutlineInputBorder(),
             ),
           ),
           const SizedBox(height: 12),
@@ -1553,7 +1476,6 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
               labelText: 'Шаблон идентификатора ЖКУ',
               helperText: 'без него счёт не попадёт в выгрузку ГИС ЖКХ',
               isDense: true,
-              border: OutlineInputBorder(),
             ),
           ),
           if (_mode == _Mode.fromFile) ...[
@@ -1584,7 +1506,6 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
             decoration: const InputDecoration(
               labelText: 'Тип помещения',
               isDense: true,
-              border: OutlineInputBorder(),
             ),
             items: [
               for (final t in gisPremisesTypes)
@@ -1599,7 +1520,6 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
             decoration: const InputDecoration(
               labelText: 'Тип лицевого счёта',
               isDense: true,
-              border: OutlineInputBorder(),
             ),
             items: [
               for (final t in gisAccountTypes)
@@ -1613,18 +1533,12 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
   // ─────────────────────── итог и кнопки ───────────────────────
 
   Widget _buildResult(BulkResult result) {
-    final cs = Theme.of(context).colorScheme;
     final houses = result.houses.where((h) => h.created > 0).toList();
     final failed = result.houses.where((h) => h.reason != null).toList();
 
-    return Container(
+    return IosGlassCard(
+      tintColor: result.dryRun ? null : AppTheme.green(context),
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: result.dryRun
-            ? cs.surfaceContainerHighest
-            : AppTheme.successGreen.withAlpha(28),
-        borderRadius: BorderRadius.circular(10),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1792,15 +1706,9 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
   }
 
   Widget _buildClearResult(ClearResult result) {
-    final cs = Theme.of(context).colorScheme;
-    return Container(
+    return IosGlassCard(
+      tintColor: result.dryRun ? null : AppTheme.red(context),
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: result.dryRun
-            ? cs.surfaceContainerHighest
-            : AppTheme.errorRed.withAlpha(24),
-        borderRadius: BorderRadius.circular(10),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1843,68 +1751,83 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
                     '${_parsed!.multiHouse ? ', домов ${_parsed!.addresses.length}' : ''}')
             : 'выбрано домов $_selectedCount • к созданию $count';
 
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (_busy) const LinearProgressIndicator(minHeight: 2),
-            if (_busy) const SizedBox(height: 8),
-            Text(
-              summary,
-              style: TextStyle(
-                fontSize: 12,
-                color: Theme.of(context).colorScheme.onSurface.withAlpha(150),
+    return Container(
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surface,
+        border: Border(
+          top: BorderSide(color: AppTheme.glassBorder(context), width: 0.75),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Center(
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 800),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_busy) const LinearProgressIndicator(minHeight: 2),
+                  if (_busy) const SizedBox(height: 8),
+                  Text(
+                    summary,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.onSurface.withAlpha(145),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      // Пробный расчёт — до записи: создание тысяч счетов
+                      // стоит показать числом, а не «создано 4800, упс».
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _canRun
+                              ? (isClear ? _clearPreview : _preview)
+                              : null,
+                          icon: const Icon(Icons.calculate_outlined, size: 18),
+                          label: const Text('Проверить'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: _canRun && (isClear || canCreate)
+                              ? (isClear ? _clear : _create)
+                              : null,
+                          style: isClear
+                              ? FilledButton.styleFrom(
+                                  backgroundColor: AppTheme.red(context))
+                              : isFile && _replaceExisting
+                                  ? FilledButton.styleFrom(
+                                      backgroundColor: AppTheme.orange(context))
+                                  : null,
+                          icon: Icon(
+                            isClear
+                                ? Icons.delete_sweep_rounded
+                                : isFile && _replaceExisting
+                                    ? Icons.swap_horiz_rounded
+                                    : Icons.playlist_add_rounded,
+                            size: 18,
+                          ),
+                          label: Text(
+                            isClear
+                                ? 'Удалить'
+                                : isFile && _replaceExisting
+                                    ? 'Заменить'
+                                    : 'Создать',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                // Пробный расчёт — до записи: создание тысяч счетов
-                // стоит показать числом, а не «создано 4800, упс».
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _canRun
-                        ? (isClear ? _clearPreview : _preview)
-                        : null,
-                    icon: const Icon(Icons.calculate_outlined, size: 18),
-                    label: const Text('Проверить'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: _canRun && (isClear || canCreate)
-                        ? (isClear ? _clear : _create)
-                        : null,
-                    style: isClear
-                        ? FilledButton.styleFrom(
-                            backgroundColor: AppTheme.errorRed)
-                        : isFile && _replaceExisting
-                            ? FilledButton.styleFrom(
-                                backgroundColor: AppTheme.warningOrange)
-                            : null,
-                    icon: Icon(
-                      isClear
-                          ? Icons.delete_sweep
-                          : isFile && _replaceExisting
-                              ? Icons.swap_horiz
-                              : Icons.playlist_add,
-                      size: 18,
-                    ),
-                    label: Text(
-                      isClear
-                          ? 'Удалить'
-                          : isFile && _replaceExisting
-                              ? 'Заменить'
-                              : 'Создать',
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
+          ),
         ),
       ),
     );

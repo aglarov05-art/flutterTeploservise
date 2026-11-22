@@ -26,6 +26,7 @@ import '../utils/app_theme.dart';
 import '../utils/time_formatter.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/create_user_sheet.dart';
+import '../widgets/ios_ui.dart';
 import '../widgets/websocket_diagnostics_sheet.dart';
 import 'accounts_mass_screen.dart';
 import 'action_log_list_screen.dart';
@@ -2244,47 +2245,34 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
     final usersState = ref.watch(usersWithPresenceProvider);
 
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        leading: IconButton(
-          icon: Icon(Icons.arrow_back_ios, color: Theme.of(context).colorScheme.onSurface, size: 20),
-          tooltip: 'Назад',
-          onPressed: () => Navigator.pop(context),
-        ),
-        title: Text('Пользователи',
-            style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w600, fontSize: 17)),
-        centerTitle: true,
+        title: const Text('Пользователи'),
         actions: [
           // Создавать пользователей — только с правом user.create.
           // Кнопка была видна всем, кто попал на экран (user.read), и
           // заполненная форма упиралась в 403 на отправке.
           if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.userCreate))
             IconButton(
-              icon: const Icon(Icons.person_add_alt_1_outlined, color: AppTheme.primaryBlue, size: 24),
+              icon: Icon(Icons.person_add_alt_1_outlined, color: AppTheme.accent(context), size: 24),
               tooltip: 'Создать пользователя',
               onPressed: () => _showCreateUserDialog(context),
             ),
         ],
       ),
       body: usersState.isLoading
-          ? const Center(child: CircularProgressIndicator(color: AppTheme.primaryBlue))
+          ? const Center(child: CircularProgressIndicator())
           : usersState.error != null
-              ? Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(Icons.error_outline, color: AppTheme.errorRed, size: 48),
-                      const SizedBox(height: 16),
-                      Text(usersState.error!, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180), fontSize: 16)),
-                      const SizedBox(height: 16),
-                      ElevatedButton(
-                        onPressed: () {
-                          ref.read(usersWithPresenceProvider.notifier).refresh();
-                        },
-                        child: const Text('Повторить'),
-                      ),
-                    ],
+              ? IosEmptyState(
+                  icon: Icons.error_outline_rounded,
+                  iconColor: AppTheme.red(context),
+                  title: 'Ошибка загрузки',
+                  subtitle: usersState.error!,
+                  action: FilledButton.icon(
+                    onPressed: () {
+                      ref.read(usersWithPresenceProvider.notifier).refresh();
+                    },
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Повторить'),
                   ),
                 )
               : _buildUserList(usersState),
@@ -2311,159 +2299,85 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
 
     return RefreshIndicator(
       onRefresh: () => ref.read(usersWithPresenceProvider.notifier).refresh(),
-      color: AppTheme.primaryBlue,
-      child: ListView(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        children: [
-          const SizedBox(height: 8),
-          // Search bar
-          Container(
-            decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.surface,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: TextField(
-              controller: _searchController,
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16),
-              decoration: InputDecoration(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 780),
+          child: ListView(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            children: [
+              const SizedBox(height: 8),
+              IosSearchBar(
+                controller: _searchController,
                 hintText: 'Поиск пользователей...',
-                hintStyle: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(97)),
-                prefixIcon: Icon(Icons.search, color: Theme.of(context).colorScheme.onSurface.withAlpha(97), size: 20),
-                border: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                suffixIcon: _searchController.text.isNotEmpty
-                    ? IconButton(
-                        icon: Icon(Icons.clear, color: Theme.of(context).colorScheme.onSurface.withAlpha(97), size: 18),
-                        onPressed: () => _searchController.clear(),
-                      )
-                    : null,
               ),
-            ),
-          ),
-          const SizedBox(height: 16),
+              const SizedBox(height: 14),
 
-          // Show on map toggle
-          Container(
-            decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.surface,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text('Показывать пользователей на карте',
-                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15)),
-                ),
-                Switch.adaptive(
+              // Show on map toggle
+              IosGlassCard(
+                child: SwitchListTile.adaptive(
                   value: _showUsersOnMap,
                   onChanged: (v) => setState(() => _showUsersOnMap = v),
-                  activeThumbColor: AppTheme.successGreen,
+                  secondary: IosSquircleIcon(
+                    icon: Icons.location_on_rounded,
+                    color: AppTheme.green(context),
+                    size: 32,
+                  ),
+                  title: const Text(
+                    'Показывать пользователей на карте',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+                  ),
+                ),
+              ),
+
+              const SizedBox(height: 20),
+
+              if (activeUsers.isEmpty && deactivatedUsers.isEmpty && blockedUsers.isEmpty)
+                IosEmptyState(
+                  icon: Icons.people_outline_rounded,
+                  iconColor: AppTheme.accent(context),
+                  title: 'Пользователи не найдены',
+                  subtitle: _searchQuery.isNotEmpty ? 'Попробуйте изменить запрос' : null,
+                ),
+
+              // Active users
+              if (activeUsers.isNotEmpty)
+                IosGroupedSection(
+                  header: 'Активные (${activeUsers.length})',
+                  dividerIndent: 72,
+                  children: [
+                    for (final u in activeUsers) _buildUserTile(u, usersState),
+                  ],
+                ),
+
+              // Deactivated users (can be re-activated via toggle)
+              if (deactivatedUsers.isNotEmpty) ...[
+                const SizedBox(height: 20),
+                IosGroupedSection(
+                  header: 'Деактивированные (${deactivatedUsers.length})',
+                  dividerIndent: 72,
+                  children: [
+                    for (final u in deactivatedUsers)
+                      _buildUserTile(u, usersState, isDeactivated: true),
+                  ],
                 ),
               ],
-            ),
+
+              // Blocked users (toggle disabled — must unblock first)
+              if (blockedUsers.isNotEmpty) ...[
+                const SizedBox(height: 20),
+                IosGroupedSection(
+                  header: 'Заблокированные (${blockedUsers.length})',
+                  dividerIndent: 72,
+                  children: [
+                    for (final u in blockedUsers)
+                      _buildUserTile(u, usersState, isBlocked: true),
+                  ],
+                ),
+              ],
+
+              const SizedBox(height: 40),
+            ],
           ),
-
-          const SizedBox(height: 20),
-
-          // Active users
-          if (activeUsers.isNotEmpty) ...[
-            _buildUserSectionHeader('Активные'),
-            const SizedBox(height: 8),
-            Container(
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.surface,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                children: [
-                  for (int i = 0; i < activeUsers.length; i++) ...[
-                    _buildUserTile(activeUsers[i], usersState),
-                    if (i < activeUsers.length - 1)
-                      Divider(
-                        height: 1,
-                        color: Theme.of(context).colorScheme.onSurface.withAlpha(15),
-                        indent: 72,
-                        endIndent: 16,
-                      ),
-                  ],
-                ],
-              ),
-            ),
-          ],
-
-          // Deactivated users (can be re-activated via toggle)
-          if (deactivatedUsers.isNotEmpty) ...[
-            const SizedBox(height: 20),
-            _buildUserSectionHeader('Деактивированные'),
-            const SizedBox(height: 8),
-            Container(
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.surface,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                children: [
-                  for (int i = 0; i < deactivatedUsers.length; i++) ...[
-                    _buildUserTile(deactivatedUsers[i], usersState, isDeactivated: true),
-                    if (i < deactivatedUsers.length - 1)
-                      Divider(
-                        height: 1,
-                        color: Theme.of(context).colorScheme.onSurface.withAlpha(15),
-                        indent: 72,
-                        endIndent: 16,
-                      ),
-                  ],
-                ],
-              ),
-            ),
-          ],
-
-          // Blocked users (toggle disabled — must unblock first)
-          if (blockedUsers.isNotEmpty) ...[
-            const SizedBox(height: 20),
-            _buildUserSectionHeader('Заблокированные'),
-            const SizedBox(height: 8),
-            Container(
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.surface,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                children: [
-                  for (int i = 0; i < blockedUsers.length; i++) ...[
-                    _buildUserTile(blockedUsers[i], usersState, isBlocked: true),
-                    if (i < blockedUsers.length - 1)
-                      Divider(
-                        height: 1,
-                        color: Theme.of(context).colorScheme.onSurface.withAlpha(15),
-                        indent: 72,
-                        endIndent: 16,
-                      ),
-                  ],
-                ],
-              ),
-            ),
-          ],
-
-          const SizedBox(height: 40),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildUserSectionHeader(String title) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4),
-      child: Text(
-        title,
-        style: TextStyle(
-          color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-          fontSize: 13,
-          fontWeight: FontWeight.w500,
         ),
       ),
     );
@@ -2544,24 +2458,17 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
                         ),
                       ),
                       const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: isBlocked
-                              ? AppTheme.errorRed.withAlpha(30)
-                              : isDeactivated
-                                  ? AppTheme.warningOrange.withAlpha(30)
-                                  : AppTheme.successGreen.withAlpha(30),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          isBlocked ? 'Заблокирован' : isDeactivated ? 'Деактивирован' : 'Активен',
-                          style: TextStyle(
-                            color: isBlocked ? AppTheme.errorRed : isDeactivated ? AppTheme.warningOrange : AppTheme.successGreen,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
+                      IosStatusPill(
+                        label: isBlocked
+                            ? 'Заблокирован'
+                            : isDeactivated
+                                ? 'Деактивирован'
+                                : 'Активен',
+                        color: isBlocked
+                            ? AppTheme.red(context)
+                            : isDeactivated
+                                ? AppTheme.orange(context)
+                                : AppTheme.green(context),
                       ),
                     ],
                   ),
@@ -2824,19 +2731,11 @@ class UserProfileScreen extends ConsumerWidget {
     final perms = ref.watch(permissionStateProvider);
 
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        leading: IconButton(
-          icon: Icon(Icons.arrow_back_ios, color: Theme.of(context).colorScheme.onSurface, size: 20),
-          onPressed: () => Navigator.pop(context),
-        ),
-        title: Text('Профиль',
-            style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w600)),
-        centerTitle: true,
+        title: const Text('Профиль'),
         actions: [
           PopupMenuButton<String>(
-            icon: Icon(Icons.more_horiz, color: Theme.of(context).colorScheme.onSurface.withAlpha(180), size: 24),
+            icon: Icon(Icons.more_horiz_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(180), size: 24),
             onSelected: (value) {
               if (value == 'activity') {
                 _showUserAccountActivity(context, ref);
@@ -2883,293 +2782,214 @@ class UserProfileScreen extends ConsumerWidget {
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: Column(
-          children: [
-            const SizedBox(height: 16),
-
-            // Avatar with camera button
-            Stack(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 740),
+            child: Column(
               children: [
-                GestureDetector(
-                  onTap: () => _showFullscreenAvatar(context),
-                  child: Hero(
-                    tag: 'admin_avatar_${user.id}',
-                    child: UserAvatarWidget(
-                      avatarUrl: user.avatarUrl,
-                      displayName: _getFullName(),
-                      userId: user.id,
-                      radius: 40,
-                    ),
-                  ),
-                ),
-                Positioned(
-                  bottom: 0,
-                  right: 0,
-                  child: GestureDetector(
-                    onTap: () => _pickAndUploadAvatar(context, ref),
-                    child: Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: BoxDecoration(
-                        color: AppTheme.primaryBlue,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Theme.of(context).scaffoldBackgroundColor, width: 2),
-                      ),
-                      child: const Icon(Icons.camera_alt, color: Colors.white, size: 14),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
+                const SizedBox(height: 16),
 
-            // Name
-            Text(
-              _getFullName(),
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurface,
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 4),
-
-            // Position
-            if (user.position?.isNotEmpty == true)
-              Text(
-                user.position!,
-                style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 15),
-              ),
-            const SizedBox(height: 8),
-
-            // Online status indicator
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-              decoration: BoxDecoration(
-                color: isOnline
-                    ? AppTheme.successGreen.withAlpha(30)
-                    : user.isActive
-                        ? Theme.of(context).colorScheme.onSurface.withAlpha(15)
-                        : AppTheme.errorRed.withAlpha(30),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                isOnline ? '● Онлайн' : (user.isActive ? 'Оффлайн' : 'Заблокирован'),
-                style: TextStyle(
-                  color: isOnline ? AppTheme.successGreen : (user.isActive ? Theme.of(context).colorScheme.onSurface.withAlpha(140) : AppTheme.errorRed),
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 24),
-
-            // Действия над пользователем — каждое по своему праву.
-            //
-            // Раньше весь блок показывался любому, у кого есть user.read:
-            // человек видел «Редакт.», «Пароль», «Права доступа», нажимал —
-            // и получал 403 без объяснения. Теперь кнопки, которых сервер не
-            // разрешит, не рисуются вовсе.
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                if (perms.hasPermission(PermissionKey.userUpdate))
-                  _buildActionButton(context, Icons.edit, 'Редакт.', AppTheme.successGreen, () {
-                    _showEditUserDialog(context, ref, user);
-                  }),
-                _buildActionButton(
-                  context,
-                  Icons.map_outlined,
-                  'На карте',
-                  hasLocation ? AppTheme.primaryBlue : Theme.of(context).colorScheme.onSurface.withAlpha(60),
-                  hasLocation
-                      ? () => _open2GIS(context, lat, lng)
-                      : () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Местоположение пока неизвестно')),
-                          );
-                        },
-                ),
-                if (perms.hasPermission(PermissionKey.userUpdate))
-                  _buildActionButton(context, Icons.vpn_key, 'Пароль', AppTheme.warningOrange, () {
-                    _showChangePasswordDialog(context, ref, user);
-                  }),
-                if (perms.hasPermission(PermissionKey.actionLogRead))
-                  _buildActionButton(context, Icons.article_outlined, 'Журнал', Colors.purpleAccent, () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => ActionLogListScreen(initialUserId: user.id),
-                      ),
-                    );
-                  }),
-              ],
-            ),
-
-            if (perms.hasPermission(PermissionKey.userUpdate) ||
-                perms.hasPermission(PermissionKey.userManagePermissions)) ...[
-              const SizedBox(height: 12),
-
-              // Reassign sites button (second row)
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: [
-                  if (perms.hasPermission(PermissionKey.userUpdate))
-                    _buildActionButton(context, Icons.swap_horiz, 'Передать\nучастки', Colors.deepOrangeAccent, () {
-                      _showReassignDialog(context, ref);
-                    }),
-                  // Матрицу прав меняет только тот, кому это разрешено.
-                  if (perms.hasPermission(PermissionKey.userManagePermissions))
-                    _buildActionButton(context, Icons.tune, 'Права\nдоступа', Colors.blueAccent, () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => PermissionEditorScreen(
-                            userId: user.id,
-                            userName: _getFullName(),
-                          ),
-                        ),
-                      );
-                    }),
-                ],
-              ),
-            ],
-
-            const SizedBox(height: 24),
-
-            // Data section
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Padding(
-                padding: const EdgeInsets.only(left: 4),
-                child: Row(
+                // Avatar with camera button
+                Stack(
                   children: [
-                    Icon(Icons.list_alt, color: Theme.of(context).colorScheme.onSurface.withAlpha(140), size: 16),
-                    const SizedBox(width: 6),
-                    Text('Данные',
-                        style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 13, fontWeight: FontWeight.w500)),
+                    GestureDetector(
+                      onTap: () => _showFullscreenAvatar(context),
+                      child: Hero(
+                        tag: 'admin_avatar_${user.id}',
+                        child: UserAvatarWidget(
+                          avatarUrl: user.avatarUrl,
+                          displayName: _getFullName(),
+                          userId: user.id,
+                          radius: 40,
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      bottom: 0,
+                      right: 0,
+                      child: GestureDetector(
+                        onTap: () => _pickAndUploadAvatar(context, ref),
+                        child: Container(
+                          padding: const EdgeInsets.all(5),
+                          decoration: BoxDecoration(
+                            color: AppTheme.accent(context),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Theme.of(context).scaffoldBackgroundColor, width: 2),
+                          ),
+                          child: const Icon(Icons.camera_alt_rounded, color: Colors.white, size: 14),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
-              ),
-            ),
-            const SizedBox(height: 8),
+                const SizedBox(height: 16),
 
-            Container(
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.surface,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Column(
-                children: [
-                  _buildDataRow(context, 'ФИО', _getFullName()),
-                  _buildRowDivider(context),
-                  _buildDataRow(context, 'Должность', user.position ?? '—'),
-                  _buildRowDivider(context),
-                  _buildDataRow(context, 'Роль', user.role.title),
-                  _buildRowDivider(context),
-                  _buildDataRow(
-                    context,
-                    'Offline-доступ',
-                    user.canEditOffline ? 'Включён' : 'Отключён',
-                    valueColor: user.canEditOffline ? AppTheme.successGreen : AppTheme.errorRed,
+                // Name
+                Text(
+                  _getFullName(),
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurface,
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
                   ),
-                  _buildRowDivider(context),
-                  _buildDataRow(context, 'Создан', _formatDate(user.createdAt)),
-                  _buildRowDivider(context),
-                  _buildDataRow(
-                    context,
-                    'Последний вход',
-                    lastSeenText,
-                    valueColor: isOnline ? AppTheme.successGreen : null,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 4),
+
+                // Position
+                if (user.position?.isNotEmpty == true)
+                  Text(
+                    user.position!,
+                    style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 15),
                   ),
-                  // Кнопка «Последнее местоположение» — если есть координаты
-                  if (hasLocation) ...[
-                    _buildRowDivider(context),
-                    _buildLocationRow(context, lat, lng),
-                  ],
-                  if (perms.hasPermission(PermissionKey.userRead)) ...[
-                    _buildRowDivider(context),
-                    InkWell(
-                      onTap: () => _pingUserLocation(context, ref),
-                      borderRadius: BorderRadius.circular(10),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 34,
-                              height: 34,
-                              decoration: BoxDecoration(
-                                color: Colors.teal.withAlpha(25),
-                                borderRadius: BorderRadius.circular(9),
-                              ),
-                              child: const Icon(Icons.my_location_rounded, color: Colors.teal, size: 18),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text('Запросить координаты', style: TextStyle(color: Colors.teal, fontSize: 14.5, fontWeight: FontWeight.w600)),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    'Отправить запрос геопозиции на устройство',
-                                    style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurface.withAlpha(120)),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const Icon(Icons.send_rounded, color: Colors.teal, size: 16),
-                          ],
-                        ),
-                      ),
+                const SizedBox(height: 10),
+
+                // Online status indicator
+                IosStatusPill(
+                  label: isOnline ? 'Онлайн' : (user.isActive ? 'Оффлайн' : 'Заблокирован'),
+                  color: isOnline
+                      ? AppTheme.green(context)
+                      : (user.isActive
+                          ? Theme.of(context).colorScheme.onSurface.withAlpha(140)
+                          : AppTheme.red(context)),
+                  showDot: isOnline,
+                ),
+
+                const SizedBox(height: 24),
+
+                // Действия над пользователем — каждое по своему праву.
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    if (perms.hasPermission(PermissionKey.userUpdate))
+                      _buildActionButton(context, Icons.edit_rounded, 'Редакт.', AppTheme.green(context), () {
+                        _showEditUserDialog(context, ref, user);
+                      }),
+                    _buildActionButton(
+                      context,
+                      Icons.map_rounded,
+                      'На карте',
+                      hasLocation ? AppTheme.accent(context) : Theme.of(context).colorScheme.onSurface.withAlpha(90),
+                      hasLocation
+                          ? () => _open2GIS(context, lat, lng)
+                          : () {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Местоположение пока неизвестно')),
+                              );
+                            },
                     ),
+                    if (perms.hasPermission(PermissionKey.userUpdate))
+                      _buildActionButton(context, Icons.vpn_key_rounded, 'Пароль', AppTheme.orange(context), () {
+                        _showChangePasswordDialog(context, ref, user);
+                      }),
+                    if (perms.hasPermission(PermissionKey.actionLogRead))
+                      _buildActionButton(context, Icons.article_rounded, 'Журнал', Colors.purpleAccent, () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => ActionLogListScreen(initialUserId: user.id),
+                          ),
+                        );
+                      }),
                   ],
-                  if (perms.hasPermission(PermissionKey.actionLogRead)) ...[
-                    _buildRowDivider(context),
-                    InkWell(
-                      onTap: () => _showUserAccountActivity(context, ref),
-                      borderRadius: BorderRadius.circular(10),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 34,
-                              height: 34,
-                              decoration: BoxDecoration(
-                                color: Colors.indigo.withAlpha(25),
-                                borderRadius: BorderRadius.circular(9),
-                              ),
-                              child: const Icon(Icons.manage_history_rounded, color: Colors.indigo, size: 18),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text('История изменений', style: TextStyle(color: Colors.indigo, fontSize: 14.5, fontWeight: FontWeight.w600)),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    'Входы, выходы и изменения профиля',
-                                    style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurface.withAlpha(120)),
-                                  ),
-                                ],
+                ),
+
+                if (perms.hasPermission(PermissionKey.userUpdate) ||
+                    perms.hasPermission(PermissionKey.userManagePermissions)) ...[
+                  const SizedBox(height: 14),
+
+                  // Reassign sites button (second row)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      if (perms.hasPermission(PermissionKey.userUpdate))
+                        _buildActionButton(context, Icons.swap_horiz_rounded, 'Передать\nучастки', Colors.deepOrangeAccent, () {
+                          _showReassignDialog(context, ref);
+                        }),
+                      // Матрицу прав меняет только тот, кому это разрешено.
+                      if (perms.hasPermission(PermissionKey.userManagePermissions))
+                        _buildActionButton(context, Icons.tune_rounded, 'Права\nдоступа', Colors.blueAccent, () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => PermissionEditorScreen(
+                                userId: user.id,
+                                userName: _getFullName(),
                               ),
                             ),
-                            const Icon(Icons.chevron_right_rounded, color: Colors.indigo, size: 20),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
+                          );
+                        }),
+                    ],
+                  ),
                 ],
-              ),
-            ),
 
-            const SizedBox(height: 40),
-          ],
+                const SizedBox(height: 24),
+
+                // Data section
+                const Align(
+                  alignment: Alignment.centerLeft,
+                  child: IosSectionHeader('Данные'),
+                ),
+
+                IosGlassCard(
+                  child: Column(
+                    children: [
+                      _buildDataRow(context, 'ФИО', _getFullName()),
+                      _buildRowDivider(context),
+                      _buildDataRow(context, 'Должность', user.position ?? '—'),
+                      _buildRowDivider(context),
+                      _buildDataRow(context, 'Роль', user.role.title),
+                      _buildRowDivider(context),
+                      _buildDataRow(
+                        context,
+                        'Offline-доступ',
+                        user.canEditOffline ? 'Включён' : 'Отключён',
+                        valueColor: user.canEditOffline ? AppTheme.green(context) : AppTheme.red(context),
+                      ),
+                      _buildRowDivider(context),
+                      _buildDataRow(context, 'Создан', _formatDate(user.createdAt)),
+                      _buildRowDivider(context),
+                      _buildDataRow(
+                        context,
+                        'Последний вход',
+                        lastSeenText,
+                        valueColor: isOnline ? AppTheme.green(context) : null,
+                      ),
+                      // Кнопка «Последнее местоположение» — если есть координаты
+                      if (hasLocation) ...[
+                        _buildRowDivider(context),
+                        _buildLocationRow(context, lat, lng),
+                      ],
+                      if (perms.hasPermission(PermissionKey.userRead)) ...[
+                        _buildRowDivider(context),
+                        IosNavTile(
+                          icon: Icons.my_location_rounded,
+                          iconColor: Colors.teal,
+                          title: 'Запросить координаты',
+                          subtitle: 'Отправить запрос геопозиции на устройство',
+                          trailing: const Icon(Icons.send_rounded, color: Colors.teal, size: 16),
+                          showChevron: false,
+                          onTap: () => _pingUserLocation(context, ref),
+                        ),
+                      ],
+                      if (perms.hasPermission(PermissionKey.actionLogRead)) ...[
+                        _buildRowDivider(context),
+                        IosNavTile(
+                          icon: Icons.manage_history_rounded,
+                          iconColor: Colors.indigo,
+                          title: 'История изменений',
+                          subtitle: 'Входы, выходы и изменения профиля',
+                          onTap: () => _showUserAccountActivity(context, ref),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 40),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -3239,6 +3059,7 @@ class UserProfileScreen extends ConsumerWidget {
         ),
       );
       await Future.delayed(const Duration(seconds: 2));
+      if (!context.mounted) return;
       await _refreshLatestLocation(context, ref, silentIfMissing: true);
     } on DioException catch (e) {
       if (!context.mounted) return;
@@ -3417,7 +3238,6 @@ class UserProfileScreen extends ConsumerWidget {
       return lines.join('\n');
     }
 
-    final surfaceColor = Theme.of(context).colorScheme.surface;
     final onSurfaceColor = Theme.of(context).colorScheme.onSurface;
 
     await showModalBottomSheet<void>(
@@ -3425,65 +3245,26 @@ class UserProfileScreen extends ConsumerWidget {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => Container(
-        height: MediaQuery.of(ctx).size.height * 0.75,
+        height: MediaQuery.of(ctx).size.height * 0.78,
         decoration: BoxDecoration(
-          color: surfaceColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+          color: Theme.of(ctx).scaffoldBackgroundColor,
+          borderRadius: const BorderRadius.vertical(
+            top: Radius.circular(AppTheme.sheetCornerRadius),
+          ),
+          border: Border(
+            top: BorderSide(color: AppTheme.glassBorder(ctx), width: 0.9),
+          ),
         ),
+        clipBehavior: Clip.antiAlias,
         child: Column(
           children: [
-            // Grab handle
-            Center(
-              child: Container(
-                margin: const EdgeInsets.only(top: 10, bottom: 6),
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: onSurfaceColor.withAlpha(50),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
+            IosSheetHeader(
+              title: 'История профиля',
+              subtitle: _getFullName(),
+              icon: Icons.manage_history_rounded,
+              iconColor: Colors.indigo,
+              onClose: () => Navigator.pop(ctx),
             ),
-            // Header
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 8, 8),
-              child: Row(
-                children: [
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: Colors.indigo.withAlpha(25),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(Icons.manage_history_rounded, color: Colors.indigo, size: 20),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'История профиля',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _getFullName(),
-                          style: TextStyle(fontSize: 13, color: onSurfaceColor.withAlpha(150)),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close_rounded),
-                    onPressed: () => Navigator.pop(ctx),
-                  ),
-                ],
-              ),
-            ),
-            Divider(height: 1, color: onSurfaceColor.withAlpha(20)),
             // Body
             Expanded(
               child: FutureBuilder<List<Map<String, dynamic>>>(
@@ -3493,50 +3274,24 @@ class UserProfileScreen extends ConsumerWidget {
                     return const Center(child: CircularProgressIndicator());
                   }
                   if (snap.hasError) {
-                    return Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.error_outline_rounded, size: 48, color: AppTheme.errorRed.withAlpha(180)),
-                            const SizedBox(height: 12),
-                            const Text('Не удалось загрузить историю', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
-                            const SizedBox(height: 6),
-                            Text(
-                              '${snap.error}',
-                              style: TextStyle(fontSize: 12, color: onSurfaceColor.withAlpha(120)),
-                              textAlign: TextAlign.center,
-                            ),
-                          ],
-                        ),
-                      ),
+                    return IosEmptyState(
+                      icon: Icons.error_outline_rounded,
+                      iconColor: AppTheme.red(ctx),
+                      title: 'Не удалось загрузить историю',
+                      subtitle: '${snap.error}',
                     );
                   }
                   final items = snap.data ?? const [];
                   if (items.isEmpty) {
-                    return Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.history_toggle_off_rounded, size: 48, color: onSurfaceColor.withAlpha(60)),
-                            const SizedBox(height: 12),
-                            const Text('Записей пока нет', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
-                            const SizedBox(height: 6),
-                            Text(
-                              'История появится после первого входа\nили изменения профиля',
-                              style: TextStyle(fontSize: 13, color: onSurfaceColor.withAlpha(120)),
-                              textAlign: TextAlign.center,
-                            ),
-                          ],
-                        ),
-                      ),
+                    return const IosEmptyState(
+                      icon: Icons.history_toggle_off_rounded,
+                      iconColor: Colors.indigo,
+                      title: 'Записей пока нет',
+                      subtitle: 'История появится после первого входа\nили изменения профиля',
                     );
                   }
                   return ListView.builder(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                     itemCount: items.length,
                     itemBuilder: (_, i) {
                       final row = items[i];
@@ -3549,103 +3304,79 @@ class UserProfileScreen extends ConsumerWidget {
                       final changeText = buildChangeText(row);
                       final showActor = actorName.isNotEmpty && action != 'login' && action != 'logout';
 
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Card(
-                          elevation: 0,
-                          margin: EdgeInsets.zero,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          color: onSurfaceColor.withAlpha(12),
-                          child: IntrinsicHeight(
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                // Цветная боковая полоска
-                                Container(
-                                  width: 4,
-                                  decoration: BoxDecoration(
-                                    color: color,
-                                    borderRadius: const BorderRadius.only(
-                                      topLeft: Radius.circular(12),
-                                      bottomLeft: Radius.circular(12),
-                                    ),
-                                  ),
-                                ),
-                                // Содержимое
-                                Expanded(
-                                  child: Padding(
-                                    padding: const EdgeInsets.fromLTRB(12, 12, 14, 12),
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        // Первая строка: иконка + название + время
-                                        Row(
-                                          children: [
-                                            Container(
-                                              width: 32,
-                                              height: 32,
-                                              decoration: BoxDecoration(
-                                                color: color.withAlpha(25),
-                                                borderRadius: BorderRadius.circular(8),
-                                              ),
-                                              child: Icon(icon, color: color, size: 17),
-                                            ),
-                                            const SizedBox(width: 10),
-                                            Expanded(
-                                              child: Text(
-                                                label,
-                                                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 8),
-                                        // Мета-информация: время и автор
-                                        Row(
-                                          children: [
-                                            Icon(Icons.schedule_rounded, size: 13, color: onSurfaceColor.withAlpha(100)),
-                                            const SizedBox(width: 4),
-                                            Text(
-                                              ts,
-                                              style: TextStyle(fontSize: 12, color: onSurfaceColor.withAlpha(120)),
-                                            ),
-                                            if (showActor) ...[
-                                              const SizedBox(width: 14),
-                                              Icon(Icons.person_outline_rounded, size: 13, color: onSurfaceColor.withAlpha(100)),
-                                              const SizedBox(width: 4),
-                                              Expanded(
-                                                child: Text(
-                                                  actorName,
-                                                  style: TextStyle(fontSize: 12, color: onSurfaceColor.withAlpha(120)),
-                                                  overflow: TextOverflow.ellipsis,
-                                                ),
-                                              ),
-                                            ],
-                                          ],
-                                        ),
-                                        // Детали изменений
-                                        if (changeText.isNotEmpty) ...[
-                                          const SizedBox(height: 8),
-                                          Container(
-                                            width: double.infinity,
-                                            padding: const EdgeInsets.all(10),
-                                            decoration: BoxDecoration(
-                                              color: onSurfaceColor.withAlpha(8),
-                                              borderRadius: BorderRadius.circular(8),
-                                              border: Border.all(color: onSurfaceColor.withAlpha(15)),
-                                            ),
+                      return IosGlassCard(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        child: IntrinsicHeight(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Container(width: 4, color: color),
+                              Expanded(
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(12, 12, 14, 12),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          IosSquircleIcon(
+                                            icon: icon,
+                                            color: color,
+                                            size: 30,
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Expanded(
                                             child: Text(
-                                              changeText,
-                                              style: TextStyle(fontSize: 12.5, color: onSurfaceColor.withAlpha(160), height: 1.5),
+                                              label,
+                                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                                             ),
                                           ),
                                         ],
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Row(
+                                        children: [
+                                          Icon(Icons.schedule_rounded, size: 13, color: onSurfaceColor.withAlpha(110)),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            ts,
+                                            style: TextStyle(fontSize: 12, color: onSurfaceColor.withAlpha(130)),
+                                          ),
+                                          if (showActor) ...[
+                                            const SizedBox(width: 14),
+                                            Icon(Icons.person_outline_rounded, size: 13, color: onSurfaceColor.withAlpha(110)),
+                                            const SizedBox(width: 4),
+                                            Expanded(
+                                              child: Text(
+                                                actorName,
+                                                style: TextStyle(fontSize: 12, color: onSurfaceColor.withAlpha(130)),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                      if (changeText.isNotEmpty) ...[
+                                        const SizedBox(height: 8),
+                                        Container(
+                                          width: double.infinity,
+                                          padding: const EdgeInsets.all(10),
+                                          decoration: BoxDecoration(
+                                            color: AppTheme.subtleFill(ctx),
+                                            borderRadius: BorderRadius.circular(10),
+                                            border: Border.all(color: onSurfaceColor.withAlpha(15)),
+                                          ),
+                                          child: Text(
+                                            changeText,
+                                            style: TextStyle(fontSize: 12.5, color: onSurfaceColor.withAlpha(175), height: 1.5),
+                                          ),
+                                        ),
                                       ],
-                                    ),
+                                    ],
                                   ),
                                 ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ),
                         ),
                       );
@@ -3661,54 +3392,19 @@ class UserProfileScreen extends ConsumerWidget {
   }
 
   Widget _buildLocationRow(BuildContext context, double lat, double lng) {
-    return InkWell(
-      onTap: () => _open2GIS(context, lat, lng),
-      borderRadius: BorderRadius.circular(10),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Row(
-          children: [
-            Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: Colors.blue.withAlpha(25),
-                borderRadius: BorderRadius.circular(9),
-              ),
-              child: const Icon(Icons.location_on_rounded, color: Colors.blue, size: 18),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Последнее местоположение', style: TextStyle(color: Colors.blue, fontSize: 14.5, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${lat.toStringAsFixed(5)}, ${lng.toStringAsFixed(5)}',
-                    style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurface.withAlpha(120)),
-                  ),
-                ],
-              ),
-            ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: Colors.blue.withAlpha(22),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.open_in_new_rounded, color: Colors.blue, size: 14),
-                  SizedBox(width: 4),
-                  Text('2GIS', style: TextStyle(color: Colors.blue, fontSize: 12.5, fontWeight: FontWeight.w600)),
-                ],
-              ),
-            ),
-          ],
-        ),
+    final accent = AppTheme.accent(context);
+    return IosNavTile(
+      icon: Icons.location_on_rounded,
+      iconColor: accent,
+      title: 'Последнее местоположение',
+      subtitle: '${lat.toStringAsFixed(5)}, ${lng.toStringAsFixed(5)}',
+      showChevron: false,
+      trailing: IosStatusPill(
+        label: '2GIS',
+        icon: Icons.open_in_new_rounded,
+        color: accent,
       ),
+      onTap: () => _open2GIS(context, lat, lng),
     );
   }
 
@@ -3717,20 +3413,21 @@ class UserProfileScreen extends ConsumerWidget {
       onTap: onTap,
       child: Column(
         children: [
-          Container(
-            width: 52,
-            height: 52,
-            decoration: BoxDecoration(
-              color: color.withAlpha(30),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            alignment: Alignment.center,
-            child: Icon(icon, color: color, size: 24),
+          IosSquircleIcon(
+            icon: icon,
+            color: color,
+            size: 50,
+            iconSize: 24,
           ),
           const SizedBox(height: 6),
           Text(
             label,
-            style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 12),
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurface.withAlpha(160),
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+            ),
           ),
         ],
       ),
@@ -3804,17 +3501,7 @@ class UserProfileScreen extends ConsumerWidget {
                 style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15),
                 decoration: InputDecoration(
                   labelText: label,
-                  labelStyle: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(130), fontSize: 14),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    borderSide: BorderSide(color: Theme.of(context).colorScheme.onSurface.withAlpha(40)),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    borderSide: const BorderSide(color: AppTheme.primaryBlue),
-                  ),
+                  isDense: true,
                 ),
               ),
             );
@@ -3904,9 +3591,8 @@ class UserProfileScreen extends ConsumerWidget {
                             ],
                           ),
                         ),
-                        Switch(
+                        Switch.adaptive(
                           value: canEditOffline,
-                          activeThumbColor: AppTheme.primaryBlue,
                           onChanged: (v) => setDialogState(() => canEditOffline = v),
                         ),
                       ],
@@ -4010,21 +3696,10 @@ class UserProfileScreen extends ConsumerWidget {
                   controller: passwordCtrl,
                   obscureText: true,
                   style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15),
-                  decoration: InputDecoration(
+                  decoration: const InputDecoration(
                     labelText: 'Новый пароль',
-                    labelStyle: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(130), fontSize: 14),
                     helperText: 'Минимум 8 символов, заглавная, строчная, цифра',
-                    helperStyle: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(97), fontSize: 12),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide: BorderSide(color: Theme.of(context).colorScheme.onSurface.withAlpha(40)),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide: const BorderSide(color: AppTheme.primaryBlue),
-                    ),
+                    isDense: true,
                   ),
                 ),
               ],

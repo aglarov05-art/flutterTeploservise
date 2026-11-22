@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../services/base_api_service.dart';
 import '../../services/file_export_helper.dart';
+import '../../widgets/ios_ui.dart';
+import '../../utils/app_theme.dart';
 import 'reports.dart';
 import 'report_sections/report_sections.dart';
 
@@ -446,18 +448,18 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
         color: isChecked ? s.color.withAlpha(isDark ? 25 : 15) : Colors.transparent,
         border: Border.all(color: isChecked ? s.color.withAlpha(80) : Colors.transparent, width: 1),
       ),
-      child: CheckboxListTile(
+      child: SwitchListTile.adaptive(
         value: isChecked,
-        onChanged: (v) => setState(() => _sections[s.key] = v ?? false),
-        secondary: Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(color: s.color.withAlpha(isDark ? 40 : 25), borderRadius: BorderRadius.circular(10)),
-          child: Icon(s.icon, size: 20, color: s.color),
+        onChanged: (v) => setState(() => _sections[s.key] = v),
+        secondary: IosSquircleIcon(
+          icon: s.icon,
+          color: s.color,
+          size: 36,
+          iconSize: 20,
         ),
         title: Text(s.title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
         subtitle: Text(s.subtitle, style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant)),
         dense: true,
-        controlAffinity: ListTileControlAffinity.trailing,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
     );
@@ -502,15 +504,9 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
     required IconData icon, required String title, required String subtitle,
     required Widget child,
   }) {
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        color: isDark ? theme.colorScheme.surface : Colors.white,
-        border: Border.all(color: theme.dividerColor.withAlpha(isDark ? 30 : 60)),
-        boxShadow: isDark ? null : [
-          BoxShadow(color: Colors.black.withAlpha(8), blurRadius: 12, offset: const Offset(0, 4)),
-        ],
-      ),
+    return IosGlassCard(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: EdgeInsets.zero,
       child: Column(
         children: [
           Padding(
@@ -531,7 +527,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
               ],
             ),
           ),
-          Divider(height: 1, color: theme.dividerColor.withAlpha(40)),
+          Divider(height: 1, color: AppTheme.glassBorder(context)),
           Padding(padding: const EdgeInsets.all(12), child: child),
         ],
       ),
@@ -550,7 +546,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
           autofocus: true,
           decoration: InputDecoration(
             hintText: 'Например: 100',
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius)),
             prefixIcon: const Icon(Icons.format_list_numbered),
           ),
           onSubmitted: (v) {
@@ -605,21 +601,19 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
     if (_allPeriods.isEmpty) return;
     showModalBottomSheet(
       context: context,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
+      ),
       builder: (ctx) => SizedBox(
         height: 400,
         child: Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  const Text('Выбор периода', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-                  const Spacer(),
-                  IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
-                ],
-              ),
+            IosSheetHeader(
+              title: 'Выбор периода',
+              icon: Icons.calendar_month,
+              onClose: () => Navigator.pop(ctx),
             ),
-            const Divider(height: 1),
+            Divider(height: 1, color: AppTheme.glassBorder(context)),
             Expanded(
               child: ListView.builder(
                 itemCount: _allPeriods.length,
@@ -666,6 +660,9 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
       await showModalBottomSheet(
         context: context,
         isScrollControlled: true,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
+        ),
         builder: (ctx) {
           final searchCtrl = TextEditingController();
           var filtered = locations;
@@ -674,21 +671,16 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
               initialChildSize: 0.7, minChildSize: 0.4, maxChildSize: 0.9, expand: false,
               builder: (_, scrollCtrl) => Column(
                 children: [
-                  Container(
-                    margin: const EdgeInsets.only(top: 8),
-                    width: 40, height: 4,
-                    decoration: BoxDecoration(color: Colors.grey.shade400, borderRadius: BorderRadius.circular(2)),
+                  IosSheetHeader(
+                    title: 'Выбор дома',
+                    icon: Icons.home_work_outlined,
+                    onClose: () => Navigator.pop(ctx),
                   ),
                   Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: TextField(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    child: IosSearchBar(
                       controller: searchCtrl,
-                      decoration: InputDecoration(
-                        hintText: 'Поиск дома...',
-                        prefixIcon: const Icon(Icons.search, size: 20),
-                        isDense: true,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                      ),
+                      hintText: 'Поиск дома...',
                       onChanged: (q) {
                         setSheetState(() {
                           filtered = locations.where((l) =>
@@ -703,7 +695,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
                       controller: scrollCtrl,
                       children: [
                         ListTile(
-                          leading: const Icon(Icons.public, color: Colors.blue),
+                          leading: Icon(Icons.public, color: AppTheme.accent(context)),
                           title: const Text('Все дома', style: TextStyle(fontWeight: FontWeight.w600)),
                           selected: _selectedLocationId == null,
                           onTap: () {
@@ -829,17 +821,11 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.error_outline, size: 64, color: Colors.red),
-              const SizedBox(height: 16),
-              Text('Ошибка', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: theme.colorScheme.onSurface)),
-              const SizedBox(height: 8),
-              Text(_error!, style: TextStyle(fontSize: 13, color: theme.colorScheme.onSurfaceVariant), textAlign: TextAlign.center),
-              const SizedBox(height: 24),
-              FilledButton(onPressed: _generateReport, child: const Text('Повторить')),
-            ],
+          child: IosEmptyState(
+            icon: Icons.error_outline,
+            title: 'Ошибка',
+            subtitle: _error!,
+            action: FilledButton(onPressed: _generateReport, child: const Text('Повторить')),
           ),
         ),
       );
@@ -958,43 +944,13 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
   }
 
   Widget _filterChipWidget(IconData icon, String label, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: color.withAlpha(20),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withAlpha(50)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 14, color: color),
-          const SizedBox(width: 6),
-          Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color)),
-        ],
-      ),
-    );
+    return IosStatusPill(label: label, color: color, icon: icon);
   }
 
   Widget _buildSearchBar(ThemeData theme, bool isDark) {
-    return TextField(
+    return IosSearchBar(
       controller: _searchController,
-      decoration: InputDecoration(
-        hintText: 'Поиск: ФИО или дом,кв (напр. 33,4)',
-        hintStyle: TextStyle(fontSize: 13, color: theme.colorScheme.onSurfaceVariant.withAlpha(150)),
-        prefixIcon: const Icon(Icons.search, size: 20),
-        suffixIcon: _searchQuery.isNotEmpty
-            ? IconButton(
-                icon: const Icon(Icons.close, size: 18),
-                onPressed: () => setState(() { _searchController.clear(); _searchQuery = ''; }),
-              )
-            : null,
-        isDense: true,
-        filled: true,
-        fillColor: isDark ? theme.colorScheme.surfaceContainerHigh : Colors.grey.shade100,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
-        contentPadding: const EdgeInsets.symmetric(vertical: 12),
-      ),
+      hintText: 'Поиск: ФИО или дом,кв (напр. 33,4)',
       onChanged: (v) => setState(() => _searchQuery = v.trim()),
     );
   }
@@ -1104,21 +1060,18 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius))),
       builder: (ctx) => DraggableScrollableSheet(
         initialChildSize: 0.65, minChildSize: 0.4, maxChildSize: 0.9, expand: false,
         builder: (_, scrollCtrl) => ListView(
           controller: scrollCtrl,
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
           children: [
-            Center(
-              child: Container(
-                width: 40, height: 4,
-                margin: const EdgeInsets.only(bottom: 16),
-                decoration: BoxDecoration(color: Colors.grey.shade400, borderRadius: BorderRadius.circular(2)),
-              ),
+            IosSheetHeader(
+              title: doc['fio'] ?? 'Без имени',
+              icon: Icons.person_outline,
+              onClose: () => Navigator.pop(ctx),
             ),
-            Text(doc['fio'] ?? 'Без имени', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
             if ((doc['location_name'] ?? '').toString().isNotEmpty)
               _detailRow(Icons.apartment, 'Дом', doc['location_name'].toString()),

@@ -1,0 +1,841 @@
+import 'package:flutter/material.dart';
+import '../utils/app_theme.dart';
+
+/// Единая библиотека UI-компонентов в стиле **iOS 27.2.1** (Liquid Glass,
+/// Inset Grouped, Squircle Icons, Capsule Controls, Sheet Headers).
+///
+/// Используется по всему приложению, чтобы каждый экран, модалка и карточка
+/// ощущались как часть одной цельной системы.
+
+/// Фирменная iOS-иконка в скруглённом квадрате (squircle) с мягким градиентом
+/// и тонким световым бликом сверху.
+class IosSquircleIcon extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final Color? secondaryColor;
+  final double size;
+  final double? iconSize;
+
+  const IosSquircleIcon({
+    super.key,
+    required this.icon,
+    required this.color,
+    this.secondaryColor,
+    this.size = 32,
+    this.iconSize,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final topColor = Color.lerp(color, Colors.white, 0.18) ?? color;
+    final bottomColor =
+        secondaryColor ?? (Color.lerp(color, Colors.black, 0.14) ?? color);
+    final radius = size * 0.27;
+
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [topColor, bottomColor],
+        ),
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(
+          color: Colors.white.withAlpha(42),
+          width: 0.6,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: color.withAlpha(50),
+            blurRadius: size * 0.24,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      alignment: Alignment.center,
+      child: Icon(
+        icon,
+        color: Colors.white,
+        size: iconSize ?? size * 0.56,
+      ),
+    );
+  }
+}
+
+/// Одиночная карточка в стиле iOS 27.2.1 (скругление 20, тонкая стеклянная кромка).
+class IosGlassCard extends StatelessWidget {
+  final Widget child;
+  final EdgeInsetsGeometry? padding;
+  final EdgeInsetsGeometry? margin;
+  final VoidCallback? onTap;
+  final Color? tintColor;
+  final double borderRadius;
+
+  const IosGlassCard({
+    super.key,
+    required this.child,
+    this.padding,
+    this.margin,
+    this.onTap,
+    this.tintColor,
+    this.borderRadius = AppTheme.cardCornerRadius,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final surface = Theme.of(context).colorScheme.surface;
+    final bgColor = tintColor != null
+        ? Color.alphaBlend(
+            tintColor!.withAlpha(isDark ? 26 : 16),
+            surface,
+          )
+        : surface;
+
+    final inner = padding != null ? Padding(padding: padding!, child: child) : child;
+
+    return Container(
+      margin: margin,
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(borderRadius),
+        border: Border.all(
+          color: tintColor != null
+              ? tintColor!.withAlpha(isDark ? 65 : 50)
+              : AppTheme.glassBorder(context),
+          width: AppTheme.cardBorderWidth,
+        ),
+        boxShadow: AppTheme.cardShadow(context),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: onTap != null
+          ? Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: onTap,
+                borderRadius: BorderRadius.circular(borderRadius),
+                child: inner,
+              ),
+            )
+          : inner,
+    );
+  }
+}
+
+/// Inset Grouped секция iOS с опциональным заголовком, авто-разделителями и футером.
+class IosGroupedSection extends StatelessWidget {
+  final String? header;
+  final String? footer;
+  final List<Widget> children;
+  final double dividerIndent;
+  final EdgeInsetsGeometry? margin;
+
+  const IosGroupedSection({
+    super.key,
+    this.header,
+    this.footer,
+    required this.children,
+    this.dividerIndent = 60,
+    this.margin,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (children.isEmpty) return const SizedBox.shrink();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+
+    return Padding(
+      padding: margin ?? EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (header != null && header!.isNotEmpty) IosSectionHeader(header!),
+          IosGlassCard(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (int i = 0; i < children.length; i++) ...[
+                  children[i],
+                  if (i < children.length - 1)
+                    Divider(
+                      height: 0.75,
+                      thickness: 0.75,
+                      color: onSurface.withAlpha(isDark ? 18 : 14),
+                      indent: dividerIndent,
+                      endIndent: 16,
+                    ),
+                ],
+              ],
+            ),
+          ),
+          if (footer != null && footer!.isNotEmpty) IosSectionFooter(footer!),
+        ],
+      ),
+    );
+  }
+}
+
+/// Заголовок группы в стиле iOS Settings.
+class IosSectionHeader extends StatelessWidget {
+  final String text;
+  final EdgeInsetsGeometry padding;
+
+  const IosSectionHeader(
+    this.text, {
+    super.key,
+    this.padding = const EdgeInsets.fromLTRB(16, 0, 16, 8),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return Padding(
+      padding: padding,
+      child: Text(
+        text.toUpperCase(),
+        style: TextStyle(
+          color: onSurface.withAlpha(135),
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.6,
+        ),
+      ),
+    );
+  }
+}
+
+/// Пояснение под группой iOS.
+class IosSectionFooter extends StatelessWidget {
+  final String text;
+  final EdgeInsetsGeometry padding;
+
+  const IosSectionFooter(
+    this.text, {
+    super.key,
+    this.padding = const EdgeInsets.fromLTRB(16, 7, 16, 0),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return Padding(
+      padding: padding,
+      child: Text(
+        text,
+        style: TextStyle(
+          color: onSurface.withAlpha(115),
+          fontSize: 12.5,
+          height: 1.35,
+        ),
+      ),
+    );
+  }
+}
+
+/// Круглая полупрозрачная стеклянная кнопка (закрытие, действия в шапке/на карте).
+class IosCircleIconButton extends StatelessWidget {
+  final IconData icon;
+  final VoidCallback? onPressed;
+  final String? tooltip;
+  final Color? iconColor;
+  final double size;
+  final double iconSize;
+
+  const IosCircleIconButton({
+    super.key,
+    required this.icon,
+    required this.onPressed,
+    this.tooltip,
+    this.iconColor,
+    this.size = 36,
+    this.iconSize = 19,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+
+    final btn = Material(
+      color: isDark ? Colors.white.withAlpha(18) : Colors.black.withAlpha(12),
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onPressed,
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: Icon(
+            icon,
+            color: iconColor ?? onSurface.withAlpha(205),
+            size: iconSize,
+          ),
+        ),
+      ),
+    );
+
+    if (tooltip != null) {
+      return Tooltip(message: tooltip!, child: btn);
+    }
+    return btn;
+  }
+}
+
+/// Единая шапка для всех Bottom Sheet в стиле iOS 27.2.1:
+/// grab handle + squircle-иконка + заголовок/подзаголовок + круглая кнопка закрытия.
+class IosSheetHeader extends StatelessWidget {
+  final String title;
+  final String? subtitle;
+  final IconData? icon;
+  final Color? iconColor;
+  final List<Widget> actions;
+  final VoidCallback? onClose;
+  final bool showHandle;
+
+  const IosSheetHeader({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.icon,
+    this.iconColor,
+    this.actions = const [],
+    this.onClose,
+    this.showHandle = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (showHandle)
+          Center(
+            child: Container(
+              margin: const EdgeInsets.only(top: 10, bottom: 6),
+              width: 38,
+              height: 4,
+              decoration: BoxDecoration(
+                color: onSurface.withAlpha(55),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 12, 12),
+          child: Row(
+            children: [
+              if (icon != null) ...[
+                IosSquircleIcon(
+                  icon: icon!,
+                  color: iconColor ?? AppTheme.accent(context),
+                  size: 36,
+                ),
+                const SizedBox(width: 12),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: onSurface,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.25,
+                      ),
+                    ),
+                    if (subtitle != null && subtitle!.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: onSurface.withAlpha(140),
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              ...actions,
+              const SizedBox(width: 4),
+              IosCircleIconButton(
+                icon: Icons.close_rounded,
+                tooltip: 'Закрыть',
+                size: 32,
+                iconSize: 18,
+                onPressed: onClose ?? () => Navigator.pop(context),
+              ),
+            ],
+          ),
+        ),
+        Divider(height: 0.75, thickness: 0.75, color: onSurface.withAlpha(18)),
+      ],
+    );
+  }
+}
+
+/// Капсульная стеклянная строка поиска iOS 27.2.1.
+class IosSearchBar extends StatelessWidget {
+  final TextEditingController controller;
+  final FocusNode? focusNode;
+  final String hintText;
+  final ValueChanged<String>? onChanged;
+  final VoidCallback? onClear;
+  final VoidCallback? onSubmitted;
+
+  const IosSearchBar({
+    super.key,
+    required this.controller,
+    this.focusNode,
+    this.hintText = 'Поиск...',
+    this.onChanged,
+    this.onClear,
+    this.onSubmitted,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final hasText = controller.text.isNotEmpty;
+
+    return Container(
+      height: 44,
+      decoration: BoxDecoration(
+        color: isDark ? AppTheme.secondaryDarkBackground : Colors.white,
+        borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: 0.8,
+        ),
+        boxShadow: AppTheme.cardShadow(context),
+      ),
+      child: TextField(
+        controller: controller,
+        focusNode: focusNode,
+        onChanged: onChanged,
+        onSubmitted: onSubmitted != null ? (_) => onSubmitted!() : null,
+        textInputAction: TextInputAction.search,
+        style: TextStyle(color: onSurface, fontSize: 15),
+        decoration: InputDecoration(
+          filled: false,
+          hintText: hintText,
+          hintStyle: TextStyle(color: onSurface.withAlpha(110), fontSize: 15),
+          prefixIcon: Icon(
+            Icons.search_rounded,
+            color: onSurface.withAlpha(125),
+            size: 20,
+          ),
+          suffixIcon: hasText
+              ? IconButton(
+                  tooltip: 'Очистить',
+                  icon: Icon(
+                    Icons.cancel_rounded,
+                    color: onSurface.withAlpha(115),
+                    size: 18,
+                  ),
+                  onPressed: () {
+                    controller.clear();
+                    onChanged?.call('');
+                    onClear?.call();
+                  },
+                )
+              : null,
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+          isDense: true,
+        ),
+      ),
+    );
+  }
+}
+
+/// Нативный iOS Segmented Control (плавная таблетка-переключатель).
+class IosSegmentedControl<T> extends StatelessWidget {
+  final Map<T, String> segments;
+  final T selected;
+  final ValueChanged<T> onChanged;
+
+  const IosSegmentedControl({
+    super.key,
+    required this.segments,
+    required this.selected,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: isDark ? Colors.white.withAlpha(14) : Colors.black.withAlpha(14),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: segments.entries.map((entry) {
+          final isSelected = entry.key == selected;
+          return Expanded(
+            child: GestureDetector(
+              onTap: () => onChanged(entry.key),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+                decoration: BoxDecoration(
+                  color: isSelected
+                      ? (isDark ? AppTheme.quaternaryDarkBackground : Colors.white)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(9),
+                  boxShadow: isSelected && !isDark
+                      ? [
+                          BoxShadow(
+                            color: Colors.black.withAlpha(18),
+                            blurRadius: 4,
+                            offset: const Offset(0, 1),
+                          ),
+                        ]
+                      : null,
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  entry.value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: isSelected ? onSurface : onSurface.withAlpha(145),
+                    fontSize: 13.5,
+                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+}
+
+/// Навигационная строка iOS с squircle-иконкой, подписью, бейджем и стрелкой.
+class IosNavTile extends StatelessWidget {
+  final IconData icon;
+  final Color iconColor;
+  final Color? secondaryIconColor;
+  final String title;
+  final String? subtitle;
+  final String? trailingText;
+  final Widget? trailing;
+  final int badgeCount;
+  final bool badgeIsError;
+  final bool showChevron;
+  final bool isDestructive;
+  final VoidCallback? onTap;
+
+  const IosNavTile({
+    super.key,
+    required this.icon,
+    required this.iconColor,
+    this.secondaryIconColor,
+    required this.title,
+    this.subtitle,
+    this.trailingText,
+    this.trailing,
+    this.badgeCount = 0,
+    this.badgeIsError = false,
+    this.showChevron = true,
+    this.isDestructive = false,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final accent = AppTheme.accent(context);
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          child: Row(
+            children: [
+              IosSquircleIcon(
+                icon: icon,
+                color: iconColor,
+                secondaryColor: secondaryIconColor,
+                size: 32,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        color: isDestructive ? AppTheme.red(context) : onSurface,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w500,
+                        letterSpacing: -0.15,
+                      ),
+                    ),
+                    if (subtitle != null && subtitle!.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: onSurface.withAlpha(135),
+                          fontSize: 12.5,
+                          height: 1.25,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (trailing != null) ...[
+                const SizedBox(width: 8),
+                trailing!,
+              ] else if (badgeCount > 0) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: badgeIsError ? AppTheme.red(context) : accent,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    badgeCount > 99 ? '99+' : '$badgeCount',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ] else if (trailingText != null && trailingText!.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Text(
+                  trailingText!,
+                  style: TextStyle(color: onSurface.withAlpha(130), fontSize: 13.5),
+                ),
+              ],
+              if (showChevron) ...[
+                const SizedBox(width: 4),
+                Icon(Icons.chevron_right_rounded, color: onSurface.withAlpha(90), size: 20),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Статусная капсула (пилюля) с цветной точкой или иконкой.
+class IosStatusPill extends StatelessWidget {
+  final String label;
+  final Color color;
+  final IconData? icon;
+  final bool showDot;
+
+  const IosStatusPill({
+    super.key,
+    required this.label,
+    required this.color,
+    this.icon,
+    this.showDot = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withAlpha(isDark ? 36 : 24),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withAlpha(isDark ? 70 : 50), width: 0.7),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (showDot) ...[
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 6),
+          ] else if (icon != null) ...[
+            Icon(icon, size: 13, color: color),
+            const SizedBox(width: 5),
+          ],
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Дружелюбный пустой экран в стиле iOS 27.2.1.
+class IosEmptyState extends StatelessWidget {
+  final IconData icon;
+  final Color? iconColor;
+  final String title;
+  final String? subtitle;
+  final Widget? action;
+
+  const IosEmptyState({
+    super.key,
+    required this.icon,
+    this.iconColor,
+    required this.title,
+    this.subtitle,
+    this.action,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final color = iconColor ?? AppTheme.accent(context);
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 360),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IosSquircleIcon(
+                icon: icon,
+                color: color,
+                size: 58,
+                iconSize: 30,
+              ),
+              const SizedBox(height: 16),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: onSurface,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.3,
+                ),
+              ),
+              if (subtitle != null && subtitle!.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  subtitle!,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: onSurface.withAlpha(140),
+                    fontSize: 13.5,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+              if (action != null) ...[
+                const SizedBox(height: 18),
+                action!,
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Строка «Метка — Значение» для карточек деталей в стиле iOS.
+class IosDetailRow extends StatelessWidget {
+  final String label;
+  final String value;
+  final IconData? icon;
+  final Color? iconColor;
+  final Color? valueColor;
+  final VoidCallback? onTap;
+
+  const IosDetailRow({
+    super.key,
+    required this.label,
+    required this.value,
+    this.icon,
+    this.iconColor,
+    this.valueColor,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final content = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Row(
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 18, color: iconColor ?? onSurface.withAlpha(135)),
+            const SizedBox(width: 10),
+          ],
+          Text(
+            label,
+            style: TextStyle(
+              color: onSurface.withAlpha(145),
+              fontSize: 14.5,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                color: valueColor ?? onSurface,
+                fontSize: 14.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          if (onTap != null) ...[
+            const SizedBox(width: 4),
+            Icon(Icons.chevron_right_rounded, size: 18, color: onSurface.withAlpha(90)),
+          ],
+        ],
+      ),
+    );
+
+    if (onTap != null) {
+      return InkWell(onTap: onTap, child: content);
+    }
+    return content;
+  }
+}

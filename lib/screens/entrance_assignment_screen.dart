@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/gis_details_models.dart';
 import '../services/base_api_service.dart';
+import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 
 /// Распределение помещений дома по подъездам.
 ///
@@ -260,8 +262,9 @@ class _EntranceAssignmentScreenState
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final accent = AppTheme.accent(context);
     return Scaffold(
-      backgroundColor: cs.surface,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         title: const Text('Квартиры по подъездам'),
         bottom: PreferredSize(
@@ -276,174 +279,185 @@ class _EntranceAssignmentScreenState
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 12,
-                  color: Theme.of(context)
-                      .appBarTheme
-                      .foregroundColor
-                      ?.withValues(alpha: 0.7),
+                  color: cs.onSurface.withAlpha(140),
                 ),
               ),
             ),
           ),
         ),
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
-        children: [
-          Text(
-            'Подъезд проставляется лицевым счетам по номеру помещения. '
-            'В выгрузке это колонка C листа «Жилые помещения» шаблона '
-            'сведений о МКД: по ней портал связывает квартиру с '
-            'подъездом.',
-            style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(165)),
-          ),
-          const SizedBox(height: 16),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+            children: [
+              Text(
+                'Подъезд проставляется лицевым счетам по номеру помещения. '
+                'В выгрузке это колонка C листа «Жилые помещения» шаблона '
+                'сведений о МКД: по ней портал связывает квартиру с '
+                'подъездом.',
+                style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(155), height: 1.35),
+              ),
+              const SizedBox(height: 16),
 
-          // Главная кнопка: ничего заполнять не нужно, приложение само
-          // считает подъезды и помещения.
-          Card(
-            margin: EdgeInsets.zero,
-            color: cs.primary.withValues(alpha: 0.06),
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Не знаете, какие квартиры в каком подъезде?',
+              // Главная кнопка: ничего заполнять не нужно, приложение само
+              // считает подъезды и помещения.
+              IosGlassCard(
+                tintColor: accent,
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        IosSquircleIcon(
+                          icon: Icons.auto_awesome_rounded,
+                          color: accent,
+                          size: 32,
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Text(
+                            'Не знаете, какие квартиры в каком подъезде?',
+                            style: TextStyle(
+                                fontSize: 14.5, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Приложение возьмёт подъезды дома (или их количество из '
+                      'карточки) и раскинет помещения подряд и поровну — так '
+                      'они и пронумерованы в доме. Нежилые помещения не '
+                      'трогает: у них своя нумерация.',
                       style: TextStyle(
-                          fontSize: 13.5, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Приложение возьмёт подъезды дома (или их количество из '
-                    'карточки) и раскинет помещения подряд и поровну — так '
-                    'они и пронумерованы в доме. Нежилые помещения не '
-                    'трогает: у них своя нумерация.',
-                    style: TextStyle(
-                        fontSize: 11.5, color: cs.onSurface.withAlpha(175)),
+                          fontSize: 12, color: cs.onSurface.withAlpha(170), height: 1.35),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: _busy ? null : () => _auto(dryRun: true),
+                            child: const Text('Посчитать'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: _busy ? null : () => _auto(dryRun: false),
+                            child: const Text('Распределить'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 20),
+              const IosSectionHeader('Или задайте диапазоны вручную',
+                  padding: EdgeInsets.fromLTRB(4, 0, 4, 8)),
+
+              IosGlassCard(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _total,
+                            keyboardType: TextInputType.number,
+                            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                            decoration: InputDecoration(
+                              labelText: 'Всего квартир в доме',
+                              helperText: _placedCount == null
+                                  ? null
+                                  : 'размещено помещений: $_placedCount',
+                              helperMaxLines: 2,
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        OutlinedButton(
+                          onPressed: _busy ? null : _splitEvenly,
+                          child: const Text('Разбить поровну'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    for (var i = 0; i < _rows.length; i++) _rowEditor(i),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: _busy
+                            ? null
+                            : () => setState(() => _rows.add(_Row(''))),
+                        icon: const Icon(Icons.add_rounded, size: 18),
+                        label: const Text('Ещё подъезд'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              const SizedBox(height: 12),
+              IosGlassCard(
+                child: SwitchListTile.adaptive(
+                  value: _overwrite,
+                  onChanged: _busy
+                      ? null
+                      : (v) => setState(() => _overwrite = v),
+                  title: const Text('Перезаписывать заполненный подъезд',
+                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500)),
+                  subtitle: Text(
+                    'По умолчанию счёт с уже указанным подъездом не трогаем: '
+                    'его могли поправить вручную.',
+                    style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(145)),
                   ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: _busy ? null : () => _auto(dryRun: true),
-                          child: const Text('Посчитать'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: FilledButton(
-                          onPressed: _busy ? null : () => _auto(dryRun: false),
-                          child: const Text('Распределить'),
-                        ),
-                      ),
-                    ],
+                ),
+              ),
+
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                IosGlassCard(
+                  tintColor: AppTheme.red(context),
+                  padding: const EdgeInsets.all(14),
+                  child: Text(_error!,
+                      style: TextStyle(fontSize: 13, color: AppTheme.red(context))),
+                ),
+              ],
+
+              if (_result != null) ...[
+                const SizedBox(height: 16),
+                _resultCard(cs),
+              ],
+
+              const SizedBox(height: 20),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _busy ? null : () => _send(dryRun: true),
+                      child: const Text('Проверить'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: _busy ? null : () => _send(dryRun: false),
+                      child: Text(_busy ? 'Подождите…' : 'Проставить'),
+                    ),
                   ),
                 ],
               ),
-            ),
-          ),
-          const SizedBox(height: 18),
-          Text('Или задайте диапазоны вручную',
-              style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: cs.onSurface.withAlpha(185))),
-          const SizedBox(height: 10),
-
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _total,
-                  keyboardType: TextInputType.number,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  decoration: InputDecoration(
-                    labelText: 'Всего квартир в доме',
-                    helperText: _placedCount == null
-                        ? null
-                        : 'размещено помещений: $_placedCount',
-                    helperMaxLines: 2,
-                    isDense: true,
-                    border: const OutlineInputBorder(),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              OutlinedButton(
-                onPressed: _busy ? null : _splitEvenly,
-                child: const Text('Разбить поровну'),
-              ),
             ],
           ),
-          const SizedBox(height: 18),
-
-          for (var i = 0; i < _rows.length; i++) _rowEditor(i),
-
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: _busy
-                  ? null
-                  : () => setState(() => _rows.add(_Row(''))),
-              icon: const Icon(Icons.add),
-              label: const Text('Ещё подъезд'),
-            ),
-          ),
-
-          const SizedBox(height: 8),
-          CheckboxListTile(
-            value: _overwrite,
-            onChanged: _busy
-                ? null
-                : (v) => setState(() => _overwrite = v ?? false),
-            contentPadding: EdgeInsets.zero,
-            controlAffinity: ListTileControlAffinity.leading,
-            title: const Text('Перезаписывать заполненный подъезд',
-                style: TextStyle(fontSize: 14)),
-            subtitle: Text(
-              'По умолчанию счёт с уже указанным подъездом не трогаем: '
-              'его могли поправить вручную.',
-              style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(150)),
-            ),
-          ),
-
-          if (_error != null) ...[
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.red.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Text(_error!,
-                  style: const TextStyle(fontSize: 12.5, color: Colors.red)),
-            ),
-          ],
-
-          if (_result != null) ...[
-            const SizedBox(height: 16),
-            _resultCard(cs),
-          ],
-
-          const SizedBox(height: 20),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: _busy ? null : () => _send(dryRun: true),
-                  child: const Text('Проверить'),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: FilledButton(
-                  onPressed: _busy ? null : () => _send(dryRun: false),
-                  child: Text(_busy ? 'Подождите…' : 'Проставить'),
-                ),
-              ),
-            ],
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -462,7 +476,6 @@ class _EntranceAssignmentScreenState
               decoration: const InputDecoration(
                 labelText: 'Подъезд',
                 isDense: true,
-                border: OutlineInputBorder(),
               ),
             ),
           ),
@@ -475,7 +488,6 @@ class _EntranceAssignmentScreenState
               decoration: const InputDecoration(
                 labelText: 'с кв.',
                 isDense: true,
-                border: OutlineInputBorder(),
               ),
             ),
           ),
@@ -488,7 +500,6 @@ class _EntranceAssignmentScreenState
               decoration: const InputDecoration(
                 labelText: 'по кв.',
                 isDense: true,
-                border: OutlineInputBorder(),
               ),
             ),
           ),
@@ -499,7 +510,7 @@ class _EntranceAssignmentScreenState
                 : () => setState(() {
                       _rows.removeAt(index).dispose();
                     }),
-            icon: const Icon(Icons.close, size: 18),
+            icon: const Icon(Icons.close_rounded, size: 18),
           ),
         ],
       ),
@@ -516,12 +527,9 @@ class _EntranceAssignmentScreenState
     final blocked = (result['blocked_by_filled'] as num?)?.toInt() ?? 0;
     final same = (result['already_same'] as num?)?.toInt() ?? 0;
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: cs.primary.withValues(alpha: 0.07),
-        borderRadius: BorderRadius.circular(12),
-      ),
+    return IosGlassCard(
+      tintColor: AppTheme.accent(context),
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

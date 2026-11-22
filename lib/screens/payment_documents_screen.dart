@@ -10,6 +10,8 @@ import 'package:path_provider/path_provider.dart';
 import '../models/permission_key.dart';
 import '../services/base_api_service.dart';
 import '../services/permission_service.dart';
+import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 import 'cashier_detail_screen.dart';
 import 'cashier_help_screen.dart';
 
@@ -315,7 +317,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('❌ Ошибка экспорта: ${_exportErrorText(e)}'), backgroundColor: Colors.red),
+          SnackBar(content: Text('❌ Ошибка экспорта: ${_exportErrorText(e)}'), backgroundColor: AppTheme.red(context)),
         );
       }
     } finally {
@@ -472,30 +474,30 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                                 final saved = await showDialog<Map<String, dynamic>>(
                                   context: dialogCtx,
                                   builder: (formCtx) => AlertDialog(
-                                    title: Text(existing != null ? '✏️ Редактировать' : '➕ Новая организация'),
+                                    title: Text(existing != null ? 'Редактировать организацию' : 'Новая организация'),
                                     content: SingleChildScrollView(
                                       child: Column(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          TextField(controller: nc, decoration: const InputDecoration(labelText: 'Название *', border: OutlineInputBorder())),
+                                          TextField(controller: nc, decoration: const InputDecoration(labelText: 'Название *')),
                                           const SizedBox(height: 8),
-                                          TextField(controller: dtc, decoration: const InputDecoration(labelText: 'Должность руководителя', border: OutlineInputBorder())),
+                                          TextField(controller: dtc, decoration: const InputDecoration(labelText: 'Должность руководителя')),
                                           const SizedBox(height: 8),
-                                          TextField(controller: dnc, decoration: const InputDecoration(labelText: 'ФИО руководителя', border: OutlineInputBorder())),
+                                          TextField(controller: dnc, decoration: const InputDecoration(labelText: 'ФИО руководителя')),
                                           const SizedBox(height: 8),
-                                          TextField(controller: cc, decoration: const InputDecoration(labelText: 'Город', border: OutlineInputBorder())),
+                                          TextField(controller: cc, decoration: const InputDecoration(labelText: 'Город')),
                                           const SizedBox(height: 12),
-                                          const Text('Реквизиты', style: TextStyle(fontWeight: FontWeight.bold)),
+                                          const Text('Реквизиты', style: TextStyle(fontWeight: FontWeight.w700)),
                                           const SizedBox(height: 8),
-                                          TextField(controller: innc, decoration: const InputDecoration(labelText: 'ИНН', border: OutlineInputBorder())),
+                                          TextField(controller: innc, decoration: const InputDecoration(labelText: 'ИНН')),
                                           const SizedBox(height: 8),
-                                          TextField(controller: bikc, decoration: const InputDecoration(labelText: 'БИК', border: OutlineInputBorder())),
+                                          TextField(controller: bikc, decoration: const InputDecoration(labelText: 'БИК')),
                                           const SizedBox(height: 8),
-                                          TextField(controller: acc, decoration: const InputDecoration(labelText: 'Расчётный счёт', border: OutlineInputBorder())),
+                                          TextField(controller: acc, decoration: const InputDecoration(labelText: 'Расчётный счёт')),
                                           const SizedBox(height: 8),
-                                          TextField(controller: bnc, decoration: const InputDecoration(labelText: 'Банк', border: OutlineInputBorder())),
+                                          TextField(controller: bnc, decoration: const InputDecoration(labelText: 'Банк')),
                                           const SizedBox(height: 8),
-                                          TextField(controller: corc, decoration: const InputDecoration(labelText: 'Корр. счёт', border: OutlineInputBorder())),
+                                          TextField(controller: corc, decoration: const InputDecoration(labelText: 'Корр. счёт')),
                                         ],
                                       ),
                                     ),
@@ -545,9 +547,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                               return AlertDialog(
                                 title: Row(
                                   children: [
-                                    const Expanded(child: Text('🏢 Организации')),
-                                    IconButton(
-                                      icon: const Icon(Icons.add_circle, color: Colors.green),
+                                    const Expanded(child: Text('Организации')),
+                                    IosCircleIconButton(
+                                      icon: Icons.add_circle_rounded,
+                                      iconColor: AppTheme.green(dialogCtx),
                                       tooltip: 'Добавить организацию',
                                       onPressed: () => openOrgForm(),
                                     ),
@@ -562,8 +565,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                                         autofocus: true,
                                         decoration: const InputDecoration(
                                           hintText: 'Поиск...',
-                                          prefixIcon: Icon(Icons.search),
-                                          border: OutlineInputBorder(),
+                                          prefixIcon: Icon(Icons.search_rounded),
                                         ),
                                         onChanged: (v) => setSearchState(() => searchText = v),
                                       ),
@@ -577,13 +579,16 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                                             return ListTile(
                                               dense: true,
                                               selected: isSelected,
-                                              leading: Icon(Icons.business, color: isSelected ? Colors.blue : Colors.grey),
+                                              leading: Icon(Icons.business_rounded, color: isSelected ? AppTheme.accent(dialogCtx) : Colors.grey),
                                               title: Text(r['org_name'] ?? '-', style: TextStyle(fontWeight: isSelected ? FontWeight.bold : FontWeight.normal)),
                                               subtitle: r['director_name'] != null && r['director_name'].toString().isNotEmpty
                                                   ? Text(r['director_name'], style: const TextStyle(fontSize: 12))
                                                   : null,
-                                              trailing: IconButton(
-                                                icon: const Icon(Icons.edit, size: 18),
+                                              trailing: IosCircleIconButton(
+                                                icon: Icons.edit_rounded,
+                                                tooltip: 'Редактировать',
+                                                size: 30,
+                                                iconSize: 16,
                                                 onPressed: () => openOrgForm(existing: r),
                                               ),
                                               onTap: () => Navigator.pop(dialogCtx, r),
@@ -612,10 +617,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                     },
                     child: InputDecorator(
                       decoration: const InputDecoration(
-                        labelText: '🏢 Организация',
-                        prefixIcon: Icon(Icons.business),
-                        suffixIcon: Icon(Icons.arrow_drop_down),
-                        border: OutlineInputBorder(),
+                        labelText: 'Организация',
+                        prefixIcon: Icon(Icons.business_rounded),
+                        suffixIcon: Icon(Icons.chevron_right_rounded),
                       ),
                       child: Text(
                         orgNameCtrl.text.isNotEmpty ? orgNameCtrl.text : 'Выберите организацию',
@@ -631,71 +635,65 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                 ],
                 TextField(
                   controller: noticeDateCtrl,
-                  decoration: const InputDecoration(labelText: 'Дата составления', prefixIcon: Icon(Icons.calendar_today), border: OutlineInputBorder()),
+                  decoration: const InputDecoration(labelText: 'Дата составления', prefixIcon: Icon(Icons.calendar_today_rounded)),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: deadlineCtrl,
-                  decoration: const InputDecoration(labelText: 'Срок оплаты (до)', prefixIcon: Icon(Icons.timer), border: OutlineInputBorder()),
+                  decoration: const InputDecoration(labelText: 'Срок оплаты (до)', prefixIcon: Icon(Icons.timer_rounded)),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: orgNameCtrl,
-                  decoration: const InputDecoration(labelText: 'Название организации', prefixIcon: Icon(Icons.business), border: OutlineInputBorder()),
+                  decoration: const InputDecoration(labelText: 'Название организации', prefixIcon: Icon(Icons.business_rounded)),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: directorTitleCtrl,
-                  decoration: const InputDecoration(labelText: 'Должность', prefixIcon: Icon(Icons.badge), border: OutlineInputBorder()),
+                  decoration: const InputDecoration(labelText: 'Должность', prefixIcon: Icon(Icons.badge_rounded)),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: directorNameCtrl,
-                  decoration: const InputDecoration(labelText: 'ФИО руководителя', prefixIcon: Icon(Icons.person), border: OutlineInputBorder()),
+                  decoration: const InputDecoration(labelText: 'ФИО руководителя', prefixIcon: Icon(Icons.person_rounded)),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: cityCtrl,
-                  decoration: const InputDecoration(labelText: 'Город', prefixIcon: Icon(Icons.location_city), border: OutlineInputBorder()),
+                  decoration: const InputDecoration(labelText: 'Город', prefixIcon: Icon(Icons.location_city_rounded)),
                 ),
                 if (isPersonal) ...[
                   const SizedBox(height: 10),
                   TextField(
                     controller: requisitesCtrl,
                     maxLines: 3,
-                    decoration: const InputDecoration(labelText: 'Реквизиты для оплаты', prefixIcon: Icon(Icons.account_balance), border: OutlineInputBorder(), alignLabelWithHint: true),
+                    decoration: const InputDecoration(labelText: 'Реквизиты для оплаты', prefixIcon: Icon(Icons.account_balance_rounded), alignLabelWithHint: true),
                   ),
                 ],
                 // Фильтры исключений — внизу
                 const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
+                IosGlassCard(
+                  padding: const EdgeInsets.all(12),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('🛡️ Защита от ошибок', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                      const Text('Защита от ошибок', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
                       const SizedBox(height: 4),
-                      CheckboxListTile(
+                      SwitchListTile.adaptive(
                         value: excludePromises,
                         dense: true,
                         contentPadding: EdgeInsets.zero,
-                        controlAffinity: ListTileControlAffinity.leading,
                         title: const Text('Исключить обещавших', style: TextStyle(fontSize: 13)),
-                        subtitle: const Text('🤝 Кто обещал оплатить', style: TextStyle(fontSize: 11)),
-                        onChanged: (v) => setDialogState(() => excludePromises = v ?? true),
+                        subtitle: const Text('Кто обещал оплатить', style: TextStyle(fontSize: 11.5)),
+                        onChanged: (v) => setDialogState(() => excludePromises = v),
                       ),
-                      CheckboxListTile(
+                      SwitchListTile.adaptive(
                         value: excludePayers,
                         dense: true,
                         contentPadding: EdgeInsets.zero,
-                        controlAffinity: ListTileControlAffinity.leading,
                         title: const Text('Исключить плательщиков', style: TextStyle(fontSize: 13)),
-                        subtitle: const Text('💰 Кто ежемесячно платит', style: TextStyle(fontSize: 11)),
-                        onChanged: (v) => setDialogState(() => excludePayers = v ?? true),
+                        subtitle: const Text('Кто ежемесячно платит', style: TextStyle(fontSize: 11.5)),
+                        onChanged: (v) => setDialogState(() => excludePayers = v),
                       ),
                       const SizedBox(height: 8),
                       TextField(
@@ -703,8 +701,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                         decoration: const InputDecoration(
                           labelText: 'Исключить по ФИО',
                           hintText: 'Амирбеков Г Г, Иванов',
-                          prefixIcon: Icon(Icons.person_off),
-                          border: OutlineInputBorder(),
+                          prefixIcon: Icon(Icons.person_off_rounded),
                           helperText: 'Через запятую. Частичное совпадение.',
                           helperMaxLines: 2,
                         ),
@@ -825,7 +822,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('⚖️ Судебный приказ'),
+          title: const Text('Судебный приказ'),
           content: SizedBox(
             width: double.maxFinite,
             child: SingleChildScrollView(
@@ -833,17 +830,16 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Выбор организации
-                  const Text('Взыскатель', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  const SizedBox(height: 6),
+                  const Text('Взыскатель', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                  const SizedBox(height: 8),
                   if (allRequisites.length > 1) ...[
                     DropdownButtonFormField<int>(
                       initialValue: selectedReqId,
+                      isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'Выбрать организацию',
-                        border: OutlineInputBorder(),
                         isDense: true,
-                        prefixIcon: Icon(Icons.business, size: 18),
+                        prefixIcon: Icon(Icons.business_rounded, size: 18),
                       ),
                       items: allRequisites.map((r) => DropdownMenuItem<int>(
                         value: r['id'] as int,
@@ -860,72 +856,71 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                     ),
                     const SizedBox(height: 8),
                   ],
-                  TextField(controller: orgNameCtrl, decoration: const InputDecoration(labelText: 'Название (по ЕГРЮЛ)', border: OutlineInputBorder(), isDense: true)),
+                  TextField(controller: orgNameCtrl, decoration: const InputDecoration(labelText: 'Название (по ЕГРЮЛ)', isDense: true)),
                   const SizedBox(height: 8),
                   Row(children: [
-                    Expanded(child: TextField(controller: orgInnCtrl, decoration: const InputDecoration(labelText: 'ИНН', border: OutlineInputBorder(), isDense: true))),
+                    Expanded(child: TextField(controller: orgInnCtrl, decoration: const InputDecoration(labelText: 'ИНН', isDense: true))),
                     const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: orgOgrnCtrl, decoration: const InputDecoration(labelText: 'ОГРН', border: OutlineInputBorder(), isDense: true))),
+                    Expanded(child: TextField(controller: orgOgrnCtrl, decoration: const InputDecoration(labelText: 'ОГРН', isDense: true))),
                   ]),
                   const SizedBox(height: 8),
-                  TextField(controller: orgAddressCtrl, decoration: const InputDecoration(labelText: 'Юр. адрес', border: OutlineInputBorder(), isDense: true)),
+                  TextField(controller: orgAddressCtrl, decoration: const InputDecoration(labelText: 'Юр. адрес', isDense: true)),
                   const SizedBox(height: 8),
                   Row(children: [
-                    Expanded(child: TextField(controller: bankNameCtrl, decoration: const InputDecoration(labelText: 'Банк', border: OutlineInputBorder(), isDense: true))),
+                    Expanded(child: TextField(controller: bankNameCtrl, decoration: const InputDecoration(labelText: 'Банк', isDense: true))),
                     const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: bikCtrl, decoration: const InputDecoration(labelText: 'БИК', border: OutlineInputBorder(), isDense: true))),
-                  ]),
-                  const SizedBox(height: 8),
-                  Row(children: [
-                    Expanded(child: TextField(controller: bankAccountCtrl, decoration: const InputDecoration(labelText: 'Р/с', border: OutlineInputBorder(), isDense: true))),
-                    const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: corrAccountCtrl, decoration: const InputDecoration(labelText: 'К/с', border: OutlineInputBorder(), isDense: true))),
+                    Expanded(child: TextField(controller: bikCtrl, decoration: const InputDecoration(labelText: 'БИК', isDense: true))),
                   ]),
                   const SizedBox(height: 8),
                   Row(children: [
-                    Expanded(child: TextField(controller: directorTitleCtrl, decoration: const InputDecoration(labelText: 'Должность', border: OutlineInputBorder(), isDense: true))),
+                    Expanded(child: TextField(controller: bankAccountCtrl, decoration: const InputDecoration(labelText: 'Р/с', isDense: true))),
                     const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: directorNameCtrl, decoration: const InputDecoration(labelText: 'ФИО руководителя', border: OutlineInputBorder(), isDense: true))),
-                  ]),
-
-                  const SizedBox(height: 16),
-                  const Text('Суд', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  const SizedBox(height: 6),
-                  TextField(controller: courtNameCtrl, decoration: const InputDecoration(labelText: 'Судебный участок', border: OutlineInputBorder(), isDense: true)),
-                  const SizedBox(height: 8),
-                  TextField(controller: courtAddressCtrl, decoration: const InputDecoration(labelText: 'Адрес суда', border: OutlineInputBorder(), isDense: true)),
-
-                  const SizedBox(height: 16),
-                  const Text('Параметры расчёта', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  const SizedBox(height: 6),
-                  Row(children: [
-                    Expanded(child: TextField(controller: contractDateCtrl, decoration: const InputDecoration(labelText: 'Дата договора', border: OutlineInputBorder(), isDense: true))),
-                    const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: tariffCtrl, decoration: const InputDecoration(labelText: 'Тариф ₽/м²', border: OutlineInputBorder(), isDense: true), keyboardType: TextInputType.number)),
+                    Expanded(child: TextField(controller: corrAccountCtrl, decoration: const InputDecoration(labelText: 'К/с', isDense: true))),
                   ]),
                   const SizedBox(height: 8),
                   Row(children: [
-                    Expanded(child: TextField(controller: periodFromCtrl, decoration: const InputDecoration(labelText: 'Период с', border: OutlineInputBorder(), isDense: true))),
+                    Expanded(child: TextField(controller: directorTitleCtrl, decoration: const InputDecoration(labelText: 'Должность', isDense: true))),
                     const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: periodToCtrl, decoration: const InputDecoration(labelText: 'Период по', border: OutlineInputBorder(), isDense: true))),
-                  ]),
-                  const SizedBox(height: 8),
-                  Row(children: [
-                    Expanded(child: TextField(controller: representativeCtrl, decoration: const InputDecoration(labelText: 'Представитель', border: OutlineInputBorder(), isDense: true))),
-                    const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: cityCtrl, decoration: const InputDecoration(labelText: 'Город', border: OutlineInputBorder(), isDense: true))),
+                    Expanded(child: TextField(controller: directorNameCtrl, decoration: const InputDecoration(labelText: 'ФИО руководителя', isDense: true))),
                   ]),
 
                   const SizedBox(height: 16),
-                  const Text('Расчёт пени', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  const SizedBox(height: 6),
+                  const Text('Суд', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                  const SizedBox(height: 8),
+                  TextField(controller: courtNameCtrl, decoration: const InputDecoration(labelText: 'Судебный участок', isDense: true)),
+                  const SizedBox(height: 8),
+                  TextField(controller: courtAddressCtrl, decoration: const InputDecoration(labelText: 'Адрес суда', isDense: true)),
+
+                  const SizedBox(height: 16),
+                  const Text('Параметры расчёта', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Expanded(child: TextField(controller: contractDateCtrl, decoration: const InputDecoration(labelText: 'Дата договора', isDense: true))),
+                    const SizedBox(width: 8),
+                    Expanded(child: TextField(controller: tariffCtrl, decoration: const InputDecoration(labelText: 'Тариф ₽/м²', isDense: true), keyboardType: TextInputType.number)),
+                  ]),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Expanded(child: TextField(controller: periodFromCtrl, decoration: const InputDecoration(labelText: 'Период с', isDense: true))),
+                    const SizedBox(width: 8),
+                    Expanded(child: TextField(controller: periodToCtrl, decoration: const InputDecoration(labelText: 'Период по', isDense: true))),
+                  ]),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Expanded(child: TextField(controller: representativeCtrl, decoration: const InputDecoration(labelText: 'Представитель', isDense: true))),
+                    const SizedBox(width: 8),
+                    Expanded(child: TextField(controller: cityCtrl, decoration: const InputDecoration(labelText: 'Город', isDense: true))),
+                  ]),
+
+                  const SizedBox(height: 16),
+                  const Text('Расчёт пени', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                  const SizedBox(height: 8),
                   Row(children: [
                     Expanded(
                       child: DropdownButtonFormField<String>(
                         initialValue: penaltyFraction,
                         decoration: const InputDecoration(
                           labelText: 'Доля от ставки ЦБ',
-                          border: OutlineInputBorder(),
                           isDense: true,
                         ),
                         items: const [
@@ -943,7 +938,6 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                         decoration: const InputDecoration(
                           labelText: 'Начало просрочки',
                           hintText: 'как период с',
-                          border: OutlineInputBorder(),
                           isDense: true,
                         ),
                       ),
@@ -955,7 +949,6 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                     isExpanded: true,
                     decoration: const InputDecoration(
                       labelText: 'Применять процентную ставку',
-                      border: OutlineInputBorder(),
                       isDense: true,
                     ),
                     items: const [
@@ -973,43 +966,42 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                       controller: penaltyRateDateCtrl,
                       decoration: const InputDecoration(
                         labelText: 'Дата ставки (дд.мм.гггг)',
-                        border: OutlineInputBorder(),
                         isDense: true,
                       ),
                     ),
                   ],
-                  CheckboxListTile(
+                  SwitchListTile.adaptive(
                     dense: true, contentPadding: EdgeInsets.zero,
                     title: const Text('С 91-го дня считать по 1/130 (п.14 ст.155 ЖК РФ)',
                         style: TextStyle(fontSize: 13)),
                     value: penaltyJkuProgressive,
-                    onChanged: (v) => setDialogState(() => penaltyJkuProgressive = v ?? false),
+                    onChanged: (v) => setDialogState(() => penaltyJkuProgressive = v),
                   ),
-                  CheckboxListTile(
+                  SwitchListTile.adaptive(
                     dense: true, contentPadding: EdgeInsets.zero,
                     title: const Text('Первые 30 дней без пени (п.14 ст.155 ЖК РФ)',
                         style: TextStyle(fontSize: 13)),
                     value: penaltyGrace,
-                    onChanged: (v) => setDialogState(() => penaltyGrace = v ?? false),
+                    onChanged: (v) => setDialogState(() => penaltyGrace = v),
                   ),
-                  CheckboxListTile(
+                  SwitchListTile.adaptive(
                     dense: true, contentPadding: EdgeInsets.zero,
                     title: const Text('Исключить мораторий (ПП РФ № 424/2020, № 497/2022)',
                         style: TextStyle(fontSize: 13)),
                     value: penaltyMoratorium,
-                    onChanged: (v) => setDialogState(() => penaltyMoratorium = v ?? false),
+                    onChanged: (v) => setDialogState(() => penaltyMoratorium = v),
                   ),
 
                   const SizedBox(height: 8),
                   const Text('Частичная оплата задолженности',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  CheckboxListTile(
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                  SwitchListTile.adaptive(
                     dense: true, contentPadding: EdgeInsets.zero,
                     title: const Text('Брать из базы автоматически', style: TextStyle(fontSize: 13)),
                     subtitle: const Text('Даты и суммы оплат из журнала кассира по каждому ЛС',
-                        style: TextStyle(fontSize: 11)),
+                        style: TextStyle(fontSize: 11.5)),
                     value: partialAuto,
-                    onChanged: (v) => setDialogState(() => partialAuto = v ?? false),
+                    onChanged: (v) => setDialogState(() => partialAuto = v),
                   ),
                   if (!partialAuto)
                     Row(children: [
@@ -1019,7 +1011,6 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                           decoration: const InputDecoration(
                             labelText: 'Дата оплаты',
                             hintText: 'дд.мм.гггг',
-                            border: OutlineInputBorder(),
                             isDense: true,
                           ),
                         ),
@@ -1031,7 +1022,6 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                           keyboardType: TextInputType.number,
                           decoration: const InputDecoration(
                             labelText: 'Сумма ₽',
-                            border: OutlineInputBorder(),
                             isDense: true,
                           ),
                         ),
@@ -1039,41 +1029,36 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                     ]),
 
                   const SizedBox(height: 16),
-                  const Text('Формат выгрузки', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  const SizedBox(height: 6),
-                  Row(children: [
-                    ChoiceChip(
-                      label: const Text('ZIP (отдельные файлы)'),
-                      selected: outputFormat == 'zip',
-                      onSelected: (_) => setDialogState(() => outputFormat = 'zip'),
-                    ),
-                    const SizedBox(width: 8),
-                    ChoiceChip(
-                      label: const Text('Один DOCX'),
-                      selected: outputFormat == 'single',
-                      onSelected: (_) => setDialogState(() => outputFormat = 'single'),
-                    ),
-                  ]),
+                  const Text('Формат выгрузки', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                  const SizedBox(height: 8),
+                  IosSegmentedControl<String>(
+                    segments: const {
+                      'zip': 'ZIP (отдельные)',
+                      'single': 'Один DOCX',
+                    },
+                    selected: outputFormat,
+                    onChanged: (v) => setDialogState(() => outputFormat = v),
+                  ),
 
                   const SizedBox(height: 16),
-                  const Text('Фильтры', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  CheckboxListTile(
+                  const Text('Фильтры', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                  SwitchListTile.adaptive(
                     dense: true, contentPadding: EdgeInsets.zero,
                     title: const Text('Исключить с обещаниями', style: TextStyle(fontSize: 13)),
                     value: excludePromises,
-                    onChanged: (v) => setDialogState(() => excludePromises = v ?? false),
+                    onChanged: (v) => setDialogState(() => excludePromises = v),
                   ),
-                  CheckboxListTile(
+                  SwitchListTile.adaptive(
                     dense: true, contentPadding: EdgeInsets.zero,
                     title: const Text('Исключить платящих', style: TextStyle(fontSize: 13)),
                     value: excludePayers,
-                    onChanged: (v) => setDialogState(() => excludePayers = v ?? false),
+                    onChanged: (v) => setDialogState(() => excludePayers = v),
                   ),
+                  const SizedBox(height: 6),
                   TextField(
                     controller: excludeFioCtrl,
                     decoration: const InputDecoration(
                       labelText: 'Исключить ФИО (через запятую)',
-                      border: OutlineInputBorder(),
                       isDense: true,
                     ),
                   ),
@@ -1138,190 +1123,185 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
     return Scaffold(
       appBar: AppBar(
         title: const Text('Платежные документы'),
         actions: [
-          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountCreate))
-            IconButton(
-              icon: const Icon(Icons.add),
+          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountCreate)) ...[
+            IosCircleIconButton(
+              icon: Icons.add_rounded,
               tooltip: 'Создать платёжный документ',
               onPressed: _showCreateDocumentDialog,
             ),
+            const SizedBox(width: 6),
+          ],
           // Экспорт
           PopupMenuButton<String>(
             icon: _isExporting
                 ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.upload),
+                : const Icon(Icons.upload_rounded),
             tooltip: 'Экспорт',
             enabled: !_isExporting,
             onSelected: _exportFile,
             itemBuilder: (context) => [
-              const PopupMenuItem(value: 'excel', child: ListTile(leading: Icon(Icons.table_chart, color: Colors.green), title: Text('Excel (.xlsx)'))),
-              const PopupMenuItem(value: 'pdf', child: ListTile(leading: Icon(Icons.picture_as_pdf, color: Colors.red), title: Text('PDF таблица'))),
+              PopupMenuItem(value: 'excel', child: ListTile(leading: IosSquircleIcon(icon: Icons.table_chart_rounded, color: AppTheme.green(context), size: 28), title: const Text('Excel (.xlsx)'))),
+              PopupMenuItem(value: 'pdf', child: ListTile(leading: IosSquircleIcon(icon: Icons.picture_as_pdf_rounded, color: AppTheme.red(context), size: 28), title: const Text('PDF таблица'))),
               const PopupMenuDivider(),
-              const PopupMenuItem(value: 'dosudebnoye', child: ListTile(leading: Icon(Icons.gavel, color: Colors.orange), title: Text('Досудебное (личное)'))),
-              const PopupMenuItem(value: 'obshee-dosudebnoye', child: ListTile(leading: Icon(Icons.list_alt, color: Colors.deepOrange), title: Text('Досудебное (общее)'))),
-              const PopupMenuItem(value: 'court-order', child: ListTile(leading: Icon(Icons.balance, color: Colors.indigo), title: Text('Судебный приказ (DOCX)'))),
+              PopupMenuItem(value: 'dosudebnoye', child: ListTile(leading: IosSquircleIcon(icon: Icons.gavel_rounded, color: AppTheme.orange(context), size: 28), title: const Text('Досудебное (личное)'))),
+              PopupMenuItem(value: 'obshee-dosudebnoye', child: ListTile(leading: IosSquircleIcon(icon: Icons.list_alt_rounded, color: AppTheme.orange(context), size: 28), title: const Text('Досудебное (общее)'))),
+              PopupMenuItem(value: 'court-order', child: ListTile(leading: IosSquircleIcon(icon: Icons.balance_rounded, color: AppTheme.systemIndigo, size: 28), title: const Text('Судебный приказ (DOCX)'))),
               const PopupMenuDivider(),
-              const PopupMenuItem(value: 'baosna-xml', child: ListTile(leading: Icon(Icons.code, color: Colors.teal), title: Text('БАОСНА (XML)'))),
-              const PopupMenuItem(value: 'baosna-json', child: ListTile(leading: Icon(Icons.data_object, color: Colors.indigo), title: Text('БАОСНА (JSON)'))),
-              const PopupMenuItem(value: 'baosna-xls', child: ListTile(leading: Icon(Icons.grid_on, color: Colors.green), title: Text('БАОСНА (XLS)'))),
+              PopupMenuItem(value: 'baosna-xml', child: ListTile(leading: IosSquircleIcon(icon: Icons.code_rounded, color: AppTheme.systemTeal, size: 28), title: const Text('БАОСНА (XML)'))),
+              PopupMenuItem(value: 'baosna-json', child: ListTile(leading: IosSquircleIcon(icon: Icons.data_object_rounded, color: AppTheme.systemIndigo, size: 28), title: const Text('БАОСНА (JSON)'))),
+              PopupMenuItem(value: 'baosna-xls', child: ListTile(leading: IosSquircleIcon(icon: Icons.grid_on_rounded, color: AppTheme.green(context), size: 28), title: const Text('БАОСНА (XLS)'))),
             ],
           ),
-          IconButton(
-            icon: const Icon(Icons.help_outline),
+          const SizedBox(width: 6),
+          IosCircleIconButton(
+            icon: Icons.help_outline_rounded,
             tooltip: 'Инструкция кассира',
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CashierHelpScreen())),
           ),
-          IconButton(icon: const Icon(Icons.refresh), onPressed: _loadDocuments),
+          const SizedBox(width: 6),
+          IosCircleIconButton(
+            icon: Icons.refresh_rounded,
+            tooltip: 'Обновить',
+            onPressed: _loadDocuments,
+          ),
+          const SizedBox(width: 12),
         ],
       ),
       body: LayoutBuilder(builder: (context, constraints) {
         final isWide = constraints.maxWidth > 900;
-        final horizontalPad = isWide ? 24.0 : 12.0;
+        final horizontalPad = isWide ? 24.0 : 14.0;
 
-        return Column(
-          children: [
-            // ═══ Поиск ═══
-            Padding(
-              padding: EdgeInsets.fromLTRB(horizontalPad, 10, horizontalPad, 6),
-              child: TextField(
-                controller: _searchController,
-                onChanged: (_) => _onSearchChanged(),
-                decoration: InputDecoration(
-                  hintText: 'Поиск по ФИО, лицевому счёту, адресу...',
-                  prefixIcon: const Icon(Icons.search),
-                  suffixIcon: _searchController.text.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.clear),
-                          onPressed: () { _searchController.clear(); _loadDocuments(); },
-                        )
-                      : null,
-                  filled: true,
-                  fillColor: theme.colorScheme.surfaceContainerHighest.withAlpha(50),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide(color: theme.colorScheme.outlineVariant.withAlpha(80)),
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1080),
+            child: Column(
+              children: [
+                // ═══ Поиск ═══
+                Padding(
+                  padding: EdgeInsets.fromLTRB(horizontalPad, 10, horizontalPad, 6),
+                  child: IosSearchBar(
+                    controller: _searchController,
+                    hintText: 'Поиск по ФИО, лицевому счёту, адресу...',
+                    onChanged: (_) {
+                      setState(() {});
+                      _onSearchChanged();
+                    },
+                    onClear: _loadDocuments,
                   ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide(color: theme.colorScheme.primary, width: 1.5),
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                 ),
-              ),
-            ),
 
-            // ═══ Фильтры ═══
-            _buildFilterChips(horizontalPad),
+                // ═══ Фильтры ═══
+                _buildFilterChips(horizontalPad),
 
-            // ═══ Статистика ═══
-            if (_stats.isNotEmpty) _buildStatsBar(isWide, horizontalPad),
+                // ═══ Статистика ═══
+                if (_stats.isNotEmpty) _buildStatsBar(isWide, horizontalPad),
 
-            // ═══ Сортировка + количество ═══
-            _buildSortBar(horizontalPad),
+                // ═══ Сортировка + количество ═══
+                _buildSortBar(horizontalPad),
 
-            // ═══ Список ═══
-            Expanded(
-              child: _isLoading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _error != null
-                      ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
-                          Icon(Icons.error_outline, size: 48, color: theme.colorScheme.error),
-                          const SizedBox(height: 12),
-                          Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
-                          const SizedBox(height: 12),
-                          OutlinedButton.icon(
-                            icon: const Icon(Icons.refresh),
-                            label: const Text('Повторить'),
-                            onPressed: _loadDocuments,
-                          ),
-                        ]))
-                      : _documents.isEmpty
-                          ? Center(child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.search_off, size: 64, color: Colors.grey.shade400),
-                                const SizedBox(height: 12),
-                                Text('Документы не найдены', style: TextStyle(fontSize: 16, color: Colors.grey.shade600, fontWeight: FontWeight.w500)),
-                                const SizedBox(height: 4),
-                                Text('Попробуйте изменить фильтры', style: TextStyle(fontSize: 13, color: Colors.grey.shade500)),
-                              ],
-                            ))
-                          : RefreshIndicator(
-                              onRefresh: _loadDocuments,
-                              child: ListView.builder(
-                                padding: EdgeInsets.symmetric(horizontal: isWide ? horizontalPad : 8, vertical: 4),
-                                itemCount: _documents.length,
-                                itemBuilder: (context, index) => _buildDocumentCard(_documents[index], isWide),
+                // ═══ Список ═══
+                Expanded(
+                  child: _isLoading
+                      ? const Center(child: CircularProgressIndicator())
+                      : _error != null
+                          ? IosEmptyState(
+                              icon: Icons.error_outline_rounded,
+                              iconColor: AppTheme.red(context),
+                              title: 'Ошибка загрузки',
+                              subtitle: _error!,
+                              action: FilledButton.icon(
+                                icon: const Icon(Icons.refresh_rounded, size: 18),
+                                label: const Text('Повторить'),
+                                onPressed: _loadDocuments,
                               ),
-                            ),
+                            )
+                          : _documents.isEmpty
+                              ? IosEmptyState(
+                                  icon: Icons.search_off_rounded,
+                                  iconColor: AppTheme.accent(context),
+                                  title: 'Документы не найдены',
+                                  subtitle: 'Попробуйте изменить поисковый запрос или фильтры',
+                                  action: _hasActiveFilters()
+                                      ? OutlinedButton.icon(
+                                          onPressed: _clearFilters,
+                                          icon: const Icon(Icons.clear_all_rounded, size: 18),
+                                          label: const Text('Сбросить фильтры'),
+                                        )
+                                      : null,
+                                )
+                              : RefreshIndicator(
+                                  onRefresh: _loadDocuments,
+                                  child: ListView.separated(
+                                    padding: EdgeInsets.fromLTRB(horizontalPad, 4, horizontalPad, 24),
+                                    itemCount: _documents.length,
+                                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                                    itemBuilder: (context, index) => _buildDocumentCard(_documents[index], isWide),
+                                  ),
+                                ),
+                ),
+              ],
             ),
-          ],
+          ),
         );
       }),
     );
   }
 
   Widget _buildFilterChips([double horizontalPad = 12]) {
+    final red = AppTheme.red(context);
+    final green = AppTheme.green(context);
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: EdgeInsets.symmetric(horizontal: horizontalPad, vertical: 4),
       child: Row(
         children: [
-          // Период
           _buildFilterChip(
             label: _selectedPeriod != null ? _formatPeriod(_selectedPeriod!) : 'Период',
-            icon: Icons.calendar_month,
+            icon: Icons.calendar_month_rounded,
             isSelected: _selectedPeriod != null,
             onTap: _showPeriodPicker,
           ),
           const SizedBox(width: 6),
-          // Дом
           _buildFilterChip(
             label: _selectedLocationName ?? 'Дом',
-            icon: Icons.home,
+            icon: Icons.home_rounded,
             isSelected: _selectedLocationId != null,
             onTap: _showLocationPicker,
           ),
           const SizedBox(width: 6),
-          // Должники
           FilterChip(
             label: const Text('Должники'),
-            avatar: const Icon(Icons.warning_amber, size: 16),
+            avatar: Icon(Icons.warning_amber_rounded, size: 16, color: _hasDebt ? red : null),
             selected: _hasDebt,
             onSelected: (v) { setState(() { _hasDebt = v; _hasOverpayment = false; }); _loadDocuments(); },
-            selectedColor: Colors.red.withAlpha(60),
+            selectedColor: red.withAlpha(45),
           ),
           const SizedBox(width: 6),
-          // Переплата
           FilterChip(
             label: const Text('Переплата'),
-            avatar: const Icon(Icons.check_circle_outline, size: 16),
+            avatar: Icon(Icons.check_circle_outline_rounded, size: 16, color: _hasOverpayment ? green : null),
             selected: _hasOverpayment,
             onSelected: (v) { setState(() { _hasOverpayment = v; _hasDebt = false; }); _loadDocuments(); },
-            selectedColor: Colors.green.withAlpha(60),
+            selectedColor: green.withAlpha(45),
           ),
           const SizedBox(width: 6),
-          // Диапазон долга
           _buildFilterChip(
             label: _minDebt != null || _maxDebt != null
                 ? '${_minDebt?.toStringAsFixed(0) ?? '0'} - ${_maxDebt?.toStringAsFixed(0) ?? '∞'} ₽'
                 : 'Сумма долга',
-            icon: Icons.attach_money,
+            icon: Icons.currency_ruble_rounded,
             isSelected: _minDebt != null || _maxDebt != null,
             onTap: _showDebtRangePicker,
           ),
-          // Сброс
           if (_hasActiveFilters()) ...[
             const SizedBox(width: 8),
             ActionChip(
               label: const Text('Сбросить'),
-              avatar: const Icon(Icons.clear_all, size: 16),
+              avatar: const Icon(Icons.clear_all_rounded, size: 16),
               onPressed: _clearFilters,
             ),
           ],
@@ -1331,14 +1311,21 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   Widget _buildFilterChip({required String label, required IconData icon, required bool isSelected, required VoidCallback onTap}) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Chip(
-        label: Text(label, style: TextStyle(fontSize: 12, color: isSelected ? Colors.white : null)),
-        avatar: Icon(icon, size: 16, color: isSelected ? Colors.white : null),
-        backgroundColor: isSelected ? Colors.blue : null,
-        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    final accent = AppTheme.accent(context);
+    return ActionChip(
+      onPressed: onTap,
+      label: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12.5,
+          fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+          color: isSelected ? Colors.white : null,
+        ),
       ),
+      avatar: Icon(icon, size: 16, color: isSelected ? Colors.white : accent),
+      backgroundColor: isSelected ? accent : null,
+      side: isSelected ? BorderSide(color: accent) : null,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
     );
   }
 
@@ -1348,72 +1335,54 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final totalCharged = (_stats['total_charged'] as num?)?.toDouble() ?? 0;
     final totalPaid = (_stats['total_paid'] as num?)?.toDouble() ?? 0;
 
-    final theme = Theme.of(context);
+    final orange = AppTheme.orange(context);
+    final green = AppTheme.green(context);
+    final red = AppTheme.red(context);
 
     if (isWide) {
-      // Desktop — горизонтальные карточки
       return Padding(
         padding: EdgeInsets.symmetric(horizontal: horizontalPad, vertical: 6),
         child: Row(children: [
-          Expanded(child: _statCard('Начислено', totalCharged, Colors.orange, Icons.receipt_long, theme)),
+          Expanded(child: _statCard('Начислено', totalCharged, orange, Icons.receipt_long_rounded)),
           const SizedBox(width: 10),
-          Expanded(child: _statCard('Оплачено', totalPaid, Colors.green, Icons.payments, theme)),
+          Expanded(child: _statCard('Оплачено', totalPaid, green, Icons.payments_rounded)),
           const SizedBox(width: 10),
-          Expanded(child: _statCard('Общий долг', totalDebt, totalDebt > 0 ? Colors.red : Colors.green, Icons.account_balance_wallet, theme)),
+          Expanded(child: _statCard('Общий долг', totalDebt, totalDebt > 0 ? red : green, Icons.account_balance_wallet_rounded)),
           const SizedBox(width: 10),
-          Expanded(child: _statCard('Должников', debtorsCount.toDouble(), Colors.red, Icons.people, theme, isCount: true)),
+          Expanded(child: _statCard('Должников', debtorsCount.toDouble(), red, Icons.people_rounded, isCount: true)),
         ]),
       );
     }
 
-    // Mobile — компактная полоска
-    return Container(
+    return IosGlassCard(
       margin: EdgeInsets.symmetric(horizontal: horizontalPad, vertical: 4),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest.withAlpha(80),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: theme.colorScheme.outlineVariant.withAlpha(60)),
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
-          _buildStatItem('Начисл.', totalCharged, Colors.orange, theme: theme),
-          _buildStatItem('Оплач.', totalPaid, Colors.green, theme: theme),
-          _buildStatItem('Долг', totalDebt, totalDebt > 0 ? Colors.red : Colors.green, theme: theme),
-          _buildStatItem('Должн.', debtorsCount.toDouble(), Colors.red, isCount: true, theme: theme),
+          _buildStatItem('Начисл.', totalCharged, orange),
+          _buildStatItem('Оплач.', totalPaid, green),
+          _buildStatItem('Долг', totalDebt, totalDebt > 0 ? red : green),
+          _buildStatItem('Должн.', debtorsCount.toDouble(), red, isCount: true),
         ],
       ),
     );
   }
 
-  Widget _statCard(String label, double value, Color color, IconData icon, ThemeData theme, {bool isCount = false}) {
-    return Container(
+  Widget _statCard(String label, double value, Color color, IconData icon, {bool isCount = false}) {
+    final cs = Theme.of(context).colorScheme;
+    return IosGlassCard(
+      tintColor: color,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [color.withAlpha(15), color.withAlpha(8)],
-          begin: Alignment.topLeft, end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: color.withAlpha(50)),
-      ),
       child: Row(children: [
-        Container(
-          width: 36, height: 36,
-          decoration: BoxDecoration(
-            color: color.withAlpha(25),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Icon(icon, color: color, size: 18),
-        ),
+        IosSquircleIcon(icon: icon, color: color, size: 36),
         const SizedBox(width: 10),
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(label, style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant)),
+          Text(label, style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(140))),
           const SizedBox(height: 2),
           Text(
             isCount ? '${value.toInt()}' : '${_formatMoney(value)} ₽',
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: color),
+            style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: color),
             overflow: TextOverflow.ellipsis,
           ),
         ])),
@@ -1421,21 +1390,24 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     );
   }
 
-  Widget _buildStatItem(String label, double value, Color color, {bool isCount = false, ThemeData? theme}) {
+  Widget _buildStatItem(String label, double value, Color color, {bool isCount = false}) {
+    final cs = Theme.of(context).colorScheme;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(label, style: TextStyle(fontSize: 10, color: theme?.colorScheme.onSurfaceVariant ?? Colors.grey)),
+        Text(label, style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(135))),
         const SizedBox(height: 2),
         Text(
           isCount ? '${value.toInt()}' : '${_formatMoney(value)} ₽',
-          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: color),
+          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: color),
         ),
       ],
     );
   }
 
   Widget _buildSortBar([double horizontalPad = 12]) {
+    final cs = Theme.of(context).colorScheme;
+    final accent = AppTheme.accent(context);
     final sortLabels = {
       'debt_end': 'Долг',
       'total_charged': 'Начислено',
@@ -1450,45 +1422,34 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       padding: EdgeInsets.symmetric(horizontal: horizontalPad, vertical: 6),
       child: Row(
         children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.primaryContainer.withAlpha(80),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Text('$_totalCount док.', style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.w600)),
-          ),
+          IosStatusPill(label: '$_totalCount док.', color: accent),
           const Spacer(),
-          Icon(Icons.sort, size: 18, color: Theme.of(context).colorScheme.primary),
-          const SizedBox(width: 4),
-          Text('Сортировка:', style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant)),
-          const SizedBox(width: 4),
+          Icon(Icons.sort_rounded, size: 17, color: accent),
+          const SizedBox(width: 6),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
             decoration: BoxDecoration(
-              border: Border.all(color: Theme.of(context).colorScheme.outline.withAlpha(80)),
-              borderRadius: BorderRadius.circular(8),
+              color: cs.surface,
+              border: Border.all(color: AppTheme.glassBorder(context), width: AppTheme.cardBorderWidth),
+              borderRadius: BorderRadius.circular(12),
             ),
             child: DropdownButton<String>(
               value: _sortBy,
               underline: const SizedBox.shrink(),
               isDense: true,
-              style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w500),
+              style: TextStyle(fontSize: 13, color: cs.onSurface, fontWeight: FontWeight.w500),
               items: sortLabels.entries.map((e) => DropdownMenuItem(value: e.key, child: Text(e.value))).toList(),
               onChanged: (v) { if (v != null) { setState(() => _sortBy = v); _loadDocuments(); } },
             ),
           ),
-          const SizedBox(width: 4),
-          IconButton(
-            icon: Icon(
-              _sortOrder == 'desc' ? Icons.arrow_downward : Icons.arrow_upward,
-              size: 18,
-              color: Theme.of(context).colorScheme.primary,
-            ),
+          const SizedBox(width: 6),
+          IosCircleIconButton(
+            icon: _sortOrder == 'desc' ? Icons.arrow_downward_rounded : Icons.arrow_upward_rounded,
             tooltip: _sortOrder == 'desc' ? 'По убыванию' : 'По возрастанию',
+            iconColor: accent,
+            size: 32,
+            iconSize: 17,
             onPressed: () { setState(() => _sortOrder = _sortOrder == 'desc' ? 'asc' : 'desc'); _loadDocuments(); },
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
           ),
         ],
       ),
@@ -1496,127 +1457,95 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   Widget _buildDocumentCard(Map<String, dynamic> doc, [bool isWide = false]) {
+    final cs = Theme.of(context).colorScheme;
+    final red = AppTheme.red(context);
+    final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
+    final accent = AppTheme.accent(context);
     final totalDebtEnd = (doc['total_debt_end'] as num?)?.toDouble() ?? 0.0;
     final isDebt = totalDebtEnd > 0.01;
     final isOverpaid = totalDebtEnd < -0.01;
-    final theme = Theme.of(context);
-    final debtColor = isDebt ? Colors.red : isOverpaid ? Colors.green : Colors.grey;
+    final debtColor = isDebt ? red : isOverpaid ? green : cs.onSurface.withAlpha(135);
 
-    return Card(
-      margin: EdgeInsets.symmetric(vertical: isWide ? 4 : 3),
-      elevation: isWide ? 1 : 0.5,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(
-          color: debtColor.withAlpha(isDebt || isOverpaid ? 50 : 0),
-          width: isDebt || isOverpaid ? 1 : 0,
-        ),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () async {
-          await Navigator.push(context, MaterialPageRoute(
-            builder: (_) => CashierDetailScreen(docId: doc['id']),
-          ));
-          _loadDocuments();
-        },
-        child: Padding(
-          padding: EdgeInsets.all(isWide ? 16 : 12),
-          child: Row(
-            children: [
-              // Индикатор долга
-              Container(
-                width: 4, height: isWide ? 56 : 44,
-                decoration: BoxDecoration(
-                  color: debtColor.withAlpha(isDebt || isOverpaid ? 200 : 80),
-                  borderRadius: BorderRadius.circular(2),
+    return IosGlassCard(
+      onTap: () async {
+        await Navigator.push(context, MaterialPageRoute(
+          builder: (_) => CashierDetailScreen(docId: doc['id']),
+        ));
+        _loadDocuments();
+      },
+      padding: EdgeInsets.all(isWide ? 15 : 12),
+      child: Row(
+        children: [
+          Container(
+            width: 3.5,
+            height: isWide ? 56 : 46,
+            decoration: BoxDecoration(
+              color: debtColor.withAlpha(isDebt || isOverpaid ? 220 : 90),
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          SizedBox(width: isWide ? 14 : 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  doc['fio'] ?? 'Без имени',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: isWide ? 15 : 14, color: cs.onSurface),
+                  overflow: TextOverflow.ellipsis,
                 ),
-              ),
-              SizedBox(width: isWide ? 14 : 10),
-              // Основная информация
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                const SizedBox(height: 3),
+                Text(
+                  '${doc['account_number'] ?? '-'} · ${doc['address'] ?? doc['location_name'] ?? ''}',
+                  style: TextStyle(fontSize: isWide ? 12.5 : 11.5, color: cs.onSurface.withAlpha(145)),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 4,
                   children: [
-                    Text(
-                      doc['fio'] ?? 'Без имени',
-                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: isWide ? 15 : 14),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      '${doc['account_number'] ?? '-'}  •  ${doc['address'] ?? doc['location_name'] ?? ''}',
-                      style: TextStyle(fontSize: isWide ? 12 : 11, color: theme.colorScheme.onSurfaceVariant),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 6),
-                    // Мини-баланс
-                    Row(
-                      children: [
-                        _miniTag('Начисл.', doc['total_charged'], Colors.orange),
-                        const SizedBox(width: 10),
-                        _miniTag('Оплач.', doc['total_paid'], Colors.green),
-                        if (isWide) ...[
-                          const SizedBox(width: 10),
-                          _miniTag('Д.нач', doc['total_debt_start'], Colors.grey),
-                          const SizedBox(width: 10),
-                          _miniTag('Перер.', doc['total_recalc'], Colors.blue),
-                        ],
-                      ],
-                    ),
+                    _miniTag('Начисл.', doc['total_charged'], orange),
+                    _miniTag('Оплач.', doc['total_paid'], green),
+                    if (isWide) ...[
+                      _miniTag('Д.нач', doc['total_debt_start'], cs.onSurface.withAlpha(140)),
+                      _miniTag('Перер.', doc['total_recalc'], accent),
+                    ],
                   ],
                 ),
+              ],
+            ),
+          ),
+          SizedBox(width: isWide ? 14 : 8),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              IosStatusPill(
+                label: '${totalDebtEnd.toStringAsFixed(2)} ₽',
+                color: debtColor,
               ),
-              SizedBox(width: isWide ? 16 : 10),
-              // Долг + период
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: debtColor.withAlpha(20),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: debtColor.withAlpha(50)),
-                    ),
-                    child: Text(
-                      '${totalDebtEnd.toStringAsFixed(2)} ₽',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700, fontSize: isWide ? 14 : 13,
-                        color: debtColor,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.primaryContainer.withAlpha(60),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      _formatPeriod(doc['period_date'] ?? ''),
-                      style: TextStyle(fontSize: 10, color: theme.colorScheme.primary, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ],
+              const SizedBox(height: 6),
+              Text(
+                _formatPeriod(doc['period_date'] ?? ''),
+                style: TextStyle(fontSize: 11, color: accent, fontWeight: FontWeight.w600),
               ),
-              SizedBox(width: isWide ? 8 : 4),
-              Icon(Icons.chevron_right, size: 18, color: Colors.grey.shade400),
             ],
           ),
-        ),
+          const SizedBox(width: 4),
+          Icon(Icons.chevron_right_rounded, size: 18, color: cs.onSurface.withAlpha(80)),
+        ],
       ),
     );
   }
 
   Widget _miniTag(String label, dynamic value, Color color) {
     final val = (value as num?)?.toDouble() ?? 0;
-    return Row(children: [
-      Container(width: 6, height: 6, decoration: BoxDecoration(color: color.withAlpha(150), shape: BoxShape.circle)),
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      Container(width: 6, height: 6, decoration: BoxDecoration(color: color.withAlpha(170), shape: BoxShape.circle)),
       const SizedBox(width: 4),
-      Text('$label: ${val.toStringAsFixed(0)}₽', style: TextStyle(fontSize: 10, color: color, fontWeight: FontWeight.w500)),
+      Text('$label: ${val.toStringAsFixed(0)} ₽', style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.w500)),
     ]);
   }
 
@@ -1626,45 +1555,159 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   void _showPeriodPicker() {
     showModalBottomSheet(
       context: context,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (ctx) => ListView(
-        shrinkWrap: true,
-        children: [
-          ListTile(
-            title: const Text('Все периоды', style: TextStyle(fontWeight: FontWeight.bold)),
-            selected: _selectedPeriod == null,
-            onTap: () { setState(() => _selectedPeriod = null); Navigator.pop(ctx); _loadDocuments(); },
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) {
+        final accent = AppTheme.accent(ctx);
+        return Container(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.65),
+          decoration: BoxDecoration(
+            color: Theme.of(ctx).scaffoldBackgroundColor,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
           ),
-          ..._periods.map((p) => ListTile(
-            title: Text(_formatPeriod(p)),
-            selected: _selectedPeriod == p,
-            onTap: () { setState(() => _selectedPeriod = p); Navigator.pop(ctx); _loadDocuments(); },
-          )),
-        ],
-      ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IosSheetHeader(
+                  title: 'Период',
+                  icon: Icons.calendar_month_rounded,
+                  iconColor: accent,
+                ),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
+                    children: [
+                      IosGlassCard(
+                        tintColor: _selectedPeriod == null ? accent : null,
+                        margin: const EdgeInsets.only(bottom: 6),
+                        onTap: () { setState(() => _selectedPeriod = null); Navigator.pop(ctx); _loadDocuments(); },
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        child: Row(
+                          children: [
+                            const Expanded(child: Text('Все периоды', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15))),
+                            if (_selectedPeriod == null) Icon(Icons.check_circle_rounded, color: accent, size: 20),
+                          ],
+                        ),
+                      ),
+                      ..._periods.map((p) {
+                        final selected = _selectedPeriod == p;
+                        return IosGlassCard(
+                          tintColor: selected ? accent : null,
+                          margin: const EdgeInsets.only(bottom: 6),
+                          onTap: () { setState(() => _selectedPeriod = p); Navigator.pop(ctx); _loadDocuments(); },
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                          child: Row(
+                            children: [
+                              Expanded(child: Text(_formatPeriod(p), style: TextStyle(fontSize: 14.5, fontWeight: selected ? FontWeight.w600 : FontWeight.w400))),
+                              if (selected) Icon(Icons.check_circle_rounded, color: accent, size: 20),
+                            ],
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
   void _showLocationPicker() {
+    final searchCtrl = TextEditingController();
     showModalBottomSheet(
       context: context,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (ctx) => ListView(
-        shrinkWrap: true,
-        children: [
-          ListTile(
-            title: const Text('Все дома', style: TextStyle(fontWeight: FontWeight.bold)),
-            selected: _selectedLocationId == null,
-            onTap: () { setState(() { _selectedLocationId = null; _selectedLocationName = null; }); Navigator.pop(ctx); _loadDocuments(); },
-          ),
-          ..._locations.map((l) => ListTile(
-            title: Text(l['name'] ?? ''),
-            subtitle: Text('${l['docs_count'] ?? 0} документов'),
-            selected: _selectedLocationId == l['id'],
-            onTap: () { setState(() { _selectedLocationId = l['id']; _selectedLocationName = l['name']; }); Navigator.pop(ctx); _loadDocuments(); },
-          )),
-        ],
-      ),
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) {
+        var filtered = List<Map<String, dynamic>>.from(_locations);
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final accent = AppTheme.accent(ctx);
+            final cs = Theme.of(ctx).colorScheme;
+            return Container(
+              height: MediaQuery.of(ctx).size.height * 0.72,
+              decoration: BoxDecoration(
+                color: Theme.of(ctx).scaffoldBackgroundColor,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  children: [
+                    IosSheetHeader(
+                      title: 'Выбор дома',
+                      subtitle: '${filtered.length} домов',
+                      icon: Icons.apartment_rounded,
+                      iconColor: accent,
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                      child: IosSearchBar(
+                        controller: searchCtrl,
+                        hintText: 'Поиск дома...',
+                        onChanged: (q) {
+                          setSheetState(() {
+                            final lower = q.toLowerCase();
+                            filtered = _locations.where((l) => (l['name'] ?? '').toString().toLowerCase().contains(lower)).toList();
+                          });
+                        },
+                      ),
+                    ),
+                    Expanded(
+                      child: ListView(
+                        padding: const EdgeInsets.fromLTRB(16, 2, 16, 20),
+                        children: [
+                          IosGlassCard(
+                            tintColor: _selectedLocationId == null ? accent : null,
+                            margin: const EdgeInsets.only(bottom: 6),
+                            onTap: () { setState(() { _selectedLocationId = null; _selectedLocationName = null; }); Navigator.pop(ctx); _loadDocuments(); },
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            child: Row(
+                              children: [
+                                const Expanded(child: Text('Все дома', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15))),
+                                if (_selectedLocationId == null) Icon(Icons.check_circle_rounded, color: accent, size: 20),
+                              ],
+                            ),
+                          ),
+                          ...filtered.map((l) {
+                            final selected = _selectedLocationId == l['id'];
+                            return IosGlassCard(
+                              tintColor: selected ? accent : null,
+                              margin: const EdgeInsets.only(bottom: 6),
+                              onTap: () { setState(() { _selectedLocationId = l['id']; _selectedLocationName = l['name']; }); Navigator.pop(ctx); _loadDocuments(); },
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(l['name'] ?? '', style: TextStyle(fontSize: 14.5, fontWeight: selected ? FontWeight.w600 : FontWeight.w500)),
+                                        Text('${l['docs_count'] ?? 0} документов', style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(135))),
+                                      ],
+                                    ),
+                                  ),
+                                  if (selected) Icon(Icons.check_circle_rounded, color: accent, size: 20),
+                                ],
+                              ),
+                            );
+                          }),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -1821,7 +1864,6 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                         isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Дом',
-                          border: OutlineInputBorder(),
                           isDense: true,
                         ),
                         items: houses
@@ -1849,7 +1891,6 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                           isExpanded: true,
                           decoration: const InputDecoration(
                             labelText: 'Лицевой счёт',
-                            border: OutlineInputBorder(),
                             isDense: true,
                           ),
                           items: accounts.map((a) {
@@ -1869,10 +1910,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                     ],
                     ListTile(
                       contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.calendar_month, color: Colors.indigo),
+                      leading: IosSquircleIcon(icon: Icons.calendar_month_rounded, color: AppTheme.systemIndigo, size: 30),
                       title: const Text('Период'),
                       subtitle: Text(_formatPeriod(periodStr)),
-                      trailing: const Icon(Icons.edit_calendar),
+                      trailing: const Icon(Icons.edit_calendar_rounded),
                       onTap: () async {
                         final picked = await showDatePicker(
                           context: ctx,
@@ -1923,7 +1964,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                           setDlg(() => saving = false);
                           if (ctx.mounted) {
                             ScaffoldMessenger.of(ctx).showSnackBar(
-                              SnackBar(content: Text('Ошибка создания: $e'), backgroundColor: Colors.red),
+                              SnackBar(content: Text('Ошибка создания: $e'), backgroundColor: AppTheme.red(context)),
                             );
                           }
                         }

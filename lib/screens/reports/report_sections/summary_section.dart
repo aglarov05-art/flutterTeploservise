@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../../../widgets/ios_ui.dart';
+import '../../../utils/app_theme.dart';
 import '../report_utils.dart';
 import 'section_card.dart';
 
@@ -61,14 +63,8 @@ class SummarySection extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // 1. Балансовое уравнение периода
-          Container(
-            width: double.infinity,
+          IosGlassCard(
             padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              color: cs.surfaceContainerHighest.withAlpha(isDark ? 36 : 24),
-              border: Border.all(color: cs.onSurface.withAlpha(18)),
-            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -83,20 +79,9 @@ class SummarySection extends StatelessWidget {
                       ),
                     ),
                     const Spacer(),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: (deltaDown ? Colors.green : Colors.red).withAlpha(24),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        '${debtDelta >= 0 ? "+" : "−"}${fmtMoney(debtDelta.abs())}₽',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: deltaDown ? Colors.green : Colors.red,
-                        ),
-                      ),
+                    IosStatusPill(
+                      label: '${debtDelta >= 0 ? "+" : "−"}${fmtMoney(debtDelta.abs())}₽',
+                      color: deltaDown ? AppTheme.green(context) : AppTheme.red(context),
                     ),
                   ],
                 ),
@@ -106,18 +91,18 @@ class SummarySection extends StatelessWidget {
                   runSpacing: 6,
                   children: [
                     _balanceChip('На начало', '${fmtMoney(debtStart)}₽', cs.onSurfaceVariant),
-                    _balanceChip('Начислено', '+${fmtMoney(totalCharged)}₽', Colors.blue),
+                    _balanceChip('Начислено', '+${fmtMoney(totalCharged)}₽', AppTheme.accent(context)),
                     if (totalRecalc.abs() > 0.01)
                       _balanceChip(
                         'Перерасчёт',
                         '${totalRecalc >= 0 ? "+" : "−"}${fmtMoney(totalRecalc.abs())}₽',
-                        Colors.deepOrange,
+                        AppTheme.orange(context),
                       ),
-                    _balanceChip('Оплачено', '−${fmtMoney(totalPaid)}₽', Colors.green),
+                    _balanceChip('Оплачено', '−${fmtMoney(totalPaid)}₽', AppTheme.green(context)),
                     _balanceChip(
                       'На конец',
                       '${fmtMoney(totalDebt)}₽',
-                      totalDebt > 0 ? Colors.red : Colors.green,
+                      totalDebt > 0 ? AppTheme.red(context) : AppTheme.green(context),
                     ),
                   ],
                 ),
@@ -203,17 +188,12 @@ class SummarySection extends StatelessWidget {
           // 4. Предупреждение о хронических должниках (6+ мес. / никогда)
           if (chronicCount > 0) ...[
             const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
+            IosGlassCard(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                color: Colors.red.withAlpha(isDark ? 24 : 14),
-                border: Border.all(color: Colors.red.withAlpha(55)),
-              ),
+              tintColor: AppTheme.red(context).withAlpha(15),
               child: Row(
                 children: [
-                  const Icon(Icons.hourglass_disabled_rounded, size: 18, color: Colors.red),
+                  Icon(Icons.hourglass_disabled_rounded, size: 18, color: AppTheme.red(context)),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -307,15 +287,10 @@ class SummarySection extends StatelessWidget {
     Color color,
     IconData icon,
   ) {
-    final isDark = theme.brightness == Brightness.dark;
     return Expanded(
-      child: Container(
+      child: IosGlassCard(
         padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(12),
-          color: color.withAlpha(isDark ? 20 : 12),
-          border: Border.all(color: color.withAlpha(42)),
-        ),
+        tintColor: color.withAlpha(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

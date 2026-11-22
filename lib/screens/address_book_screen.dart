@@ -9,6 +9,7 @@ import '../utils/gis_dictionaries.dart';
 import '../widgets/bulk_fields_sheet.dart';
 import '../utils/app_theme.dart';
 import '../widgets/house_form_dialog.dart';
+import '../widgets/ios_ui.dart';
 import 'package:latlong2/latlong.dart';
 
 class AddressBookScreen extends ConsumerStatefulWidget {
@@ -34,6 +35,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
   final Set<int> _selectedIds = {};
 
   final ScrollController _scrollController = ScrollController();
+  final TextEditingController _searchController = TextEditingController();
 
   @override
   void initState() {
@@ -46,6 +48,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
   void dispose() {
     _debounce?.cancel();
     _scrollController.dispose();
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -535,42 +538,34 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
-        backgroundColor: theme.scaffoldBackgroundColor,
-        leading: IconButton(
-          icon: Icon(
-            _selectionMode ? Icons.close : Icons.arrow_back,
-            color: theme.colorScheme.onSurface,
-          ),
-          onPressed: () {
-            if (_selectionMode) {
-              setState(() {
-                _selectionMode = false;
-                _selectedIds.clear();
-              });
-            } else {
-              Navigator.pop(context);
-            }
-          },
-        ),
+        leading: _selectionMode
+            ? IconButton(
+                icon: const Icon(Icons.close_rounded),
+                onPressed: () {
+                  setState(() {
+                    _selectionMode = false;
+                    _selectedIds.clear();
+                  });
+                },
+              )
+            : null,
         title: Text(
           _selectionMode
               ? 'Выбрано: ${_selectedIds.length}'
               : 'База адресов',
-          style: TextStyle(color: theme.colorScheme.onSurface, fontWeight: FontWeight.w600),
         ),
-        centerTitle: true,
         actions: [
           if (_selectionMode && _selectedIds.isNotEmpty) ...[
             // Массовая правка сведений ГИС: состояние, стадия, часовая
             // зона и признаки собственности у домов одной организации
             // совпадают, а заполнялись по карточке на дом.
             IconButton(
-              icon: const Icon(Icons.edit_note),
+              icon: const Icon(Icons.edit_note_rounded),
               tooltip: 'Заполнить поля',
               onPressed: _bulkFill,
             ),
             IconButton(
-              icon: const Icon(Icons.delete_outline, color: Colors.red),
+              icon: Icon(Icons.delete_outline_rounded, color: AppTheme.red(context)),
               tooltip: 'Удалить выбранные',
               onPressed: _bulkDelete,
             ),
@@ -580,79 +575,69 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
             // обслуживает, а копятся они сотнями — импортом и поиском
             // по карте.
             IconButton(
-              icon: Icon(Icons.cleaning_services_outlined,
-                  color: theme.colorScheme.onSurface),
+              icon: const Icon(Icons.cleaning_services_outlined),
               tooltip: 'Удалить все адреса без котельной',
               onPressed: _deleteUnlinked,
             ),
             IconButton(
-              icon: Icon(Icons.add, color: theme.colorScheme.onSurface),
+              icon: const Icon(Icons.add_rounded),
               tooltip: 'Добавить адрес',
               onPressed: _openAddDialog,
             ),
           ],
         ],
       ),
-      body: Column(
-        children: [
-          // Поиск
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: TextField(
-              onChanged: _onSearchChanged,
-              style: TextStyle(color: theme.colorScheme.onSurface),
-              decoration: InputDecoration(
-                hintText: 'Поиск по названию...',
-                hintStyle: TextStyle(color: theme.colorScheme.onSurface.withAlpha(120)),
-                prefixIcon: Icon(Icons.search, color: theme.colorScheme.onSurface.withAlpha(120)),
-                filled: true,
-                fillColor: theme.colorScheme.surface,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 820),
+          child: Column(
+            children: [
+              // Поиск
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+                child: IosSearchBar(
+                  controller: _searchController,
+                  hintText: 'Поиск по названию...',
+                  onChanged: (q) {
+                    setState(() {});
+                    _onSearchChanged(q);
+                  },
                 ),
-                contentPadding: const EdgeInsets.symmetric(vertical: 12),
               ),
-            ),
+              // Список
+              Expanded(child: _buildBody(theme)),
+            ],
           ),
-          // Список
-          Expanded(child: _buildBody(theme)),
-        ],
+        ),
       ),
     );
   }
 
   Widget _buildBody(ThemeData theme) {
     if (_isLoading) {
-      return const Center(child: CircularProgressIndicator(color: AppTheme.primaryBlue));
+      return const Center(child: CircularProgressIndicator());
     }
     if (_error != null) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.error_outline, color: Colors.red, size: 48),
-            const SizedBox(height: 12),
-            Text(_error!, style: TextStyle(color: theme.colorScheme.onSurface.withAlpha(180))),
-            const SizedBox(height: 12),
-            TextButton(onPressed: _loadLocations, child: const Text('Повторить')),
-          ],
+      return IosEmptyState(
+        icon: Icons.error_outline_rounded,
+        iconColor: AppTheme.red(context),
+        title: 'Ошибка загрузки',
+        subtitle: _error!,
+        action: FilledButton.icon(
+          onPressed: _loadLocations,
+          icon: const Icon(Icons.refresh_rounded, size: 18),
+          label: const Text('Повторить'),
         ),
       );
     }
     if (_locations.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.home_outlined, color: theme.colorScheme.onSurface.withAlpha(80), size: 64),
-            const SizedBox(height: 12),
-            Text(
-              _searchQuery.isNotEmpty ? 'Ничего не найдено' : 'Адресов без котельной нет',
-              style: TextStyle(color: theme.colorScheme.onSurface.withAlpha(140), fontSize: 16),
-            ),
-          ],
-        ),
+      return IosEmptyState(
+        icon: Icons.home_outlined,
+        iconColor: AppTheme.accent(context),
+        title: _searchQuery.isNotEmpty ? 'Ничего не найдено' : 'Адресов нет',
+        subtitle: _searchQuery.isNotEmpty
+            ? 'Попробуйте изменить запрос'
+            : 'Добавьте адрес нажав + в правом верхнем углу',
       );
     }
 
@@ -661,12 +646,12 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
       child: ListView.builder(
         controller: _scrollController,
         itemCount: _locations.length + (_hasMore ? 1 : 0),
-        padding: const EdgeInsets.symmetric(horizontal: 16),
+        padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
         itemBuilder: (context, index) {
           if (index >= _locations.length) {
             return const Padding(
               padding: EdgeInsets.all(16),
-              child: Center(child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.primaryBlue)),
+              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
             );
           }
           return _buildLocationTile(_locations[index], theme);
@@ -680,32 +665,25 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
     final canDel = loc.canDelete ?? true;
     final accCount = loc.accountsCount ?? 0;
     final tarCount = loc.tariffsCount ?? 0;
+    final iconColor = loc.boilerHouseId != null
+        ? AppTheme.green(context)
+        : (canDel ? AppTheme.accent(context) : AppTheme.orange(context));
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 2),
-      decoration: BoxDecoration(
-        color: isSelected
-            ? theme.colorScheme.primary.withAlpha(25)
-            : theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(10),
-      ),
+    return IosGlassCard(
+      margin: const EdgeInsets.only(bottom: 8),
+      tintColor: isSelected ? AppTheme.accent(context) : null,
       child: ListTile(
         leading: _selectionMode
             ? Checkbox(
                 value: isSelected,
-                activeColor: AppTheme.primaryBlue,
                 onChanged: (_) => _toggleSelection(loc.id),
               )
-            : Icon(
-                loc.boilerHouseId != null
-                    ? Icons.home
-                    : (canDel ? Icons.home_outlined : Icons.home),
-                color: loc.boilerHouseId != null
-                    ? Colors.green
-                    : (canDel
-                        ? theme.colorScheme.onSurface.withAlpha(120)
-                        : Colors.orange),
-                size: 28,
+            : IosSquircleIcon(
+                icon: loc.boilerHouseId != null
+                    ? Icons.home_rounded
+                    : (canDel ? Icons.home_outlined : Icons.home_work_rounded),
+                color: iconColor,
+                size: 36,
               ),
         title: Text(
           loc.name,
@@ -716,17 +694,16 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
           ),
         ),
         subtitle: Text(
-          'ЛС: $accCount, тарифов: $tarCount',
+          'ЛС: $accCount · тарифов: $tarCount',
           style: TextStyle(
-            color: theme.colorScheme.onSurface.withAlpha(120),
+            color: theme.colorScheme.onSurface.withAlpha(135),
             fontSize: 12,
           ),
         ),
         trailing: _selectionMode
             ? null
             : PopupMenuButton<String>(
-                icon: Icon(Icons.more_vert, color: theme.colorScheme.onSurface.withAlpha(120)),
-                color: theme.colorScheme.surface,
+                icon: Icon(Icons.more_horiz_rounded, color: theme.colorScheme.onSurface.withAlpha(135)),
                 onSelected: (action) {
                   switch (action) {
                     case 'edit':
@@ -744,9 +721,9 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
                   }
                 },
                 itemBuilder: (_) => [
-                  PopupMenuItem(value: 'edit', child: Text('Изменить', style: TextStyle(color: theme.colorScheme.onSurface))),
-                  PopupMenuItem(value: 'delete', child: Text('Удалить', style: TextStyle(color: Colors.red))),
-                  PopupMenuItem(value: 'select', child: Text('Выбрать', style: TextStyle(color: theme.colorScheme.onSurface))),
+                  const PopupMenuItem(value: 'edit', child: Text('Изменить')),
+                  PopupMenuItem(value: 'delete', child: Text('Удалить', style: TextStyle(color: AppTheme.red(context)))),
+                  const PopupMenuItem(value: 'select', child: Text('Выбрать')),
                 ],
               ),
         onTap: () {

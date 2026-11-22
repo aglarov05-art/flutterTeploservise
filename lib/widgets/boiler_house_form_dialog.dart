@@ -13,6 +13,7 @@ import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/network_errors.dart';
 import 'fullscreen_image_viewer.dart';
+import 'ios_ui.dart';
 
 class BoilerHouseFormDialog extends ConsumerStatefulWidget {
   final LatLng position;
@@ -96,15 +97,29 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ListTile(
-              leading: const Icon(Icons.photo_library),
-              title: const Text('Галерея'),
-              onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+            const IosSheetHeader(
+              title: 'Добавить фото',
+              icon: Icons.add_a_photo_rounded,
+              iconColor: Colors.blue,
             ),
-            ListTile(
-              leading: const Icon(Icons.camera_alt),
-              title: const Text('Камера'),
-              onTap: () => Navigator.pop(ctx, ImageSource.camera),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: IosGroupedSection(
+                children: [
+                  IosNavTile(
+                    icon: Icons.photo_library_rounded,
+                    iconColor: Colors.blue,
+                    title: 'Галерея',
+                    onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+                  ),
+                  IosNavTile(
+                    icon: Icons.camera_alt_rounded,
+                    iconColor: Colors.teal,
+                    title: 'Камера',
+                    onTap: () => Navigator.pop(ctx, ImageSource.camera),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -388,9 +403,10 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
       child: Container(
         width: 500,
         decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: BorderRadius.circular(30),
-          border: Border.all(color: Theme.of(context).colorScheme.onSurface.withAlpha(25)),
+          color: Theme.of(context).scaffoldBackgroundColor,
+          borderRadius: BorderRadius.circular(26),
+          border: Border.all(color: AppTheme.glassBorder(context), width: 0.9),
+          boxShadow: AppTheme.cardShadow(context),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -404,12 +420,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
                   children: [
                     Form(
                       key: _formKey,
-                      child: Container(
-                        clipBehavior: Clip.antiAlias,
-                        decoration: BoxDecoration(
-                          color: Theme.of(context).colorScheme.onSurface.withAlpha(13),
-                          borderRadius: BorderRadius.circular(16),
-                        ),
+                      child: IosGlassCard(
                         child: Column(
                           children: [
                             _buildRow('Название', controller: _addressController, hint: 'Напр.: Котельная №1'),
@@ -443,13 +454,14 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
 
   Widget _buildHeader() {
     return Padding(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.fromLTRB(18, 18, 18, 14),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          _CircleButton(
-            icon: Icons.close,
-            onTap: () => Navigator.pop(context),
+          IosCircleIconButton(
+            icon: Icons.close_rounded,
+            tooltip: 'Закрыть',
+            onPressed: () => Navigator.pop(context),
           ),
           Expanded(
             child: Text(
@@ -459,22 +471,21 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
               style: TextStyle(
                 color: Theme.of(context).colorScheme.onSurface,
                 fontSize: 17,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.25,
               ),
             ),
           ),
           _isSaving 
             ? const SizedBox(width: 80, height: 36, child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
-            : ElevatedButton(
+            : FilledButton(
                 onPressed: _save,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppTheme.primaryBlue,
-                  foregroundColor: Colors.white,
+                style: FilledButton.styleFrom(
                   minimumSize: const Size(80, 36),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
                 ),
-                child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.bold)),
+                child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
               ),
         ],
       ),
@@ -593,11 +604,14 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               child: Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     flex: 2,
                     child: Text(
                       'Начальник участка',
-                      style: TextStyle(color: Colors.grey, fontSize: 16),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurface.withAlpha(180),
+                        fontSize: 16,
+                      ),
                     ),
                   ),
                   Expanded(
@@ -667,13 +681,8 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
 
   Widget _buildPhotosSection() {
     final cs = Theme.of(context).colorScheme;
-    return Container(
-      width: double.infinity,
+    return IosGlassCard(
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: cs.onSurface.withAlpha(13),
-        borderRadius: BorderRadius.circular(16),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -790,28 +799,5 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
 
   Widget _buildDivider() {
     return Divider(color: Theme.of(context).colorScheme.onSurface.withAlpha(25), height: 1, indent: 16);
-  }
-}
-
-class _CircleButton extends StatelessWidget {
-  final IconData icon;
-  final VoidCallback onTap;
-
-  const _CircleButton({required this.icon, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 36,
-        height: 36,
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.onSurface.withAlpha(25),
-          shape: BoxShape.circle,
-        ),
-        child: Icon(icon, size: 20, color: Theme.of(context).colorScheme.onSurface),
-      ),
-    );
   }
 }

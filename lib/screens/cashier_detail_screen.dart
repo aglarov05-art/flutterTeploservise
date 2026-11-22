@@ -13,7 +13,9 @@ import '../models/permission_key.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
 import '../services/permission_service.dart';
+import '../utils/app_theme.dart';
 import '../utils/cp1251.dart';
+import '../widgets/ios_ui.dart';
 import 'cashier_help_screen.dart';
 import 'pd_extra_screen.dart';
 import '../utils/pdf_qr.dart';
@@ -85,35 +87,51 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       appBar: AppBar(
         title: const Text('Карточка документа'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.help_outline),
+          IosCircleIconButton(
+            icon: Icons.help_outline_rounded,
             tooltip: 'Инструкция',
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CashierHelpScreen())),
           ),
+          const SizedBox(width: 6),
           // Дополнительные листы шаблона ГИС: неустойки, ДПД,
           // составляющие стоимости электроэнергии, платёжные реквизиты.
-          IconButton(
-            icon: const Icon(Icons.playlist_add),
+          IosCircleIconButton(
+            icon: Icons.playlist_add_rounded,
             tooltip: 'Сведения для ГИС ЖКХ',
             onPressed: _details == null ? null : _openGisExtras,
           ),
-          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountCreate))
-            IconButton(
-              icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountCreate)) ...[
+            const SizedBox(width: 6),
+            IosCircleIconButton(
+              icon: Icons.delete_outline_rounded,
+              iconColor: AppTheme.red(context),
               tooltip: 'Удалить документ',
               onPressed: _details == null ? null : _deleteDocument,
             ),
-          IconButton(icon: const Icon(Icons.refresh), onPressed: _loadDetails),
+          ],
+          const SizedBox(width: 6),
+          IosCircleIconButton(
+            icon: Icons.refresh_rounded,
+            tooltip: 'Обновить',
+            onPressed: _loadDetails,
+          ),
+          const SizedBox(width: 12),
         ],
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text('Ошибка: $_error', style: TextStyle(color: theme.colorScheme.error)),
-                  const SizedBox(height: 12),
-                  ElevatedButton(onPressed: _loadDetails, child: const Text('Повторить')),
-                ]))
+              ? IosEmptyState(
+                  icon: Icons.error_outline_rounded,
+                  iconColor: AppTheme.red(context),
+                  title: 'Ошибка загрузки',
+                  subtitle: _error!,
+                  action: FilledButton.icon(
+                    onPressed: _loadDetails,
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Повторить'),
+                  ),
+                )
               : _buildContent(theme),
     );
   }
@@ -148,13 +166,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(savedPath != null ? '✅ Сохранено: $savedPath' : '✅ Квитанция готова'),
-          backgroundColor: Colors.green,
+          backgroundColor: AppTheme.green(context),
         ),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('❌ Ошибка формирования квитанции: $e'), backgroundColor: Colors.red),
+        SnackBar(content: Text('❌ Ошибка формирования квитанции: $e'), backgroundColor: AppTheme.red(context)),
       );
     }
   }
@@ -177,7 +195,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(context)),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Удалить'),
           ),
@@ -190,13 +208,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       await ref.read(dioProvider).delete('/payment-documents/${widget.docId}');
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('✅ Документ удалён'), backgroundColor: Colors.green),
+        SnackBar(content: const Text('✅ Документ удалён'), backgroundColor: AppTheme.green(context)),
       );
       Navigator.pop(context, true);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('❌ Ошибка удаления: $e'), backgroundColor: Colors.red),
+        SnackBar(content: Text('❌ Ошибка удаления: $e'), backgroundColor: AppTheme.red(context)),
       );
     }
   }
@@ -239,52 +257,62 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
           onRefresh: _loadDetails,
           child: SingleChildScrollView(
             padding: EdgeInsets.all(padding),
-            child: Column(children: [
-              headerCard,
-              residentCard,
-              const SizedBox(height: 16),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Левая — таблица + история
-                  Expanded(flex: 3, child: Column(children: [
-                    tableCard,
-                    if (xlsCard != null) ...[
-                      const SizedBox(height: 16),
-                      xlsCard,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1080),
+                child: Column(children: [
+                  headerCard,
+                  residentCard,
+                  const SizedBox(height: 16),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Левая — таблица + история
+                      Expanded(flex: 3, child: Column(children: [
+                        tableCard,
+                        if (xlsCard != null) ...[
+                          const SizedBox(height: 16),
+                          xlsCard,
+                        ],
+                        const SizedBox(height: 16),
+                        periodHistoryCard,
+                      ])),
+                      const SizedBox(width: 16),
+                      // Правая — действия
+                      Expanded(flex: 2, child: actionsCard),
                     ],
-                    const SizedBox(height: 16),
-                    periodHistoryCard,
-                  ])),
-                  const SizedBox(width: 16),
-                  // Правая — действия
-                  Expanded(flex: 2, child: actionsCard),
-                ],
+                  ),
+                ]),
               ),
-            ]),
+            ),
           ),
         );
       } else {
         // ═══ Mobile: 1 колонка ═══
         return RefreshIndicator(
           onRefresh: _loadDetails,
-          child: ListView(
-            padding: EdgeInsets.all(padding),
-            children: [
-              headerCard,
-              residentCard,
-              const SizedBox(height: 12),
-              tableCard,
-              if (xlsCard != null) ...[
-                const SizedBox(height: 12),
-                xlsCard,
-              ],
-              const SizedBox(height: 12),
-              actionsCard,
-              const SizedBox(height: 12),
-              periodHistoryCard,
-              const SizedBox(height: 24),
-            ],
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 820),
+              child: ListView(
+                padding: EdgeInsets.all(padding),
+                children: [
+                  headerCard,
+                  residentCard,
+                  const SizedBox(height: 12),
+                  tableCard,
+                  if (xlsCard != null) ...[
+                    const SizedBox(height: 12),
+                    xlsCard,
+                  ],
+                  const SizedBox(height: 12),
+                  actionsCard,
+                  const SizedBox(height: 12),
+                  periodHistoryCard,
+                  const SizedBox(height: 24),
+                ],
+              ),
+            ),
           ),
         );
       }
@@ -295,39 +323,26 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
 
   Widget _buildHeader(ThemeData theme, Map<String, dynamic> d, Map<String, dynamic> totals, bool isWide) {
     final totalDebt = (totals['debt_end'] as num?)?.toDouble() ?? 0;
-    final debtColor = totalDebt > 0 ? Colors.red : Colors.green;
+    final debtColor = totalDebt > 0 ? AppTheme.red(context) : AppTheme.green(context);
 
-    return Card(
-      elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Container(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(16),
-          gradient: LinearGradient(
-            colors: [theme.colorScheme.primaryContainer, theme.colorScheme.surface],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-        ),
-        padding: EdgeInsets.all(isWide ? 20 : 14),
-        child: isWide
-            ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                // Левая часть — ФИО + адрес
-                Expanded(child: _headerInfo(theme, d)),
-                const SizedBox(width: 24),
-                // Правая часть — итог
-                Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                  _debtBadge(theme, totalDebt, debtColor, isWide),
-                  _advanceBadge(d),
-                ]),
-              ])
-            : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                _headerInfo(theme, d),
-                const SizedBox(height: 12),
+    return IosGlassCard(
+      tintColor: AppTheme.accent(context),
+      padding: EdgeInsets.all(isWide ? 20 : 14),
+      child: isWide
+          ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Expanded(child: _headerInfo(theme, d)),
+              const SizedBox(width: 24),
+              Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                 _debtBadge(theme, totalDebt, debtColor, isWide),
                 _advanceBadge(d),
               ]),
-      ),
+            ])
+          : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              _headerInfo(theme, d),
+              const SizedBox(height: 12),
+              _debtBadge(theme, totalDebt, debtColor, isWide),
+              _advanceBadge(d),
+            ]),
     );
   }
 
@@ -335,35 +350,36 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text(
         d['fio'] ?? '—',
-        style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold, fontSize: 20),
+        style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700, fontSize: 19, letterSpacing: -0.3),
         maxLines: 2, overflow: TextOverflow.ellipsis,
       ),
       const SizedBox(height: 8),
-      _infoRow(Icons.credit_card, d['account_number'] ?? '—', theme),
+      _infoRow(Icons.credit_card_rounded, d['account_number'] ?? '—', theme),
       const SizedBox(height: 4),
-      _infoRow(Icons.location_on, d['address'] ?? d['location_name'] ?? '—', theme),
+      _infoRow(Icons.location_on_rounded, d['address'] ?? d['location_name'] ?? '—', theme),
       const SizedBox(height: 4),
-      _infoRow(Icons.calendar_today, _formatPeriod(d['period_date']), theme, bold: true),
+      _infoRow(Icons.calendar_today_rounded, _formatPeriod(d['period_date']), theme, bold: true),
       if (d['area'] != null) ...[
         const SizedBox(height: 4),
-        _infoRow(Icons.square_foot, '${d['area']} м²', theme),
+        _infoRow(Icons.square_foot_rounded, '${d['area']} м²', theme),
       ],
       if (d['cadastral_number'] != null && d['cadastral_number'].toString().isNotEmpty) ...[
         const SizedBox(height: 4),
-        _infoRow(Icons.pin, 'Кадастр: ${d['cadastral_number']}', theme),
+        _infoRow(Icons.pin_rounded, 'Кадастр: ${d['cadastral_number']}', theme),
       ],
       if (d['rooms_count'] != null) ...[
         const SizedBox(height: 4),
-        _infoRow(Icons.meeting_room, 'Комнат: ${d['rooms_count']}', theme),
+        _infoRow(Icons.meeting_room_rounded, 'Комнат: ${d['rooms_count']}', theme),
       ],
     ]);
   }
 
   Widget _infoRow(IconData icon, String text, ThemeData theme, {bool bold = false}) {
     return Row(children: [
-      Icon(icon, size: 16, color: theme.colorScheme.onSurfaceVariant),
+      Icon(icon, size: 15, color: theme.colorScheme.onSurface.withAlpha(140)),
       const SizedBox(width: 8),
       Expanded(child: Text(text, style: theme.textTheme.bodyMedium?.copyWith(
+        fontSize: 14,
         fontWeight: bold ? FontWeight.w600 : null,
       ))),
     ]);
@@ -375,205 +391,178 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     final resident = d['resident'] as Map<String, dynamic>?;
     if (resident == null) return const SizedBox.shrink();
 
+    final cs = theme.colorScheme;
     final fullName = resident['full_name'] ?? resident['username'] ?? 'Без имени';
     final phone = resident['phone_number']?.toString() ?? '';
     final email = resident['email']?.toString() ?? '';
     final isBlocked = resident['is_blocked'] == true;
+    final color = isBlocked ? AppTheme.red(context) : AppTheme.green(context);
+    final accent = AppTheme.accent(context);
 
-    return Padding(
-      padding: const EdgeInsets.only(top: 10),
-      child: Card(
-        elevation: 1,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: isBlocked ? Colors.red.withAlpha(80) : Colors.green.withAlpha(80),
-              width: 1,
-            ),
-          ),
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return IosGlassCard(
+      tintColor: color,
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              Row(
-                children: [
-                  Icon(
-                    isBlocked ? Icons.person_off : Icons.person,
-                    size: 18,
-                    color: isBlocked ? Colors.red[700] : Colors.green[700],
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Наниматель помещения',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 14,
-                      color: isBlocked ? Colors.red[700] : Colors.green[700],
-                    ),
-                  ),
-                ],
+              IosSquircleIcon(
+                icon: isBlocked ? Icons.person_off_rounded : Icons.person_rounded,
+                color: color,
+                size: 30,
               ),
-              const SizedBox(height: 8),
-              Text(
-                fullName,
-                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
-              ),
-              if (phone.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Row(children: [
-                  const Icon(Icons.phone, size: 14, color: Colors.blue),
-                  const SizedBox(width: 6),
-                  Text(phone, style: const TextStyle(fontSize: 14, color: Colors.blue)),
-                ]),
-              ],
-              if (email.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Row(children: [
-                  const Icon(Icons.email, size: 14, color: Colors.grey),
-                  const SizedBox(width: 6),
-                  Text(email, style: TextStyle(fontSize: 13, color: Colors.grey[600])),
-                ]),
-              ],
-              if (isBlocked) ...[
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: Colors.red.shade100,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: const Text(
-                    '⛔ Жилец заблокирован',
-                    style: TextStyle(fontSize: 12, color: Colors.red, fontWeight: FontWeight.w600),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Наниматель помещения',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                    color: color,
                   ),
                 ),
-              ],
+              ),
+              if (isBlocked)
+                IosStatusPill(
+                  label: 'Заблокирован',
+                  color: AppTheme.red(context),
+                  icon: Icons.block_rounded,
+                ),
             ],
           ),
-        ),
+          const SizedBox(height: 8),
+          Text(
+            fullName,
+            style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15, color: cs.onSurface),
+          ),
+          if (phone.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Row(children: [
+              Icon(Icons.phone_rounded, size: 14, color: accent),
+              const SizedBox(width: 6),
+              Text(phone, style: TextStyle(fontSize: 14, color: accent, fontWeight: FontWeight.w500)),
+            ]),
+          ],
+          if (email.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Row(children: [
+              Icon(Icons.email_outlined, size: 14, color: cs.onSurface.withAlpha(135)),
+              const SizedBox(width: 6),
+              Text(email, style: TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(155))),
+            ]),
+          ],
+        ],
       ),
     );
   }
 
   Widget _debtBadge(ThemeData theme, double totalDebt, Color debtColor, bool isWide) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-      decoration: BoxDecoration(
-        color: debtColor.withAlpha(20),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: debtColor.withAlpha(60), width: 1.5),
-      ),
+    return IosGlassCard(
+      tintColor: debtColor,
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
       child: Column(
         crossAxisAlignment: isWide ? CrossAxisAlignment.end : CrossAxisAlignment.center,
         children: [
-          Text('Итого долг', style: TextStyle(fontSize: 12, color: debtColor.withAlpha(180))),
-          const SizedBox(height: 4),
+          Text('Итого долг', style: TextStyle(fontSize: 12, color: debtColor.withAlpha(210), fontWeight: FontWeight.w500)),
+          const SizedBox(height: 3),
           Text(
             '${_fmt(totalDebt)} ₽',
-            style: TextStyle(fontSize: isWide ? 28 : 24, fontWeight: FontWeight.w800, color: debtColor),
+            style: TextStyle(fontSize: isWide ? 26 : 23, fontWeight: FontWeight.w800, color: debtColor, letterSpacing: -0.4),
           ),
         ],
       ),
     );
   }
 
-  /// «Аванс/переплата: X ₽» — деньги, которые зачтутся при следующей оплате.
-  /// Раньше переплата была видна только как отрицательный долг в таблице, и
-  /// кассир не знал, что у жильца уже что-то лежит.
   Widget _advanceBadge(Map<String, dynamic> d) {
     final advance = d['advance'] as Map<String, dynamic>?;
     final available = (advance?['available'] as num?)?.toDouble() ?? 0;
     final appliedNow = (advance?['applied_now'] as num?)?.toDouble() ?? 0;
     if (available <= 0.01 && appliedNow <= 0.01) return const SizedBox.shrink();
 
+    final cs = Theme.of(context).colorScheme;
     final lines = <String>[
       if (available > 0.01) 'Аванс: ${_fmt(available)} ₽ — зачтётся при следующей оплате',
       if (appliedNow > 0.01) 'Зачтено авансом в этом периоде: ${_fmt(appliedNow)} ₽',
     ];
 
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: Colors.teal.withAlpha(20),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: Colors.teal.withAlpha(70)),
-        ),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(Icons.savings, size: 16, color: Colors.teal.shade700),
-          const SizedBox(width: 8),
-          Flexible(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            for (final l in lines)
-              Text(l, style: TextStyle(
-                fontSize: 11.5, color: Colors.teal.shade900, fontWeight: FontWeight.w600,
-              )),
-          ])),
-        ]),
-      ),
+    return IosGlassCard(
+      tintColor: AppTheme.systemMint,
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        const Icon(Icons.savings_rounded, size: 16, color: AppTheme.systemMint),
+        const SizedBox(width: 8),
+        Flexible(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          for (final l in lines)
+            Text(l, style: TextStyle(
+              fontSize: 11.5, color: cs.onSurface.withAlpha(230), fontWeight: FontWeight.w600,
+            )),
+        ])),
+      ]),
     );
   }
 
   // ═══════ Таблица услуг (адаптивная) ═══════
 
   Widget _buildServiceTable(ThemeData theme, List services, Map<String, dynamic> totals, bool isWide) {
-    return Card(
-      elevation: 1,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Padding(
-        padding: EdgeInsets.all(isWide ? 16 : 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8, left: 4),
-              child: Text('Услуги', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+    final accent = AppTheme.accent(context);
+    final orange = AppTheme.orange(context);
+    final green = AppTheme.green(context);
+    final red = AppTheme.red(context);
+
+    return IosGlassCard(
+      padding: EdgeInsets.all(isWide ? 16 : 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10, left: 4),
+            child: Row(
+              children: [
+                IosSquircleIcon(icon: Icons.receipt_long_rounded, color: accent, size: 28),
+                const SizedBox(width: 10),
+                Text('Услуги', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+              ],
             ),
-            // Заголовок таблицы
-            Container(
-              decoration: BoxDecoration(
-                color: theme.colorScheme.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-              child: Row(children: [
-                Expanded(flex: isWide ? 3 : 2, child: Text('Услуга', style: _headerStyle(theme))),
-                Expanded(flex: 2, child: Text('Д.нач', style: _headerStyle(theme), textAlign: TextAlign.right)),
-                Expanded(flex: 2, child: Text('Начис.', style: _headerStyle(theme), textAlign: TextAlign.right)),
-                Expanded(flex: 2, child: Text('Оплат.', style: _headerStyle(theme), textAlign: TextAlign.right)),
-                Expanded(flex: 2, child: Text('Перер.', style: _headerStyle(theme), textAlign: TextAlign.right)),
-                Expanded(flex: 2, child: Text('Д.кон', style: _headerStyle(theme), textAlign: TextAlign.right)),
-              ]),
+          ),
+          Container(
+            decoration: BoxDecoration(
+              color: AppTheme.subtleFill(context),
+              borderRadius: BorderRadius.circular(10),
             ),
-            const SizedBox(height: 2),
-            // Строки услуг
-            ...services.map((s) => _serviceRow(theme, s, isWide)),
-            // Итого
-            Container(
-              margin: const EdgeInsets.only(top: 4),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.primaryContainer.withAlpha(80),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: theme.colorScheme.primary.withAlpha(40)),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
-              child: Row(children: [
-                Expanded(flex: isWide ? 3 : 2, child: Text('ИТОГО', style: _cellStyle(bold: true, size: isWide ? 14 : 12))),
-                Expanded(flex: 2, child: Text(_fmt(totals['debt_start']), style: _cellStyle(bold: true, size: isWide ? 14 : 12), textAlign: TextAlign.right)),
-                Expanded(flex: 2, child: Text(_fmt(totals['charged']), style: _cellStyle(bold: true, color: Colors.orange, size: isWide ? 14 : 12), textAlign: TextAlign.right)),
-                Expanded(flex: 2, child: Text(_fmt(totals['paid']), style: _cellStyle(bold: true, color: Colors.green, size: isWide ? 14 : 12), textAlign: TextAlign.right)),
-                Expanded(flex: 2, child: Text(_fmt(totals['recalc']), style: _cellStyle(bold: true, size: isWide ? 14 : 12), textAlign: TextAlign.right)),
-                Expanded(flex: 2, child: Text(
-                  _fmt(totals['debt_end']),
-                  style: _cellStyle(bold: true, color: (totals['debt_end'] ?? 0) > 0 ? Colors.red : Colors.green, size: isWide ? 15 : 13),
-                  textAlign: TextAlign.right,
-                )),
-              ]),
-            ),
-          ],
-        ),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+            child: Row(children: [
+              Expanded(flex: isWide ? 3 : 2, child: Text('Услуга', style: _headerStyle(theme))),
+              Expanded(flex: 2, child: Text('Д.нач', style: _headerStyle(theme), textAlign: TextAlign.right)),
+              Expanded(flex: 2, child: Text('Начис.', style: _headerStyle(theme), textAlign: TextAlign.right)),
+              Expanded(flex: 2, child: Text('Оплат.', style: _headerStyle(theme), textAlign: TextAlign.right)),
+              Expanded(flex: 2, child: Text('Перер.', style: _headerStyle(theme), textAlign: TextAlign.right)),
+              Expanded(flex: 2, child: Text('Д.кон', style: _headerStyle(theme), textAlign: TextAlign.right)),
+            ]),
+          ),
+          const SizedBox(height: 2),
+          ...services.map((s) => _serviceRow(theme, s, isWide)),
+          IosGlassCard(
+            tintColor: accent,
+            margin: const EdgeInsets.only(top: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 11),
+            child: Row(children: [
+              Expanded(flex: isWide ? 3 : 2, child: Text('ИТОГО', style: _cellStyle(bold: true, size: isWide ? 14 : 12))),
+              Expanded(flex: 2, child: Text(_fmt(totals['debt_start']), style: _cellStyle(bold: true, size: isWide ? 14 : 12), textAlign: TextAlign.right)),
+              Expanded(flex: 2, child: Text(_fmt(totals['charged']), style: _cellStyle(bold: true, color: orange, size: isWide ? 14 : 12), textAlign: TextAlign.right)),
+              Expanded(flex: 2, child: Text(_fmt(totals['paid']), style: _cellStyle(bold: true, color: green, size: isWide ? 14 : 12), textAlign: TextAlign.right)),
+              Expanded(flex: 2, child: Text(_fmt(totals['recalc']), style: _cellStyle(bold: true, size: isWide ? 14 : 12), textAlign: TextAlign.right)),
+              Expanded(flex: 2, child: Text(
+                _fmt(totals['debt_end']),
+                style: _cellStyle(bold: true, color: (totals['debt_end'] ?? 0) > 0 ? red : green, size: isWide ? 15 : 13),
+                textAlign: TextAlign.right,
+              )),
+            ]),
+          ),
+        ],
       ),
     );
   }
@@ -581,10 +570,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   Widget _serviceRow(ThemeData theme, Map<String, dynamic> s, bool isWide) {
     final debtEnd = (s['debt_end'] as num?)?.toDouble() ?? 0;
     final fontSize = isWide ? 13.0 : 11.5;
+    final red = AppTheme.red(context);
+    final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
+    final accent = AppTheme.accent(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
       decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: theme.dividerColor.withAlpha(40))),
+        border: Border(bottom: BorderSide(color: AppTheme.glassBorder(context))),
       ),
       child: Row(children: [
         Expanded(
@@ -611,22 +604,22 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                         : Icons.cloud_off_outlined,
                     size: fontSize + 3,
                     color: _gisStatusOk(s['gis_status'] as String)
-                        ? Colors.green
-                        : Colors.red,
+                        ? green
+                        : red,
                   ),
                 ),
               ),
           ]),
         ),
         Expanded(flex: 2, child: Text(_fmt(s['debt_start']), style: _cellStyle(size: fontSize), textAlign: TextAlign.right)),
-        Expanded(flex: 2, child: Text(_fmt(s['charged']), style: _cellStyle(color: Colors.orange, size: fontSize), textAlign: TextAlign.right)),
-        Expanded(flex: 2, child: Text(_fmt(s['paid']), style: _cellStyle(color: Colors.green, size: fontSize), textAlign: TextAlign.right)),
+        Expanded(flex: 2, child: Text(_fmt(s['charged']), style: _cellStyle(color: orange, size: fontSize), textAlign: TextAlign.right)),
+        Expanded(flex: 2, child: Text(_fmt(s['paid']), style: _cellStyle(color: green, size: fontSize), textAlign: TextAlign.right)),
         Expanded(flex: 2, child: Text(_fmt(s['recalc']), style: _cellStyle(
-          color: (s['recalc'] ?? 0) < 0 ? Colors.green : ((s['recalc'] ?? 0) > 0 ? Colors.blue : null),
+          color: (s['recalc'] ?? 0) < 0 ? green : ((s['recalc'] ?? 0) > 0 ? accent : null),
           size: fontSize,
         ), textAlign: TextAlign.right)),
         Expanded(flex: 2, child: Text(_fmt(s['debt_end']), style: _cellStyle(
-          bold: true, color: debtEnd > 0 ? Colors.red : (debtEnd < 0 ? Colors.green : null),
+          bold: true, color: debtEnd > 0 ? red : (debtEnd < 0 ? green : null),
           size: fontSize,
         ), textAlign: TextAlign.right)),
       ]),
@@ -665,92 +658,54 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     if (history.length <= 1 && ledger.isEmpty) return const SizedBox.shrink();
 
     final accountingStart = d['accounting_start'] as Map<String, dynamic>?;
-    // Старые сборки бэкенда ledger не отдают — тогда остаётся сводка.
     final hasLedger = ledger.isNotEmpty;
     final showLedger = hasLedger && _ledgerView;
+    final accent = AppTheme.accent(context);
 
-    return Card(
-      elevation: 1,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(children: [
-              Icon(Icons.account_balance_wallet, size: 20, color: theme.colorScheme.primary),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text('Финансовая история',
-                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
-              ),
-              Text(
-                showLedger ? '${ledger.length} оп.' : '${history.length} пер.',
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-              ),
-            ]),
-            if (hasLedger) ...[
-              const SizedBox(height: 10),
-              _historyViewTabs(theme),
-            ],
-            if (accountingStart != null) _accountingStartNote(theme, accountingStart),
-            const SizedBox(height: 12),
-            if (showLedger)
-              _buildLedgerList(theme, ledger)
-            else
-              _buildMonthlyTable(theme, history),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _historyViewTabs(ThemeData theme) {
-    Widget tab(String label, IconData icon, bool active, VoidCallback onTap) {
-      return Expanded(
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(8),
-          child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            decoration: BoxDecoration(
-              color: active ? theme.colorScheme.primary.withAlpha(30) : null,
-              borderRadius: BorderRadius.circular(8),
+    return IosGlassCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            IosSquircleIcon(icon: Icons.account_balance_wallet_rounded, color: accent, size: 28),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text('Финансовая история',
+                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
             ),
-            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Icon(icon, size: 15,
-                  color: active ? theme.colorScheme.primary : Colors.grey.shade600),
-              const SizedBox(width: 6),
-              Text(label, style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                color: active ? theme.colorScheme.primary : Colors.grey.shade700,
-              )),
-            ]),
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest.withAlpha(70),
-        borderRadius: BorderRadius.circular(10),
+            IosStatusPill(
+              label: showLedger ? '${ledger.length} оп.' : '${history.length} пер.',
+              color: accent,
+            ),
+          ]),
+          if (hasLedger) ...[
+            const SizedBox(height: 12),
+            IosSegmentedControl<bool>(
+              segments: const {
+                true: 'По событиям',
+                false: 'По месяцам',
+              },
+              selected: _ledgerView,
+              onChanged: (v) => setState(() => _ledgerView = v),
+            ),
+          ],
+          if (accountingStart != null) _accountingStartNote(theme, accountingStart),
+          const SizedBox(height: 12),
+          if (showLedger)
+            _buildLedgerList(theme, ledger)
+          else
+            _buildMonthlyTable(theme, history),
+        ],
       ),
-      child: Row(children: [
-        tab('По событиям', Icons.receipt_long, _ledgerView,
-            () => setState(() => _ledgerView = true)),
-        tab('По месяцам', Icons.calendar_month, !_ledgerView,
-            () => setState(() => _ledgerView = false)),
-      ]),
     );
   }
 
   /// «Учёт ведётся с …» — честно, вместо выдуманных периодов. Если первый
   /// документ пришёл с долгом, он объясняется здесь, а не висит необъяснённым.
   Widget _accountingStartNote(ThemeData theme, Map<String, dynamic> start) {
-    // Знаковое сальдо: ЛС мог прийти и с переплатой.
+    final orange = AppTheme.orange(context);
+    final cs = theme.colorScheme;
     final opening = (start['opening_balance'] as num?)?.toDouble()
         ?? (start['opening_debt'] as num?)?.toDouble() ?? 0;
     final label = start['period_label'] as String? ?? '—';
@@ -766,29 +721,28 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       text = 'Учёт в системе ведётся с $label.';
     }
 
-    return Padding(
-      padding: const EdgeInsets.only(top: 10),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-          color: Colors.amber.withAlpha(20),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: Colors.amber.withAlpha(60)),
-        ),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Icon(Icons.info_outline, size: 15, color: Colors.amber.shade800),
-          const SizedBox(width: 8),
-          Expanded(child: Text(text, style: TextStyle(
-            fontSize: 11.5, height: 1.35, color: Colors.grey.shade800,
-          ))),
-        ]),
-      ),
+    return IosGlassCard(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+      tintColor: orange,
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(Icons.info_outline_rounded, size: 16, color: orange),
+        const SizedBox(width: 8),
+        Expanded(child: Text(text, style: TextStyle(
+          fontSize: 12, height: 1.38, color: cs.onSurface.withAlpha(220),
+        ))),
+      ]),
     );
   }
 
   // ═══════ Вид «По месяцам» (сводка) ═══════
 
   Widget _buildMonthlyTable(ThemeData theme, List history) {
+    final cs = theme.colorScheme;
+    final red = AppTheme.red(context);
+    final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
+    final accent = AppTheme.accent(context);
     const months = ['', 'Янв', 'Фев', 'Мар', 'Апр', 'Май', 'Июн', 'Июл', 'Авг', 'Сен', 'Окт', 'Ноя', 'Дек'];
 
     String formatPeriod(String? iso) {
@@ -807,7 +761,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
             // Заголовок
             Container(
               decoration: BoxDecoration(
-                color: theme.colorScheme.surfaceContainerHighest,
+                color: AppTheme.subtleFill(context),
                 borderRadius: BorderRadius.circular(10),
               ),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -837,8 +791,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
               final isFirst = p['is_first'] == true;
               final isExpanded = docId != null && _expandedPeriods.contains(docId);
               final Color? balanceColor = balance > 0.01
-                  ? Colors.red.shade700
-                  : (balance < -0.01 ? Colors.green.shade700 : null);
+                  ? red
+                  : (balance < -0.01 ? green : null);
 
               return Column(children: [
               InkWell(
@@ -856,19 +810,19 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   decoration: BoxDecoration(
-                    color: isCurrent ? theme.colorScheme.primaryContainer.withAlpha(60) : null,
+                    color: isCurrent ? accent.withAlpha(35) : null,
                     borderRadius: BorderRadius.circular(8),
-                    border: isCurrent ? Border.all(color: theme.colorScheme.primary.withAlpha(40)) : null,
+                    border: isCurrent ? Border.all(color: accent.withAlpha(50)) : null,
                   ),
                   child: Row(children: [
                     Expanded(flex: 3, child: Row(children: [
-                      if (isCurrent) Icon(Icons.arrow_right, size: 16, color: theme.colorScheme.primary),
+                      if (isCurrent) Icon(Icons.arrow_right, size: 16, color: accent),
                       Text(
                         formatPeriod(p['period_date'] as String?),
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w500,
-                          color: isCurrent ? theme.colorScheme.primary : null,
+                          color: isCurrent ? accent : null,
                         ),
                       ),
                     ])),
@@ -876,28 +830,28 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                       _fmt(prevBalance),
                       style: TextStyle(
                         fontSize: 12,
-                        color: prevBalance > 0.01 ? Colors.red.shade400 : Colors.grey.shade600,
+                        color: prevBalance > 0.01 ? red : cs.onSurface.withAlpha(140),
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                       textAlign: TextAlign.right,
                     )),
                     Expanded(flex: 2, child: Text(
                       _fmt(p['charged']),
-                      style: TextStyle(fontSize: 12, color: Colors.orange.shade700, fontFeatures: const [FontFeature.tabularFigures()]),
+                      style: TextStyle(fontSize: 12, color: orange, fontFeatures: const [FontFeature.tabularFigures()]),
                       textAlign: TextAlign.right,
                     )),
                     Expanded(flex: 2, child: Text(
                       recalc.abs() < 0.01 ? '—' : _fmt(recalc),
                       style: TextStyle(
                         fontSize: 12,
-                        color: recalc.abs() < 0.01 ? Colors.grey.shade500 : Colors.blue.shade700,
+                        color: recalc.abs() < 0.01 ? cs.onSurface.withAlpha(120) : accent,
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                       textAlign: TextAlign.right,
                     )),
                     Expanded(flex: 2, child: Text(
                       _fmt(p['paid']),
-                      style: TextStyle(fontSize: 12, color: Colors.green.shade700, fontFeatures: const [FontFeature.tabularFigures()]),
+                      style: TextStyle(fontSize: 12, color: green, fontFeatures: const [FontFeature.tabularFigures()]),
                       textAlign: TextAlign.right,
                     )),
                     Expanded(flex: 2, child: Text(
@@ -907,11 +861,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                     )),
                     SizedBox(
                       width: 24,
-                      child: docId == null ? null : IconButton(
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-                        iconSize: 18,
-                        icon: Icon(isExpanded ? Icons.expand_less : Icons.expand_more, color: Colors.grey.shade600),
+                      child: docId == null ? null : IosCircleIconButton(
+                        size: 24,
+                        iconSize: 16,
+                        icon: isExpanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
                         tooltip: 'Расшифровка баланса',
                         onPressed: () => setState(() {
                           isExpanded ? _expandedPeriods.remove(docId) : _expandedPeriods.add(docId);
@@ -927,12 +880,12 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                 Padding(
                   padding: const EdgeInsets.only(left: 12, right: 12, bottom: 6),
                   child: Row(children: [
-                    Icon(Icons.subdirectory_arrow_right, size: 13, color: Colors.grey.shade500),
+                    Icon(Icons.subdirectory_arrow_right, size: 13, color: cs.onSurface.withAlpha(130)),
                     const SizedBox(width: 6),
                     Expanded(child: Text(
                       'Входящий долг ${_fmt(prevBalance)} ₽ — данные за более ранние '
                       'периоды в систему не вносились',
-                      style: TextStyle(fontSize: 10.5, color: Colors.grey.shade600, height: 1.3),
+                      style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(140), height: 1.3),
                     )),
                   ]),
                 ),
@@ -955,7 +908,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Container(
         decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHighest,
+          color: AppTheme.subtleFill(context),
           borderRadius: BorderRadius.circular(10),
         ),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -971,6 +924,11 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   }
 
   Widget _ledgerRow(ThemeData theme, Map<String, dynamic> e) {
+    final cs = theme.colorScheme;
+    final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
+    final accent = AppTheme.accent(context);
+    final red = AppTheme.red(context);
     final kind = e['kind'] as String? ?? '';
     final amount = (e['amount'] as num?)?.toDouble() ?? 0;
     final balanceAfter = (e['balance_after'] as num?)?.toDouble() ?? 0;
@@ -978,19 +936,19 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     final isCurrent = e['doc_id'] != null && e['doc_id'] == _details?['id'];
 
     final (IconData icon, Color color) = switch (kind) {
-      'payment' => (Icons.payments, Colors.green.shade700),
-      'charge' => (Icons.receipt_long, Colors.orange.shade800),
-      'recalc' => (Icons.calculate, Colors.blue.shade700),
-      'opening' => (Icons.flag_outlined, Colors.amber.shade800),
-      'adjustment' => (Icons.edit_note, Colors.deepOrange.shade700),
-      _ => (Icons.circle_outlined, Colors.grey.shade600),
+      'payment' => (Icons.payments_rounded, green),
+      'charge' => (Icons.receipt_long_rounded, orange),
+      'recalc' => (Icons.calculate_rounded, accent),
+      'opening' => (Icons.flag_outlined, orange),
+      'adjustment' => (Icons.edit_note_rounded, orange),
+      _ => (Icons.circle_outlined, cs.onSurface.withAlpha(135)),
     };
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
       decoration: BoxDecoration(
-        color: isCurrent ? theme.colorScheme.primaryContainer.withAlpha(40) : null,
-        border: Border(bottom: BorderSide(color: theme.dividerColor.withAlpha(35))),
+        color: isCurrent ? accent.withAlpha(24) : null,
+        border: Border(bottom: BorderSide(color: AppTheme.glassBorder(context))),
         borderRadius: BorderRadius.circular(6),
       ),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1001,20 +959,20 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
             Row(children: [
               if (e['date'] != null) ...[
                 Text(_formatDate(e['date'] as String?), style: TextStyle(
-                  fontSize: 11, fontWeight: FontWeight.w600, color: Colors.grey.shade700,
+                  fontSize: 11, fontWeight: FontWeight.w600, color: cs.onSurface.withAlpha(155),
                   fontFeatures: const [FontFeature.tabularFigures()],
                 )),
                 const SizedBox(width: 6),
               ],
               Expanded(child: Text(
                 e['label'] as String? ?? '',
-                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: cs.onSurface),
               )),
             ]),
             if (detail.isNotEmpty) ...[
               const SizedBox(height: 2),
               Text(detail, style: TextStyle(
-                fontSize: 10.5, color: Colors.grey.shade600, height: 1.3,
+                fontSize: 10.5, color: cs.onSurface.withAlpha(140), height: 1.3,
               )),
             ],
           ])),
@@ -1032,8 +990,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
           style: TextStyle(
             fontSize: 12, fontWeight: FontWeight.w700,
             color: balanceAfter > 0.01
-                ? Colors.red.shade700
-                : (balanceAfter < -0.01 ? Colors.green.shade700 : Colors.grey.shade600),
+                ? red
+                : (balanceAfter < -0.01 ? green : cs.onSurface.withAlpha(145)),
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
           textAlign: TextAlign.right,
@@ -1042,37 +1000,33 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     );
   }
 
-  /// Расшифровка строки месяца:
-  /// Долг.нач + Начислено + Перерасчёт − Оплачено = Долг.кон
-  ///
-  /// prev_balance и computed_balance считает бэкенд. Раньше «баланс на
-  /// начало» восстанавливался здесь из уравнения (balance - charged - recalc
-  /// + paid) — при ручных правках задним числом это давало неверную цифру,
-  /// потому что debt_end документа не равен арифметике строки.
   Widget _buildBalanceBreakdown(
       ThemeData theme, Map<dynamic, dynamic> p, double balance, double recalc) {
+    final cs = theme.colorScheme;
+    final red = AppTheme.red(context);
+    final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
+    final accent = AppTheme.accent(context);
     final charged = (p['charged'] as num?)?.toDouble() ?? 0;
     final paid = (p['paid'] as num?)?.toDouble() ?? 0;
     final prevBalance = (p['prev_balance'] as num?)?.toDouble() ?? 0;
     final computed = (p['computed_balance'] as num?)?.toDouble()
         ?? (prevBalance + charged + recalc - paid);
-    // Документ объявил долг, не равный арифметике строки — ручная правка
-    // бухгалтерии. Молчать нельзя: иначе расшифровка «не сходится» на глазах.
     final hasGap = (computed - balance).abs() > 0.01;
 
     Widget line(String label, double value, {Color? color, bool bold = false, String? sign}) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 2),
         child: Row(children: [
-          SizedBox(width: 14, child: Text(sign ?? '', style: TextStyle(fontSize: 12, color: Colors.grey.shade600))),
+          SizedBox(width: 14, child: Text(sign ?? '', style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(140)))),
           Expanded(child: Text(label, style: TextStyle(
             fontSize: 12,
-            color: Colors.grey.shade800,
+            color: cs.onSurface.withAlpha(215),
             fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
           ))),
           Text('${_fmt(value)} ₽', style: TextStyle(
             fontSize: 12,
-            color: color,
+            color: color ?? cs.onSurface,
             fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
             fontFeatures: const [FontFeature.tabularFigures()],
           )),
@@ -1084,29 +1038,25 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         ? 'Долг'
         : (balance < -0.01 ? 'Переплата' : 'Расчёт закрыт');
     final Color verdictColor = balance > 0.01
-        ? Colors.red.shade700
-        : (balance < -0.01 ? Colors.green.shade700 : Colors.grey.shade700);
+        ? red
+        : (balance < -0.01 ? green : cs.onSurface.withAlpha(165));
 
-    return Container(
-      margin: const EdgeInsets.only(left: 12, right: 12, bottom: 6),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest.withAlpha(90),
-        borderRadius: BorderRadius.circular(8),
-      ),
+    return IosGlassCard(
+      margin: const EdgeInsets.only(left: 10, right: 10, bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         line('Долг на начало периода', prevBalance,
-            color: prevBalance > 0.01 ? Colors.red.shade700 : (prevBalance < -0.01 ? Colors.green.shade700 : null)),
-        line('Начислено', charged, color: Colors.orange.shade700, sign: '+'),
+            color: prevBalance > 0.01 ? red : (prevBalance < -0.01 ? green : null)),
+        line('Начислено', charged, color: orange, sign: '+'),
         if (recalc.abs() >= 0.01)
-          line('Перерасчёт', recalc, color: Colors.blue.shade700, sign: recalc >= 0 ? '+' : '−'),
-        line('Оплачено', paid, color: Colors.green.shade700, sign: '−'),
-        Divider(height: 12, color: Colors.grey.shade400),
+          line('Перерасчёт', recalc, color: accent, sign: recalc >= 0 ? '+' : '−'),
+        line('Оплачено', paid, color: green, sign: '−'),
+        Divider(height: 12, color: AppTheme.glassBorder(context)),
         if (hasGap) ...[
-          line('По формуле', computed, color: Colors.grey.shade700, sign: '='),
+          line('По формуле', computed, color: cs.onSurface.withAlpha(165), sign: '='),
           line('Корректировка (правка задним числом)', balance - computed,
-              color: Colors.deepOrange.shade700, sign: '+'),
-          Divider(height: 12, color: Colors.grey.shade400),
+              color: orange, sign: '+'),
+          Divider(height: 12, color: AppTheme.glassBorder(context)),
         ],
         line('$verdict на конец периода', balance, color: verdictColor, bold: true, sign: '='),
       ]),
@@ -1116,63 +1066,56 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   // ═══════ Панель действий ═══════
 
   Widget _buildActions(ThemeData theme, bool isWide) {
-    return Card(
-      elevation: 1,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Padding(
-        padding: EdgeInsets.all(isWide ? 16 : 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10, left: 4),
-              child: Text('Операции', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
-            ),
-            // Основные операции
-            _actionTile(Icons.payments, '💰 Оплата по услуге', 'Внести оплату по конкретной услуге', Colors.green, () => _showPayDialog()),
-            _actionTile(Icons.auto_fix_high, '🔄 Авто-оплата', 'Распределить общую сумму по долгам', Colors.teal, () => _showAutoPayDialog()),
-            _actionTile(Icons.receipt_long, '🧾 Выдать чек', 'Сформировать чек об оплате', Colors.indigo, () => _showReceipt()),
-            _actionTile(Icons.picture_as_pdf, '📄 Квитанция PDF', 'Сформировать квитанцию с сервера с QR', Colors.deepPurple, () => _downloadServerReceiptPreview()),
-            const Divider(height: 20),
-            _actionTile(Icons.calculate, '📊 Перерасчёт', 'Увеличить или уменьшить начисление', Colors.blue, () => _showRecalcDialog()),
-            _actionTile(Icons.add_circle_outline, '📝 Начисление', 'Добавить начисление по услуге', Colors.orange, () => _showChargeDialog()),
-            _actionTile(Icons.edit_note, '✏️ Корректировка', 'Точная установка значения поля', Colors.deepOrange, () => _showCorrectionDialog()),
-            const Divider(height: 20),
-            _actionTile(Icons.history, '📋 История операций', 'Все изменения по документу', Colors.purple, () => _showHistory()),
-            const Divider(height: 20),
-            // Undo / Redo
-            Row(children: [
-              Expanded(child: _compactAction(Icons.undo, 'Отменить', Colors.grey.shade700, () => _confirmUndo())),
-              const SizedBox(width: 8),
-              Expanded(child: _compactAction(Icons.redo, 'Вернуть', Colors.blueGrey, () => _confirmRedo())),
-            ]),
-          ],
-        ),
+    final green = AppTheme.green(context);
+    final accent = AppTheme.accent(context);
+    final orange = AppTheme.orange(context);
+    final cs = theme.colorScheme;
+
+    return IosGlassCard(
+      padding: EdgeInsets.all(isWide ? 16 : 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10, left: 4),
+            child: Text('Операции', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+          ),
+          _actionTile(Icons.payments_rounded, 'Оплата по услуге', 'Внести оплату по конкретной услуге', green, () => _showPayDialog()),
+          _actionTile(Icons.auto_fix_high_rounded, 'Авто-оплата', 'Распределить общую сумму по долгам', AppTheme.systemMint, () => _showAutoPayDialog()),
+          _actionTile(Icons.receipt_long_rounded, 'Выдать чек', 'Сформировать чек об оплате', AppTheme.systemIndigo, () => _showReceipt()),
+          _actionTile(Icons.picture_as_pdf_rounded, 'Квитанция PDF', 'Сформировать квитанцию с сервера с QR', AppTheme.systemPurple, () => _downloadServerReceiptPreview()),
+          Divider(height: 18, color: AppTheme.glassBorder(context)),
+          _actionTile(Icons.calculate_rounded, 'Перерасчёт', 'Увеличить или уменьшить начисление', accent, () => _showRecalcDialog()),
+          _actionTile(Icons.add_circle_outline_rounded, 'Начисление', 'Добавить начисление по услуге', orange, () => _showChargeDialog()),
+          _actionTile(Icons.edit_note_rounded, 'Корректировка', 'Точная установка значения поля', orange, () => _showCorrectionDialog()),
+          Divider(height: 18, color: AppTheme.glassBorder(context)),
+          _actionTile(Icons.history_rounded, 'История операций', 'Все изменения по документу', AppTheme.systemPurple, () => _showHistory()),
+          Divider(height: 18, color: AppTheme.glassBorder(context)),
+          Row(children: [
+            Expanded(child: _compactAction(Icons.undo_rounded, 'Отменить', cs.onSurface.withAlpha(200), () => _confirmUndo())),
+            const SizedBox(width: 8),
+            Expanded(child: _compactAction(Icons.redo_rounded, 'Вернуть', accent, () => _confirmRedo())),
+          ]),
+        ],
       ),
     );
   }
 
   Widget _actionTile(IconData icon, String title, String subtitle, Color color, VoidCallback onTap) {
+    final cs = Theme.of(context).colorScheme;
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(14),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
         child: Row(children: [
-          Container(
-            width: 40, height: 40,
-            decoration: BoxDecoration(
-              color: color.withAlpha(25),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(icon, color: color, size: 20),
-          ),
+          IosSquircleIcon(icon: icon, color: color, size: 36),
           const SizedBox(width: 12),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-            Text(subtitle, style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+            Text(title, style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: cs.onSurface)),
+            Text(subtitle, style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(140))),
           ])),
-          Icon(Icons.chevron_right, size: 20, color: Colors.grey.shade400),
+          Icon(Icons.chevron_right_rounded, size: 20, color: cs.onSurface.withAlpha(85)),
         ]),
       ),
     );
@@ -1182,11 +1125,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     return OutlinedButton.icon(
       onPressed: onTap,
       icon: Icon(icon, size: 18, color: color),
-      label: Text(label, style: TextStyle(fontSize: 13, color: color)),
+      label: Text(label, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: color)),
       style: OutlinedButton.styleFrom(
         padding: const EdgeInsets.symmetric(vertical: 12),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        side: BorderSide(color: color.withAlpha(80)),
+        side: BorderSide(color: color.withAlpha(90)),
       ),
     );
   }
@@ -1194,9 +1136,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
 
   // ═══════ Общий helper для стилизованного bottom sheet ═══════
 
-  /// Возвращает future закрытия листа — вызывающий может отменить по нему
-  /// отложенную работу (debounce-таймер), иначе setSheetState сработает уже
-  /// после dispose и уронит экран.
   Future<void> _showStyledSheet({
     required String title,
     required IconData icon,
@@ -1215,61 +1154,30 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
           constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.9),
           decoration: BoxDecoration(
             color: Theme.of(ctx).scaffoldBackgroundColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
           ),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            // Хэндл
-            Center(child: Container(
-              margin: const EdgeInsets.only(top: 10),
-              width: 40, height: 4,
-              decoration: BoxDecoration(color: Colors.grey.shade400, borderRadius: BorderRadius.circular(2)),
-            )),
-            // Заголовок
-            Container(
-              margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(colors: [color.withAlpha(30), color.withAlpha(10)]),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: color.withAlpha(40)),
-              ),
-              child: Row(children: [
-                Container(
-                  width: 38, height: 38,
-                  decoration: BoxDecoration(color: color.withAlpha(30), borderRadius: BorderRadius.circular(10)),
-                  child: Icon(icon, color: color, size: 20),
-                ),
-                const SizedBox(width: 12),
-                Text(title, style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: color)),
-              ]),
-            ),
+            IosSheetHeader(title: title, icon: icon, iconColor: color),
             const SizedBox(height: 12),
-            // Контент
             Flexible(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
+                padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: bodyBuilder(ctx, setSheetState),
               ),
             ),
-            // Кнопки
             Padding(
               padding: EdgeInsets.fromLTRB(16, 12, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
               child: Row(children: [
                 Expanded(child: OutlinedButton(
                   onPressed: () => Navigator.pop(ctx),
-                  style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
                   child: const Text('Отмена'),
                 )),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(flex: 2, child: FilledButton.icon(
                   onPressed: () { Navigator.pop(ctx); onAction(); },
                   icon: Icon(icon, size: 18),
                   label: Text(actionLabel),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: color,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
+                  style: FilledButton.styleFrom(backgroundColor: color),
                 )),
               ]),
             ),
@@ -1289,12 +1197,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         decoration: InputDecoration(
           labelText: label,
           suffixText: suffix,
-          filled: true,
-          fillColor: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(40),
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Theme.of(context).colorScheme.outlineVariant.withAlpha(80))),
-          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Theme.of(context).colorScheme.primary, width: 1.5)),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
         ),
       ),
     );
@@ -1352,13 +1254,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
           decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(40),
+            color: AppTheme.subtleFill(context),
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Theme.of(context).colorScheme.outlineVariant.withAlpha(80)),
+            border: Border.all(color: AppTheme.glassBorder(context)),
           ),
           child: Row(
             children: [
-              Icon(Icons.date_range, size: 18, color: Theme.of(context).colorScheme.primary),
+              Icon(Icons.date_range, size: 18, color: AppTheme.accent(context)),
               const SizedBox(width: 10),
               Expanded(child: Text(label, style: TextStyle(fontSize: 14, color: Theme.of(context).colorScheme.onSurfaceVariant))),
               Text(formatted, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.onSurface)),
@@ -1388,13 +1290,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
           decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(40),
+            color: AppTheme.subtleFill(context),
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Theme.of(context).colorScheme.outlineVariant.withAlpha(80)),
+            border: Border.all(color: AppTheme.glassBorder(context)),
           ),
           child: Row(
             children: [
-              Icon(Icons.calendar_today, size: 18, color: Theme.of(context).colorScheme.primary),
+              Icon(Icons.calendar_today, size: 18, color: AppTheme.accent(context)),
               const SizedBox(width: 10),
               Expanded(child: Text(label, style: TextStyle(fontSize: 14, color: Theme.of(context).colorScheme.onSurfaceVariant))),
               Text(formatted, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.onSurface)),
@@ -1406,10 +1308,15 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   }
 
   Widget _serviceSelector(List services, String? selected, void Function(String?) onChanged) {
+    final accent = AppTheme.accent(context);
+    final red = AppTheme.red(context);
+    final green = AppTheme.green(context);
+    final cs = Theme.of(context).colorScheme;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Выберите услугу', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+        Text('Выберите услугу', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
         const SizedBox(height: 8),
         ...services.map((s) {
           final key = s['key'] as String;
@@ -1421,23 +1328,23 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
               margin: const EdgeInsets.only(bottom: 6),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
-                color: isSelected ? Theme.of(context).colorScheme.primaryContainer.withAlpha(100) : Colors.transparent,
+                color: isSelected ? accent.withAlpha(28) : AppTheme.subtleFill(context),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: isSelected ? Theme.of(context).colorScheme.primary : Theme.of(context).colorScheme.outlineVariant.withAlpha(60)),
+                border: Border.all(color: isSelected ? accent : AppTheme.glassBorder(context)),
               ),
               child: Row(children: [
                 Container(
                   width: 20, height: 20,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: isSelected ? Theme.of(context).colorScheme.primary : Colors.transparent,
-                    border: Border.all(color: isSelected ? Theme.of(context).colorScheme.primary : Colors.grey, width: 2),
+                    color: isSelected ? accent : Colors.transparent,
+                    border: Border.all(color: isSelected ? accent : cs.onSurface.withAlpha(80), width: 2),
                   ),
                   child: isSelected ? const Icon(Icons.check, size: 14, color: Colors.white) : null,
                 ),
                 const SizedBox(width: 12),
                 Expanded(child: Text(s['label'] ?? '', style: TextStyle(fontSize: 14, fontWeight: isSelected ? FontWeight.w600 : null))),
-                Text('${_fmt(debt)} ₽', style: TextStyle(fontSize: 12, color: debt > 0 ? Colors.red : Colors.green, fontWeight: FontWeight.w500)),
+                Text('${_fmt(debt)} ₽', style: TextStyle(fontSize: 12, color: debt > 0 ? red : green, fontWeight: FontWeight.w500)),
               ]),
             ),
           );
@@ -1662,7 +1569,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     final sheet = _showStyledSheet(
       title: 'Оплата',
       icon: Icons.payments,
-      color: Colors.green,
+      color: AppTheme.green(context),
       initialSize: 0.85,
       actionLabel: 'Оплатить',
       onAction: () async {
@@ -1730,9 +1637,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
           const SizedBox(height: 12),
           if (payMode == _payModeService) ...[
             if (serviceOptions.isEmpty)
-              const Padding(
-                padding: EdgeInsets.only(bottom: 12),
-                child: Text('У документа нет услуг', style: TextStyle(color: Colors.red)),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text('У документа нет услуг', style: TextStyle(color: AppTheme.red(ctx))),
               )
             else
               Padding(
@@ -1740,13 +1647,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                 child: DropdownButtonFormField<String>(
                   initialValue: payService,
                   isExpanded: true,
-                  decoration: InputDecoration(
+                  decoration: const InputDecoration(
                     labelText: 'Услуга',
-                    filled: true,
-                    fillColor: Theme.of(ctx).colorScheme.surfaceContainerHighest.withAlpha(40),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Theme.of(ctx).colorScheme.outlineVariant.withAlpha(80))),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   ),
                   items: serviceOptions.map((s) {
                     final debt = (s['debt_end'] as num?)?.toDouble() ?? 0;
@@ -1763,7 +1665,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                         const SizedBox(width: 8),
                         Text(debtText, style: TextStyle(
                           fontSize: 12,
-                          color: debt > 0.01 ? Colors.red.shade700 : Colors.green.shade700,
+                          color: debt > 0.01 ? AppTheme.red(ctx) : AppTheme.green(ctx),
                         )),
                       ]),
                     );
@@ -1804,7 +1706,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
             else if (servicePlanError != null)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Text(servicePlanError!, style: const TextStyle(fontSize: 12, color: Colors.red)),
+                child: Text(servicePlanError!, style: TextStyle(fontSize: 12, color: AppTheme.red(ctx))),
               )
             else if (servicePlan != null)
               _servicePayPreview(ctx, servicePlan!),
@@ -1825,7 +1727,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
             else if (planError != null)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Text(planError!, style: const TextStyle(fontSize: 12, color: Colors.red)),
+                child: Text(planError!, style: TextStyle(fontSize: 12, color: AppTheme.red(ctx))),
               )
             else if (plan != null)
               _payPreview(ctx, plan!),
@@ -1842,7 +1744,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
             // Пикеры выше нужны и просто чтобы посмотреть долг за диапазон;
             // раньше их значения уходили как «заявленный период» всегда, и
             // чек печатал месяцы, которые жилец не оплачивал.
-            SwitchListTile(
+            SwitchListTile.adaptive(
               contentPadding: EdgeInsets.zero,
               dense: true,
               title: Text(
@@ -1865,7 +1767,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
               ),
               value: strictPeriod,
               onChanged: (v) => setSheetState(() => strictPeriod = v),
-              activeThumbColor: Colors.orange,
             ),
             if (loading)
               const Padding(padding: EdgeInsets.all(8), child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))))
@@ -1873,9 +1774,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Text('Общий долг за период: ${_fmt(periodTotalDebt)}₽',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: periodTotalDebt > 0 ? Colors.red : Colors.green)),
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: periodTotalDebt > 0 ? AppTheme.red(ctx) : AppTheme.green(ctx))),
               ),
-              const Divider(height: 16),
+              Divider(height: 16, color: AppTheme.glassBorder(ctx)),
               ...periodServices.map((s) {
                 final key = s['key'] as String;
                 final label = s['label'] ?? key;
@@ -1904,49 +1805,21 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   static const _payModeManual = 'manual';
 
   Widget _payModeToggle(BuildContext ctx, String mode, ValueChanged<String> onChanged) {
-    Widget tab(String label, IconData icon, String value) {
-      final theme = Theme.of(ctx);
-      final active = mode == value;
-      return Expanded(
-        child: InkWell(
-          onTap: () => onChanged(value),
-          borderRadius: BorderRadius.circular(8),
-          child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 9),
-            decoration: BoxDecoration(
-              color: active ? Colors.green.withAlpha(35) : null,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Icon(icon, size: 15, color: active ? Colors.green.shade800 : Colors.grey.shade600),
-              const SizedBox(width: 6),
-              Flexible(child: Text(label, overflow: TextOverflow.ellipsis, style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                color: active ? Colors.green.shade800 : theme.colorScheme.onSurfaceVariant,
-              ))),
-            ]),
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: Theme.of(ctx).colorScheme.surfaceContainerHighest.withAlpha(70),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Row(children: [
-        tab('По услуге', Icons.list_alt, _payModeService),
-        tab('Одной суммой', Icons.auto_awesome, _payModeSmart),
-        tab('Ручной ввод', Icons.tune, _payModeManual),
-      ]),
+    return IosSegmentedControl<String>(
+      segments: const {
+        _payModeService: 'По услуге',
+        _payModeSmart: 'Одной суммой',
+        _payModeManual: 'Ручной ввод',
+      },
+      selected: mode,
+      onChanged: onChanged,
     );
   }
 
   /// Что закроет оплата одной услуги: её месяцы, аванс, остаток.
   Widget _servicePayPreview(BuildContext ctx, Map<String, dynamic> plan) {
+    final cs = Theme.of(ctx).colorScheme;
+    final red = AppTheme.red(ctx);
     final coverage = (plan['coverage'] as List? ?? []).cast<Map<String, dynamic>>();
     final advance = (plan['advance'] as num?)?.toDouble() ?? 0;
     final debtAfter = (plan['debt_after'] as num?)?.toDouble() ?? 0;
@@ -1955,48 +1828,43 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     final months = coverage.where((c) => c['kind'] == 'period').toList();
     final full = months.where((c) => c['status'] == 'full').length;
 
-    return Container(
+    return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 4),
       padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Theme.of(ctx).colorScheme.surfaceContainerHighest.withAlpha(60),
-        borderRadius: BorderRadius.circular(12),
-      ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(
           coveredText.isNotEmpty ? '$label: $coveredText' : (plan['summary'] as String? ?? ''),
-          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: cs.onSurface),
         ),
         const SizedBox(height: 8),
         if (months.isNotEmpty) ...[
           _coverageBar(full, months.length),
           const SizedBox(height: 4),
           Text('Закрыто полностью: $full из ${months.length} мес. долга по услуге',
-              style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+              style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(155))),
           const SizedBox(height: 10),
         ],
         ...coverage.map((c) => _coverageRow(c)),
         if (advance > 0.01) ...[
           const SizedBox(height: 8),
           Row(children: [
-            Icon(Icons.savings, size: 15, color: Colors.teal.shade700),
+            const Icon(Icons.savings_rounded, size: 15, color: AppTheme.systemMint),
             const SizedBox(width: 6),
             Expanded(child: Text(
               'Аванс ${_fmt(advance)} ₽ по услуге — зачтётся в следующих месяцах',
-              style: TextStyle(fontSize: 12, color: Colors.teal.shade800, fontWeight: FontWeight.w600),
+              style: const TextStyle(fontSize: 12, color: AppTheme.systemMint, fontWeight: FontWeight.w600),
             )),
           ]),
         ],
         if (debtAfter > 0.01) ...[
           const SizedBox(height: 6),
           Text('Остаток долга по услуге: ${_fmt(debtAfter)} ₽',
-              style: TextStyle(fontSize: 12, color: Colors.red.shade700, fontWeight: FontWeight.w600)),
+              style: TextStyle(fontSize: 12, color: red, fontWeight: FontWeight.w600)),
         ],
       ]),
     );
   }
 
-  /// Текст ошибки сервера (`detail`) вместо дампа исключения.
   String _errorDetail(Object e) {
     if (e is DioException) {
       final data = e.response?.data;
@@ -2006,33 +1874,30 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     return e.toString();
   }
 
-  /// «Имеется аванс X ₽ — будет учтён при расчёте».
   Widget _advanceHint(BuildContext ctx) {
     final advance = _details?['advance'] as Map<String, dynamic>?;
     final available = (advance?['available'] as num?)?.toDouble() ?? 0;
     if (available <= 0.01) return const SizedBox.shrink();
 
-    return Container(
+    final cs = Theme.of(ctx).colorScheme;
+    return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: Colors.teal.withAlpha(20),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.teal.withAlpha(60)),
-      ),
+      tintColor: AppTheme.systemMint,
       child: Row(children: [
-        Icon(Icons.savings, size: 17, color: Colors.teal.shade700),
+        const Icon(Icons.savings_rounded, size: 17, color: AppTheme.systemMint),
         const SizedBox(width: 8),
         Expanded(child: Text(
           'Имеется аванс ${_fmt(available)} ₽ — будет учтён при расчёте',
-          style: TextStyle(fontSize: 12, color: Colors.teal.shade900),
+          style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(225)),
         )),
       ]),
     );
   }
 
-  /// Расшифровка расчёта: что закроется, что останется, куда уйдёт аванс.
   Widget _payPreview(BuildContext ctx, Map<String, dynamic> plan) {
+    final cs = Theme.of(ctx).colorScheme;
+    final red = AppTheme.red(ctx);
     final coverage = (plan['coverage'] as List? ?? []).cast<Map<String, dynamic>>();
     final months = coverage.where((c) => c['kind'] == 'period').toList();
     final fullMonths = (plan['fully_covered_months'] as num?)?.toInt() ?? 0;
@@ -2042,21 +1907,17 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     final periodFrom = plan['period_from'] as String?;
     final periodTo = plan['period_to'] as String?;
 
-    return Container(
+    return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 4),
       padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Theme.of(ctx).colorScheme.surfaceContainerHighest.withAlpha(60),
-        borderRadius: BorderRadius.circular(12),
-      ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         if (overpayment > 0.01) ...[
           Row(children: [
-            Icon(Icons.add_circle, size: 15, color: Colors.teal.shade700),
+            const Icon(Icons.add_circle_rounded, size: 15, color: AppTheme.systemMint),
             const SizedBox(width: 6),
             Expanded(child: Text(
               '+ ${_fmt(overpayment)} ₽ переплата с прошлого раза',
-              style: TextStyle(fontSize: 12, color: Colors.teal.shade800, fontWeight: FontWeight.w600),
+              style: const TextStyle(fontSize: 12, color: AppTheme.systemMint, fontWeight: FontWeight.w600),
             )),
           ]),
           const SizedBox(height: 8),
@@ -2065,51 +1926,51 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
           _coverageBar(fullMonths, months.length),
           const SizedBox(height: 4),
           Text('Закрыто полностью: $fullMonths из ${months.length} мес.',
-              style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+              style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(155))),
           const SizedBox(height: 10),
         ],
         ...coverage.map((c) => _coverageRow(c)),
         if (advance > 0.01) ...[
           const SizedBox(height: 8),
           Row(children: [
-            Icon(Icons.savings, size: 15, color: Colors.teal.shade700),
+            const Icon(Icons.savings_rounded, size: 15, color: AppTheme.systemMint),
             const SizedBox(width: 6),
             Expanded(child: Text(
               'Аванс ${_fmt(advance)} ₽ перейдёт на следующий период',
-              style: TextStyle(fontSize: 12, color: Colors.teal.shade800, fontWeight: FontWeight.w600),
+              style: const TextStyle(fontSize: 12, color: AppTheme.systemMint, fontWeight: FontWeight.w600),
             )),
           ]),
         ],
         if (debtAfter > 0.01) ...[
           const SizedBox(height: 6),
           Text('Остаток долга после оплаты: ${_fmt(debtAfter)} ₽',
-              style: TextStyle(fontSize: 12, color: Colors.red.shade700, fontWeight: FontWeight.w600)),
+              style: TextStyle(fontSize: 12, color: red, fontWeight: FontWeight.w600)),
         ],
-        const Divider(height: 18),
-        // Период кассир больше не ставит руками — показываем, что уйдёт в чек.
+        Divider(height: 18, color: AppTheme.glassBorder(ctx)),
         Row(children: [
-          Icon(Icons.date_range, size: 14, color: Colors.grey.shade600),
+          Icon(Icons.date_range_rounded, size: 14, color: cs.onSurface.withAlpha(140)),
           const SizedBox(width: 6),
           Expanded(child: Text(
             periodFrom != null && periodTo != null
                 ? 'Период оплаты: ${_formatPeriod(periodFrom)} — ${_formatPeriod(periodTo)}'
                 : 'Период: зачёт в самый старый долг (входящая задолженность)',
-            style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+            style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(160)),
           )),
         ]),
       ]),
     );
   }
 
-  /// ████████░░ — сколько месяцев закрывается полностью.
   Widget _coverageBar(int full, int total) {
     if (total <= 0) return const SizedBox.shrink();
+    final cs = Theme.of(context).colorScheme;
+    final green = AppTheme.green(context);
     return Row(children: List.generate(total, (i) {
       return Expanded(child: Container(
         margin: const EdgeInsets.only(right: 2),
         height: 7,
         decoration: BoxDecoration(
-          color: i < full ? Colors.green.shade600 : Colors.grey.shade300,
+          color: i < full ? green : cs.onSurface.withAlpha(32),
           borderRadius: BorderRadius.circular(4),
         ),
       ));
@@ -2117,15 +1978,18 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   }
 
   Widget _coverageRow(Map<String, dynamic> c) {
+    final cs = Theme.of(context).colorScheme;
+    final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
     final status = c['status'] as String? ?? 'untouched';
     final covered = (c['covered'] as num?)?.toDouble() ?? 0;
     final debtBefore = (c['debt_before'] as num?)?.toDouble() ?? 0;
     final label = c['period_label'] as String? ?? '—';
 
     final (String mark, Color color) = switch (status) {
-      'full' => ('✓', Colors.green.shade700),
-      'partial' => ('◐', Colors.orange.shade800),
-      _ => ('○', Colors.grey.shade500),
+      'full' => ('✓', green),
+      'partial' => ('◐', orange),
+      _ => ('○', cs.onSurface.withAlpha(120)),
     };
 
     final String value = switch (status) {
@@ -2143,7 +2007,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
           style: TextStyle(
             fontSize: 12.5,
             fontWeight: status == 'untouched' ? FontWeight.w400 : FontWeight.w600,
-            color: status == 'untouched' ? Colors.grey.shade600 : null,
+            color: status == 'untouched' ? cs.onSurface.withAlpha(140) : cs.onSurface,
           ),
         )),
         Text(value, style: TextStyle(
@@ -2160,7 +2024,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     _showServiceAmountSheet(
       title: 'Перерасчёт',
       icon: Icons.calculate,
-      color: Colors.blue,
+      color: AppTheme.accent(context),
       hint: 'Сумма (минус для уменьшения)',
       endpoint: '/payment-documents/${widget.docId}/recalc',
       opType: 'recalc',
@@ -2174,7 +2038,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     _showServiceAmountSheet(
       title: 'Начисление',
       icon: Icons.add_circle_outline,
-      color: Colors.orange,
+      color: AppTheme.orange(context),
       hint: 'Сумма начисления',
       endpoint: '/payment-documents/${widget.docId}/charge',
       opType: 'charge',
@@ -2239,7 +2103,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     _showStyledSheet(
       title: 'Авто-оплата',
       icon: Icons.auto_fix_high,
-      color: Colors.teal,
+      color: AppTheme.systemTeal,
       actionLabel: 'Оплатить',
       onAction: () async {
         final amount = double.tryParse(amountCtrl.text.replaceAll(',', '.'));
@@ -2251,21 +2115,17 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         }, '🔄 Авто-оплата');
       },
       bodyBuilder: (ctx, setSheetState) => Column(mainAxisSize: MainAxisSize.min, children: [
-        Container(
-          padding: const EdgeInsets.all(14),
+        IosGlassCard(
           margin: const EdgeInsets.only(bottom: 16),
-          decoration: BoxDecoration(
-            color: Colors.teal.withAlpha(15),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.teal.withAlpha(40)),
-          ),
+          padding: const EdgeInsets.all(14),
+          tintColor: AppTheme.systemTeal,
           child: Row(children: [
-            const Icon(Icons.info_outline, color: Colors.teal, size: 20),
+            const Icon(Icons.info_outline, color: AppTheme.systemTeal, size: 20),
             const SizedBox(width: 10),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('Общий долг: ${_fmt(totalDebt)} ₽', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
               const SizedBox(height: 2),
-              const Text('Сумма будет распределена пропорционально долгам', style: TextStyle(fontSize: 11, color: Colors.grey)),
+              Text('Сумма будет распределена пропорционально долгам', style: TextStyle(fontSize: 11, color: Theme.of(ctx).colorScheme.onSurface.withAlpha(140))),
             ])),
           ]),
         ),
@@ -2303,7 +2163,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     _showStyledSheet(
       title: 'Корректировка',
       icon: Icons.edit_note,
-      color: Colors.deepOrange,
+      color: AppTheme.orange(context),
       initialSize: 0.85,
       actionLabel: 'Применить',
       onAction: () async {
@@ -2311,7 +2171,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         final value = double.tryParse(valueCtrl.text.replaceAll(',', '.'));
         if (value == null) return;
         if (noteCtrl.text.length < 3) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Укажите причину (мин 3 символа)')));
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: const Text('Укажите причину (мин 3 символа)'),
+            backgroundColor: AppTheme.red(context),
+          ));
           return;
         }
         await _executeOperation('/payment-documents/${widget.docId}/correct', {
@@ -2329,21 +2192,22 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         ...fieldLabels.entries.map((e) {
           final isSelected = selectedField == e.key;
           final currentVal = selectedService != null ? _getServiceFieldValue(selectedService!, e.key) : null;
+          final orange = AppTheme.orange(ctx);
           return GestureDetector(
             onTap: () => setSheetState(() => selectedField = e.key),
             child: Container(
               margin: const EdgeInsets.only(bottom: 6),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
-                color: isSelected ? Colors.deepOrange.withAlpha(20) : Colors.transparent,
+                color: isSelected ? orange.withAlpha(28) : AppTheme.subtleFill(ctx),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: isSelected ? Colors.deepOrange : Theme.of(ctx).colorScheme.outlineVariant.withAlpha(60)),
+                border: Border.all(color: isSelected ? orange : AppTheme.glassBorder(ctx)),
               ),
               child: Row(children: [
-                Icon(fieldIcons[e.key] ?? Icons.edit, size: 18, color: isSelected ? Colors.deepOrange : Colors.grey),
+                Icon(fieldIcons[e.key] ?? Icons.edit, size: 18, color: isSelected ? orange : Theme.of(ctx).colorScheme.onSurface.withAlpha(120)),
                 const SizedBox(width: 12),
                 Expanded(child: Text(e.value, style: TextStyle(fontSize: 13, fontWeight: isSelected ? FontWeight.w600 : null))),
-                if (currentVal != null) Text('${_fmt(currentVal)} ₽', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                if (currentVal != null) Text('${_fmt(currentVal)} ₽', style: TextStyle(fontSize: 12, color: Theme.of(ctx).colorScheme.onSurface.withAlpha(130))),
               ]),
             ),
           );
@@ -2366,8 +2230,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   void _confirmUndo() {
     _showConfirmSheet(
       title: 'Отменить последнее действие?',
-      icon: Icons.undo,
-      color: Colors.grey.shade700,
+      icon: Icons.undo_rounded,
+      color: AppTheme.orange(context),
       description: 'Будет отменена последняя операция. Значение вернётся к состоянию до неё.\n\nМаксимум 10 отмен подряд.',
       actionLabel: 'Да, отменить',
       onAction: () async {
@@ -2380,7 +2244,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(SnackBar(
               content: Text('⏪ Отменена: ${undone['type_label']} ${undone['service_label']} (${_fmt(undone['amount'])}₽). Осталось: $remaining'),
-              backgroundColor: Colors.orange.shade800, duration: const Duration(seconds: 4),
+              backgroundColor: AppTheme.orange(context), duration: const Duration(seconds: 4),
             ));
           }
           await _loadDetails();
@@ -2395,7 +2259,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     _showConfirmSheet(
       title: 'Вернуть отменённое действие?',
       icon: Icons.redo,
-      color: Colors.blueGrey,
+      color: AppTheme.accent(context),
       description: 'Последняя отменённая операция будет восстановлена.',
       actionLabel: 'Да, вернуть',
       onAction: () async {
@@ -2407,7 +2271,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(SnackBar(
               content: Text('⏩ Восстановлена: ${restored['type_label']} ${restored['service_label']} (${_fmt(restored['amount'])}₽)'),
-              backgroundColor: Colors.blueGrey, duration: const Duration(seconds: 4),
+              backgroundColor: AppTheme.accent(context), duration: const Duration(seconds: 4),
             ));
           }
           await _loadDetails();
@@ -2425,41 +2289,39 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + 20),
-        decoration: BoxDecoration(
-          color: Theme.of(ctx).scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Center(child: Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey.shade400, borderRadius: BorderRadius.circular(2)))),
-          const SizedBox(height: 16),
-          Container(
-            width: 56, height: 56,
-            decoration: BoxDecoration(color: color.withAlpha(25), borderRadius: BorderRadius.circular(16)),
-            child: Icon(icon, color: color, size: 28),
+      builder: (ctx) {
+        final cs = Theme.of(ctx).colorScheme;
+        return Container(
+          padding: EdgeInsets.fromLTRB(20, 12, 20, MediaQuery.of(ctx).viewInsets.bottom + 20),
+          decoration: BoxDecoration(
+            color: Theme.of(ctx).scaffoldBackgroundColor,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
           ),
-          const SizedBox(height: 14),
-          Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold), textAlign: TextAlign.center),
-          const SizedBox(height: 10),
-          Text(description, style: TextStyle(fontSize: 14, color: Colors.grey.shade600, height: 1.5), textAlign: TextAlign.center),
-          const SizedBox(height: 20),
-          Row(children: [
-            Expanded(child: OutlinedButton(
-              onPressed: () => Navigator.pop(ctx),
-              style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-              child: const Text('Нет'),
-            )),
-            const SizedBox(width: 12),
-            Expanded(flex: 2, child: FilledButton.icon(
-              onPressed: () { Navigator.pop(ctx); onAction(); },
-              icon: Icon(icon, size: 18),
-              label: Text(actionLabel),
-              style: FilledButton.styleFrom(backgroundColor: color, padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-            )),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Center(child: Container(width: 38, height: 4, decoration: BoxDecoration(color: cs.onSurface.withAlpha(55), borderRadius: BorderRadius.circular(2)))),
+            const SizedBox(height: 18),
+            IosSquircleIcon(icon: icon, color: color, size: 54),
+            const SizedBox(height: 14),
+            Text(title, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: cs.onSurface), textAlign: TextAlign.center),
+            const SizedBox(height: 8),
+            Text(description, style: TextStyle(fontSize: 14, color: cs.onSurface.withAlpha(155), height: 1.45), textAlign: TextAlign.center),
+            const SizedBox(height: 20),
+            Row(children: [
+              Expanded(child: OutlinedButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Нет'),
+              )),
+              const SizedBox(width: 10),
+              Expanded(flex: 2, child: FilledButton.icon(
+                onPressed: () { Navigator.pop(ctx); onAction(); },
+                icon: Icon(icon, size: 18),
+                label: Text(actionLabel),
+                style: FilledButton.styleFrom(backgroundColor: color),
+              )),
+            ]),
           ]),
-        ]),
-      ),
+        );
+      },
     );
   }
 
@@ -2471,7 +2333,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     } else {
       msg = e.toString();
     }
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('❌ $msg'), backgroundColor: Colors.red));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('❌ $msg'), backgroundColor: AppTheme.red(context)));
   }
 
   Future<void> _executeOperation(String endpoint, Map<String, dynamic> body, String label) async {
@@ -2479,12 +2341,12 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       final dio = ref.read(dioProvider);
       await dio.post(endpoint, data: body);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('✅ $label выполнена'), backgroundColor: Colors.green));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('✅ $label выполнена'), backgroundColor: AppTheme.green(context)));
       }
       await _loadDetails();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('❌ Ошибка: $e'), backgroundColor: Colors.red));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('❌ Ошибка: $e'), backgroundColor: AppTheme.red(context)));
       }
     }
   }
@@ -2573,7 +2435,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       builder: (ctx) {
         return Dialog(
           backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius)),
           child: Container(
             width: 380,
             constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.85),
@@ -2583,7 +2445,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   // === Заголовок ===
-                  const Icon(Icons.receipt_long, size: 40, color: Colors.indigo),
+                  const Icon(Icons.receipt_long, size: 40, color: AppTheme.systemIndigo),
                   const SizedBox(height: 8),
                   const Text('ЧЕК ОБ ОПЛАТЕ', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.black87)),
                   Text('$dateStr  $timeStr', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
@@ -2805,7 +2667,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                           icon: const Icon(Icons.picture_as_pdf, size: 16),
                           label: const Text('PDF'),
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.indigo,
+                            backgroundColor: AppTheme.systemIndigo,
                             foregroundColor: Colors.white,
                           ),
                         ),
@@ -3113,14 +2975,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         );
         if (savedPath != null && mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('✅ Чек сохранён: $savedPath'), backgroundColor: Colors.green),
+            SnackBar(content: Text('✅ Чек сохранён: $savedPath'), backgroundColor: AppTheme.green(context)),
           );
         }
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('❌ Ошибка генерации PDF: $e'), backgroundColor: Colors.red),
+          SnackBar(content: Text('❌ Ошибка генерации PDF: $e'), backgroundColor: AppTheme.red(context)),
         );
       }
     }
@@ -3161,52 +3023,27 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
           builder: (ctx, scroll) => Container(
             decoration: BoxDecoration(
               color: Theme.of(ctx).scaffoldBackgroundColor,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
             ),
             child: Column(children: [
-              // Хэндл
-              Center(child: Container(
-                margin: const EdgeInsets.only(top: 10),
-                width: 40, height: 4,
-                decoration: BoxDecoration(color: Colors.grey.shade400, borderRadius: BorderRadius.circular(2)),
-              )),
-              // Заголовок
-              Container(
-                margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(colors: [Colors.purple.withAlpha(30), Colors.purple.withAlpha(10)]),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: Colors.purple.withAlpha(40)),
-                ),
-                child: Row(children: [
-                  Container(
-                    width: 38, height: 38,
-                    decoration: BoxDecoration(color: Colors.purple.withAlpha(30), borderRadius: BorderRadius.circular(10)),
-                    child: const Icon(Icons.history, color: Colors.purple, size: 20),
-                  ),
-                  const SizedBox(width: 12),
-                  const Text('История операций', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.purple)),
-                  const Spacer(),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(color: Colors.purple.withAlpha(20), borderRadius: BorderRadius.circular(8)),
-                    child: Text('${ops.length}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.purple)),
-                  ),
-                ]),
+              IosSheetHeader(
+                title: 'История операций',
+                subtitle: 'Всего записей: ${ops.length}',
+                icon: Icons.history_rounded,
+                iconColor: AppTheme.systemPurple,
               ),
-              const SizedBox(height: 8),
               Expanded(
                 child: ops.isEmpty
-                    ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
-                        Icon(Icons.history, size: 48, color: Colors.grey.shade400),
-                        const SizedBox(height: 12),
-                        Text('Нет операций', style: TextStyle(fontSize: 15, color: Colors.grey.shade500)),
-                      ]))
+                    ? const IosEmptyState(
+                        icon: Icons.history_rounded,
+                        iconColor: AppTheme.systemPurple,
+                        title: 'Нет операций',
+                        subtitle: 'Все изменения по документу будут отображаться здесь',
+                      )
                     : ListView.separated(
                         controller: scroll,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                        separatorBuilder: (_, _) => const SizedBox(height: 4),
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
                         itemCount: ops.length,
                         itemBuilder: (ctx, i) => _buildHistoryItem(ops[i] as Map<String, dynamic>),
                       ),
@@ -3221,78 +3058,71 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   }
 
   Widget _buildHistoryItem(Map<String, dynamic> op) {
+    final cs = Theme.of(context).colorScheme;
+    final red = AppTheme.red(context);
+    final green = AppTheme.green(context);
     final amount = op['amount'] as num? ?? 0;
     final isPositive = amount >= 0;
     final isUndone = op['is_undone'] == true;
-    final isUndoOp = op['operation_type'] == 'undo';
-    final isRedoOp = op['operation_type'] == 'redo';
     final color = _opColor(op['operation_type']);
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: isUndone
-            ? Colors.grey.withAlpha(15)
-            : isUndoOp ? Colors.orange.withAlpha(10)
-            : isRedoOp ? Colors.blueGrey.withAlpha(10) : null,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: isUndone ? Colors.grey.withAlpha(30) : color.withAlpha(25)),
-      ),
-      child: Row(children: [
-        Container(
-          width: 36, height: 36,
-          decoration: BoxDecoration(
-            color: isUndone ? Colors.grey.withAlpha(25) : color.withAlpha(25),
-            borderRadius: BorderRadius.circular(10),
+    return Opacity(
+      opacity: isUndone ? 0.6 : 1.0,
+      child: IosGlassCard(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(children: [
+          IosSquircleIcon(
+            icon: _opIconData(op['operation_type']),
+            color: isUndone ? cs.onSurface.withAlpha(120) : color,
+            size: 34,
           ),
-          child: Center(child: Text(_opIcon(op['operation_type']), style: const TextStyle(fontSize: 16))),
-        ),
-        const SizedBox(width: 10),
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(
-            '${op['operation_label']} — ${op['service_label']}${isUndone ? ' (ОТМЕНЕНО)' : ''}',
-            style: TextStyle(
-              fontSize: 13, fontWeight: FontWeight.w500,
-              decoration: isUndone ? TextDecoration.lineThrough : null,
-              color: isUndone ? Colors.grey : null,
+          const SizedBox(width: 10),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(
+              '${op['operation_label']} — ${op['service_label']}${isUndone ? ' (ОТМЕНЕНО)' : ''}',
+              style: TextStyle(
+                fontSize: 13.5, fontWeight: FontWeight.w600,
+                decoration: isUndone ? TextDecoration.lineThrough : null,
+                color: isUndone ? cs.onSurface.withAlpha(135) : cs.onSurface,
+              ),
             ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            '${isPositive ? '+' : ''}${amount.toStringAsFixed(2)}₽ • ${_formatDateTime(op['created_at'])}${op['note'] != null ? '\n${op['note']}' : ''}',
-            style: TextStyle(fontSize: 11, color: isUndone ? Colors.grey.shade500 : Colors.grey.shade600, height: 1.4),
-          ),
-        ])),
-        const SizedBox(width: 8),
-        Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-          Text(_fmt(op['old_debt_end']), style: const TextStyle(fontSize: 10, color: Colors.grey)),
-          Icon(Icons.arrow_downward, size: 10, color: Colors.grey.shade400),
-          Text(_fmt(op['new_debt_end']), style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold,
-            color: isUndone ? Colors.grey : ((op['new_debt_end'] ?? 0) > 0 ? Colors.red : Colors.green))),
+            const SizedBox(height: 2),
+            Text(
+              '${isPositive ? '+' : ''}${amount.toStringAsFixed(2)} ₽ · ${_formatDateTime(op['created_at'])}${op['note'] != null ? '\n${op['note']}' : ''}',
+              style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(140), height: 1.38),
+            ),
+          ])),
+          const SizedBox(width: 8),
+          Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+            Text(_fmt(op['old_debt_end']), style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(130))),
+            Icon(Icons.arrow_downward_rounded, size: 11, color: cs.onSurface.withAlpha(100)),
+            Text(_fmt(op['new_debt_end']), style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700,
+              color: isUndone ? cs.onSurface.withAlpha(130) : ((op['new_debt_end'] ?? 0) > 0 ? red : green))),
+          ]),
         ]),
-      ]),
+      ),
     );
   }
 
   Color _opColor(String? type) {
     switch (type) {
-      case 'payment': return Colors.green;
-      case 'recalc': return Colors.blue;
-      case 'charge': return Colors.orange;
-      case 'undo': return Colors.orange;
-      case 'redo': return Colors.blueGrey;
-      default: return Colors.grey;
+      case 'payment': return AppTheme.green(context);
+      case 'recalc': return AppTheme.accent(context);
+      case 'charge': return AppTheme.orange(context);
+      case 'undo': return AppTheme.orange(context);
+      case 'redo': return AppTheme.systemMint;
+      default: return AppTheme.accent(context);
     }
   }
 
-  String _opIcon(String? type) {
+  IconData _opIconData(String? type) {
     switch (type) {
-      case 'payment': return '💰';
-      case 'recalc': return '📊';
-      case 'charge': return '📝';
-      case 'undo': return '⏪';
-      case 'redo': return '⏩';
-      default: return '✏️';
+      case 'payment': return Icons.payments_rounded;
+      case 'recalc': return Icons.calculate_rounded;
+      case 'charge': return Icons.receipt_long_rounded;
+      case 'undo': return Icons.undo_rounded;
+      case 'redo': return Icons.redo_rounded;
+      default: return Icons.edit_note_rounded;
     }
   }
 
@@ -3312,43 +3142,43 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   /// по периодам оплаты, поэтому каждая показывается отдельно.
   Widget? _buildXlsDetailsCard(ThemeData theme) {
     if (_xlsDetails.isEmpty) return null;
-    return Card(
-      elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(children: [
-              Icon(Icons.receipt_long, size: 20, color: theme.colorScheme.primary),
-              const SizedBox(width: 8),
-              Text(
+    final cs = theme.colorScheme;
+    final accent = AppTheme.accent(context);
+    return IosGlassCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            IosSquircleIcon(icon: Icons.receipt_long_rounded, color: accent, size: 28),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
                 'Детализация оплат',
                 style: theme.textTheme.titleMedium
-                    ?.copyWith(fontWeight: FontWeight.bold),
+                    ?.copyWith(fontWeight: FontWeight.w700),
               ),
-              const Spacer(),
-              Text(
-                '${_xlsDetails.length} ${_xlsDetails.length == 1 ? "запись" : "записи"}',
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade500),
-              ),
-            ]),
-            const SizedBox(height: 4),
-            Text(
-              'Из файла детализации, загруженного в «Импорт XLS»',
-              style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
             ),
-            const Divider(height: 20),
-            ..._xlsDetails.map((r) => _xlsDetailRow(theme, r)),
-          ],
-        ),
+            IosStatusPill(
+              label: '${_xlsDetails.length} ${_xlsDetails.length == 1 ? "запись" : "записи"}',
+              color: accent,
+            ),
+          ]),
+          const SizedBox(height: 6),
+          Text(
+            'Из файла детализации, загруженного в «Импорт XLS»',
+            style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(135)),
+          ),
+          Divider(height: 20, color: AppTheme.glassBorder(context)),
+          ..._xlsDetails.map((r) => _xlsDetailRow(theme, r)),
+        ],
       ),
     );
   }
 
   /// Одна строка детализации: период, суммы, ОДН.
   Widget _xlsDetailRow(ThemeData theme, Map<String, dynamic> r) {
+    final cs = theme.colorScheme;
     final from = _shortPeriod(r['period_start']);
     final to = _shortPeriod(r['period_end']);
     final periodLabel = (from == to) ? from : '$from — $to';
@@ -3358,7 +3188,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(children: [
-            Icon(Icons.date_range, size: 15, color: Colors.grey.shade500),
+            Icon(Icons.date_range, size: 15, color: cs.onSurface.withAlpha(140)),
             const SizedBox(width: 6),
             Text(periodLabel,
                 style: const TextStyle(
@@ -3366,7 +3196,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
             const Spacer(),
             if (r['payment_date'] != null)
               Text('оплата ${_shortDate(r['payment_date'])}',
-                  style: TextStyle(fontSize: 11, color: Colors.grey.shade500)),
+                  style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140))),
           ]),
           const SizedBox(height: 6),
           // Площадь, жильцы и тариф — то, из чего получилось начисление.
@@ -3398,8 +3228,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   Widget _xlsChip(String text) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         decoration: BoxDecoration(
-          color: Colors.grey.withAlpha(30),
+          color: AppTheme.subtleFill(context),
           borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: AppTheme.glassBorder(context)),
         ),
         child: Text(text, style: const TextStyle(fontSize: 12)),
       );
@@ -3425,7 +3256,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
           Expanded(
             child: Text(
               hint == null ? label : '$label  ($hint)',
-              style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+              style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurface.withAlpha(150)),
             ),
           ),
           const SizedBox(width: 8),
@@ -3434,7 +3265,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
             style: TextStyle(
               fontSize: 13,
               fontWeight: bold ? FontWeight.bold : FontWeight.w500,
-              color: bold ? theme.colorScheme.primary : null,
+              color: bold ? AppTheme.accent(context) : null,
             ),
           ),
         ],

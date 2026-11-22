@@ -1,5 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import '../utils/app_theme.dart';
+import 'ios_ui.dart';
 
 /// Поле массовой правки: что показать и как отдать серверу.
 ///
@@ -77,7 +79,7 @@ Future<bool> showBulkFieldsSheet({
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    showDragHandle: true,
+    showDragHandle: false,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setSheet) {
         final cs = Theme.of(ctx).colorScheme;
@@ -114,64 +116,71 @@ Future<bool> showBulkFieldsSheet({
           expand: false,
           initialChildSize: 0.85,
           maxChildSize: 0.95,
-          builder: (_, controller) => ListView(
-            controller: controller,
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+          builder: (_, controller) => Column(
             children: [
-              Text('$title ($count)',
-                  style: const TextStyle(
-                      fontSize: 17, fontWeight: FontWeight.w600)),
-              const SizedBox(height: 4),
-              Text(
-                'Отметьте поля, которые нужно проставить. Остальные не '
-                'изменятся.',
-                style:
-                    TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(160)),
+              IosSheetHeader(
+                title: '$title ($count)',
+                subtitle: 'Отметьте поля, которые нужно проставить',
+                icon: Icons.edit_note_rounded,
+                iconColor: AppTheme.accent(ctx),
+                onClose: () => Navigator.pop(ctx),
               ),
-              const SizedBox(height: 12),
-              for (final field in fields)
-                _fieldRow(field, enabled, values, setSheet, cs),
-              CheckboxListTile(
-                value: onlyEmpty,
-                onChanged: (v) => setSheet(() => onlyEmpty = v ?? false),
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                title: const Text('Только там, где пусто',
-                    style: TextStyle(fontSize: 14)),
-                subtitle: Text(
-                  'Записи с заполненным полем останутся как есть — правку '
-                  'руками пачка не затрёт.',
-                  style: TextStyle(
-                      fontSize: 11, color: cs.onSurface.withAlpha(150)),
+              Expanded(
+                child: ListView(
+                  controller: controller,
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                  children: [
+                    for (final field in fields)
+                      _fieldRow(field, enabled, values, setSheet, cs),
+                    const SizedBox(height: 6),
+                    IosGlassCard(
+                      child: SwitchListTile.adaptive(
+                        value: onlyEmpty,
+                        onChanged: (v) => setSheet(() => onlyEmpty = v),
+                        title: const Text('Только там, где пусто',
+                            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+                        subtitle: Text(
+                          'Записи с заполненным полем останутся как есть — правку '
+                          'руками пачка не затрёт.',
+                          style: TextStyle(
+                              fontSize: 11.5, color: cs.onSurface.withAlpha(145)),
+                        ),
+                      ),
+                    ),
+                    if (error != null) ...[
+                      const SizedBox(height: 10),
+                      IosGlassCard(
+                        tintColor: AppTheme.red(ctx),
+                        padding: const EdgeInsets.all(12),
+                        child: Text(error!,
+                            style: TextStyle(
+                                fontSize: 12.5, color: AppTheme.red(ctx))),
+                      ),
+                    ],
+                    if (result != null) ...[
+                      const SizedBox(height: 12),
+                      _resultCard(ctx, result!),
+                    ],
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: busy ? null : () => send(dryRun: true),
+                            child: const Text('Проверить'),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: busy ? null : () => send(dryRun: false),
+                            child: Text(busy ? 'Подождите…' : 'Применить'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-              ),
-              if (error != null) ...[
-                const SizedBox(height: 8),
-                Text(error!,
-                    style:
-                        const TextStyle(fontSize: 12.5, color: Colors.red)),
-              ],
-              if (result != null) ...[
-                const SizedBox(height: 12),
-                _resultCard(result!, cs),
-              ],
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: busy ? null : () => send(dryRun: true),
-                      child: const Text('Проверить'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: busy ? null : () => send(dryRun: false),
-                      child: Text(busy ? 'Подождите…' : 'Применить'),
-                    ),
-                  ),
-                ],
               ),
             ],
           ),
@@ -219,7 +228,6 @@ Widget _fieldRow(
                         labelText: field.label,
                         hintText: field.hint,
                         isDense: true,
-                        border: const OutlineInputBorder(),
                       ),
                       onChanged: (text) => values[field.key] = text,
                     )
@@ -229,7 +237,6 @@ Widget _fieldRow(
                       decoration: InputDecoration(
                         labelText: field.label,
                         isDense: true,
-                        border: const OutlineInputBorder(),
                       ),
                       items: [
                         for (final option in field.options!)
@@ -259,15 +266,12 @@ Widget _fieldRow(
   );
 }
 
-Widget _resultCard(Map<String, dynamic> result, ColorScheme cs) {
+Widget _resultCard(BuildContext context, Map<String, dynamic> result) {
   final byField = (result['by_field'] as List?) ?? const [];
   final warnings = (result['warnings'] as List?) ?? const [];
-  return Container(
-    padding: const EdgeInsets.all(12),
-    decoration: BoxDecoration(
-      color: cs.primary.withValues(alpha: 0.07),
-      borderRadius: BorderRadius.circular(10),
-    ),
+  return IosGlassCard(
+    tintColor: AppTheme.accent(context),
+    padding: const EdgeInsets.all(14),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

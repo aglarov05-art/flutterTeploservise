@@ -5,7 +5,9 @@ import '../../services/user_service.dart';
 import '../../models/incident_models.dart';
 import '../../models/user_role.dart';
 import '../base_card.dart';
+import '../ios_ui.dart';
 import '../user_profile_sheet.dart';
+import '../../utils/app_theme.dart';
 
 class IncidentHeaderCard extends ConsumerWidget {
   final IncidentResponse incident;
@@ -131,10 +133,10 @@ class IncidentHeaderCard extends ConsumerWidget {
                       ),
                       child: Text(
                         statusLabel,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.onSurface,
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
                     ),
@@ -192,10 +194,10 @@ class IncidentHeaderCard extends ConsumerWidget {
                     padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 4.0),
                     child: Row(
                       children: [
-                        CircleAvatar(
-                          radius: 12,
-                          backgroundColor: Colors.grey[800],
-                          child: Icon(Icons.person, size: 16, color: Theme.of(context).colorScheme.onSurface),
+                        IosSquircleIcon(
+                          icon: Icons.person_rounded,
+                          color: AppTheme.accent(context),
+                          size: 28,
                         ),
                         const SizedBox(width: 12),
                         Expanded(
@@ -296,26 +298,23 @@ class IncidentHeaderCard extends ConsumerWidget {
                     Expanded(
                       child: OutlinedButton(
                         onPressed: onEdit,
-                        style: OutlinedButton.styleFrom(
-                          side: BorderSide(color: Theme.of(context).colorScheme.onSurface.withAlpha(50)),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                        ),
-                        child: Text('Редактировать', style: TextStyle(color: Theme.of(context).colorScheme.onSurface)),
+                        child: const Text('Редактировать'),
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 10),
                     Expanded(
-                      child: ElevatedButton(
+                      child: FilledButton(
                         onPressed: isScheduled ? null : onStatusToggle,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: isScheduled ? Colors.grey : (isActive ? Colors.red : Colors.blue),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: isScheduled
+                              ? Colors.grey
+                              : (isActive ? AppTheme.red(context) : AppTheme.accent(context)),
+                          foregroundColor: Colors.white,
                         ),
                         child: Text(
                           isScheduled ? 'Ожидает старта' : (isActive ? 'Закрыть инцидент' : 'Открыть повторно'),
-                          style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.bold),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
                     ),

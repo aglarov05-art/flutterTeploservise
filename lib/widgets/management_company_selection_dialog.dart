@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
+import '../utils/app_theme.dart';
+import 'ios_ui.dart';
 
 class ManagementCompanySelectionDialog extends ConsumerStatefulWidget {
   const ManagementCompanySelectionDialog({super.key});
@@ -59,27 +61,52 @@ class _ManagementCompanySelectionDialogState extends ConsumerState<ManagementCom
       child: Container(
         width: 500,
         decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: BorderRadius.circular(30),
-          border: Border.all(color: Theme.of(context).colorScheme.onSurface.withAlpha(25)),
+          color: Theme.of(context).scaffoldBackgroundColor,
+          borderRadius: BorderRadius.circular(AppTheme.sheetCornerRadius),
+          border: Border.all(
+            color: AppTheme.glassBorder(context),
+            width: AppTheme.cardBorderWidth,
+          ),
+          boxShadow: AppTheme.cardShadow(context),
         ),
+        clipBehavior: Clip.antiAlias,
         child: Column(
           children: [
-            _buildHeader(),
-            _buildSearchBar(),
+            IosSheetHeader(
+              title: 'Выбрать УК / УО',
+              icon: Icons.business_rounded,
+              iconColor: AppTheme.accent(context),
+              showHandle: false,
+              onClose: () => Navigator.pop(context),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              child: IosSearchBar(
+                controller: _searchController,
+                hintText: 'Поиск УК...',
+                onChanged: (value) => setState(() => _query = value),
+              ),
+            ),
             Expanded(
-              child: _isLoading 
-                ? const Center(child: CircularProgressIndicator(color: Colors.blue))
-                : filtered.isEmpty
-                  ? Center(child: Text('УК не найдены', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140))))
-                  : ListView.builder(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      itemCount: filtered.length,
-                      itemBuilder: (context, index) {
-                        final company = filtered[index];
-                        return _buildCompanyCard(company);
-                      },
-                    ),
+              child: _isLoading
+                  ? const Center(child: CircularProgressIndicator())
+                  : filtered.isEmpty
+                      ? IosEmptyState(
+                          icon: Icons.business_rounded,
+                          iconColor: AppTheme.accent(context),
+                          title: 'УК не найдены',
+                          subtitle: _query.isNotEmpty
+                              ? 'Попробуйте изменить поисковый запрос'
+                              : null,
+                        )
+                      : ListView.builder(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                          itemCount: filtered.length,
+                          itemBuilder: (context, index) {
+                            final company = filtered[index];
+                            return _buildCompanyCard(company);
+                          },
+                        ),
             ),
           ],
         ),
@@ -87,116 +114,49 @@ class _ManagementCompanySelectionDialogState extends ConsumerState<ManagementCom
     );
   }
 
-  Widget _buildHeader() {
-    return Padding(
-      padding: const EdgeInsets.all(20),
+  Widget _buildCompanyCard(Map<String, dynamic> company) {
+    final cs = Theme.of(context).colorScheme;
+    return IosGlassCard(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      onTap: () => Navigator.pop(context, company),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          _CircleButton(
-            icon: Icons.chevron_left,
-            onTap: () => Navigator.pop(context),
+          IosSquircleIcon(
+            icon: Icons.business_rounded,
+            color: AppTheme.accent(context),
+            size: 38,
           ),
-          Text(
-            'Выбрать УК / УО',
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurface,
-              fontSize: 17,
-              fontWeight: FontWeight.w600,
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  company['name'] ?? 'Без названия',
+                  style: TextStyle(
+                    color: cs.onSurface,
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (company['address'] != null) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    company['address'],
+                    style: TextStyle(
+                      color: cs.onSurface.withAlpha(140),
+                      fontSize: 12.5,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ],
             ),
           ),
-          const SizedBox(width: 36),
+          Icon(Icons.chevron_right_rounded, color: cs.onSurface.withAlpha(90), size: 20),
         ],
-      ),
-    );
-  }
-
-  Widget _buildSearchBar() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-      child: Container(
-        height: 44,
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.onSurface.withAlpha(13),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: TextField(
-          controller: _searchController,
-          style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16),
-          decoration: InputDecoration(
-            hintText: 'Поиск УК...',
-            hintStyle: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(77)),
-            prefixIcon: Icon(Icons.search, color: Theme.of(context).colorScheme.onSurface.withAlpha(77), size: 20),
-            border: InputBorder.none,
-            contentPadding: const EdgeInsets.symmetric(vertical: 10),
-          ),
-          onChanged: (value) => setState(() => _query = value),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCompanyCard(Map<String, dynamic> company) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: InkWell(
-        onTap: () => Navigator.pop(context, company),
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.onSurface.withAlpha(13),
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      company['name'] ?? 'Без названия',
-                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16, fontWeight: FontWeight.w500),
-                    ),
-                    if (company['address'] != null) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        company['address'],
-                        style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 13),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              Icon(Icons.chevron_right, color: Theme.of(context).colorScheme.onSurface.withAlpha(77), size: 20),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _CircleButton extends StatelessWidget {
-  final IconData icon;
-  final VoidCallback onTap;
-
-  const _CircleButton({required this.icon, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 36,
-        height: 36,
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.onSurface.withAlpha(25),
-          shape: BoxShape.circle,
-        ),
-        child: Icon(icon, size: 20, color: Theme.of(context).colorScheme.onSurface),
       ),
     );
   }

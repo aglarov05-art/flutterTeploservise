@@ -4,16 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/gis_executor_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 
 /// Справочник исполнителей ГИС ЖКХ.
-///
-/// Исполнитель — пользователь портала, от имени которого уходит ответ на
-/// обращение. В шаблон ответов уезжает его идентификатор (GUID из
-/// личного кабинета ГИС ЖКХ); остальные поля нужны, чтобы выбрать
-/// человека в списке, а не сверять 36 символов.
-///
-/// Справочник свой у каждой организации: список приходит с сервера уже
-/// отфильтрованным по тенанту.
 class GisExecutorsScreen extends ConsumerWidget {
   const GisExecutorsScreen({super.key});
 
@@ -24,153 +17,204 @@ class GisExecutorsScreen extends ConsumerWidget {
       appBar: AppBar(title: const Text('Исполнители ГИС ЖКХ')),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _edit(context, ref, null),
-        icon: const Icon(Icons.person_add),
+        icon: const Icon(Icons.person_add_rounded),
         label: const Text('Добавить'),
       ),
-      body: async.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Text('Не удалось загрузить: $e',
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: AppTheme.errorRed)),
-          ),
-        ),
-        data: (list) => RefreshIndicator(
-          onRefresh: () async => ref.refresh(gisExecutorsProvider.future),
-          child: list.isEmpty
-              ? ListView(children: [
-                  const SizedBox(height: 80),
-                  Icon(Icons.people_outline,
-                      size: 64, color: Colors.grey.shade400),
-                  const SizedBox(height: 16),
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 32),
-                    child: Text(
-                      'Справочник пуст.\n\nДобавьте исполнителей — их '
-                      'идентификаторы (GUID) берутся в личном кабинете '
-                      'ГИС ЖКХ в разделе с пользователями организации. '
-                      'После этого исполнителя можно будет выбирать в '
-                      'обращении из списка.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 13),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 820),
+          child: async.when(
+            loading: () => const Center(child: CircularProgressIndicator()),
+            error: (e, _) => IosEmptyState(
+              icon: Icons.error_outline_rounded,
+              iconColor: AppTheme.red(context),
+              title: 'Не удалось загрузить',
+              subtitle: '$e',
+              action: FilledButton.icon(
+                onPressed: () => ref.invalidate(gisExecutorsProvider),
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Повторить'),
+              ),
+            ),
+            data: (list) => RefreshIndicator(
+              onRefresh: () async => ref.refresh(gisExecutorsProvider.future),
+              child: list.isEmpty
+                  ? ListView(
+                      padding: const EdgeInsets.only(top: 40),
+                      children: [
+                        IosEmptyState(
+                          icon: Icons.people_outline_rounded,
+                          iconColor: AppTheme.accent(context),
+                          title: 'Справочник пуст',
+                          subtitle:
+                              'Добавьте исполнителей — их идентификаторы (GUID) берутся в личном кабинете ГИС ЖКХ в разделе с пользователями организации.',
+                          action: FilledButton.icon(
+                            onPressed: () => _edit(context, ref, null),
+                            icon: const Icon(Icons.person_add_rounded, size: 18),
+                            label: const Text('Добавить исполнителя'),
+                          ),
+                        ),
+                      ],
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
+                      itemCount: list.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 8),
+                      itemBuilder: (ctx, i) => _tile(ctx, ref, list[i]),
                     ),
-                  ),
-                ])
-              : ListView.separated(
-                  padding: const EdgeInsets.only(bottom: 88),
-                  itemCount: list.length,
-                  separatorBuilder: (_, _) => const Divider(height: 1),
-                  itemBuilder: (ctx, i) => _tile(ctx, ref, list[i]),
-                ),
+            ),
+          ),
         ),
       ),
     );
   }
 
   Widget _tile(BuildContext context, WidgetRef ref, GisExecutor ex) {
-    return ListTile(
-      leading: CircleAvatar(
-        backgroundColor: ex.isActive
-            ? AppTheme.primaryBlue.withAlpha(40)
-            : Colors.grey.withAlpha(40),
-        child: Icon(Icons.person,
-            color: ex.isActive ? AppTheme.primaryBlue : Colors.grey),
-      ),
-      title: Row(children: [
-        Expanded(
-          child: Text(ex.fullName,
-              style: const TextStyle(fontWeight: FontWeight.bold),
-              overflow: TextOverflow.ellipsis),
-        ),
-        if (ex.isDefault)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(
-              color: Colors.green.withAlpha(35),
-              borderRadius: BorderRadius.circular(5),
+    final cs = Theme.of(context).colorScheme;
+    final accent = AppTheme.accent(context);
+    final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
+    final red = AppTheme.red(context);
+
+    return Opacity(
+      opacity: ex.isActive ? 1.0 : 0.65,
+      child: IosGlassCard(
+        tintColor: ex.isDefault ? green : null,
+        onTap: () => _edit(context, ref, ex),
+        padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            IosSquircleIcon(
+              icon: Icons.person_rounded,
+              color: ex.isActive ? accent : Colors.blueGrey,
+              size: 38,
             ),
-            child: const Text('по умолчанию',
-                style: TextStyle(fontSize: 10, color: Colors.green)),
-          ),
-      ]),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if ((ex.position ?? '').isNotEmpty)
-            Text(ex.position!, style: const TextStyle(fontSize: 12)),
-          if ((ex.roles ?? '').isNotEmpty)
-            Text(ex.roles!,
-                style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
-          if ((ex.email ?? '').isNotEmpty)
-            Text(ex.email!, style: const TextStyle(fontSize: 11)),
-          Text('ID: ${ex.gisGuid}',
-              style: TextStyle(
-                  fontSize: 10, color: Colors.grey.shade500)),
-          if (!ex.isActive)
-            const Text('скрыт из выбора',
-                style: TextStyle(fontSize: 11, color: Colors.orange)),
-        ],
-      ),
-      isThreeLine: true,
-      trailing: PopupMenuButton<String>(
-        onSelected: (action) async {
-          if (action == 'edit') {
-            _edit(context, ref, ex);
-          } else if (action == 'default') {
-            await _apply(context, ref,
-                () => ref.read(gisExecutorServiceProvider)
-                    .update(ex.id, {'is_default': true}));
-          } else if (action == 'toggle') {
-            await _apply(context, ref,
-                () => ref.read(gisExecutorServiceProvider)
-                    .update(ex.id, {'is_active': !ex.isActive}));
-          } else if (action == 'delete') {
-            final ok = await showDialog<bool>(
-              context: context,
-              builder: (c) => AlertDialog(
-                title: const Text('Удалить исполнителя?'),
-                content: Text(
-                  '«${ex.fullName}» исчезнет из справочника. Уже '
-                  'выгруженные ответы не изменятся — в них уехал '
-                  'идентификатор, а не ссылка на эту запись.\n\n'
-                  'Если человек просто уволился, лучше «Скрыть из '
-                  'выбора»: история останется читаемой.',
-                  style: const TextStyle(fontSize: 13),
-                ),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(c, false),
-                      child: const Text('Отмена')),
-                  FilledButton(
-                      onPressed: () => Navigator.pop(c, true),
-                      child: const Text('Удалить')),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(children: [
+                    Expanded(
+                      child: Text(
+                        ex.fullName,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 15,
+                          color: cs.onSurface,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (ex.isDefault) ...[
+                      const SizedBox(width: 8),
+                      IosStatusPill(label: 'По умолчанию', color: green),
+                    ],
+                  ]),
+                  if ((ex.position ?? '').isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(ex.position!,
+                        style: TextStyle(
+                            fontSize: 12.5,
+                            color: cs.onSurface.withAlpha(185))),
+                  ],
+                  if ((ex.roles ?? '').isNotEmpty)
+                    Text(ex.roles!,
+                        style: TextStyle(
+                            fontSize: 11.5,
+                            color: cs.onSurface.withAlpha(140))),
+                  if ((ex.email ?? '').isNotEmpty)
+                    Text(ex.email!,
+                        style: TextStyle(
+                            fontSize: 11.5,
+                            color: cs.onSurface.withAlpha(155))),
+                  const SizedBox(height: 3),
+                  Text('ID: ${ex.gisGuid}',
+                      style: TextStyle(
+                          fontSize: 10.5,
+                          fontFamily: 'monospace',
+                          color: cs.onSurface.withAlpha(125))),
+                  if (!ex.isActive) ...[
+                    const SizedBox(height: 6),
+                    IosStatusPill(label: 'Скрыт из выбора', color: orange),
+                  ],
                 ],
               ),
-            );
-            if (ok == true && context.mounted) {
-              await _apply(context, ref,
-                  () => ref.read(gisExecutorServiceProvider).delete(ex.id));
-            }
-          }
-        },
-        itemBuilder: (_) => [
-          const PopupMenuItem(value: 'edit', child: Text('Изменить')),
-          if (!ex.isDefault)
-            const PopupMenuItem(
-                value: 'default', child: Text('Сделать по умолчанию')),
-          PopupMenuItem(
-              value: 'toggle',
-              child: Text(ex.isActive ? 'Скрыть из выбора' : 'Вернуть в выбор')),
-          const PopupMenuItem(value: 'delete', child: Text('Удалить')),
-        ],
+            ),
+            PopupMenuButton<String>(
+              icon: Icon(Icons.more_horiz_rounded,
+                  color: cs.onSurface.withAlpha(150)),
+              onSelected: (action) async {
+                if (action == 'edit') {
+                  _edit(context, ref, ex);
+                } else if (action == 'default') {
+                  await _apply(
+                      context,
+                      ref,
+                      () => ref
+                          .read(gisExecutorServiceProvider)
+                          .update(ex.id, {'is_default': true}));
+                } else if (action == 'toggle') {
+                  await _apply(
+                      context,
+                      ref,
+                      () => ref
+                          .read(gisExecutorServiceProvider)
+                          .update(ex.id, {'is_active': !ex.isActive}));
+                } else if (action == 'delete') {
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (c) => AlertDialog(
+                      title: const Text('Удалить исполнителя?'),
+                      content: Text(
+                        '«${ex.fullName}» исчезнет из справочника. Уже '
+                        'выгруженные ответы не изменятся — в них уехал '
+                        'идентификатор, а не ссылка на эту запись.\n\n'
+                        'Если человек просто уволился, лучше «Скрыть из '
+                        'выбора»: история останется читаемой.',
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                      actions: [
+                        TextButton(
+                            onPressed: () => Navigator.pop(c, false),
+                            child: const Text('Отмена')),
+                        FilledButton(
+                          style: FilledButton.styleFrom(backgroundColor: red),
+                          onPressed: () => Navigator.pop(c, true),
+                          child: const Text('Удалить'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (ok == true && context.mounted) {
+                    await _apply(
+                        context,
+                        ref,
+                        () => ref
+                            .read(gisExecutorServiceProvider)
+                            .delete(ex.id));
+                  }
+                }
+              },
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'edit', child: Text('Изменить')),
+                if (!ex.isDefault)
+                  const PopupMenuItem(
+                      value: 'default', child: Text('Сделать по умолчанию')),
+                PopupMenuItem(
+                    value: 'toggle',
+                    child: Text(
+                        ex.isActive ? 'Скрыть из выбора' : 'Вернуть в выбор')),
+                const PopupMenuItem(value: 'delete', child: Text('Удалить')),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  /// Выполняет изменение и обновляет список; ошибку показывает как есть
-  /// (сервер объясняет внятно: занятый GUID, неверный формат).
   Future<void> _apply(
     BuildContext context,
     WidgetRef ref,
@@ -186,13 +230,12 @@ class GisExecutorsScreen extends ConsumerWidget {
           content: Text(detail is Map && detail['detail'] != null
               ? detail['detail'].toString()
               : 'Не удалось сохранить'),
-          backgroundColor: AppTheme.errorRed,
+          backgroundColor: AppTheme.red(context),
         ));
       }
     }
   }
 
-  /// Форма исполнителя. `existing == null` — создание.
   Future<void> _edit(
     BuildContext context,
     WidgetRef ref,
@@ -212,81 +255,80 @@ class GisExecutorsScreen extends ConsumerWidget {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialog) => AlertDialog(
           title: Text(existing == null ? 'Новый исполнитель' : 'Исполнитель'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: name,
-                  decoration: const InputDecoration(
-                    labelText: 'ФИО *',
-                    border: OutlineInputBorder(),
-                    isDense: true,
+          content: SizedBox(
+            width: 420,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: name,
+                    decoration: const InputDecoration(
+                      labelText: 'ФИО *',
+                      isDense: true,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: guid,
-                  decoration: const InputDecoration(
-                    labelText: 'Идентификатор в ГИС ЖКХ *',
-                    hintText: '6309ddc8-558c-42f7-ae66-bd62aa47a321',
-                    helperText: 'GUID из личного кабинета портала, 36 символов',
-                    helperMaxLines: 2,
-                    border: OutlineInputBorder(),
-                    isDense: true,
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: guid,
+                    decoration: const InputDecoration(
+                      labelText: 'Идентификатор в ГИС ЖКХ *',
+                      hintText: '6309ddc8-558c-42f7-ae66-bd62aa47a321',
+                      helperText:
+                          'GUID из личного кабинета портала, 36 символов',
+                      helperMaxLines: 2,
+                      isDense: true,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: position,
-                  decoration: const InputDecoration(
-                    labelText: 'Должность',
-                    border: OutlineInputBorder(),
-                    isDense: true,
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: position,
+                    decoration: const InputDecoration(
+                      labelText: 'Должность',
+                      isDense: true,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: roles,
-                  maxLines: 2,
-                  decoration: const InputDecoration(
-                    labelText: 'Роли в ГИС ЖКХ',
-                    hintText: 'Администратор организации, Уполномоченный '
-                        'специалист организации',
-                    border: OutlineInputBorder(),
-                    isDense: true,
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: roles,
+                    maxLines: 2,
+                    decoration: const InputDecoration(
+                      labelText: 'Роли в ГИС ЖКХ',
+                      hintText: 'Администратор организации, Уполномоченный '
+                          'специалист организации',
+                      isDense: true,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: email,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(
-                    labelText: 'Адрес электронной почты',
-                    border: OutlineInputBorder(),
-                    isDense: true,
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: email,
+                    keyboardType: TextInputType.emailAddress,
+                    decoration: const InputDecoration(
+                      labelText: 'Адрес электронной почты',
+                      isDense: true,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: status,
-                  decoration: const InputDecoration(
-                    labelText: 'Статус',
-                    hintText: 'Зарегистрирован',
-                    border: OutlineInputBorder(),
-                    isDense: true,
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: status,
+                    decoration: const InputDecoration(
+                      labelText: 'Статус',
+                      hintText: 'Зарегистрирован',
+                      isDense: true,
+                    ),
                   ),
-                ),
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  value: isDefault,
-                  onChanged: (v) => setDialog(() => isDefault = v ?? false),
-                  title: const Text('Подставлять в новые обращения',
-                      style: TextStyle(fontSize: 13)),
-                ),
-              ],
+                  const SizedBox(height: 4),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    value: isDefault,
+                    onChanged: (v) => setDialog(() => isDefault = v),
+                    title: const Text('Подставлять в новые обращения',
+                        style: TextStyle(fontSize: 13.5)),
+                  ),
+                ],
+              ),
             ),
           ),
           actions: [

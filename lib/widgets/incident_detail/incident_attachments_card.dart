@@ -13,6 +13,7 @@ import '../../services/file_export_helper.dart';
 import '../../utils/safe_filename.dart';
 
 import '../../utils/app_theme.dart';
+import '../ios_ui.dart';
 
 /// Документы инцидента: PDF и прочие файлы к ответу на обращение.
 ///
@@ -230,88 +231,78 @@ class _IncidentAttachmentsCardState
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Card(
-      elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(children: [
-              Icon(Icons.attach_file,
-                  size: 20, color: Colors.blue.withValues(alpha: 0.7)),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text('Документы инцидента',
-                    style: theme.textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.bold)),
-              ),
-              if (_busy)
-                const SizedBox(
-                    width: 20, height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2))
-              else
-                Container(
-                  decoration: BoxDecoration(
-                    color: Colors.blue.withValues(alpha: 0.2),
-                    shape: BoxShape.circle,
-                  ),
-                  child: IconButton(
-                    icon: const Icon(Icons.add, color: Colors.blue, size: 20),
-                    onPressed: _add,
-                    constraints:
-                        const BoxConstraints(minWidth: 32, minHeight: 32),
-                    padding: EdgeInsets.zero,
-                  ),
-                ),
-            ]),
-            const SizedBox(height: 4),
-            Text(
-              'Уедут в портал вместе с ответом на обращение (ZIP-архив)',
-              style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
+    final accent = AppTheme.accent(context);
+    return IosGlassCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            IosSquircleIcon(
+              icon: Icons.attach_file_rounded,
+              color: accent,
+              size: 30,
             ),
-            const SizedBox(height: 12),
-            if (_loading)
-              const Center(
-                child: Padding(
-                  padding: EdgeInsets.symmetric(vertical: 16),
-                  child: SizedBox(
-                      width: 22, height: 22,
-                      child: CircularProgressIndicator(strokeWidth: 2)),
-                ),
-              )
-            else if (_items.isEmpty)
-              Center(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  child: Column(children: [
-                    const Text('Нет документов',
-                        style: TextStyle(color: Colors.grey, fontSize: 14)),
-                    const SizedBox(height: 6),
-                    InkWell(
-                      onTap: _add,
-                      child: const Text('Выбрать файл',
-                          style: TextStyle(
-                              color: Colors.blue,
-                              fontSize: 14,
-                              fontWeight: FontWeight.bold)),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'PDF, DOC, XLS, JPEG, TIFF, ZIP. PNG тоже можно — '
-                      'при выгрузке он станет JPEG, портал PNG не принимает.',
-                      textAlign: TextAlign.center,
-                      style:
-                          TextStyle(fontSize: 11, color: Colors.grey.shade500),
-                    ),
-                  ]),
-                ),
-              )
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text('Документы инцидента',
+                  style: theme.textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700)),
+            ),
+            if (_busy)
+              const SizedBox(
+                  width: 20, height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2))
             else
-              ..._items.map(_tile),
-          ],
-        ),
+              IosCircleIconButton(
+                icon: Icons.add_rounded,
+                iconColor: accent,
+                tooltip: 'Добавить документ',
+                size: 34,
+                onPressed: _add,
+              ),
+          ]),
+          const SizedBox(height: 6),
+          Text(
+            'Уедут в портал вместе с ответом на обращение (ZIP-архив)',
+            style: TextStyle(fontSize: 11.5, color: theme.colorScheme.onSurface.withAlpha(135)),
+          ),
+          const SizedBox(height: 12),
+          if (_loading)
+            const Center(
+              child: Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: SizedBox(
+                    width: 22, height: 22,
+                    child: CircularProgressIndicator(strokeWidth: 2)),
+              ),
+            )
+          else if (_items.isEmpty)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                child: Column(children: [
+                  Text('Нет документов',
+                      style: TextStyle(color: theme.colorScheme.onSurface.withAlpha(135), fontSize: 14)),
+                  const SizedBox(height: 6),
+                  TextButton(
+                    onPressed: _add,
+                    child: const Text('Выбрать файл'),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'PDF, DOC, XLS, JPEG, TIFF, ZIP. PNG тоже можно — '
+                    'при выгрузке он станет JPEG, портал PNG не принимает.',
+                    textAlign: TextAlign.center,
+                    style:
+                        TextStyle(fontSize: 11, color: theme.colorScheme.onSurface.withAlpha(120)),
+                  ),
+                ]),
+              ),
+            )
+          else
+            ..._items.map(_tile),
+        ],
       ),
     );
   }

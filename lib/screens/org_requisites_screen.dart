@@ -1,13 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
+import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 
 /// Экран управления реквизитами организаций
 class OrgRequisitesScreen extends ConsumerStatefulWidget {
   const OrgRequisitesScreen({super.key});
 
   @override
-  ConsumerState<OrgRequisitesScreen> createState() => _OrgRequisitesScreenState();
+  ConsumerState<OrgRequisitesScreen> createState() =>
+      _OrgRequisitesScreenState();
 }
 
 class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen> {
@@ -38,61 +41,144 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen> {
       appBar: AppBar(
         title: const Text('Реквизиты организаций'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.add),
-            onPressed: () => _editRequisites(null),
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: IosCircleIconButton(
+              icon: Icons.add_rounded,
+              tooltip: 'Добавить реквизиты',
+              onPressed: () => _editRequisites(null),
+            ),
           ),
         ],
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : _items.isEmpty
-              ? const Center(child: Text('Нет реквизитов', style: TextStyle(fontSize: 16)))
+              ? IosEmptyState(
+                  icon: Icons.account_balance_rounded,
+                  iconColor: AppTheme.accent(context),
+                  title: 'Нет реквизитов',
+                  subtitle: 'Добавьте банковские реквизиты организации для формирования квитанций',
+                  action: FilledButton.icon(
+                    onPressed: () => _editRequisites(null),
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: const Text('Добавить'),
+                  ),
+                )
               : RefreshIndicator(
                   onRefresh: _load,
-                  child: ListView.builder(
-                    padding: const EdgeInsets.all(8),
-                    itemCount: _items.length,
-                    itemBuilder: (ctx, i) => _buildCard(_items[i]),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 820),
+                      child: ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+                        itemCount: _items.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 10),
+                        itemBuilder: (ctx, i) => _buildCard(ctx, _items[i]),
+                      ),
+                    ),
                   ),
                 ),
     );
   }
 
-  Widget _buildCard(Map<String, dynamic> item) {
+  Widget _buildCard(BuildContext context, Map<String, dynamic> item) {
+    final cs = Theme.of(context).colorScheme;
+    final green = AppTheme.green(context);
+    final accent = AppTheme.accent(context);
     final isDefault = item['is_default'] == 1;
-    return Card(
-      margin: const EdgeInsets.symmetric(vertical: 4),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: isDefault ? const BorderSide(color: Colors.green, width: 2) : BorderSide.none,
-      ),
-      child: ListTile(
-        leading: CircleAvatar(
-          backgroundColor: isDefault ? Colors.green : Colors.blueGrey,
-          child: Icon(isDefault ? Icons.star : Icons.business, color: Colors.white, size: 20),
-        ),
-        title: Text(item['org_name'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text(
-          [
-            if (item['bik'] != null && item['bik'] != '') 'БИК: ${item['bik']}',
-            if (item['account_number'] != null && item['account_number'] != '') 'Р/с: ${item['account_number']}',
-          ].join(' | '),
-          style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
-        ),
-        trailing: PopupMenuButton<String>(
-          onSelected: (v) {
-            if (v == 'edit') _editRequisites(item);
-            if (v == 'default') _setDefault(item['id']);
-            if (v == 'delete') _delete(item['id']);
-          },
-          itemBuilder: (_) => [
-            const PopupMenuItem(value: 'edit', child: ListTile(leading: Icon(Icons.edit), title: Text('Редактировать'))),
-            if (!isDefault) const PopupMenuItem(value: 'default', child: ListTile(leading: Icon(Icons.star, color: Colors.green), title: Text('По умолчанию'))),
-            const PopupMenuItem(value: 'delete', child: ListTile(leading: Icon(Icons.delete, color: Colors.red), title: Text('Удалить'))),
-          ],
-        ),
-        onTap: () => _editRequisites(item),
+    final details = [
+      if (item['bik'] != null && item['bik'] != '') 'БИК: ${item['bik']}',
+      if (item['account_number'] != null && item['account_number'] != '')
+        'Р/с: ${item['account_number']}',
+    ].join(' · ');
+
+    return IosGlassCard(
+      tintColor: isDefault ? green : null,
+      onTap: () => _editRequisites(item),
+      padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
+      child: Row(
+        children: [
+          IosSquircleIcon(
+            icon: isDefault ? Icons.star_rounded : Icons.business_rounded,
+            color: isDefault ? green : accent,
+            size: 38,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        item['org_name'] ?? '',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 15,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                    ),
+                    if (isDefault) ...[
+                      const SizedBox(width: 8),
+                      IosStatusPill(label: 'По умолчанию', color: green),
+                    ],
+                  ],
+                ),
+                if (details.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    details,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: cs.onSurface.withAlpha(140),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          PopupMenuButton<String>(
+            icon: Icon(Icons.more_horiz_rounded, color: cs.onSurface.withAlpha(150)),
+            onSelected: (v) {
+              if (v == 'edit') _editRequisites(item);
+              if (v == 'default') _setDefault(item['id']);
+              if (v == 'delete') _delete(item['id']);
+            },
+            itemBuilder: (_) => [
+              const PopupMenuItem(
+                value: 'edit',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.edit_rounded),
+                  title: Text('Редактировать'),
+                ),
+              ),
+              if (!isDefault)
+                PopupMenuItem(
+                  value: 'default',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.star_rounded, color: green),
+                    title: const Text('По умолчанию'),
+                  ),
+                ),
+              PopupMenuItem(
+                value: 'delete',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.delete_outline_rounded, color: AppTheme.red(context)),
+                  title: const Text('Удалить'),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -107,7 +193,8 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen> {
     final kppCtrl = TextEditingController(text: existing?['kpp'] ?? '');
     final bankCtrl = TextEditingController(text: existing?['bank_name'] ?? '');
     final corrCtrl = TextEditingController(text: existing?['corr_account'] ?? '');
-    final dirTitleCtrl = TextEditingController(text: existing?['director_title'] ?? 'Генеральный директор');
+    final dirTitleCtrl = TextEditingController(
+        text: existing?['director_title'] ?? 'Генеральный директор');
     final dirNameCtrl = TextEditingController(text: existing?['director_name'] ?? '');
     final cityCtrl = TextEditingController(text: existing?['city'] ?? 'г. Махачкала');
     final phoneCtrl = TextEditingController(text: existing?['phone'] ?? '');
@@ -116,27 +203,33 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen> {
     final result = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(isNew ? '➕ Новые реквизиты' : '✏️ Редактирование'),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppTheme.dialogCornerRadius),
+        ),
+        title: Text(isNew ? 'Новые реквизиты' : 'Редактирование реквизитов'),
         content: SizedBox(
-          width: 400,
+          width: 420,
           child: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _field(orgCtrl, 'Название организации *', Icons.business),
-                _field(bikCtrl, 'БИК', Icons.numbers),
-                _field(accCtrl, 'Расчётный счёт', Icons.account_balance),
-                _field(innCtrl, 'ИНН', Icons.badge),
-                _field(ogrnCtrl, 'ОГРН', Icons.verified),
+                _field(orgCtrl, 'Название организации *', Icons.business_rounded),
+                _field(bikCtrl, 'БИК', Icons.numbers_rounded),
+                _field(accCtrl, 'Расчётный счёт', Icons.account_balance_rounded),
+                _field(innCtrl, 'ИНН', Icons.badge_rounded),
+                _field(ogrnCtrl, 'ОГРН', Icons.verified_rounded),
                 _field(kppCtrl, 'КПП', Icons.badge_outlined),
-                _field(bankCtrl, 'Название банка', Icons.account_balance_wallet),
-                _field(corrCtrl, 'Корр. счёт', Icons.swap_horiz),
-                const Divider(),
-                _field(dirTitleCtrl, 'Должность руководителя', Icons.work),
-                _field(dirNameCtrl, 'ФИО руководителя', Icons.person),
-                _field(cityCtrl, 'Город', Icons.location_city),
-                _field(phoneCtrl, 'Телефон', Icons.phone),
-                _field(addrCtrl, 'Юр. адрес', Icons.home),
+                _field(bankCtrl, 'Название банка', Icons.account_balance_wallet_rounded),
+                _field(corrCtrl, 'Корр. счёт', Icons.swap_horiz_rounded),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Divider(color: AppTheme.glassBorder(ctx)),
+                ),
+                _field(dirTitleCtrl, 'Должность руководителя', Icons.work_outline_rounded),
+                _field(dirNameCtrl, 'ФИО руководителя', Icons.person_outline_rounded),
+                _field(cityCtrl, 'Город', Icons.location_city_rounded),
+                _field(phoneCtrl, 'Телефон', Icons.phone_outlined),
+                _field(addrCtrl, 'Юр. адрес', Icons.home_outlined),
               ],
             ),
           ),
@@ -176,22 +269,35 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen> {
       } else {
         await dio.put('/org-requisites/${existing['id']}', data: body);
       }
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ Сохранено'), backgroundColor: Colors.green));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Сохранено'),
+            backgroundColor: AppTheme.green(context),
+          ),
+        );
+      }
       _load();
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('❌ Ошибка: $e'), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Ошибка: $e'),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
     }
   }
 
   Widget _field(TextEditingController ctrl, String label, IconData icon) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: 10),
       child: TextField(
         controller: ctrl,
         decoration: InputDecoration(
           labelText: label,
-          prefixIcon: Icon(icon, size: 20),
-          border: const OutlineInputBorder(),
+          prefixIcon: Icon(icon, size: 19),
           isDense: true,
         ),
       ),
@@ -202,10 +308,24 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen> {
     try {
       final dio = ref.read(dioProvider);
       await dio.put('/org-requisites/$id', data: {'is_default': 1});
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('⭐ Установлено по умолчанию'), backgroundColor: Colors.green));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Установлено по умолчанию'),
+            backgroundColor: AppTheme.green(context),
+          ),
+        );
+      }
       _load();
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('❌ $e'), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('$e'),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
     }
   }
 
@@ -213,11 +333,18 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Удалить?'),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppTheme.dialogCornerRadius),
+        ),
+        title: const Text('Удалить реквизиты?'),
         content: const Text('Реквизиты будут удалены безвозвратно.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), style: FilledButton.styleFrom(backgroundColor: Colors.red), child: const Text('Удалить')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
+            child: const Text('Удалить'),
+          ),
         ],
       ),
     );
@@ -226,10 +353,24 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen> {
     try {
       final dio = ref.read(dioProvider);
       await dio.delete('/org-requisites/$id');
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('🗑 Удалено')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Удалено'),
+            backgroundColor: AppTheme.green(context),
+          ),
+        );
+      }
       _load();
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('❌ $e'), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('$e'),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
     }
   }
 }

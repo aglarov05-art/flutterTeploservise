@@ -16,6 +16,7 @@ import '../services/user_service.dart';
 import '../services/avatar_cache_service.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/logout_confirm.dart';
 
@@ -102,7 +103,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   obscureText: obscureOld,
                   decoration: InputDecoration(
                     labelText: 'Текущий пароль',
-                    border: const OutlineInputBorder(),
                     isDense: true,
                     suffixIcon: IconButton(
                       icon: Icon(obscureOld ? Icons.visibility : Icons.visibility_off, size: 18),
@@ -116,7 +116,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   obscureText: obscureNew,
                   decoration: InputDecoration(
                     labelText: 'Новый пароль',
-                    border: const OutlineInputBorder(),
                     isDense: true,
                     suffixIcon: IconButton(
                       icon: Icon(obscureNew ? Icons.visibility : Icons.visibility_off, size: 18),
@@ -130,7 +129,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   obscureText: obscureNew,
                   decoration: const InputDecoration(
                     labelText: 'Подтвердите новый пароль',
-                    border: OutlineInputBorder(),
                     isDense: true,
                   ),
                 ),
@@ -339,22 +337,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        leading: IconButton(
-          icon: Icon(Icons.arrow_back_ios, color: Theme.of(context).colorScheme.onSurface, size: 20),
-          onPressed: () => Navigator.pop(context),
-        ),
-        title: Text('Профиль',
-            style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w600)),
-        centerTitle: true,
+        title: const Text('Профиль'),
         actions: [
           TextButton(
             onPressed: _handleLogout,
-            child: const Text(
+            child: Text(
               'Выйти',
               style: TextStyle(
-                color: AppTheme.errorRed,
-                fontSize: 16,
+                color: AppTheme.red(context),
+                fontSize: 15.5,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -362,31 +353,21 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         ],
       ),
       body: _isLoading
-          ? const Center(
-              child: CircularProgressIndicator(color: AppTheme.primaryBlue))
+          ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.error_outline,
-                          color: AppTheme.errorRed, size: 48),
-                      const SizedBox(height: 16),
-                      Text(_error!,
-                          style: TextStyle(
-                              color: Theme.of(context).colorScheme.onSurface.withAlpha(180), fontSize: 16)),
-                      const SizedBox(height: 16),
-                      ElevatedButton(
-                        onPressed: () {
-                          setState(() {
-                            _isLoading = true;
-                            _error = null;
-                          });
-                          _loadData();
-                        },
-                        child: const Text('Повторить'),
-                      ),
-                    ],
+              ? IosEmptyState(
+                  icon: Icons.error_outline_rounded,
+                  iconColor: AppTheme.red(context),
+                  title: _error!,
+                  action: FilledButton(
+                    onPressed: () {
+                      setState(() {
+                        _isLoading = true;
+                        _error = null;
+                      });
+                      _loadData();
+                    },
+                    child: const Text('Повторить'),
                   ),
                 )
               : _buildContent(),
@@ -396,171 +377,216 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   Widget _buildContent() {
     final user = _user!;
     final role = user.role;
+    final fio = _buildFIO(user);
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final accent = AppTheme.accent(context);
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const SizedBox(height: 8),
-
-          // ======== Аватар ========
-          Center(
-            child: Stack(
-              children: [
-                GestureDetector(
-                  onTap: () => _showFullscreenAvatar(user),
-                  child: Hero(
-                    tag: 'avatar_${user.id}',
-                    child: UserAvatarWidget(
-                      avatarUrl: user.avatarUrl,
-                      displayName: _buildFIO(user).isNotEmpty ? _buildFIO(user) : user.username,
-                      userId: user.id,
-                      radius: 40,
-                    ),
-                  ),
-                ),
-                Positioned(
-                  bottom: 0,
-                  right: 0,
-                  child: GestureDetector(
-                    onTap: () => _pickAndUploadAvatar(user),
-                    child: Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: BoxDecoration(
-                        color: AppTheme.primaryBlue,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Theme.of(context).scaffoldBackgroundColor, width: 2),
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 660),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 40),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // ── Hero Avatar & Name ──
+              IosGlassCard(
+                padding: const EdgeInsets.fromLTRB(20, 22, 20, 18),
+                child: Column(
+                  children: [
+                    Center(
+                      child: Stack(
+                        children: [
+                          GestureDetector(
+                            onTap: () => _showFullscreenAvatar(user),
+                            child: Hero(
+                              tag: 'avatar_${user.id}',
+                              child: UserAvatarWidget(
+                                avatarUrl: user.avatarUrl,
+                                displayName: fio.isNotEmpty ? fio : user.username,
+                                userId: user.id,
+                                radius: 44,
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            bottom: 0,
+                            right: 0,
+                            child: GestureDetector(
+                              onTap: () => _pickAndUploadAvatar(user),
+                              child: Container(
+                                padding: const EdgeInsets.all(6),
+                                decoration: BoxDecoration(
+                                  color: accent,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: Theme.of(context).colorScheme.surface,
+                                    width: 2.5,
+                                  ),
+                                ),
+                                child: const Icon(Icons.camera_alt_rounded,
+                                    color: Colors.white, size: 14),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      child: const Icon(Icons.camera_alt, color: Colors.white, size: 14),
                     ),
-                  ),
+                    const SizedBox(height: 12),
+                    Text(
+                      fio.isNotEmpty ? fio : user.username,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: onSurface,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.3,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      user.position?.isNotEmpty == true
+                          ? '${user.username} · ${user.position}'
+                          : user.username,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: onSurface.withAlpha(145),
+                        fontSize: 13.5,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    IosStatusPill(
+                      label: role.title,
+                      color: accent,
+                      icon: Icons.verified_user_rounded,
+                    ),
+                  ],
                 ),
+              ),
+
+              const SizedBox(height: 22),
+
+              // ── Учетная запись ──
+              IosGroupedSection(
+                header: 'Учётная запись',
+                dividerIndent: 16,
+                children: [
+                  IosDetailRow(label: 'Логин', value: user.username),
+                  if (fio.isNotEmpty) IosDetailRow(label: 'ФИО', value: fio),
+                  if (user.position != null && user.position!.isNotEmpty)
+                    IosDetailRow(label: 'Должность', value: user.position!),
+                  IosDetailRow(label: 'Роль', value: role.title, valueColor: accent),
+                ],
+              ),
+
+              const SizedBox(height: 22),
+
+              // ── Устройство ──
+              IosGroupedSection(
+                header: 'Устройство',
+                dividerIndent: 16,
+                children: [
+                  IosDetailRow(label: 'Модель', value: _deviceName),
+                  if (_deviceInfo != null)
+                    IosDetailRow(label: 'Тип', value: _deviceInfo!.deviceType),
+                  _buildDeviceIdRow(),
+                ],
+              ),
+
+              // ── Последнее местонахождение ──
+              if (_lastPosition != null) ...[
+                const SizedBox(height: 22),
+                const IosSectionHeader('Последнее местонахождение'),
+                _buildLocationCard(),
               ],
-            ),
-          ),
-          const SizedBox(height: 16),
 
-          // ======== Учетная запись ========
-          _buildSectionHeader('Учетная запись'),
-          const SizedBox(height: 8),
-          _buildCard([
-            _buildRow('Логин', user.username),
-            if (_buildFIO(user).isNotEmpty) _buildRow('ФИО', _buildFIO(user)),
-            if (user.position != null && user.position!.isNotEmpty)
-              _buildRow('Должность', user.position!),
-            _buildRow('Роль', role.title, valueColor: AppTheme.primaryBlue),
-          ]),
+              const SizedBox(height: 22),
 
-          const SizedBox(height: 24),
+              // ── Ваши права и доступ ──
+              Builder(builder: (context) {
+                final perms = ref.watch(permissionStateProvider);
+                if (!perms.isLoaded) {
+                  return IosGroupedSection(
+                    header: 'Ваши права и доступ',
+                    dividerIndent: 16,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(children: [
+                              Icon(Icons.cloud_off_rounded,
+                                  size: 18, color: AppTheme.red(context)),
+                              const SizedBox(width: 10),
+                              const Expanded(
+                                child: Text(
+                                  'Права не загружены с сервера — показать их нечем',
+                                  style: TextStyle(fontSize: 14),
+                                ),
+                              ),
+                            ]),
+                            const SizedBox(height: 10),
+                            FilledButton.tonalIcon(
+                              onPressed: () => ref
+                                  .read(permissionStateProvider.notifier)
+                                  .loadFromServer(),
+                              icon: const Icon(Icons.refresh_rounded, size: 18),
+                              label: const Text('Загрузить права'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  );
+                }
+                return IosGroupedSection(
+                  header: 'Ваши права и доступ',
+                  dividerIndent: 16,
+                  children: [
+                    _buildPermissionRow('Просмотр инцидентов',
+                        perms.hasPermission(PermissionKey.incidentRead)),
+                    _buildPermissionRow('Создание инцидентов',
+                        perms.hasPermission(PermissionKey.incidentCreate)),
+                    _buildPermissionRow('Редактирование инцидентов',
+                        perms.hasPermission(PermissionKey.incidentUpdate)),
+                    _buildPermissionRow('Удаление инцидентов',
+                        perms.hasPermission(PermissionKey.incidentDelete)),
+                    _buildPermissionRow('Создание котельных',
+                        perms.hasPermission(PermissionKey.boilerHouseCreate)),
+                    _buildPermissionRow('Управление пользователями',
+                        perms.hasPermission(PermissionKey.userManagePermissions)),
+                  ],
+                );
+              }),
 
-          // ======== Устройство ========
-          _buildSectionHeader('Устройство'),
-          const SizedBox(height: 8),
-          _buildCard([
-            _buildRow('Модель', _deviceName),
-            if (_deviceInfo != null)
-              _buildRow('Тип', _deviceInfo!.deviceType),
-            _buildDeviceIdRow(),
-          ]),
+              const SizedBox(height: 22),
 
-          const SizedBox(height: 24),
-
-          // ======== Последнее местонахождение ========
-          if (_lastPosition != null) ...[
-            _buildSectionHeader('Последнее местонахождение'),
-            const SizedBox(height: 8),
-            _buildLocationCard(),
-          ],
-
-          const SizedBox(height: 24),
-
-          // ======== Ваши права и доступ ========
-          _buildSectionHeader('Ваши права и доступ'),
-          const SizedBox(height: 8),
-          Builder(builder: (context) {
-            final perms = ref.watch(permissionStateProvider);
-            // «Запрещено» и «не удалось загрузить» — РАЗНЫЕ состояния.
-            // Раньше они выглядели одинаково, поэтому пустой снэпшот прав
-            // читался как «админу всё запрещено», и причину приходилось
-            // искать по логам сервера.
-            if (!perms.isLoaded) {
-              return _buildCard([
-                Row(children: [
-                  Icon(Icons.cloud_off, size: 18, color: AppTheme.errorRed),
-                  const SizedBox(width: 10),
-                  const Expanded(child: Text(
-                    'Права не загружены с сервера — показать их нечем',
-                    style: TextStyle(fontSize: 14),
-                  )),
-                ]),
-                const SizedBox(height: 10),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    onPressed: () => ref
-                        .read(permissionStateProvider.notifier)
-                        .loadFromServer(),
-                    icon: const Icon(Icons.refresh, size: 18),
-                    label: const Text('Загрузить права'),
+              // ── Безопасность и выход ──
+              IosGroupedSection(
+                header: 'Безопасность',
+                children: [
+                  IosNavTile(
+                    icon: Icons.lock_reset_rounded,
+                    iconColor: accent,
+                    title: 'Сменить пароль',
+                    subtitle: 'Обновить пароль входа в систему',
+                    onTap: _showChangePasswordDialog,
                   ),
-                ),
-              ]);
-            }
-            return _buildCard([
-              _buildPermissionRow('Просмотр инцидентов', perms.hasPermission(PermissionKey.incidentRead)),
-              _buildPermissionRow('Создание инцидентов', perms.hasPermission(PermissionKey.incidentCreate)),
-              _buildPermissionRow('Редактирование инцидентов', perms.hasPermission(PermissionKey.incidentUpdate)),
-              _buildPermissionRow('Удаление инцидентов', perms.hasPermission(PermissionKey.incidentDelete)),
-              _buildPermissionRow('Создание котельных', perms.hasPermission(PermissionKey.boilerHouseCreate)),
-              _buildPermissionRow('Управление пользователями', perms.hasPermission(PermissionKey.userManagePermissions)),
-            ]);
-          }),
-
-          const SizedBox(height: 24),
-
-          // ======== Смена пароля ========
-          SizedBox(
-            width: double.infinity,
-            height: 50,
-            child: OutlinedButton.icon(
-              onPressed: _showChangePasswordDialog,
-              icon: const Icon(Icons.lock_reset, size: 20),
-              label: const Text('Сменить пароль',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppTheme.primaryBlue,
-                side: BorderSide(color: AppTheme.primaryBlue.withAlpha(100)),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
+                  IosNavTile(
+                    icon: Icons.logout_rounded,
+                    iconColor: AppTheme.red(context),
+                    title: 'Выйти из аккаунта',
+                    isDestructive: true,
+                    showChevron: false,
+                    onTap: _handleLogout,
+                  ),
+                ],
               ),
-            ),
+            ],
           ),
-
-          const SizedBox(height: 12),
-
-          // ======== Кнопка Выйти (нижняя) ========
-          SizedBox(
-            width: double.infinity,
-            height: 52,
-            child: OutlinedButton.icon(
-              onPressed: _handleLogout,
-              icon: const Icon(Icons.logout, size: 20),
-              label: const Text('Выйти из аккаунта',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppTheme.errorRed,
-                side: BorderSide(color: AppTheme.errorRed.withAlpha(80)),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-              ),
-            ),
-          ),
-
-          const SizedBox(height: 40),
-        ],
+        ),
       ),
     );
   }
@@ -578,119 +604,44 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     return '';
   }
 
-  // ============================================================
-  // UI Building Blocks
-  // ============================================================
-
-  Widget _buildSectionHeader(String title) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4),
-      child: Text(
-        title,
-        style: TextStyle(
-          color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-          fontSize: 13,
-          fontWeight: FontWeight.w500,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCard(List<Widget> children) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Column(
-        children: [
-          for (int i = 0; i < children.length; i++) ...[
-            children[i],
-            if (i < children.length - 1)
-              Divider(
-                height: 1,
-                color: Theme.of(context).colorScheme.onSurface.withAlpha(15),
-                indent: 16,
-                endIndent: 16,
-              ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildRow(String label, String value, {Color? valueColor}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      child: Row(
-        children: [
-          Text(
-            label,
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurface,
-              fontSize: 16,
-            ),
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Text(
-              value,
-              textAlign: TextAlign.right,
-              style: TextStyle(
-                color: valueColor ?? Theme.of(context).colorScheme.onSurface.withAlpha(140),
-                fontSize: 16,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildDeviceIdRow() {
     final displayId = _deviceId ?? '—';
-    // Truncate in middle like iOS: "4E347CCD-A178-…C-59B123C92749"
     String shortId = displayId;
     if (displayId.length > 24) {
       shortId =
           '${displayId.substring(0, 12)}…${displayId.substring(displayId.length - 12)}';
     }
+    final onSurface = Theme.of(context).colorScheme.onSurface;
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      child: Row(
-        children: [
-          Text(
-            'Device ID',
-            style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16),
+    return InkWell(
+      onTap: () {
+        Clipboard.setData(ClipboardData(text: displayId));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Device ID скопирован'),
+            duration: Duration(seconds: 1),
           ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Text(
-              shortId,
-              textAlign: TextAlign.right,
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 13),
-              overflow: TextOverflow.ellipsis,
+        );
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Row(
+          children: [
+            Text('Device ID',
+                style: TextStyle(color: onSurface.withAlpha(145), fontSize: 14.5)),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                shortId,
+                textAlign: TextAlign.right,
+                style: TextStyle(color: onSurface, fontSize: 13),
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          GestureDetector(
-            onTap: () {
-              Clipboard.setData(ClipboardData(text: displayId));
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Device ID скопирован'),
-                  duration: Duration(seconds: 1),
-                ),
-              );
-            },
-            child: Icon(
-              Icons.info_outline,
-              color: AppTheme.primaryBlue,
-              size: 20,
-            ),
-          ),
-        ],
+            const SizedBox(width: 8),
+            Icon(Icons.copy_rounded, color: AppTheme.accent(context), size: 17),
+          ],
+        ),
       ),
     );
   }
@@ -701,77 +652,32 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     final coordText = '${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}';
     final timeText = TimeOfDay.fromDateTime(pos.timestamp).format(context);
 
-    return GestureDetector(
-      onTap: () => _open2GIS(pos.latitude, pos.longitude),
-      child: Container(
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(14),
+    return IosGroupedSection(
+      dividerIndent: 44,
+      children: [
+        IosDetailRow(
+          icon: Icons.location_on_rounded,
+          iconColor: AppTheme.red(context),
+          label: 'Координаты',
+          value: '$coordText · $timeText',
+          onTap: () => _open2GIS(pos.latitude, pos.longitude),
         ),
-        child: Column(
-          children: [
-            // 📍 Координаты + время
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              child: Row(
-                children: [
-                  const Icon(Icons.location_on, color: Colors.red, size: 18),
-                  const SizedBox(width: 8),
-                  Text(coordText,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      fontFeatures: [const FontFeature.tabularFigures()],
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text('·', style: TextStyle(color: Colors.grey[400])),
-                  const SizedBox(width: 6),
-                  Text(timeText,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const Spacer(),
-                  Icon(Icons.map_outlined, size: 16, color: Colors.green[600]),
-                ],
-              ),
-            ),
-            Divider(height: 1, indent: 14, color: Colors.grey.withAlpha(40)),
-            // 📱 Устройство
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              child: Row(
-                children: [
-                  const Icon(Icons.phone_iphone, color: Colors.blue, size: 18),
-                  const SizedBox(width: 8),
-                  Text('Устройство: ',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  Expanded(
-                    child: Text(
-                      _deviceInfo != null
-                          ? '${_deviceInfo!.deviceModel} (${_deviceInfo!.deviceOs})'
-                          : '—',
-                      style: Theme.of(context).textTheme.bodyMedium,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+        IosDetailRow(
+          icon: Icons.phone_iphone_rounded,
+          iconColor: AppTheme.accent(context),
+          label: 'Устройство',
+          value: _deviceInfo != null
+              ? '${_deviceInfo!.deviceModel} (${_deviceInfo!.deviceOs})'
+              : '—',
         ),
-      ),
+      ],
     );
   }
 
   /// Открывает координаты в 2ГИС.
   /// ВАЖНО: 2ГИС использует порядок "долгота, широта" в URL.
   Future<void> _open2GIS(double latitude, double longitude) async {
-    // Deep link приложения 2ГИС
     final deepLink = Uri.parse('dgis://2gis.ru/geo/$longitude,$latitude');
-    // Fallback на веб-версию
     final webFallback = Uri.parse('https://2gis.ru/geo/$longitude,$latitude');
 
     try {
@@ -780,29 +686,27 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         await launchUrl(webFallback, mode: LaunchMode.externalApplication);
       }
     } catch (_) {
-      // Если deep link не сработал — открываем веб
       await launchUrl(webFallback, mode: LaunchMode.externalApplication);
     }
   }
 
   Widget _buildPermissionRow(String label, bool allowed) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
       child: Row(
         children: [
           Expanded(
             child: Text(
               label,
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16),
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurface,
+                fontSize: 14.5,
+              ),
             ),
           ),
-          Text(
-            allowed ? 'Разрешено' : 'Запрещено',
-            style: TextStyle(
-              color: allowed ? AppTheme.successGreen : AppTheme.errorRed,
-              fontSize: 16,
-              fontWeight: FontWeight.w500,
-            ),
+          IosStatusPill(
+            label: allowed ? 'Разрешено' : 'Запрещено',
+            color: allowed ? AppTheme.green(context) : AppTheme.red(context),
           ),
         ],
       ),

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/organization_models.dart';
 import '../services/organization_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 
 /// Создание организации (с первым администратором) или правка существующей.
 ///
@@ -183,151 +184,162 @@ class _OrganizationFormScreenState
       ),
       body: Form(
         key: _formKey,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            _sectionTitle('Организация', cs),
-            _field(
-              controller: _nameController,
-              label: 'Название *',
-              hint: 'ООО «Теплосервис»',
-              validator: (v) => (v == null || v.trim().length < 2)
-                  ? 'Минимум 2 символа'
-                  : null,
-            ),
-            _field(
-              controller: _innController,
-              label: 'ИНН',
-              keyboardType: TextInputType.number,
-              validator: (v) {
-                final s = v?.trim() ?? '';
-                if (s.isEmpty) return null;
-                if (s.length > 12) return 'Не больше 12 цифр';
-                if (int.tryParse(s) == null) return 'Только цифры';
-                return null;
-              },
-            ),
-            _field(
-              controller: _ogrnController,
-              label: 'ОГРН',
-              keyboardType: TextInputType.number,
-              validator: (v) {
-                final s = v?.trim() ?? '';
-                if (s.isEmpty) return null;
-                if (s.length > 15) return 'Не больше 15 цифр';
-                if (int.tryParse(s) == null) return 'Только цифры';
-                return null;
-              },
-            ),
-            _field(
-              controller: _requisitesController,
-              label: 'Реквизиты',
-              hint: 'Банк, р/с, адрес — для квитанций',
-              maxLines: 4,
-            ),
-
-            if (_isEditing) ...[
-              const SizedBox(height: 8),
-              Card(
-                color: cs.surfaceContainerHighest,
-                child: SwitchListTile(
-                  value: _isActive,
-                  onChanged: (v) => setState(() => _isActive = v),
-                  title: const Text('Организация активна'),
-                  subtitle: Text(
-                    _isActive
-                        ? 'Сотрудники могут входить в систему'
-                        : 'Вход заблокирован для всех сотрудников этой организации',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: _isActive ? null : AppTheme.warningOrange,
-                    ),
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+              children: [
+                const IosSectionHeader('Организация'),
+                IosGlassCard(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+                  child: Column(
+                    children: [
+                      _field(
+                        controller: _nameController,
+                        label: 'Название *',
+                        hint: 'ООО «Теплосервис»',
+                        validator: (v) => (v == null || v.trim().length < 2)
+                            ? 'Минимум 2 символа'
+                            : null,
+                      ),
+                      _field(
+                        controller: _innController,
+                        label: 'ИНН',
+                        keyboardType: TextInputType.number,
+                        validator: (v) {
+                          final s = v?.trim() ?? '';
+                          if (s.isEmpty) return null;
+                          if (s.length > 12) return 'Не больше 12 цифр';
+                          if (int.tryParse(s) == null) return 'Только цифры';
+                          return null;
+                        },
+                      ),
+                      _field(
+                        controller: _ogrnController,
+                        label: 'ОГРН',
+                        keyboardType: TextInputType.number,
+                        validator: (v) {
+                          final s = v?.trim() ?? '';
+                          if (s.isEmpty) return null;
+                          if (s.length > 15) return 'Не больше 15 цифр';
+                          if (int.tryParse(s) == null) return 'Только цифры';
+                          return null;
+                        },
+                      ),
+                      _field(
+                        controller: _requisitesController,
+                        label: 'Реквизиты',
+                        hint: 'Банк, р/с, адрес — для квитанций',
+                        maxLines: 4,
+                      ),
+                    ],
                   ),
                 ),
-              ),
-            ],
 
-            if (!_isEditing) ...[
-              const SizedBox(height: 24),
-              _sectionTitle('Администратор организации', cs),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Text(
-                  'Он получит полный набор прав и дальше сам создаст '
-                  'остальных сотрудников. Логин уникален для всей системы — '
-                  'по нему определяется организация при входе.',
-                  style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(150)),
-                ),
-              ),
-              _field(
-                controller: _adminUsernameController,
-                label: 'Логин *',
-                hint: 'admin_teplo',
-                validator: (v) => (v == null || v.trim().length < 3)
-                    ? 'Минимум 3 символа'
-                    : null,
-              ),
-              _field(
-                controller: _adminPasswordController,
-                label: 'Пароль *',
-                obscure: _obscurePassword,
-                suffix: IconButton(
-                  icon: Icon(_obscurePassword
-                      ? Icons.visibility_outlined
-                      : Icons.visibility_off_outlined),
-                  onPressed: () =>
-                      setState(() => _obscurePassword = !_obscurePassword),
-                ),
-                validator: (v) =>
-                    (v == null || v.length < 8) ? 'Минимум 8 символов' : null,
-              ),
-              _field(
-                controller: _adminEmailController,
-                label: 'Email *',
-                keyboardType: TextInputType.emailAddress,
-                validator: (v) {
-                  final s = v?.trim() ?? '';
-                  if (s.isEmpty) return 'Укажите email';
-                  if (!s.contains('@') || !s.contains('.')) {
-                    return 'Некорректный email';
-                  }
-                  return null;
-                },
-              ),
-              _field(
-                controller: _adminFullNameController,
-                label: 'ФИО',
-                hint: 'Иванов Иван Иванович',
-              ),
-            ],
+                if (_isEditing) ...[
+                  const SizedBox(height: 16),
+                  IosGlassCard(
+                    child: SwitchListTile.adaptive(
+                      value: _isActive,
+                      activeThumbColor: Colors.white,
+                      activeTrackColor: AppTheme.green(context),
+                      onChanged: (v) => setState(() => _isActive = v),
+                      title: const Text('Организация активна',
+                          style: TextStyle(fontWeight: FontWeight.w500)),
+                      subtitle: Text(
+                        _isActive
+                            ? 'Сотрудники могут входить в систему'
+                            : 'Вход заблокирован для всех сотрудников этой организации',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: _isActive ? null : AppTheme.orange(context),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
 
-            const SizedBox(height: 28),
-            SizedBox(
-              height: 48,
-              child: ElevatedButton(
-                onPressed: _isSaving ? null : _save,
-                child: Text(_isEditing ? 'Сохранить' : 'Создать организацию'),
-              ),
+                if (!_isEditing) ...[
+                  const SizedBox(height: 22),
+                  const IosSectionHeader('Администратор организации'),
+                  IosGlassCard(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Он получит полный набор прав и дальше сам создаст '
+                          'остальных сотрудников. Логин уникален для всей системы — '
+                          'по нему определяется организация при входе.',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: cs.onSurface.withAlpha(145),
+                            height: 1.35,
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        _field(
+                          controller: _adminUsernameController,
+                          label: 'Логин *',
+                          hint: 'admin_teplo',
+                          validator: (v) => (v == null || v.trim().length < 3)
+                              ? 'Минимум 3 символа'
+                              : null,
+                        ),
+                        _field(
+                          controller: _adminPasswordController,
+                          label: 'Пароль *',
+                          obscure: _obscurePassword,
+                          suffix: IconButton(
+                            icon: Icon(_obscurePassword
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined),
+                            onPressed: () =>
+                                setState(() => _obscurePassword = !_obscurePassword),
+                          ),
+                          validator: (v) =>
+                              (v == null || v.length < 8) ? 'Минимум 8 символов' : null,
+                        ),
+                        _field(
+                          controller: _adminEmailController,
+                          label: 'Email *',
+                          keyboardType: TextInputType.emailAddress,
+                          validator: (v) {
+                            final s = v?.trim() ?? '';
+                            if (s.isEmpty) return 'Укажите email';
+                            if (!s.contains('@') || !s.contains('.')) {
+                              return 'Некорректный email';
+                            }
+                            return null;
+                          },
+                        ),
+                        _field(
+                          controller: _adminFullNameController,
+                          label: 'ФИО',
+                          hint: 'Иванов Иван Иванович',
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                const SizedBox(height: 24),
+                SizedBox(
+                  height: 50,
+                  child: FilledButton(
+                    onPressed: _isSaving ? null : _save,
+                    child: Text(_isEditing ? 'Сохранить' : 'Создать организацию'),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 16),
-          ],
+          ),
         ),
       ),
     );
   }
-
-  Widget _sectionTitle(String text, ColorScheme cs) => Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: Text(
-          text.toUpperCase(),
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0.5,
-            color: cs.onSurface.withAlpha(140),
-          ),
-        ),
-      );
 
   Widget _field({
     required TextEditingController controller,
@@ -351,7 +363,6 @@ class _OrganizationFormScreenState
             labelText: label,
             hintText: hint,
             suffixIcon: suffix,
-            border: const OutlineInputBorder(),
           ),
         ),
       );

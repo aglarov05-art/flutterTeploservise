@@ -5,6 +5,7 @@ import '../providers/incident_form_controller.dart';
 import '../providers/map_providers.dart';
 import '../widgets/base_card.dart';
 import '../widgets/incident_type_picker.dart';
+import '../widgets/ios_ui.dart';
 import '../utils/incident_types.dart';
 import '../services/user_service.dart';
 import '../models/user_role.dart';
@@ -130,9 +131,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        title: Text(widget.initialIncident == null ? 'НОВЫЙ ИНЦИДЕНТ' : 'РЕДАКТИРОВАНИЕ'),
-        backgroundColor: Colors.transparent,
-        elevation: 0,
+        title: Text(widget.initialIncident == null ? 'Новый инцидент' : 'Редактирование'),
         actions: [
           if (state.isSaving)
             const Center(
@@ -163,13 +162,16 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                   debugPrint('🔘 [IncidentForm] EXCEPTION in save: $e\n$st');
                 }
               },
-              child: const Text('СОХРАНИТЬ', style: TextStyle(color: Colors.blue, fontWeight: FontWeight.bold)),
+              child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w700)),
             ),
         ],
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16.0),
-        child: Form(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 740),
+            child: Form(
           key: _formKey,
           child: Column(
             children: [
@@ -597,6 +599,8 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
               const SizedBox(height: 32),
             ],
           ),
+            ),
+          ),
         ),
       ),
     );
@@ -606,18 +610,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(left: 4.0, bottom: 8.0),
-          child: Text(
-            title,
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurface.withAlpha(128),
-              fontSize: 12,
-              fontWeight: FontWeight.bold,
-              letterSpacing: 1.2,
-            ),
-          ),
-        ),
+        IosSectionHeader(title, padding: const EdgeInsets.fromLTRB(4, 0, 4, 8)),
         BaseCard(child: child),
       ],
     );
@@ -1000,24 +993,8 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
   }
 
   InputDecoration _inputDecoration(String label) {
-    final cs = Theme.of(context).colorScheme;
     return InputDecoration(
       labelText: label,
-      labelStyle: TextStyle(color: cs.onSurface.withAlpha(128)),
-      filled: true,
-      fillColor: cs.surfaceContainerHighest,
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: cs.outline, width: 0.8),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: cs.outline, width: 0.8),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: cs.primary, width: 1.5),
-      ),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
     );
   }
@@ -1297,14 +1274,13 @@ class _TypeField extends StatelessWidget {
             child: InputDecorator(
               decoration: InputDecoration(
                 labelText: 'Тип инцидента',
-                border: const OutlineInputBorder(),
                 errorText: field.errorText,
                 // Своему типу — пометка: видно, что он не из каталога,
                 // и журнал по нему не сгруппируется.
                 helperText: empty
                     ? 'Ресурсоснабжение или управляющая компания'
                     : (known ? null : 'Свой вариант'),
-                suffixIcon: const Icon(Icons.chevron_right),
+                suffixIcon: const Icon(Icons.chevron_right_rounded),
               ),
               child: Text(
                 empty ? 'Выберите тип' : value,

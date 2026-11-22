@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../../../widgets/ios_ui.dart';
+import '../../../utils/app_theme.dart';
 import '../report_utils.dart';
 import 'section_card.dart';
 
@@ -12,8 +14,6 @@ class PaymentsSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
     final totalShown = items.fold<double>(
       0,
       (sum, d) => sum + (((d as Map<String, dynamic>)['total_paid'] as num?)?.toDouble() ?? 0),
@@ -22,7 +22,7 @@ class PaymentsSection extends StatelessWidget {
     return ReportSectionCard(
       icon: Icons.payment,
       title: 'Крупнейшие оплаты периода',
-      color: Colors.green,
+      color: AppTheme.green(context),
       subtitle: '${items.length} ЛС · сумма ${fmtMoney(totalShown)}₽',
       child: items.isEmpty
           ? const Center(child: Text('Нет оплат', style: TextStyle(fontSize: 13)))
@@ -45,19 +45,19 @@ class PaymentsSection extends StatelessWidget {
                 final paidAdv = excess > paidOld ? excess - paidOld : 0.0;
 
                 String purposeLabel = 'текущее начисление';
-                Color purposeColor = Colors.green;
+                Color purposeColor = AppTheme.green(context);
                 if (paidOld > 0.01 && paidAdv > 0.01) {
                   purposeLabel = 'долг + аванс';
-                  purposeColor = Colors.indigo;
+                  purposeColor = AppTheme.accent(context);
                 } else if (paidOld > 0.01) {
                   purposeLabel = 'в т.ч. долг ${fmtMoney(paidOld)}₽';
-                  purposeColor = Colors.blue;
+                  purposeColor = AppTheme.accent(context);
                 } else if (paidAdv > 0.01) {
                   purposeLabel = 'в т.ч. аванс ${fmtMoney(paidAdv)}₽';
                   purposeColor = Colors.teal;
                 } else if (charged > 0.01 && paid < charged - 0.01) {
                   purposeLabel = 'частично (${(paid / charged * 100).toStringAsFixed(0)}%)';
-                  purposeColor = Colors.orange;
+                  purposeColor = AppTheme.orange(context);
                 }
 
                 final bool isOverpaid = debt < -0.01;
@@ -66,73 +66,59 @@ class PaymentsSection extends StatelessWidget {
                     : (debt > 0.01 ? 'остаток: ${fmtMoney(debt)}₽' : 'долг закрыт');
                 final Color debtColor = isOverpaid
                     ? Colors.teal
-                    : (debt > 0.01 ? Colors.red : Colors.green);
+                    : (debt > 0.01 ? AppTheme.red(context) : AppTheme.green(context));
 
-                return InkWell(
-                  borderRadius: BorderRadius.circular(10),
+                return IosGlassCard(
+                  margin: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   onTap: onPersonTap != null ? () => onPersonTap!(d) : null,
-                  child: Container(
-                    margin: const EdgeInsets.only(bottom: 6),
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(10),
-                      color: theme.colorScheme.surfaceContainerHighest.withAlpha(isDark ? 30 : 20),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SizedBox(
-                          width: 24,
-                          child: Text(
-                            '${i + 1}',
-                            style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant),
-                          ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 24,
+                        child: Text(
+                          '${i + 1}',
+                          style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant),
                         ),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
+                      ),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              d['fio'] ?? '',
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (locationName.isNotEmpty || address.isNotEmpty)
                               Text(
-                                d['fio'] ?? '',
-                                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                [if (locationName.isNotEmpty) locationName, if (address.isNotEmpty) address].join(' · '),
+                                style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
-                              if (locationName.isNotEmpty || address.isNotEmpty)
-                                Text(
-                                  [if (locationName.isNotEmpty) locationName, if (address.isNotEmpty) address].join(' · '),
-                                  style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              const SizedBox(height: 3),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: purposeColor.withAlpha(22),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  purposeLabel,
-                                  style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600, color: purposeColor),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Text(
-                              '+${fmtMoney(paid)}₽',
-                              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: Colors.green),
+                            const SizedBox(height: 3),
+                            IosStatusPill(
+                              label: purposeLabel,
+                              color: purposeColor,
                             ),
-                            Text(debtLabel, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: debtColor)),
                           ],
                         ),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(width: 8),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            '+${fmtMoney(paid)}₽',
+                            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: AppTheme.green(context)),
+                          ),
+                          Text(debtLabel, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: debtColor)),
+                        ],
+                      ),
+                    ],
                   ),
                 );
               }).toList(),

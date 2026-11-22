@@ -9,6 +9,8 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:path_provider/path_provider.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
+import '../widgets/ios_ui.dart';
+import '../utils/app_theme.dart';
 import 'reports/report_sections/debt_aging_section.dart';
 import 'reports/report_sections/executive_summary_section.dart';
 
@@ -38,6 +40,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
   // Фильтры реестра квитанций (храним в State, чтобы не сбрасывались при rebuild)
   final TextEditingController _receiptsSearchController = TextEditingController();
+  final TextEditingController _houseSummarySearchController = TextEditingController();
   String _receiptsStatusFilter = 'all'; // all | paid | partial | unpaid | overpaid
 
   @override
@@ -49,6 +52,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   @override
   void dispose() {
     _receiptsSearchController.dispose();
+    _houseSummarySearchController.dispose();
     super.dispose();
   }
 
@@ -129,18 +133,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     ? Center(
                         child: Padding(
                           padding: const EdgeInsets.all(24),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(Icons.error_outline, size: 48, color: Colors.red),
-                              const SizedBox(height: 12),
-                              Text(_error!, style: const TextStyle(fontSize: 13), textAlign: TextAlign.center),
-                              const SizedBox(height: 12),
-                              FilledButton(
-                                onPressed: () => setState(() { _reportData = null; _error = null; }),
-                                child: const Text('Назад'),
-                              ),
-                            ],
+                          child: IosEmptyState(
+                            icon: Icons.error_outline,
+                            title: 'Ошибка',
+                            subtitle: _error!,
+                            action: FilledButton(
+                              onPressed: () => setState(() { _reportData = null; _error = null; }),
+                              child: const Text('Назад'),
+                            ),
                           ),
                         ),
                       )
@@ -318,13 +318,15 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           ],
         ),
         const SizedBox(height: 8),
-        ...items.map((item) => Card(
+        ...items.map((item) => IosGlassCard(
           margin: const EdgeInsets.only(bottom: 6),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          padding: EdgeInsets.zero,
           child: ListTile(
-            leading: CircleAvatar(
-              backgroundColor: item.color.withAlpha(30),
-              child: Icon(item.icon, size: 22, color: item.color),
+            leading: IosSquircleIcon(
+              icon: item.icon,
+              color: item.color,
+              size: 36,
+              iconSize: 20,
             ),
             title: Text(item.title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
             subtitle: Text(item.subtitle, style: TextStyle(
@@ -823,9 +825,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     final docPaid = (doc['total_paid'] as num?)?.toDouble() ?? 0;
                     final docEnd = (doc['total_debt_end'] as num?)?.toDouble() ?? 0;
                     final extraCharges = (doc['extra_charges'] as List?) ?? const [];
-                    return Card(
+                    return IosGlassCard(
                       margin: const EdgeInsets.only(bottom: 4),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      padding: EdgeInsets.zero,
                       child: ExpansionTile(
                         tilePadding: const EdgeInsets.symmetric(horizontal: 12),
                         childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
@@ -1081,83 +1083,77 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                             ? 'Гасит частями'
                             : (streak > 0 ? 'Не платит $streak мес.' : 'Текущий долг'));
 
-                    return Card(
+                    return IosGlassCard(
                       margin: const EdgeInsets.only(bottom: 5),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        side: BorderSide(color: severityColor.withAlpha(65), width: 1),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            SizedBox(
-                              width: 26,
-                              child: Text(
-                                '${i + 1}',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            width: 26,
+                            child: Text(
+                              '${i + 1}',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: theme.colorScheme.onSurfaceVariant,
                               ),
                             ),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    fio,
-                                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  Text(
-                                    '$address • ЛС: $accountNumber',
-                                    style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  const SizedBox(height: 5),
-                                  Wrap(
-                                    spacing: 6,
-                                    runSpacing: 4,
-                                    children: [
-                                      _badge(ageBadge, severityColor),
-                                      if (debtMonths > 0.1)
-                                        _badge('≈ ${debtMonths.toStringAsFixed(1)} мес. начисл.', Colors.blueGrey),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    'Посл. оплата: $lastPaid',
-                                    style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.end,
+                          ),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  '${debt.toStringAsFixed(0)} ₽',
-                                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: severityColor),
+                                  fio,
+                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                                 Text(
-                                  'нач. ${charged.toStringAsFixed(0)}₽',
-                                  style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
+                                  '$address • ЛС: $accountNumber',
+                                  style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
-                                if (paid > 0.01)
-                                  Text(
-                                    'опл. +${paid.toStringAsFixed(0)}₽',
-                                    style: const TextStyle(fontSize: 10, color: Colors.green, fontWeight: FontWeight.w600),
-                                  ),
+                                const SizedBox(height: 5),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  children: [
+                                    _badge(ageBadge, severityColor),
+                                    if (debtMonths > 0.1)
+                                      _badge('≈ ${debtMonths.toStringAsFixed(1)} мес. начисл.', Colors.blueGrey),
+                                  ],
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  'Посл. оплата: $lastPaid',
+                                  style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
+                                ),
                               ],
                             ),
-                          ],
-                        ),
+                          ),
+                          const SizedBox(width: 8),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(
+                                '${debt.toStringAsFixed(0)} ₽',
+                                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: severityColor),
+                              ),
+                              Text(
+                                'нач. ${charged.toStringAsFixed(0)}₽',
+                                style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
+                              ),
+                              if (paid > 0.01)
+                                Text(
+                                  'опл. +${paid.toStringAsFixed(0)}₽',
+                                  style: TextStyle(fontSize: 10, color: AppTheme.green(context), fontWeight: FontWeight.w600),
+                                ),
+                            ],
+                          ),
+                        ],
                       ),
                     );
                   },
@@ -1251,14 +1247,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         // Поиск
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: TextField(
-            decoration: InputDecoration(
-              hintText: 'Поиск по дому (например: 35 или Ленина)',
-              prefixIcon: const Icon(Icons.search, size: 20),
-              isDense: true,
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            ),
+          child: IosSearchBar(
+            controller: _houseSummarySearchController,
+            hintText: 'Поиск по дому (например: 35 или Ленина)',
             onChanged: (q) => setState(() => _houseSummarySearch = q),
           ),
         ),
@@ -1288,16 +1279,16 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
                     final Color collectionColor;
                     if (collection >= 80) {
-                      collectionColor = Colors.green;
+                      collectionColor = AppTheme.green(context);
                     } else if (collection >= 50) {
-                      collectionColor = Colors.orange;
+                      collectionColor = AppTheme.orange(context);
                     } else {
-                      collectionColor = Colors.red;
+                      collectionColor = AppTheme.red(context);
                     }
 
-                    return Card(
+                    return IosGlassCard(
                       margin: const EdgeInsets.only(bottom: 6),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      padding: EdgeInsets.zero,
                       child: InkWell(
                         borderRadius: BorderRadius.circular(12),
                         onTap: locationId != null ? () {
@@ -1389,14 +1380,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   }
 
   Widget _badge(String text, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withAlpha(25),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(text, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color)),
-    );
+    return IosStatusPill(label: text, color: color);
   }
 
   // ═══════════════════════════════════════════════════════════════════
@@ -1502,12 +1486,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     final paidWidth = (paid / maxVal).clamp(0.0, 1.0);
                     final paidSum = paidCur + paidOld + paidAdv;
 
-                    return Card(
+                    return IosGlassCard(
                       margin: const EdgeInsets.only(bottom: 10),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Column(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             // Заголовок: период + ЛС + дельта долга
@@ -1661,7 +1643,6 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                             ],
                           ],
                         ),
-                      ),
                     );
                   },
                 ),
@@ -1776,21 +1757,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         // Поиск
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
-          child: TextField(
+          child: IosSearchBar(
             controller: _receiptsSearchController,
-            decoration: InputDecoration(
-              hintText: 'Поиск по ФИО, адресу, Л/С...',
-              prefixIcon: const Icon(Icons.search, size: 20),
-              suffixIcon: searchQuery.isNotEmpty
-                  ? IconButton(
-                      icon: const Icon(Icons.clear, size: 18),
-                      onPressed: () => setState(() => _receiptsSearchController.clear()),
-                    )
-                  : null,
-              isDense: true,
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            ),
+            hintText: 'Поиск по ФИО, адресу, Л/С...',
             onChanged: (_) => setState(() {}),
           ),
         ),
@@ -2011,12 +1980,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     final avgCatDiscount = e.value.isNotEmpty ? totalDiscount / e.value.length : 0;
                     final percent = totalPeople > 0 ? (e.value.length / totalPeople * 100) : 0;
 
-                    return Card(
+                    return IosGlassCard(
                       margin: const EdgeInsets.only(bottom: 8),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Column(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Row(
@@ -2024,11 +1991,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                 const Icon(Icons.card_giftcard, color: Colors.purple, size: 18),
                                 const SizedBox(width: 8),
                                 Expanded(child: Text(catLabel, style: const TextStyle(fontWeight: FontWeight.bold))),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                  decoration: BoxDecoration(color: Colors.purple.withAlpha(25), borderRadius: BorderRadius.circular(8)),
-                                  child: Text('${e.value.length} чел. (${percent.toStringAsFixed(0)}%)',
-                                      style: const TextStyle(color: Colors.purple, fontSize: 11, fontWeight: FontWeight.w600)),
+                                IosStatusPill(
+                                  label: '${e.value.length} чел. (${percent.toStringAsFixed(0)}%)',
+                                  color: Colors.purple,
                                 ),
                               ],
                             ),
@@ -2047,7 +2012,6 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                 style: const TextStyle(fontSize: 12, color: Colors.grey)),
                           ],
                         ),
-                      ),
                     );
                   }).toList(),
                 ),
@@ -2697,14 +2661,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                 height: 400,
                 child: Column(
                   children: [
-                    TextField(
+                    IosSearchBar(
                       controller: searchCtrl,
-                      decoration: const InputDecoration(
-                        hintText: 'Поиск...',
-                        prefixIcon: Icon(Icons.search),
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
+                      hintText: 'Поиск...',
                       onChanged: (q) {
                         setDialogState(() {
                           filtered = locations.where((l) =>
@@ -2793,6 +2752,7 @@ class _HouseDetailViewState extends ConsumerState<_HouseDetailView> {
   Map<String, dynamic>? _data;
   String _filter = 'all'; // all, paid, unpaid
   String _search = '';
+  final TextEditingController _houseSearchController = TextEditingController();
 
   @override
   void initState() {
@@ -2840,13 +2800,14 @@ class _HouseDetailViewState extends ConsumerState<_HouseDetailView> {
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? Center(child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text('❌ $_error', style: const TextStyle(color: Colors.red)),
-                    const SizedBox(height: 12),
-                    ElevatedButton(onPressed: _load, child: const Text('Повторить')),
-                  ],
+              ? Center(child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: IosEmptyState(
+                    icon: Icons.error_outline,
+                    title: 'Ошибка',
+                    subtitle: _error!,
+                    action: ElevatedButton(onPressed: _load, child: const Text('Повторить')),
+                  ),
                 ))
               : _buildContent(theme),
     );
@@ -2885,11 +2846,10 @@ class _HouseDetailViewState extends ConsumerState<_HouseDetailView> {
         padding: const EdgeInsets.all(12),
         children: [
           // Сводка
-          Card(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
+          IosGlassCard(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.all(14),
+            child: Column(
                 children: [
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceAround,
@@ -2910,7 +2870,6 @@ class _HouseDetailViewState extends ConsumerState<_HouseDetailView> {
                   ],
                 ],
               ),
-            ),
           ),
           const SizedBox(height: 12),
 
@@ -2930,14 +2889,13 @@ class _HouseDetailViewState extends ConsumerState<_HouseDetailView> {
                   final mColl = (m['collection_current'] as num?)?.toDouble() ??
                       (m['collection_percent'] as num?)?.toDouble() ?? 0;
                   final mCash = (m['cashflow_ratio'] as num?)?.toDouble() ?? mColl;
-                  final collColor = mColl >= 80 ? Colors.green : mColl >= 50 ? Colors.orange : Colors.red;
+                  final collColor = mColl >= 80 ? AppTheme.green(context) : mColl >= 50 ? AppTheme.orange(context) : AppTheme.red(context);
 
-                  return Card(
+                  return IosGlassCard(
                     margin: const EdgeInsets.only(right: 8),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    child: Container(
+                    padding: const EdgeInsets.all(10),
+                    child: SizedBox(
                       width: 142,
-                      padding: const EdgeInsets.all(10),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -2971,14 +2929,9 @@ class _HouseDetailViewState extends ConsumerState<_HouseDetailView> {
           ],
 
           // Поиск + фильтр
-          TextField(
-            decoration: InputDecoration(
-              hintText: 'Поиск ЛС, ФИО или квартиры...',
-              prefixIcon: const Icon(Icons.search, size: 20),
-              isDense: true,
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            ),
+          IosSearchBar(
+            controller: _houseSearchController,
+            hintText: 'Поиск ЛС, ФИО или квартиры...',
             onChanged: (q) {
               _search = q;
               _load();
@@ -3027,59 +2980,56 @@ class _HouseDetailViewState extends ConsumerState<_HouseDetailView> {
               statusColor = Colors.orange;
             }
 
-            return Card(
+            return IosGlassCard(
               margin: const EdgeInsets.only(bottom: 4),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        isPaid && debt <= 0.01
+                            ? Icons.check_circle
+                            : (isPaid || partial ? Icons.timelapse : Icons.cancel),
+                        size: 16,
+                        color: statusColor,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(a['fio'] ?? '—', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                      ),
+                      if (a['account_number'] != null)
+                        Text(a['account_number'], style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                    ],
+                  ),
+                  if (a['address'] != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2, left: 22),
+                      child: Text(a['address'], style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                    ),
+                  const SizedBox(height: 6),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 22),
+                    child: Wrap(
+                      spacing: 10,
+                      runSpacing: 4,
                       children: [
-                        Icon(
-                          isPaid && debt <= 0.01
-                              ? Icons.check_circle
-                              : (isPaid || partial ? Icons.timelapse : Icons.cancel),
-                          size: 16,
-                          color: statusColor,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(a['fio'] ?? '—', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                              maxLines: 1, overflow: TextOverflow.ellipsis),
-                        ),
-                        if (a['account_number'] != null)
-                          Text(a['account_number'], style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                        Text('Нач: ${charged.toStringAsFixed(0)}₽', style: const TextStyle(fontSize: 11, color: Colors.blue)),
+                        Text('Опл: ${paid.toStringAsFixed(0)}₽', style: TextStyle(fontSize: 11, color: AppTheme.green(context))),
+                        Text('Долг: ${debt.toStringAsFixed(0)}₽',
+                            style: TextStyle(fontSize: 11, color: debt > 0 ? AppTheme.red(context) : AppTheme.green(context), fontWeight: FontWeight.w600)),
+                        if (neverPaid)
+                          Text('Никогда не платил', style: TextStyle(fontSize: 10, color: AppTheme.red(context), fontWeight: FontWeight.w700))
+                        else if (unpaidMonths > 0)
+                          Text('Не платит $unpaidMonths мес.', style: TextStyle(fontSize: 10, color: AppTheme.red(context), fontWeight: FontWeight.w600)),
+                        if (debtMonths > 0.1)
+                          Text('≈${debtMonths.toStringAsFixed(1)} мес.', style: const TextStyle(fontSize: 10, color: Colors.blueGrey)),
                       ],
                     ),
-                    if (a['address'] != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2, left: 22),
-                        child: Text(a['address'], style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
-                      ),
-                    const SizedBox(height: 6),
-                    Padding(
-                      padding: const EdgeInsets.only(left: 22),
-                      child: Wrap(
-                        spacing: 10,
-                        runSpacing: 4,
-                        children: [
-                          Text('Нач: ${charged.toStringAsFixed(0)}₽', style: const TextStyle(fontSize: 11, color: Colors.blue)),
-                          Text('Опл: ${paid.toStringAsFixed(0)}₽', style: const TextStyle(fontSize: 11, color: Colors.green)),
-                          Text('Долг: ${debt.toStringAsFixed(0)}₽',
-                              style: TextStyle(fontSize: 11, color: debt > 0 ? Colors.red : Colors.green, fontWeight: FontWeight.w600)),
-                          if (neverPaid)
-                            Text('Никогда не платил', style: TextStyle(fontSize: 10, color: Colors.red.shade700, fontWeight: FontWeight.w700))
-                          else if (unpaidMonths > 0)
-                            Text('Не платит $unpaidMonths мес.', style: TextStyle(fontSize: 10, color: Colors.red.shade700, fontWeight: FontWeight.w600)),
-                          if (debtMonths > 0.1)
-                            Text('≈${debtMonths.toStringAsFixed(1)} мес.', style: const TextStyle(fontSize: 10, color: Colors.blueGrey)),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             );
           }),

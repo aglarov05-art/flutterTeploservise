@@ -10,15 +10,14 @@ import '../services/offline_cache_service.dart';
 import '../services/offline_cache_store.dart';
 import '../services/offline_tile_warmer.dart';
 import '../services/sync_worker.dart';
+import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 
 final _unsyncedChangesProvider = StreamProvider.autoDispose<List<PendingChangeDb>>((ref) {
   return ref.watch(syncRepositoryProvider).watchUnsyncedChanges();
 });
 
 /// OFFLINE (фаза 4.2): очередь синхронизации и данные для работы без сети.
-///
-/// Что ещё не ушло на сервер и почему, «Повторить» / «Удалить» для
-/// отклонённого, ручное обновление офлайн-данных и загрузка карты.
 class SyncQueueScreen extends ConsumerWidget {
   const SyncQueueScreen({super.key});
 
@@ -42,30 +41,76 @@ class SyncQueueScreen extends ConsumerWidget {
             ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          _StatusCard(counts: counts, isOffline: isOffline, syncing: syncing),
-          const SizedBox(height: 16),
-          if (ref.watch(canEditOfflineProvider)) ...[
-            const _OfflineDataCard(),
-            const SizedBox(height: 16),
-          ],
-          Text('Очередь', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          changesAsync.when(
-            loading: () => const Center(child: CircularProgressIndicator()),
-            error: (e, _) => Text('Ошибка чтения очереди: $e'),
-            data: (changes) => changes.isEmpty
-                ? const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 24),
-                    child: Center(child: Text('Все изменения отправлены')),
-                  )
-                : Column(
-                    children: [for (final c in changes) _ChangeTile(change: c)],
-                  ),
+      body: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 680),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+            children: [
+              _StatusCard(counts: counts, isOffline: isOffline, syncing: syncing),
+              const SizedBox(height: 18),
+              if (ref.watch(canEditOfflineProvider)) ...[
+                const IosSectionHeader('Данные для работы без сети'),
+                const _OfflineDataCard(),
+                const SizedBox(height: 22),
+              ],
+              const IosSectionHeader('Очередь отправки'),
+              changesAsync.when(
+                loading: () => const Padding(
+                  padding: EdgeInsets.all(32),
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+                error: (e, _) => IosGlassCard(
+                  tintColor: AppTheme.red(context),
+                  padding: const EdgeInsets.all(16),
+                  child: Text('Ошибка чтения очереди: $e'),
+                ),
+                data: (changes) => changes.isEmpty
+                    ? IosGlassCard(
+                        padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 16),
+                        child: Column(
+                          children: [
+                            IosSquircleIcon(
+                              icon: Icons.cloud_done_rounded,
+                              color: AppTheme.green(context),
+                              size: 46,
+                              iconSize: 24,
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              'Все изменения отправлены',
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.onSurface,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Локальная очередь пуста — данные синхронизированы с сервером',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.onSurface.withAlpha(135),
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    : Column(
+                        children: [
+                          for (final c in changes)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: _ChangeTile(change: c),
+                            ),
+                        ],
+                      ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -76,43 +121,84 @@ class _StatusCard extends ConsumerWidget {
   final bool isOffline;
   final bool syncing;
 
-  const _StatusCard({required this.counts, required this.isOffline, required this.syncing});
+  const _StatusCard({
+    required this.counts,
+    required this.isOffline,
+    required this.syncing,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
     final String text;
     final IconData icon;
     final Color color;
     if (counts.problems > 0) {
       text = 'Сервер не принял: ${pluralChanges(counts.problems)}';
-      icon = Icons.sync_problem;
-      color = Colors.red;
+      icon = Icons.sync_problem_rounded;
+      color = AppTheme.red(context);
     } else if (counts.unsynced > 0) {
       text = isOffline
           ? 'Ждут связи: ${pluralChanges(counts.unsynced)}'
           : 'В очереди: ${pluralChanges(counts.unsynced)}';
-      icon = Icons.cloud_upload_outlined;
-      color = Colors.orange;
+      icon = Icons.cloud_upload_rounded;
+      color = AppTheme.orange(context);
     } else {
       text = 'Синхронизировано';
-      icon = Icons.cloud_done_outlined;
-      color = Colors.green;
+      icon = Icons.cloud_done_rounded;
+      color = AppTheme.green(context);
     }
 
-    return Card(
-      child: ListTile(
-        leading: Icon(icon, color: color),
-        title: Text(text),
-        subtitle: isOffline ? const Text('Нет связи с сервером') : null,
-        trailing: syncing
-            ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-            : IconButton(
-                tooltip: 'Отправить сейчас',
-                icon: const Icon(Icons.sync),
-                onPressed: isOffline || counts.unsynced == 0
-                    ? null
-                    : () => ref.read(syncWorkerProvider).syncPending(),
-              ),
+    return IosGlassCard(
+      tintColor: color,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      child: Row(
+        children: [
+          IosSquircleIcon(icon: icon, color: color, size: 42, iconSize: 22),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  text,
+                  style: TextStyle(
+                    color: onSurface,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.2,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  isOffline
+                      ? 'Нет связи с сервером — правки сохранены на устройстве'
+                      : (counts.isEmpty
+                          ? 'Подключение стабильно, все данные актуальны'
+                          : 'Нажмите синхронизацию для немедленной отправки'),
+                  style: TextStyle(color: onSurface.withAlpha(145), fontSize: 12.5),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          syncing
+              ? const SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2.2),
+                )
+              : IosCircleIconButton(
+                  tooltip: 'Отправить сейчас',
+                  icon: Icons.sync_rounded,
+                  iconColor: isOffline || counts.unsynced == 0
+                      ? onSurface.withAlpha(70)
+                      : color,
+                  onPressed: isOffline || counts.unsynced == 0
+                      ? null
+                      : () => ref.read(syncWorkerProvider).syncPending(),
+                ),
+        ],
       ),
     );
   }
@@ -142,6 +228,8 @@ class _OfflineDataCardState extends ConsumerState<_OfflineDataCard> {
     final warmedAt = ref.watch(offlineCacheFreshnessProvider).value;
     final isOffline = ref.watch(isOfflineProvider);
     final warmer = ref.watch(offlineTileWarmerProvider);
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final orange = AppTheme.orange(context);
 
     String fmt(DateTime d) {
       final l = d.toLocal();
@@ -152,63 +240,89 @@ class _OfflineDataCardState extends ConsumerState<_OfflineDataCard> {
     final stale = warmedAt != null &&
         DateTime.now().difference(warmedAt) > OfflineCacheService.staleAfter;
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Данные для работы без сети', style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 4),
-            Text(
-              warmedAt == null
-                  ? 'Ещё не загружались'
-                  : 'Обновлены ${fmt(warmedAt)}${stale ? ' — могли устареть' : ''}',
-              style: TextStyle(color: stale ? Colors.orange.shade800 : null),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Лицевые счета, последние начисления, УК и сотрудники. '
-              'Инциденты, дома и котельные обновляются постоянно.',
-              style: TextStyle(fontSize: 12),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                FilledButton.tonalIcon(
-                  onPressed: isOffline || _warming ? null : _refresh,
-                  icon: _warming
-                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.download),
-                  label: const Text('Обновить сейчас'),
+    return IosGlassCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              IosSquircleIcon(
+                icon: Icons.offline_pin_rounded,
+                color: stale ? orange : AppTheme.accent(context),
+                size: 36,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      warmedAt == null
+                          ? 'Кэш ещё не загружался'
+                          : 'Обновлены ${fmt(warmedAt)}',
+                      style: TextStyle(
+                        color: stale ? orange : onSurface,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (stale)
+                      Text(
+                        'Данные могли устареть — рекомендуется обновить',
+                        style: TextStyle(color: orange, fontSize: 12),
+                      ),
+                  ],
                 ),
-                ValueListenableBuilder<TileWarmProgress>(
-                  valueListenable: warmer.progress,
-                  builder: (context, p, _) => p.running
-                      ? OutlinedButton.icon(
-                          onPressed: warmer.cancel,
-                          icon: const Icon(Icons.stop),
-                          label: Text('Карта: ${p.done}/${p.total}'),
-                        )
-                      : OutlinedButton.icon(
-                          onPressed: isOffline
-                              ? null
-                              : () => warmer.warmAroundObjects(force: true),
-                          icon: const Icon(Icons.map_outlined),
-                          label: const Text('Загрузить карту'),
-                        ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Карта: окрестности котельных и домов, до ~60 МБ.',
-              style: TextStyle(fontSize: 11),
-            ),
-          ],
-        ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Лицевые счета, последние начисления, УК и сотрудники. '
+            'Инциденты, дома и котельные обновляются постоянно.',
+            style: TextStyle(fontSize: 12.5, color: onSurface.withAlpha(145), height: 1.35),
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: isOffline || _warming ? null : _refresh,
+                icon: _warming
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.download_rounded, size: 18),
+                label: const Text('Обновить сейчас'),
+              ),
+              ValueListenableBuilder<TileWarmProgress>(
+                valueListenable: warmer.progress,
+                builder: (context, p, _) => p.running
+                    ? OutlinedButton.icon(
+                        onPressed: warmer.cancel,
+                        icon: const Icon(Icons.stop_rounded, size: 18),
+                        label: Text('Карта: ${p.done}/${p.total}'),
+                      )
+                    : OutlinedButton.icon(
+                        onPressed: isOffline
+                            ? null
+                            : () => warmer.warmAroundObjects(force: true),
+                        icon: const Icon(Icons.map_outlined, size: 18),
+                        label: const Text('Загрузить карту'),
+                      ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Карта: окрестности котельных и домов, до ~60 МБ.',
+            style: TextStyle(fontSize: 11.5, color: onSurface.withAlpha(115)),
+          ),
+        ],
       ),
     );
   }
@@ -238,6 +352,7 @@ class _ChangeTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
     final payload = SyncRepository.decodePayload(change);
     final entity = _entityNames[change.entityType] ?? change.entityType;
     final action = _actionNames[change.actionType] ?? change.actionType;
@@ -247,47 +362,82 @@ class _ChangeTile extends ConsumerWidget {
     final detail = _detail(payload);
 
     final (Color color, IconData icon, String status) = switch (change.syncStatus) {
-      'failed' => (Colors.red, Icons.error_outline, 'Сервер отклонил'),
-      'conflict' => (Colors.deepOrange, Icons.call_split, 'Конфликт'),
-      'syncing' => (Colors.blue, Icons.sync, 'Отправляется'),
-      _ => (Colors.orange, Icons.schedule, 'Ждёт отправки'),
+      'failed' => (AppTheme.red(context), Icons.error_outline_rounded, 'Сервер отклонил'),
+      'conflict' => (Colors.deepOrange, Icons.call_split_rounded, 'Конфликт'),
+      'syncing' => (AppTheme.accent(context), Icons.sync_rounded, 'Отправляется'),
+      _ => (AppTheme.orange(context), Icons.schedule_rounded, 'Ждёт отправки'),
     };
     final problem = change.syncStatus == 'failed' || change.syncStatus == 'conflict';
 
-    return Card(
-      child: ListTile(
-        leading: Icon(icon, color: color),
-        title: Text(title.toString()),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (detail != null) Text(detail, maxLines: 2, overflow: TextOverflow.ellipsis),
-            Text(
-              '$status · ${_time(change.createdAt)}'
-              '${(change.retryCount ?? 0) > 0 ? ' · попыток: ${change.retryCount}' : ''}',
-              style: TextStyle(fontSize: 12, color: color),
-            ),
-            if (change.lastError != null && change.syncStatus != 'syncing')
-              Text(change.lastError!, style: const TextStyle(fontSize: 12)),
-          ],
-        ),
-        isThreeLine: true,
-        trailing: change.syncStatus == 'syncing'
-            ? null
-            : PopupMenuButton<String>(
-                onSelected: (v) => v == 'retry' ? _retry(ref) : _delete(context, ref),
-                itemBuilder: (_) => [
-                  if (problem)
-                    PopupMenuItem(
-                      value: 'retry',
-                      // Повтор конфликта применяет правку поверх чужой версии.
-                      child: Text(change.syncStatus == 'conflict'
-                          ? 'Применить мою правку'
-                          : 'Повторить'),
-                    ),
-                  const PopupMenuItem(value: 'delete', child: Text('Удалить из очереди')),
+    return IosGlassCard(
+      tintColor: problem ? color : null,
+      padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          IosSquircleIcon(icon: icon, color: color, size: 34),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title.toString(),
+                  style: TextStyle(
+                    color: onSurface,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (detail != null) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    detail,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: onSurface.withAlpha(165), fontSize: 13),
+                  ),
                 ],
-              ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    IosStatusPill(label: status, color: color),
+                    Text(
+                      '${_time(change.createdAt)}'
+                      '${(change.retryCount ?? 0) > 0 ? ' · попыток: ${change.retryCount}' : ''}',
+                      style: TextStyle(fontSize: 11.5, color: onSurface.withAlpha(125)),
+                    ),
+                  ],
+                ),
+                if (change.lastError != null && change.syncStatus != 'syncing') ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    change.lastError!,
+                    style: TextStyle(fontSize: 12, color: color),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (change.syncStatus != 'syncing')
+            PopupMenuButton<String>(
+              icon: Icon(Icons.more_horiz_rounded, color: onSurface.withAlpha(150)),
+              onSelected: (v) => v == 'retry' ? _retry(ref) : _delete(context, ref),
+              itemBuilder: (_) => [
+                if (problem)
+                  PopupMenuItem(
+                    value: 'retry',
+                    child: Text(change.syncStatus == 'conflict'
+                        ? 'Применить мою правку'
+                        : 'Повторить'),
+                  ),
+                const PopupMenuItem(value: 'delete', child: Text('Удалить из очереди')),
+              ],
+            ),
+        ],
       ),
     );
   }
@@ -319,9 +469,10 @@ class _ChangeTile extends ConsumerWidget {
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-          TextButton(
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(context)),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Удалить', style: TextStyle(color: Colors.red)),
+            child: const Text('Удалить'),
           ),
         ],
       ),
@@ -331,8 +482,6 @@ class _ChangeTile extends ConsumerWidget {
     final repo = ref.read(syncRepositoryProvider);
     final payload = SyncRepository.decodePayload(change);
     final id = change.entityId ?? 0;
-    // Вместе с изменением убираем и его локальный след, иначе на экране
-    // осталось бы то, чего на сервере никогда не будет.
     switch (change.entityType) {
       case 'incident' when change.actionType == 'create' && id < 0:
         await repo.deleteIncidentOffline(id);
@@ -348,8 +497,6 @@ class _ChangeTile extends ConsumerWidget {
         break;
     }
     await repo.deletePendingChange(change.id);
-    // Отменённая правка (или удаление) существующего инцидента: вернуть
-    // серверную версию. Без связи она придёт при следующей синхронизации.
     if (change.entityType == 'incident' && id > 0 && !ref.read(isOfflineProvider)) {
       try {
         await ref.read(incidentServiceProvider).getIncident(id);

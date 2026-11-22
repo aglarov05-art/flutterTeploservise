@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../base_card.dart';
+import '../ios_ui.dart';
 
 class IncidentDescriptionCard extends StatelessWidget {
   final String? description;
@@ -14,29 +15,29 @@ class IncidentDescriptionCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Container(
-                width: 4,
-                height: 20,
+              const IosSquircleIcon(
+                icon: Icons.description_rounded,
                 color: Colors.purple,
+                size: 30,
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 10),
               Text(
-                'ОПИСАНИЕ',
+                'Описание',
                 style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
                   color: Theme.of(context).colorScheme.onSurface,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           Text(
             description != null && description!.isNotEmpty ? description! : 'Нет описания',
             style: TextStyle(
-              fontSize: 16,
+              fontSize: 15,
               color: Theme.of(context).colorScheme.onSurface,
-              height: 1.4,
+              height: 1.45,
             ),
           ),
         ],

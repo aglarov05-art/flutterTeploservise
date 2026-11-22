@@ -10,6 +10,7 @@ import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
 import '../widgets/account_update_options_card.dart';
 import '../widgets/copyable_reasons.dart';
+import '../widgets/ios_ui.dart';
 
 /// Откуда брать номера квартир.
 enum _Source { range, list, file }
@@ -324,38 +325,47 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Создать счета по квартирам')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          if (widget.locationName != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 14),
-              child: Row(
-                children: [
-                  Icon(Icons.home_outlined,
-                      size: 16, color: cs.onSurface.withAlpha(150)),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(widget.locationName!,
-                        style: TextStyle(
-                            fontSize: 12.5, color: cs.onSurface.withAlpha(165))),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              if (widget.locationName != null)
+                IosGlassCard(
+                  tintColor: AppTheme.accent(context),
+                  margin: const EdgeInsets.only(bottom: 16),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                  child: Row(
+                    children: [
+                      IosSquircleIcon(
+                        icon: Icons.home_rounded,
+                        color: AppTheme.accent(context),
+                        size: 32,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(widget.locationName!,
+                            style: const TextStyle(
+                                fontSize: 14, fontWeight: FontWeight.w600)),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-            ),
+                ),
 
-          _header('Какие помещения'),
-          SegmentedButton<_Source>(
-            segments: const [
-              ButtonSegment(value: _Source.range, label: Text('Диапазон')),
-              ButtonSegment(value: _Source.list, label: Text('Списком')),
-              ButtonSegment(value: _Source.file, label: Text('Из файла')),
-            ],
-            selected: {_source},
-            onSelectionChanged: _busy
-                ? null
-                : (s) => setState(() => _source = s.first),
-          ),
+              _header('Какие помещения'),
+              IosSegmentedControl<_Source>(
+                segments: const {
+                  _Source.range: 'Диапазон',
+                  _Source.list: 'Списком',
+                  _Source.file: 'Из файла',
+                },
+                selected: _source,
+                onChanged: (s) {
+                  if (_busy) return;
+                  setState(() => _source = s);
+                },
+              ),
           const SizedBox(height: 12),
           if (_source == _Source.range)
             Row(
@@ -517,22 +527,19 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
           ),
 
           if (_error != null)
-            Container(
+            IosGlassCard(
+              tintColor: AppTheme.red(context),
               margin: const EdgeInsets.only(bottom: 12),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: AppTheme.errorRed.withAlpha(25),
-                borderRadius: BorderRadius.circular(10),
-              ),
+              padding: const EdgeInsets.all(14),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Icon(Icons.error_outline,
-                      size: 18, color: AppTheme.errorRed),
-                  const SizedBox(width: 8),
+                  Icon(Icons.error_outline_rounded,
+                      size: 19, color: AppTheme.red(context)),
+                  const SizedBox(width: 10),
                   Expanded(
                       child: Text(_error!,
-                          style: const TextStyle(fontSize: 12))),
+                          style: const TextStyle(fontSize: 12.5))),
                 ],
               ),
             ),
@@ -558,11 +565,15 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
               Expanded(
                 child: SizedBox(
                   height: 48,
-                  child: ElevatedButton.icon(
+                  child: FilledButton.icon(
                     onPressed: _busy ? null : () => _generate(),
+                    style: _source == _Source.file && _replaceExisting
+                        ? FilledButton.styleFrom(
+                            backgroundColor: AppTheme.orange(context))
+                        : null,
                     icon: Icon(_source == _Source.file && _replaceExisting
-                        ? Icons.swap_horiz
-                        : Icons.playlist_add),
+                        ? Icons.swap_horiz_rounded
+                        : Icons.playlist_add_rounded),
                     label: Text(_source == _Source.file && _replaceExisting
                         ? 'Заменить счета'
                         : 'Создать счета'),
@@ -573,6 +584,8 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
           ),
           const SizedBox(height: 20),
         ],
+          ),
+        ),
       ),
     );
   }
@@ -786,13 +799,10 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
             color: color,
             fontWeight: bold ? FontWeight.w600 : null));
 
-    return Container(
+    return IosGlassCard(
+      tintColor: dry ? null : AppTheme.green(context),
       margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: dry ? cs.surfaceContainerHighest : AppTheme.successGreen.withAlpha(28),
-        borderRadius: BorderRadius.circular(10),
-      ),
+      padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -840,10 +850,10 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
   /// Полная замена ранее загруженных счетов дома — единственное место
   /// экрана, которое УДАЛЯЕТ записи, поэтому оранжевым и выключено.
   Widget _replaceSwitch(ColorScheme cs) {
-    return Card(
-      margin: const EdgeInsets.only(top: 4),
-      color: _replaceExisting ? AppTheme.warningOrange.withAlpha(30) : null,
-      child: SwitchListTile(
+    return IosGlassCard(
+      tintColor: _replaceExisting ? AppTheme.orange(context) : null,
+      margin: const EdgeInsets.only(top: 6),
+      child: SwitchListTile.adaptive(
         value: _replaceExisting,
         onChanged: _busy
             ? null
@@ -851,6 +861,11 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
                   _replaceExisting = v;
                   _result = null;
                 }),
+        secondary: IosSquircleIcon(
+          icon: _replaceExisting ? Icons.swap_horiz_rounded : Icons.playlist_add_rounded,
+          color: _replaceExisting ? AppTheme.orange(context) : Colors.teal,
+          size: 32,
+        ),
         title: const Text('Полная замена счетов дома',
             style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
         subtitle: Text(
@@ -860,23 +875,15 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
                   'обновляются. Сначала сделайте предварительный расчёт.'
               : 'Выключено: существующие счета не удаляются, а '
                   'дополняются по правилам ниже',
-          style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(170)),
+          style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(155)),
         ),
       ),
     );
   }
 
-  Widget _header(String text) => Padding(
-        padding: const EdgeInsets.only(bottom: 10),
-        child: Text(
-          text.toUpperCase(),
-          style: TextStyle(
-            fontSize: 11.5,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0.4,
-            color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-          ),
-        ),
+  Widget _header(String text) => IosSectionHeader(
+        text,
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
       );
 
   /// Номер дома из названия — тем же правилом, что и на сервере:
@@ -981,7 +988,6 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
             labelText: label,
             hintText: hint,
             isDense: true,
-            border: const OutlineInputBorder(),
           ),
         ),
       );
@@ -997,13 +1003,15 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
           decoration: InputDecoration(
             labelText: label,
             isDense: true,
-            border: const OutlineInputBorder(),
           ),
-          style: const TextStyle(fontSize: 12.5),
+          style: TextStyle(
+            fontSize: 13.5,
+            color: Theme.of(context).colorScheme.onSurface,
+          ),
           items: options
               .map((o) => DropdownMenuItem(
                   value: o,
-                  child: Text(o, style: const TextStyle(fontSize: 12.5))))
+                  child: Text(o, style: const TextStyle(fontSize: 13))))
               .toList(),
           onChanged: _busy ? null : onChanged,
         ),

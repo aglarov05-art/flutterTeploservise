@@ -6,6 +6,8 @@ import '../models/location_models.dart';
 import '../services/location_service.dart';
 import '../database/database.dart';
 import '../utils/address_search_helper.dart';
+import '../utils/app_theme.dart';
+import 'ios_ui.dart';
 
 class HouseSelectionDialog extends ConsumerStatefulWidget {
   final bool unassignedOnly;
@@ -198,58 +200,77 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     return Dialog(
       backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 40),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 32),
       child: Container(
-        width: 500,
+        width: 520,
         decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: BorderRadius.circular(30),
-          border: Border.all(color: Theme.of(context).colorScheme.onSurface.withAlpha(25)),
+          color: cs.surface,
+          borderRadius: BorderRadius.circular(AppTheme.sheetCornerRadius),
+          border: Border.all(color: AppTheme.glassBorder(context), width: 0.8),
         ),
+        clipBehavior: Clip.antiAlias,
         child: Column(
           children: [
-            _buildHeader(),
-            // Offline-индикатор
+            IosSheetHeader(
+              title: 'Выбрать дом',
+              subtitle: _isOfflineMode ? 'Офлайн — поиск по локальной базе' : null,
+              icon: Icons.home_work_rounded,
+              iconColor: AppTheme.accent(context),
+              showHandle: false,
+            ),
             if (_isOfflineMode)
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                color: Colors.orange.withAlpha(30),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                color: AppTheme.orange(context).withAlpha(28),
                 child: Row(
                   children: [
-                    Icon(Icons.wifi_off, size: 16, color: Colors.orange.shade700),
+                    Icon(Icons.wifi_off_rounded, size: 16, color: AppTheme.orange(context)),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'Оффлайн — поиск по локальной базе',
-                        style: TextStyle(fontSize: 13, color: Colors.orange.shade700),
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppTheme.orange(context)),
                       ),
                     ),
                   ],
                 ),
               ),
-            _buildSearchBar(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+              child: IosSearchBar(
+                controller: _searchController,
+                hintText: 'Поиск по дому / УК / ЛС...',
+                onChanged: _onSearchChanged,
+                onClear: () => _onSearchChanged(''),
+              ),
+            ),
             Expanded(
-              child: _isLoading 
-                ? const Center(child: CircularProgressIndicator(color: Colors.blue))
-                : _houses.isEmpty
-                  ? Center(child: Text('Дома не найдены', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140))))
-                  : ListView.builder(
-                      controller: _scrollController,
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      itemCount: _houses.length + (_hasMore ? 1 : 0),
-                      itemBuilder: (context, index) {
-                        if (index == _houses.length) {
-                          return const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 16),
-                            child: Center(child: CircularProgressIndicator(color: Colors.blue, strokeWidth: 2)),
-                          );
-                        }
-                        return _buildHouseCard(_houses[index]);
-                      },
-                    ),
+              child: _isLoading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _houses.isEmpty
+                      ? const IosEmptyState(
+                          icon: Icons.home_work_outlined,
+                          title: 'Дома не найдены',
+                          subtitle: 'Попробуйте изменить запрос поиска',
+                        )
+                      : ListView.builder(
+                          controller: _scrollController,
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                          itemCount: _houses.length + (_hasMore ? 1 : 0),
+                          itemBuilder: (context, index) {
+                            if (index == _houses.length) {
+                              return const Padding(
+                                padding: EdgeInsets.symmetric(vertical: 16),
+                                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                              );
+                            }
+                            return _buildHouseCard(_houses[index]);
+                          },
+                        ),
             ),
           ],
         ),
@@ -257,112 +278,47 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
     );
   }
 
-  Widget _buildHeader() {
-    return Padding(
-      padding: const EdgeInsets.all(20),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          _CircleButton(
-            icon: Icons.chevron_left,
-            onTap: () => Navigator.pop(context),
-          ),
-          Text(
-            'Выбрать дом',
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurface,
-              fontSize: 17,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(width: 36), // Spacer for balance
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSearchBar() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-      child: Container(
-        height: 44,
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.onSurface.withAlpha(13),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: TextField(
-          controller: _searchController,
-          style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16),
-          decoration: InputDecoration(
-            hintText: 'Поиск по дому / УК / ЛС...',
-            hintStyle: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(77)),
-            prefixIcon: Icon(Icons.search, color: Theme.of(context).colorScheme.onSurface.withAlpha(77), size: 20),
-            border: InputBorder.none,
-            contentPadding: const EdgeInsets.symmetric(vertical: 10),
-          ),
-          onChanged: _onSearchChanged,
-        ),
-      ),
-    );
-  }
-
   Widget _buildHouseCard(SavedLocationResponse house) {
+    final cs = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: InkWell(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: IosGlassCard(
         onTap: () => Navigator.pop(context, house),
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.onSurface.withAlpha(13),
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      house.name,
-                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16, fontWeight: FontWeight.w500),
+        borderRadius: 18,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            IosSquircleIcon(
+              icon: Icons.apartment_rounded,
+              color: AppTheme.accent(context),
+              size: 36,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    house.name,
+                    style: TextStyle(
+                      color: cs.onSurface,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.15,
                     ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Год: ${house.yearBuilt ?? "Н/Д"} • Этажей: ${house.floors ?? "Н/Д"} • Помещений: ${house.rooms ?? "Н/Д"} • Площадь: ${house.totalArea ?? "Н/Д"}',
-                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(128), fontSize: 13),
-                    ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Год: ${house.yearBuilt ?? "Н/Д"} • Этажей: ${house.floors ?? "Н/Д"} • Помещений: ${house.rooms ?? "Н/Д"} • Площадь: ${house.totalArea ?? "Н/Д"}',
+                    style: TextStyle(color: cs.onSurface.withAlpha(135), fontSize: 12),
+                  ),
+                ],
               ),
-              Icon(Icons.chevron_right, color: Theme.of(context).colorScheme.onSurface.withAlpha(77), size: 20),
-            ],
-          ),
+            ),
+            const SizedBox(width: 6),
+            Icon(Icons.chevron_right_rounded, color: cs.onSurface.withAlpha(85), size: 20),
+          ],
         ),
-      ),
-    );
-  }
-}
-
-class _CircleButton extends StatelessWidget {
-  final IconData icon;
-  final VoidCallback onTap;
-
-  const _CircleButton({required this.icon, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 36,
-        height: 36,
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.onSurface.withAlpha(25),
-          shape: BoxShape.circle,
-        ),
-        child: Icon(icon, size: 20, color: Theme.of(context).colorScheme.onSurface),
       ),
     );
   }

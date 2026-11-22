@@ -7,6 +7,7 @@ import '../repositories/sync_repository.dart';
 import '../services/management_company_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/network_errors.dart';
+import '../widgets/ios_ui.dart';
 
 class ManagementCompanyFormScreen extends ConsumerStatefulWidget {
   /// If null — create mode; otherwise — edit mode.
@@ -169,20 +170,8 @@ class _ManagementCompanyFormScreenState
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        leading: IconButton(
-          icon:
-              Icon(Icons.arrow_back_ios, color: Theme.of(context).colorScheme.onSurface, size: 20),
-          onPressed: () => Navigator.pop(context),
-        ),
-        title: Text(
-          _isEditing ? 'Редактировать УК' : 'Новая УК',
-          style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w600),
-        ),
-        centerTitle: true,
+        title: Text(_isEditing ? 'Редактировать УК' : 'Новая УК'),
         actions: [
           TextButton(
             onPressed: _isSaving ? null : _save,
@@ -190,18 +179,11 @@ class _ManagementCompanyFormScreenState
                 ? const SizedBox(
                     width: 20,
                     height: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: AppTheme.primaryBlue,
-                    ),
+                    child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Text(
                     'Сохранить',
-                    style: TextStyle(
-                      color: AppTheme.primaryBlue,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                   ),
           ),
         ],
@@ -209,71 +191,77 @@ class _ManagementCompanyFormScreenState
       body: Form(
         key: _formKey,
         child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _buildSectionHeader('Основное'),
-              const SizedBox(height: 8),
-              _buildFieldCard([
-                _buildTextField(
-                  controller: _nameController,
-                  label: 'Название *',
-                  icon: Icons.business,
-                  validator: (v) {
-                    if (v == null || v.trim().isEmpty) {
-                      return 'Введите название';
-                    }
-                    return null;
-                  },
-                ),
-              ]),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 740),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildSectionHeader('Основное'),
+                  _buildFieldCard([
+                    _buildTextField(
+                      controller: _nameController,
+                      label: 'Название *',
+                      icon: Icons.business_rounded,
+                      validator: (v) {
+                        if (v == null || v.trim().isEmpty) {
+                          return 'Введите название';
+                        }
+                        return null;
+                      },
+                    ),
+                  ]),
 
-              const SizedBox(height: 20),
-              _buildSectionHeader('Контактная информация'),
-              const SizedBox(height: 8),
-              _buildFieldCard([
-                _buildTextField(
-                  controller: _phoneController,
-                  label: 'Телефон',
-                  icon: Icons.phone_outlined,
-                  keyboardType: TextInputType.phone,
-                ),
-                _buildDivider(),
-                _buildTextField(
-                  controller: _emailController,
-                  label: 'Email',
-                  icon: Icons.email_outlined,
-                  keyboardType: TextInputType.emailAddress,
-                ),
-                _buildDivider(),
-                _buildTextField(
-                  controller: _addressController,
-                  label: 'Адрес',
-                  icon: Icons.location_on_outlined,
-                ),
-                _buildDivider(),
-                _buildTextField(
-                  controller: _directorController,
-                  label: 'Директор',
-                  icon: Icons.person_outline,
-                ),
-              ]),
+                  const SizedBox(height: 20),
+                  _buildSectionHeader('Контактная информация'),
+                  _buildFieldCard([
+                    _buildTextField(
+                      controller: _phoneController,
+                      label: 'Телефон',
+                      icon: Icons.phone_rounded,
+                      iconColor: AppTheme.green(context),
+                      keyboardType: TextInputType.phone,
+                    ),
+                    _buildDivider(),
+                    _buildTextField(
+                      controller: _emailController,
+                      label: 'Email',
+                      icon: Icons.email_rounded,
+                      keyboardType: TextInputType.emailAddress,
+                    ),
+                    _buildDivider(),
+                    _buildTextField(
+                      controller: _addressController,
+                      label: 'Адрес',
+                      icon: Icons.location_on_rounded,
+                      iconColor: AppTheme.red(context),
+                    ),
+                    _buildDivider(),
+                    _buildTextField(
+                      controller: _directorController,
+                      label: 'Директор',
+                      icon: Icons.person_rounded,
+                      iconColor: Colors.indigo,
+                    ),
+                  ]),
 
-              const SizedBox(height: 20),
-              _buildSectionHeader('Дополнительно'),
-              const SizedBox(height: 8),
-              _buildFieldCard([
-                _buildTextField(
-                  controller: _notesController,
-                  label: 'Заметки',
-                  icon: Icons.notes_outlined,
-                  maxLines: 4,
-                ),
-              ]),
+                  const SizedBox(height: 20),
+                  _buildSectionHeader('Дополнительно'),
+                  _buildFieldCard([
+                    _buildTextField(
+                      controller: _notesController,
+                      label: 'Заметки',
+                      icon: Icons.notes_rounded,
+                      iconColor: AppTheme.orange(context),
+                      maxLines: 4,
+                    ),
+                  ]),
 
-              const SizedBox(height: 40),
-            ],
+                  const SizedBox(height: 40),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -281,34 +269,21 @@ class _ManagementCompanyFormScreenState
   }
 
   Widget _buildSectionHeader(String title) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4),
-      child: Text(
-        title,
-        style: TextStyle(
-          color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-          fontSize: 13,
-          fontWeight: FontWeight.w500,
-        ),
-      ),
-    );
+    return IosSectionHeader(title);
   }
 
   Widget _buildFieldCard(List<Widget> children) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(14),
-      ),
+    return IosGlassCard(
       child: Column(children: children),
     );
   }
 
   Widget _buildDivider() {
     return Divider(
-      height: 1,
-      color: Theme.of(context).colorScheme.onSurface.withAlpha(15),
-      indent: 52,
+      height: 0.75,
+      thickness: 0.75,
+      color: Theme.of(context).colorScheme.onSurface.withAlpha(16),
+      indent: 58,
       endIndent: 16,
     );
   }
@@ -317,19 +292,24 @@ class _ManagementCompanyFormScreenState
     required TextEditingController controller,
     required String label,
     required IconData icon,
+    Color? iconColor,
     TextInputType keyboardType = TextInputType.text,
     int maxLines = 1,
     String? Function(String?)? validator,
   }) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
       child: Row(
         crossAxisAlignment:
             maxLines > 1 ? CrossAxisAlignment.start : CrossAxisAlignment.center,
         children: [
           Padding(
-            padding: EdgeInsets.only(top: maxLines > 1 ? 16 : 0),
-            child: Icon(icon, color: AppTheme.primaryBlue, size: 20),
+            padding: EdgeInsets.only(top: maxLines > 1 ? 14 : 0),
+            child: IosSquircleIcon(
+              icon: icon,
+              color: iconColor ?? AppTheme.accent(context),
+              size: 30,
+            ),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -340,12 +320,15 @@ class _ManagementCompanyFormScreenState
               validator: validator,
               style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15),
               decoration: InputDecoration(
+                filled: false,
                 labelText: label,
                 labelStyle: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(100),
+                  color: Theme.of(context).colorScheme.onSurface.withAlpha(120),
                   fontSize: 14,
                 ),
                 border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
                 contentPadding:
                     const EdgeInsets.symmetric(vertical: 12),
               ),

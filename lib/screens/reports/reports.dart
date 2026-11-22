@@ -1,4 +1,6 @@
 /// Barrel export для модулей конструктора отчётов.
+library;
+
 export 'report_models.dart';
 export 'report_utils.dart';
 export 'report_fetchers.dart';

@@ -14,6 +14,7 @@ import '../services/gis_service.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 import 'gis_transfer_screen.dart';
 import 'gis_executors_screen.dart';
 
@@ -403,11 +404,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                   if (d != null) setDialog(() => to = d);
                 },
               ),
-              CheckboxListTile(
+              SwitchListTile.adaptive(
                 contentPadding: EdgeInsets.zero,
                 dense: true,
                 value: onlyUnsent,
-                onChanged: (v) => setDialog(() => onlyUnsent = v ?? false),
+                onChanged: (v) => setDialog(() => onlyUnsent = v),
                 title: const Text('Только не выгруженные ранее',
                     style: TextStyle(fontSize: 13)),
                 subtitle: const Text(
@@ -496,7 +497,6 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                         isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Котельная',
-                          border: OutlineInputBorder(),
                           isDense: true,
                         ),
                         items: [
@@ -778,7 +778,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                         'целиком',
                     style: TextStyle(
                       fontSize: 12.5,
-                      color: noticesName == null ? Colors.red.shade700 : null,
+                      color: noticesName == null ? AppTheme.red(ctx) : null,
                       fontWeight: noticesName == null
                           ? FontWeight.w600 : FontWeight.normal,
                     ),
@@ -995,78 +995,81 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       ),
       body: templates.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
+        error: (e, _) => IosEmptyState(
+          icon: Icons.cloud_off_rounded,
+          iconColor: AppTheme.red(context),
+          title: 'Не удалось загрузить шаблоны',
+          subtitle: _errorText(e),
+          action: FilledButton.icon(
+            onPressed: () => ref.invalidate(gisTemplatesProvider),
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+            label: const Text('Повторить'),
+          ),
+        ),
+        data: (list) => Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 820),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
               children: [
-                const Icon(Icons.cloud_off, size: 44, color: AppTheme.errorRed),
-                const SizedBox(height: 12),
-                Text(_errorText(e), textAlign: TextAlign.center),
-                const SizedBox(height: 16),
-                OutlinedButton(
-                  onPressed: () => ref.invalidate(gisTemplatesProvider),
-                  child: const Text('Повторить'),
-                ),
+                _intro(),
+                const SizedBox(height: 18),
+                const IosSectionHeader('Подготовка и перенос'),
+                // Справочник исполнителей — заметной карточкой, а не только
+                // иконкой в заголовке: его заполняют ДО первого ответа на
+                // обращение, и в иконке его просто не находят.
+                _executorsEntry(),
+                const SizedBox(height: 10),
+                // Перенос из выгрузок личного кабинета — рядом с шаблонами,
+                // но отдельной карточкой: это не шаблон портала, а
+                // заполнение приложения тем, что в портале уже есть.
+                if (canImport) ...[
+                  _transferEntry(),
+                  const SizedBox(height: 10),
+                  // Сведения о внесённой плате: без них квитирование уходит
+                  // с «квитирование возможно? = Нет» — портал опознаёт
+                  // платёж только по идентификатору извещения или по
+                  // номеру платежа, присвоенному при его размещении.
+                  _noticesEntry(),
+                ],
+                if (list.isNotEmpty) ...[
+                  const SizedBox(height: 20),
+                  const IosSectionHeader('Официальные шаблоны ГИС ЖКХ'),
+                  for (final t in list)
+                    _TemplateCard(
+                      info: t,
+                      busyKind: _busyKind,
+                      canExport: canExport,
+                      canImport: canImport,
+                      // «Информация о внесении платы» едет только В портал:
+                      // обратно её не загружают, оттуда приходит выгрузка
+                      // извещений (её просит сама выгрузка квитирования).
+                      importable: t.kind != 'payments',
+                      hint: _templateHint(t.kind),
+                      period: t.kind == 'pd' ? _pdPeriod : null,
+                      onPickPeriod: t.kind == 'pd' ? _pickPeriod : null,
+                      onClearPeriod: t.kind == 'pd' && _pdPeriod != null
+                          ? () => setState(() => _pdPeriod = null)
+                          : null,
+                      onExport: () => _export(t.kind, t.title),
+                      onImport: () => _import(t.kind, t.title),
+                      onBlank: () => _downloadBlank(t.kind, t.title),
+                    ),
+                ],
+                // Перечень работ и услуг: шаблон собирается из данных домов,
+                // а не из /gis/templates, поэтому отдельной карточкой.
+                if (canExport) ...[
+                  const SizedBox(height: 12),
+                  const IosSectionHeader('Работы и услуги по домам'),
+                  _worksExportEntry(),
+                  const SizedBox(height: 10),
+                  _workPlansExportEntry(),
+                  const SizedBox(height: 10),
+                  _workReportsExportEntry(),
+                ],
               ],
             ),
           ),
-        ),
-        data: (list) => ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            _intro(),
-            const SizedBox(height: 16),
-            // Справочник исполнителей — заметной карточкой, а не только
-            // иконкой в заголовке: его заполняют ДО первого ответа на
-            // обращение, и в иконке его просто не находят.
-            _executorsEntry(),
-            const SizedBox(height: 12),
-            // Перенос из выгрузок личного кабинета — рядом с шаблонами,
-            // но отдельной карточкой: это не шаблон портала, а
-            // заполнение приложения тем, что в портале уже есть.
-            if (canImport) ...[
-              _transferEntry(),
-              const SizedBox(height: 12),
-              // Сведения о внесённой плате: без них квитирование уходит
-              // с «квитирование возможно? = Нет» — портал опознаёт
-              // платёж только по идентификатору извещения или по
-              // номеру платежа, присвоенному при его размещении.
-              _noticesEntry(),
-              const SizedBox(height: 16),
-            ],
-            for (final t in list)
-              _TemplateCard(
-                info: t,
-                busyKind: _busyKind,
-                canExport: canExport,
-                canImport: canImport,
-                // «Информация о внесении платы» едет только В портал:
-                // обратно её не загружают, оттуда приходит выгрузка
-                // извещений (её просит сама выгрузка квитирования).
-                importable: t.kind != 'payments',
-                hint: _templateHint(t.kind),
-                period: t.kind == 'pd' ? _pdPeriod : null,
-                onPickPeriod: t.kind == 'pd' ? _pickPeriod : null,
-                onClearPeriod: t.kind == 'pd' && _pdPeriod != null
-                    ? () => setState(() => _pdPeriod = null)
-                    : null,
-                onExport: () => _export(t.kind, t.title),
-                onImport: () => _import(t.kind, t.title),
-                onBlank: () => _downloadBlank(t.kind, t.title),
-              ),
-            // Перечень работ и услуг: шаблон собирается из данных домов,
-            // а не из /gis/templates, поэтому отдельной карточкой.
-            if (canExport) ...[
-              const SizedBox(height: 12),
-              _worksExportEntry(),
-              const SizedBox(height: 12),
-              _workPlansExportEntry(),
-              const SizedBox(height: 12),
-              _workReportsExportEntry(),
-            ],
-          ],
         ),
       ),
     );
@@ -1078,7 +1081,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
       ),
       builder: (ctx) => SizedBox(
         height: MediaQuery.of(ctx).size.height * 0.72,
@@ -1087,78 +1092,85 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           builder: (ctx, snap) {
             return Column(
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.checklist, color: Colors.deepPurple),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'Сводка перечней работ по домам',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close),
-                        onPressed: () => Navigator.pop(ctx),
-                      ),
-                    ],
-                  ),
+                const IosSheetHeader(
+                  title: 'Сводка перечней работ по домам',
+                  icon: Icons.checklist_rounded,
+                  iconColor: Colors.deepPurple,
                 ),
-                const Divider(height: 1),
                 Expanded(
                   child: snap.connectionState == ConnectionState.waiting
                       ? const Center(child: CircularProgressIndicator())
                       : snap.hasError
-                          ? Center(child: Text('Ошибка: ${snap.error}'))
+                          ? IosEmptyState(
+                              icon: Icons.error_outline_rounded,
+                              iconColor: AppTheme.red(ctx),
+                              title: 'Ошибка загрузки',
+                              subtitle: '${snap.error}',
+                            )
                           : Builder(builder: (_) {
                               final data = snap.data?.data as Map<String, dynamic>? ?? {};
                               final items = (data['items'] as List? ?? [])
                                   .cast<Map<String, dynamic>>();
                               if (items.isEmpty) {
-                                return const Center(
-                                  child: Text('Перечни работ пока не заполнены ни у одного дома',
-                                      style: TextStyle(color: Colors.grey)),
+                                return const IosEmptyState(
+                                  icon: Icons.checklist_rounded,
+                                  iconColor: Colors.deepPurple,
+                                  title: 'Перечни работ не заполнены',
+                                  subtitle: 'Перечни работ пока не заполнены ни у одного дома',
                                 );
                               }
                               return ListView.separated(
-                                padding: const EdgeInsets.all(12),
+                                padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
                                 itemCount: items.length,
-                                separatorBuilder: (_, _) => const Divider(height: 1),
+                                separatorBuilder: (_, _) => const SizedBox(height: 8),
                                 itemBuilder: (_, i) {
                                   final h = items[i];
                                   final hasFias = h['has_fias'] == true;
                                   final worksCount = h['works'] ?? 0;
-                                  return ListTile(
-                                    dense: true,
-                                    leading: Icon(
-                                      hasFias ? Icons.verified : Icons.warning_amber,
-                                      color: hasFias ? Colors.green : Colors.orange,
-                                      size: 20,
-                                    ),
-                                    title: Text(h['name']?.toString() ?? 'Дом #${h['location_id']}'),
-                                    subtitle: Text(
-                                      hasFias ? 'ФИАС заполнен' : 'Нет GUID ФИАС',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        color: hasFias ? Colors.green : Colors.orange,
-                                      ),
-                                    ),
-                                    trailing: Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color: Colors.deepPurple.withAlpha(25),
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: Text(
-                                        '$worksCount работ',
-                                        style: const TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600,
+                                  final statusColor = hasFias
+                                      ? AppTheme.green(ctx)
+                                      : AppTheme.orange(ctx);
+                                  return IosGlassCard(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 14, vertical: 10),
+                                    child: Row(
+                                      children: [
+                                        IosSquircleIcon(
+                                          icon: hasFias
+                                              ? Icons.verified_rounded
+                                              : Icons.warning_amber_rounded,
+                                          color: statusColor,
+                                          size: 32,
+                                        ),
+                                        const SizedBox(width: 12),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                h['name']?.toString() ?? 'Дом #${h['location_id']}',
+                                                style: const TextStyle(
+                                                  fontSize: 14.5,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                hasFias ? 'ФИАС заполнен' : 'Нет GUID ФИАС',
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  color: statusColor,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        IosStatusPill(
+                                          label: '$worksCount работ',
                                           color: Colors.deepPurple,
                                         ),
-                                      ),
+                                      ],
                                     ),
                                   );
                                 },
@@ -1178,181 +1190,173 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     final isUploading = _busyKind == 'upload_works_templates';
     final cs = Theme.of(context).colorScheme;
     final service = ref.read(gisServiceProvider);
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Colors.deepPurple.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(Icons.checklist, size: 24, color: Colors.deepPurple),
+    return IosGlassCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const IosSquircleIcon(
+                icon: Icons.checklist_rounded,
+                color: Colors.deepPurple,
+                size: 38,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Перечень работ и услуг',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600,
+                            color: cs.onSurface)),
+                    const SizedBox(height: 2),
+                    Text('Экспорт перечня работ по всем домам',
+                        style: TextStyle(fontSize: 12,
+                            color: cs.onSurface.withAlpha(150))),
+                  ],
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Перечень работ и услуг',
-                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600,
-                              color: cs.onSurface)),
-                      const SizedBox(height: 2),
-                      Text('Экспорт перечня работ по всем домам',
-                          style: TextStyle(fontSize: 12,
-                              color: cs.onSurface.withAlpha(150))),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                IconButton(
-                  icon: const Icon(Icons.summarize_outlined, color: Colors.deepPurple),
-                  tooltip: 'Сводка по домам',
-                  onPressed: _showWorksSummary,
-                ),
-                isBusy
-                    ? const SizedBox(
-                        width: 36, height: 36,
-                        child: CircularProgressIndicator(strokeWidth: 2))
-                    : IconButton(
-                        icon: const Icon(Icons.file_download_outlined),
-                        tooltip: 'Выгрузить',
-                        onPressed: _busy
-                            ? null
-                            : () => _export('works', 'Перечень работ и услуг'),
-                      ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            // Кнопка загрузки пустых шаблонов с портала.
-            SizedBox(
-              width: double.infinity,
-              child: isUploading
-                  ? const Center(
+              ),
+              const SizedBox(width: 6),
+              IosCircleIconButton(
+                icon: Icons.summarize_outlined,
+                iconColor: Colors.deepPurple,
+                tooltip: 'Сводка по домам',
+                onPressed: _showWorksSummary,
+              ),
+              const SizedBox(width: 6),
+              isBusy
+                  ? const SizedBox(
+                      width: 36, height: 36,
                       child: Padding(
                         padding: EdgeInsets.all(8),
-                        child: SizedBox(
-                            width: 24, height: 24,
-                            child: CircularProgressIndicator(strokeWidth: 2)),
+                        child: CircularProgressIndicator(strokeWidth: 2),
                       ))
-                  : OutlinedButton.icon(
-                      onPressed: _busy ? null : _uploadWorksTemplates,
-                      icon: const Icon(Icons.upload_file, size: 18),
-                      label: const Text('Загрузить шаблоны с портала'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.deepPurple,
-                        side: BorderSide(color: Colors.deepPurple.withAlpha(80)),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10)),
-                      ),
+                  : IosCircleIconButton(
+                      icon: Icons.file_download_outlined,
+                      tooltip: 'Выгрузить',
+                      onPressed: _busy
+                          ? null
+                          : () => _export('works', 'Перечень работ и услуг'),
                     ),
-            ),
-            // Список привязанных шаблонов перечня работ
-            FutureBuilder<Map<String, dynamic>>(
-              future: service.worksTemplatesStatus(),
-              builder: (ctx, snap) {
-                if (snap.connectionState != ConnectionState.done) {
-                  return const SizedBox.shrink();
-                }
-                if (snap.hasError || snap.data == null) {
-                  return const SizedBox.shrink();
-                }
-                final templates =
-                    (snap.data!['templates'] as List? ?? const [])
-                        .map((e) => (e as Map).cast<String, dynamic>())
-                        .toList();
-                if (templates.isEmpty) return const SizedBox.shrink();
-                final bound =
-                    templates.where((t) => t['location_id'] != null).toList();
-                final unbound =
-                    templates.where((t) => t['location_id'] == null).toList();
-                return Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Шаблонов: ${templates.length} '
-                        '(привязано: ${bound.length})',
-                        style: TextStyle(
-                            fontSize: 12,
-                            color: cs.onSurface.withAlpha(150)),
-                      ),
-                      if (bound.isNotEmpty)
-                        for (final t in bound)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 3),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.check_circle,
-                                    size: 14, color: Colors.green),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    '${t['house_name']}',
-                                    style: const TextStyle(fontSize: 12),
-                                  ),
-                                ),
-                                InkWell(
-                                  onTap: _busy
-                                      ? null
-                                      : () => _deleteWorksTemplate(
-                                          t['house_guid'] ?? ''),
-                                  child: const Icon(Icons.close,
-                                      size: 16, color: Colors.grey),
-                                ),
-                              ],
-                            ),
-                          ),
-                      if (unbound.isNotEmpty)
-                        for (final t in unbound)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 3),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.warning_amber,
-                                    size: 14, color: Colors.orange),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    '${t['file']} — не привязан',
-                                    style: const TextStyle(
-                                        fontSize: 12, color: Colors.orange),
-                                  ),
-                                ),
-                                TextButton(
-                                  onPressed: _busy
-                                      ? null
-                                      : () => _bindWorksTemplate(
-                                          t['house_guid'] ?? '', t['file'] ?? ''),
-                                  child: const Text('Привязать',
-                                      style: TextStyle(fontSize: 11)),
-                                ),
-                                InkWell(
-                                  onTap: _busy
-                                      ? null
-                                      : () => _deleteWorksTemplate(
-                                          t['house_guid'] ?? ''),
-                                  child: const Icon(Icons.close,
-                                      size: 16, color: Colors.grey),
-                                ),
-                              ],
-                            ),
-                          ),
-                    ],
+            ],
+          ),
+          const SizedBox(height: 12),
+          // Кнопка загрузки пустых шаблонов с портала.
+          SizedBox(
+            width: double.infinity,
+            child: isUploading
+                ? const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(8),
+                      child: SizedBox(
+                          width: 24, height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2)),
+                    ))
+                : OutlinedButton.icon(
+                    onPressed: _busy ? null : _uploadWorksTemplates,
+                    icon: const Icon(Icons.upload_file, size: 18),
+                    label: const Text('Загрузить шаблоны с портала'),
                   ),
-                );
-              },
-            ),
-          ],
-        ),
+          ),
+          // Список привязанных шаблонов перечня работ
+          FutureBuilder<Map<String, dynamic>>(
+            future: service.worksTemplatesStatus(),
+            builder: (ctx, snap) {
+              if (snap.connectionState != ConnectionState.done) {
+                return const SizedBox.shrink();
+              }
+              if (snap.hasError || snap.data == null) {
+                return const SizedBox.shrink();
+              }
+              final templates =
+                  (snap.data!['templates'] as List? ?? const [])
+                      .map((e) => (e as Map).cast<String, dynamic>())
+                      .toList();
+              if (templates.isEmpty) return const SizedBox.shrink();
+              final bound =
+                  templates.where((t) => t['location_id'] != null).toList();
+              final unbound =
+                  templates.where((t) => t['location_id'] == null).toList();
+              return Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Шаблонов: ${templates.length} '
+                      '(привязано: ${bound.length})',
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: cs.onSurface.withAlpha(150)),
+                    ),
+                    if (bound.isNotEmpty)
+                      for (final t in bound)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Row(
+                            children: [
+                              Icon(Icons.check_circle_rounded,
+                                  size: 14, color: AppTheme.green(ctx)),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  '${t['house_name']}',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              ),
+                              InkWell(
+                                onTap: _busy
+                                    ? null
+                                    : () => _deleteWorksTemplate(
+                                        t['house_guid'] ?? ''),
+                                child: Icon(Icons.close_rounded,
+                                    size: 16, color: cs.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
+                        ),
+                    if (unbound.isNotEmpty)
+                      for (final t in unbound)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Row(
+                            children: [
+                              Icon(Icons.warning_amber_rounded,
+                                  size: 14, color: AppTheme.orange(ctx)),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  '${t['file']} — не привязан',
+                                  style: TextStyle(
+                                      fontSize: 12, color: AppTheme.orange(ctx)),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: _busy
+                                    ? null
+                                    : () => _bindWorksTemplate(
+                                        t['house_guid'] ?? '', t['file'] ?? ''),
+                                child: const Text('Привязать',
+                                    style: TextStyle(fontSize: 11)),
+                              ),
+                              InkWell(
+                                onTap: _busy
+                                    ? null
+                                    : () => _deleteWorksTemplate(
+                                        t['house_guid'] ?? ''),
+                                child: Icon(Icons.close_rounded,
+                                    size: 16, color: cs.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
+                        ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ],
       ),
     );
   }
@@ -1378,185 +1382,173 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     final isUploading = _busyKind == 'upload_plan_templates';
     final cs = Theme.of(context).colorScheme;
     final service = ref.read(gisServiceProvider);
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Colors.indigo.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(Icons.calendar_month,
-                      size: 24, color: Colors.indigo),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('План работ и услуг',
-                          style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              color: cs.onSurface)),
-                      const SizedBox(height: 2),
-                      Text('Экспорт плана работ по домам',
-                          style: TextStyle(
-                              fontSize: 12,
-                              color: cs.onSurface.withAlpha(150))),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                isBusy
-                    ? const SizedBox(
-                        width: 36,
-                        height: 36,
-                        child: CircularProgressIndicator(strokeWidth: 2))
-                    : IconButton(
-                        icon: const Icon(Icons.file_download_outlined),
-                        tooltip: 'Выгрузить',
-                        onPressed: _busy
-                            ? null
-                            : () =>
-                                _export('work_plans', 'План работ и услуг'),
-                      ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: isUploading
-                  ? const Center(
-                      child: Padding(
-                        padding: EdgeInsets.all(8),
-                        child: SizedBox(
-                            width: 24,
-                            height: 24,
-                            child:
-                                CircularProgressIndicator(strokeWidth: 2)),
-                      ))
-                  : OutlinedButton.icon(
-                      onPressed: _busy ? null : _uploadPlanTemplates,
-                      icon: const Icon(Icons.upload_file, size: 18),
-                      label:
-                          const Text('Загрузить шаблоны с портала'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.indigo,
-                        side: BorderSide(
-                            color: Colors.indigo.withAlpha(80)),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10)),
-                      ),
-                    ),
-            ),
-            // Список привязанных шаблонов
-            FutureBuilder<Map<String, dynamic>>(
-              future: service.planTemplatesStatus(),
-              builder: (ctx, snap) {
-                if (snap.connectionState != ConnectionState.done) {
-                  return const SizedBox.shrink();
-                }
-                if (snap.hasError || snap.data == null) {
-                  return const SizedBox.shrink();
-                }
-                final templates =
-                    (snap.data!['templates'] as List? ?? const [])
-                        .map((e) => (e as Map).cast<String, dynamic>())
-                        .toList();
-                if (templates.isEmpty) return const SizedBox.shrink();
-                final bound =
-                    templates.where((t) => t['location_id'] != null).toList();
-                final unbound =
-                    templates.where((t) => t['location_id'] == null).toList();
-                return Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Шаблонов: ${templates.length} '
-                        '(привязано: ${bound.length})',
+    return IosGlassCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const IosSquircleIcon(
+                icon: Icons.calendar_month_rounded,
+                color: Colors.indigo,
+                size: 38,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('План работ и услуг',
+                        style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurface)),
+                    const SizedBox(height: 2),
+                    Text('Экспорт плана работ по домам',
                         style: TextStyle(
                             fontSize: 12,
-                            color: cs.onSurface.withAlpha(150)),
-                      ),
-                      if (bound.isNotEmpty)
-                        for (final t in bound)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 3),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.check_circle,
-                                    size: 14, color: Colors.green),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    '${t['house_name']} (${t['year'] ?? ''})',
-                                    style: const TextStyle(fontSize: 12),
-                                  ),
-                                ),
-                                InkWell(
-                                  onTap: _busy
-                                      ? null
-                                      : () => _deletePlanTemplate(
-                                          t['work_list_guid'] ?? ''),
-                                  child: const Icon(Icons.close,
-                                      size: 16, color: Colors.grey),
-                                ),
-                              ],
-                            ),
-                          ),
-                      if (unbound.isNotEmpty)
-                        for (final t in unbound)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 3),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.warning_amber,
-                                    size: 14, color: Colors.orange),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    '${t['file']} — не привязан',
-                                    style: const TextStyle(
-                                        fontSize: 12, color: Colors.orange),
-                                  ),
-                                ),
-                                TextButton(
-                                  onPressed: _busy
-                                      ? null
-                                      : () => _bindPlanTemplate(
-                                          t['work_list_guid'] ?? '', t['file'] ?? ''),
-                                  child: const Text('Привязать',
-                                      style: TextStyle(fontSize: 11)),
-                                ),
-                                InkWell(
-                                  onTap: _busy
-                                      ? null
-                                      : () => _deletePlanTemplate(
-                                          t['work_list_guid'] ?? ''),
-                                  child: const Icon(Icons.close,
-                                      size: 16, color: Colors.grey),
-                                ),
-                              ],
-                            ),
-                          ),
-                    ],
+                            color: cs.onSurface.withAlpha(150))),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              isBusy
+                  ? const SizedBox(
+                      width: 36,
+                      height: 36,
+                      child: Padding(
+                        padding: EdgeInsets.all(8),
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ))
+                  : IosCircleIconButton(
+                      icon: Icons.file_download_outlined,
+                      tooltip: 'Выгрузить',
+                      onPressed: _busy
+                          ? null
+                          : () =>
+                              _export('work_plans', 'План работ и услуг'),
+                    ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: isUploading
+                ? const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(8),
+                      child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child:
+                              CircularProgressIndicator(strokeWidth: 2)),
+                    ))
+                : OutlinedButton.icon(
+                    onPressed: _busy ? null : _uploadPlanTemplates,
+                    icon: const Icon(Icons.upload_file, size: 18),
+                    label:
+                        const Text('Загрузить шаблоны с портала'),
                   ),
-                );
-              },
-            ),
-          ],
-        ),
+          ),
+          // Список привязанных шаблонов
+          FutureBuilder<Map<String, dynamic>>(
+            future: service.planTemplatesStatus(),
+            builder: (ctx, snap) {
+              if (snap.connectionState != ConnectionState.done) {
+                return const SizedBox.shrink();
+              }
+              if (snap.hasError || snap.data == null) {
+                return const SizedBox.shrink();
+              }
+              final templates =
+                  (snap.data!['templates'] as List? ?? const [])
+                      .map((e) => (e as Map).cast<String, dynamic>())
+                      .toList();
+              if (templates.isEmpty) return const SizedBox.shrink();
+              final bound =
+                  templates.where((t) => t['location_id'] != null).toList();
+              final unbound =
+                  templates.where((t) => t['location_id'] == null).toList();
+              return Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Шаблонов: ${templates.length} '
+                      '(привязано: ${bound.length})',
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: cs.onSurface.withAlpha(150)),
+                    ),
+                    if (bound.isNotEmpty)
+                      for (final t in bound)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Row(
+                            children: [
+                              Icon(Icons.check_circle_rounded,
+                                  size: 14, color: AppTheme.green(ctx)),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  '${t['house_name']} (${t['year'] ?? ''})',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              ),
+                              InkWell(
+                                onTap: _busy
+                                    ? null
+                                    : () => _deletePlanTemplate(
+                                        t['work_list_guid'] ?? ''),
+                                child: Icon(Icons.close_rounded,
+                                    size: 16, color: cs.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
+                        ),
+                    if (unbound.isNotEmpty)
+                      for (final t in unbound)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Row(
+                            children: [
+                              Icon(Icons.warning_amber_rounded,
+                                  size: 14, color: AppTheme.orange(ctx)),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  '${t['file']} — не привязан',
+                                  style: TextStyle(
+                                      fontSize: 12, color: AppTheme.orange(ctx)),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: _busy
+                                    ? null
+                                    : () => _bindPlanTemplate(
+                                        t['work_list_guid'] ?? '', t['file'] ?? ''),
+                                child: const Text('Привязать',
+                                    style: TextStyle(fontSize: 11)),
+                              ),
+                              InkWell(
+                                onTap: _busy
+                                    ? null
+                                    : () => _deletePlanTemplate(
+                                        t['work_list_guid'] ?? ''),
+                                child: Icon(Icons.close_rounded,
+                                    size: 16, color: cs.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
+                        ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ],
       ),
     );
   }
@@ -1780,13 +1772,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             height: 420,
             child: Column(
               children: [
-                TextField(
+                IosSearchBar(
                   controller: controller,
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    prefixIcon: Icon(Icons.search),
-                    hintText: 'Улица, номер дома',
-                  ),
+                  hintText: 'Улица, номер дома',
                   onChanged: (v) => setLocal(() {
                     future = service.searchPlanHouses(v.trim());
                   }),
@@ -1838,185 +1826,173 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     final isUploading = _busyKind == 'upload_report_templates';
     final cs = Theme.of(context).colorScheme;
     final service = ref.read(gisServiceProvider);
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Colors.teal.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(Icons.assignment_turned_in,
-                      size: 24, color: Colors.teal),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Фиксация работ и услуг',
-                          style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              color: cs.onSurface)),
-                      const SizedBox(height: 2),
-                      Text('Экспорт отчёта о работах по домам',
-                          style: TextStyle(
-                              fontSize: 12,
-                              color: cs.onSurface.withAlpha(150))),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                isBusy
-                    ? const SizedBox(
-                        width: 36,
-                        height: 36,
-                        child: CircularProgressIndicator(strokeWidth: 2))
-                    : IconButton(
-                        icon: const Icon(Icons.file_download_outlined),
-                        tooltip: 'Выгрузить',
-                        onPressed: _busy
-                            ? null
-                            : () =>
-                                _export('work_reports', 'Фиксация работ и услуг'),
-                      ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: isUploading
-                  ? const Center(
-                      child: Padding(
-                        padding: EdgeInsets.all(8),
-                        child: SizedBox(
-                            width: 24,
-                            height: 24,
-                            child:
-                                CircularProgressIndicator(strokeWidth: 2)),
-                      ))
-                  : OutlinedButton.icon(
-                      onPressed: _busy ? null : _uploadReportTemplates,
-                      icon: const Icon(Icons.upload_file, size: 18),
-                      label:
-                          const Text('Загрузить шаблоны с портала'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.teal,
-                        side: BorderSide(
-                            color: Colors.teal.withAlpha(80)),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10)),
-                      ),
-                    ),
-            ),
-            // Список привязанных шаблонов
-            FutureBuilder<Map<String, dynamic>>(
-              future: service.reportTemplatesStatus(),
-              builder: (ctx, snap) {
-                if (snap.connectionState != ConnectionState.done) {
-                  return const SizedBox.shrink();
-                }
-                if (snap.hasError || snap.data == null) {
-                  return const SizedBox.shrink();
-                }
-                final templates =
-                    (snap.data!['templates'] as List? ?? const [])
-                        .map((e) => (e as Map).cast<String, dynamic>())
-                        .toList();
-                if (templates.isEmpty) return const SizedBox.shrink();
-                final bound =
-                    templates.where((t) => t['location_id'] != null).toList();
-                final unbound =
-                    templates.where((t) => t['location_id'] == null).toList();
-                return Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Шаблонов: ${templates.length} '
-                        '(привязано: ${bound.length})',
+    return IosGlassCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const IosSquircleIcon(
+                icon: Icons.assignment_turned_in_rounded,
+                color: Colors.teal,
+                size: 38,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Фиксация работ и услуг',
+                        style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurface)),
+                    const SizedBox(height: 2),
+                    Text('Экспорт отчёта о работах по домам',
                         style: TextStyle(
                             fontSize: 12,
-                            color: cs.onSurface.withAlpha(150)),
-                      ),
-                      if (bound.isNotEmpty)
-                        for (final t in bound)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 3),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.check_circle,
-                                    size: 14, color: Colors.green),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    '${t['house_name']} (${t['period_label'] ?? ''})',
-                                    style: const TextStyle(fontSize: 12),
-                                  ),
-                                ),
-                                InkWell(
-                                  onTap: _busy
-                                      ? null
-                                      : () => _deleteReportTemplate(
-                                          t['reporting_period_guid'] ?? ''),
-                                  child: const Icon(Icons.close,
-                                      size: 16, color: Colors.grey),
-                                ),
-                              ],
-                            ),
-                          ),
-                      if (unbound.isNotEmpty)
-                        for (final t in unbound)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 3),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.warning_amber,
-                                    size: 14, color: Colors.orange),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    '${t['file']} — не привязан',
-                                    style: const TextStyle(
-                                        fontSize: 12, color: Colors.orange),
-                                  ),
-                                ),
-                                TextButton(
-                                  onPressed: _busy
-                                      ? null
-                                      : () => _bindReportTemplate(
-                                          t['reporting_period_guid'] ?? '', t['file'] ?? ''),
-                                  child: const Text('Привязать',
-                                      style: TextStyle(fontSize: 11)),
-                                ),
-                                InkWell(
-                                  onTap: _busy
-                                      ? null
-                                      : () => _deleteReportTemplate(
-                                          t['reporting_period_guid'] ?? ''),
-                                  child: const Icon(Icons.close,
-                                      size: 16, color: Colors.grey),
-                                ),
-                              ],
-                            ),
-                          ),
-                    ],
+                            color: cs.onSurface.withAlpha(150))),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              isBusy
+                  ? const SizedBox(
+                      width: 36,
+                      height: 36,
+                      child: Padding(
+                        padding: EdgeInsets.all(8),
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ))
+                  : IosCircleIconButton(
+                      icon: Icons.file_download_outlined,
+                      tooltip: 'Выгрузить',
+                      onPressed: _busy
+                          ? null
+                          : () =>
+                              _export('work_reports', 'Фиксация работ и услуг'),
+                    ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: isUploading
+                ? const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(8),
+                      child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child:
+                              CircularProgressIndicator(strokeWidth: 2)),
+                    ))
+                : OutlinedButton.icon(
+                    onPressed: _busy ? null : _uploadReportTemplates,
+                    icon: const Icon(Icons.upload_file, size: 18),
+                    label:
+                        const Text('Загрузить шаблоны с портала'),
                   ),
-                );
-              },
-            ),
-          ],
-        ),
+          ),
+          // Список привязанных шаблонов
+          FutureBuilder<Map<String, dynamic>>(
+            future: service.reportTemplatesStatus(),
+            builder: (ctx, snap) {
+              if (snap.connectionState != ConnectionState.done) {
+                return const SizedBox.shrink();
+              }
+              if (snap.hasError || snap.data == null) {
+                return const SizedBox.shrink();
+              }
+              final templates =
+                  (snap.data!['templates'] as List? ?? const [])
+                      .map((e) => (e as Map).cast<String, dynamic>())
+                      .toList();
+              if (templates.isEmpty) return const SizedBox.shrink();
+              final bound =
+                  templates.where((t) => t['location_id'] != null).toList();
+              final unbound =
+                  templates.where((t) => t['location_id'] == null).toList();
+              return Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Шаблонов: ${templates.length} '
+                      '(привязано: ${bound.length})',
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: cs.onSurface.withAlpha(150)),
+                    ),
+                    if (bound.isNotEmpty)
+                      for (final t in bound)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Row(
+                            children: [
+                              Icon(Icons.check_circle_rounded,
+                                  size: 14, color: AppTheme.green(ctx)),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  '${t['house_name']} (${t['period_label'] ?? ''})',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              ),
+                              InkWell(
+                                onTap: _busy
+                                    ? null
+                                    : () => _deleteReportTemplate(
+                                        t['reporting_period_guid'] ?? ''),
+                                child: Icon(Icons.close_rounded,
+                                    size: 16, color: cs.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
+                        ),
+                    if (unbound.isNotEmpty)
+                      for (final t in unbound)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Row(
+                            children: [
+                              Icon(Icons.warning_amber_rounded,
+                                  size: 14, color: AppTheme.orange(ctx)),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  '${t['file']} — не привязан',
+                                  style: TextStyle(
+                                      fontSize: 12, color: AppTheme.orange(ctx)),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: _busy
+                                    ? null
+                                    : () => _bindReportTemplate(
+                                        t['reporting_period_guid'] ?? '', t['file'] ?? ''),
+                                child: const Text('Привязать',
+                                    style: TextStyle(fontSize: 11)),
+                              ),
+                              InkWell(
+                                onTap: _busy
+                                    ? null
+                                    : () => _deleteReportTemplate(
+                                        t['reporting_period_guid'] ?? ''),
+                                child: Icon(Icons.close_rounded,
+                                    size: 16, color: cs.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
+                        ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ],
       ),
     );
   }
@@ -2210,13 +2186,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             height: 420,
             child: Column(
               children: [
-                TextField(
+                IosSearchBar(
                   controller: controller,
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    prefixIcon: Icon(Icons.search),
-                    hintText: 'Улица, номер дома',
-                  ),
+                  hintText: 'Улица, номер дома',
                   onChanged: (v) => setLocal(() {
                     future = service.searchReportHouses(v.trim());
                   }),
@@ -2393,13 +2365,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             height: 420,
             child: Column(
               children: [
-                TextField(
+                IosSearchBar(
                   controller: controller,
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    prefixIcon: Icon(Icons.search),
-                    hintText: 'Улица, номер дома',
-                  ),
+                  hintText: 'Улица, номер дома',
                   onChanged: (v) => setLocal(() {
                     future = service.searchTemplateHouses(v.trim());
                   }),
@@ -2447,27 +2415,39 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   /// Вход в массовое заполнение данных из выгрузок портала.
   Widget _transferEntry() {
     final cs = Theme.of(context).colorScheme;
-    return Card(
-      elevation: 1,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: ListTile(
-        leading: CircleAvatar(
-          backgroundColor: Colors.teal.withValues(alpha: 0.15),
-          child: const Icon(Icons.sync_alt, color: Colors.teal),
-        ),
-        title: const Text('Массовое заполнение данных',
-            style: TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text(
-          'Три выгрузки личного кабинета — объекты жилищного фонда, ЕЛС и '
-          'лицевые счета — заполняют поля приложения за вас',
-          style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(160)),
-        ),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: _busy
-            ? null
-            : () => Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => const GisTransferScreen(),
-                )),
+    return IosGlassCard(
+      onTap: _busy
+          ? null
+          : () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => const GisTransferScreen(),
+              )),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Row(
+        children: [
+          const IosSquircleIcon(
+            icon: Icons.sync_alt_rounded,
+            color: Colors.teal,
+            size: 38,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Массовое заполнение данных',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 3),
+                Text(
+                  'Три выгрузки личного кабинета — объекты жилищного фонда, ЕЛС и '
+                  'лицевые счета — заполняют поля приложения за вас',
+                  style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(155), height: 1.3),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 6),
+          Icon(Icons.chevron_right_rounded, color: cs.onSurface.withAlpha(90)),
+        ],
       ),
     );
   }
@@ -2484,31 +2464,50 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   Widget _noticesEntry() {
     final cs = Theme.of(context).colorScheme;
     final busy = _busyKind == 'import_notices';
-    return Card(
-      elevation: 1,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: ListTile(
-        leading: CircleAvatar(
-          backgroundColor: Colors.indigo.withValues(alpha: 0.15),
-          child: busy
+    return IosGlassCard(
+      onTap: busy || _busy
+          ? null
+          : () => _import('notices', 'Сведения о внесённой плате'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Row(
+        children: [
+          busy
               ? const SizedBox(
-                  width: 18, height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                  width: 38,
+                  height: 38,
+                  child: Center(
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
                 )
-              : const Icon(Icons.receipt_long_outlined, color: Colors.indigo),
-        ),
-        title: const Text('Сведения о внесённой плате',
-            style: TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text(
-          'Выгрузка из «Реестра извещений о принятии к исполнению '
-          'распоряжений». Без неё квитирование уходит с «квитирование '
-          'возможно? = Нет»: портал не опознаёт платёж по номеру кассы',
-          style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(160)),
-        ),
-        trailing: const Icon(Icons.upload_file),
-        onTap: busy || _busy
-            ? null
-            : () => _import('notices', 'Сведения о внесённой плате'),
+              : const IosSquircleIcon(
+                  icon: Icons.receipt_long_outlined,
+                  color: Colors.indigo,
+                  size: 38,
+                ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Сведения о внесённой плате',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 3),
+                Text(
+                  'Выгрузка из «Реестра извещений о принятии к исполнению '
+                  'распоряжений». Без неё квитирование уходит с «квитирование '
+                  'возможно? = Нет»: портал не опознаёт платёж по номеру кассы',
+                  style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(155), height: 1.3),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 6),
+          Icon(Icons.upload_file_rounded, color: AppTheme.accent(context), size: 22),
+        ],
       ),
     );
   }
@@ -2516,49 +2515,65 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   /// Вход в справочник исполнителей ГИС ЖКХ.
   Widget _executorsEntry() {
     final cs = Theme.of(context).colorScheme;
-    return Card(
-      elevation: 1,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: ListTile(
-        leading: CircleAvatar(
-          backgroundColor: AppTheme.primaryBlue.withAlpha(35),
-          child: const Icon(Icons.badge_outlined,
-              color: AppTheme.primaryBlue, size: 20),
-        ),
-        title: const Text('Исполнители ГИС ЖКХ',
-            style: TextStyle(fontWeight: FontWeight.bold)),
-        subtitle: Text(
-          'От кого уходят ответы на обращения. Заполните до первого '
-          'ответа — дальше исполнитель выбирается из списка.',
-          style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
-        ),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: () => Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const GisExecutorsScreen()),
-        ),
+    return IosGlassCard(
+      onTap: () => Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const GisExecutorsScreen()),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Row(
+        children: [
+          IosSquircleIcon(
+            icon: Icons.badge_outlined,
+            color: AppTheme.accent(context),
+            size: 38,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Исполнители ГИС ЖКХ',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 3),
+                Text(
+                  'От кого уходят ответы на обращения. Заполните до первого '
+                  'ответа — дальше исполнитель выбирается из списка.',
+                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant, height: 1.3),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 6),
+          Icon(Icons.chevron_right_rounded, color: cs.onSurface.withAlpha(90)),
+        ],
       ),
     );
   }
 
   Widget _intro() {
     final cs = Theme.of(context).colorScheme;
-    return Container(
+    final accent = AppTheme.accent(context);
+    return IosGlassCard(
+      tintColor: accent,
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(12),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(Icons.info_outline, size: 18, color: AppTheme.primaryBlue),
-              const SizedBox(width: 8),
+              IosSquircleIcon(
+                icon: Icons.info_outline_rounded,
+                color: accent,
+                size: 28,
+                iconSize: 16,
+              ),
+              const SizedBox(width: 10),
               Text('Как это работает',
                   style: TextStyle(
-                      fontWeight: FontWeight.w600, color: cs.onSurface)),
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                      color: cs.onSurface)),
             ],
           ),
           const SizedBox(height: 8),
@@ -2569,7 +2584,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             'Загрузка читает заполненный шаблон и обновляет записи по '
             'идентификаторам ГИС (ЖКУ, ЕЛС, ФИАС). Пустые ячейки ничего '
             'не затирают.',
-            style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(165)),
+            style: TextStyle(fontSize: 12.5, height: 1.4, color: cs.onSurface.withAlpha(175)),
           ),
         ],
       ),
@@ -2624,92 +2639,86 @@ class _TemplateCard extends StatelessWidget {
     final importing = busyKind == 'import_${info.kind}';
     final blanking = busyKind == 'blank_${info.kind}';
 
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+    return IosGlassCard(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(info.title,
+                    style: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.w600)),
+              ),
+              if (info.version != null)
+                IosStatusPill(
+                  label: 'v${info.version}',
+                  color: cs.onSurfaceVariant,
+                ),
+            ],
+          ),
+          if (!info.available) ...[
+            const SizedBox(height: 8),
+            IosStatusPill(
+              label: 'Шаблон не найден на сервере',
+              color: AppTheme.orange(context),
+              icon: Icons.warning_amber_rounded,
+            ),
+          ],
+          if (info.kind == 'pd') ...[
+            const SizedBox(height: 10),
             Row(
               children: [
+                Icon(Icons.event_rounded, size: 16, color: cs.onSurface.withAlpha(140)),
+                const SizedBox(width: 6),
                 Expanded(
-                  child: Text(info.title,
-                      style: const TextStyle(
-                          fontSize: 15, fontWeight: FontWeight.w600)),
-                ),
-                if (info.version != null)
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: cs.onSurface.withAlpha(18),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text('v${info.version}',
-                        style: TextStyle(
-                            fontSize: 11, color: cs.onSurface.withAlpha(160))),
+                  child: Text(
+                    period == null
+                        ? 'Период: все'
+                        : 'Период: ${_months[period!.month - 1]} ${period!.year}',
+                    style: TextStyle(
+                        fontSize: 12.5, color: cs.onSurface.withAlpha(185)),
                   ),
+                ),
+                if (onClearPeriod != null)
+                  TextButton(
+                      onPressed: busy ? null : onClearPeriod,
+                      child: const Text('Сбросить')),
+                TextButton(
+                    onPressed: busy ? null : onPickPeriod,
+                    child: const Text('Выбрать')),
               ],
             ),
-            if (!info.available) ...[
-              const SizedBox(height: 8),
-              Text('Шаблон не найден на сервере',
-                  style: const TextStyle(
-                      fontSize: 12, color: AppTheme.warningOrange)),
-            ],
-            if (info.kind == 'pd') ...[
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Icon(Icons.event, size: 16, color: cs.onSurface.withAlpha(140)),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      period == null
-                          ? 'Период: все'
-                          : 'Период: ${_months[period!.month - 1]} ${period!.year}',
-                      style: TextStyle(
-                          fontSize: 12, color: cs.onSurface.withAlpha(175)),
-                    ),
-                  ),
-                  if (onClearPeriod != null)
-                    TextButton(
-                        onPressed: busy ? null : onClearPeriod,
-                        child: const Text('Сбросить')),
-                  TextButton(
-                      onPressed: busy ? null : onPickPeriod,
-                      child: const Text('Выбрать')),
-                ],
+          ],
+          if (hint != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              hint!,
+              style: TextStyle(
+                  fontSize: 12, height: 1.35,
+                  color: cs.onSurface.withAlpha(175)),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.icon(
+                onPressed:
+                    (busy || !canExport || !info.available) ? null : onExport,
+                icon: exporting
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.download_rounded, size: 18),
+                label: const Text('Выгрузить'),
               ),
-            ],
-            if (hint != null) ...[
-              const SizedBox(height: 6),
-              Text(
-                hint!,
-                style: TextStyle(
-                    fontSize: 12, height: 1.35,
-                    color: cs.onSurface.withAlpha(175)),
-              ),
-            ],
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                FilledButton.icon(
-                  onPressed:
-                      (busy || !canExport || !info.available) ? null : onExport,
-                  icon: exporting
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.download, size: 18),
-                  label: const Text('Выгрузить'),
-                ),
-                if (importable)
-                  OutlinedButton.icon(
+              if (importable)
+                OutlinedButton.icon(
                   onPressed:
                       (busy || !canImport || !info.available) ? null : onImport,
                   icon: importing
@@ -2717,34 +2726,33 @@ class _TemplateCard extends StatelessWidget {
                           width: 14,
                           height: 14,
                           child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.upload_file, size: 18),
+                      : const Icon(Icons.upload_file_rounded, size: 18),
                   label: const Text('Загрузить'),
                 ),
-                TextButton.icon(
-                  onPressed:
-                      (busy || !canExport || !info.available) ? null : onBlank,
-                  icon: blanking
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.insert_drive_file_outlined, size: 18),
-                  label: const Text('Пустой'),
-                ),
-              ],
-            ),
-            if (!canExport || !canImport) ...[
-              const SizedBox(height: 6),
-              Text(
-                !canExport && !canImport
-                    ? 'Нет прав на обмен данными'
-                    : (!canExport ? 'Нет права на выгрузку' : 'Нет права на загрузку'),
-                style:
-                    TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140)),
+              TextButton.icon(
+                onPressed:
+                    (busy || !canExport || !info.available) ? null : onBlank,
+                icon: blanking
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.insert_drive_file_outlined, size: 18),
+                label: const Text('Пустой'),
               ),
             ],
+          ),
+          if (!canExport || !canImport) ...[
+            const SizedBox(height: 6),
+            Text(
+              !canExport && !canImport
+                  ? 'Нет прав на обмен данными'
+                  : (!canExport ? 'Нет права на выгрузку' : 'Нет права на загрузку'),
+              style:
+                  TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140)),
+            ),
           ],
-        ),
+        ],
       ),
     );
   }

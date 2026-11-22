@@ -4,6 +4,7 @@ import '../providers/auth_providers.dart';
 import '../services/server_manager.dart';
 import '../services/saved_credentials_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 import 'server_list_screen.dart';
 import 'add_server_screen.dart';
 
@@ -104,7 +105,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
         minChildSize: 0.35,
         maxChildSize: 0.85,
         builder: (_, controller) => ClipRRect(
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+          borderRadius: const BorderRadius.vertical(
+            top: Radius.circular(AppTheme.sheetCornerRadius),
+          ),
           child: const ServerListScreen(),
         ),
       ),
@@ -393,75 +396,52 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     Color accentCyan,
     Color mediumNavy,
   ) {
-    return GestureDetector(
+    return IosGlassCard(
       onTap: _openServerList,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        decoration: BoxDecoration(
-          color: isDark
-              ? mediumNavy.withValues(alpha: 0.5)
-              : Colors.white.withValues(alpha: 0.7),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: isDark
-                ? accentCyan.withValues(alpha: 0.12)
-                : accentCyan.withValues(alpha: 0.15),
+      borderRadius: 18,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Row(
+        children: [
+          IosSquircleIcon(
+            icon: Icons.dns_rounded,
+            color: accentCyan,
+            size: 36,
           ),
-          boxShadow: [
-            if (!isDark)
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.04),
-                blurRadius: 10,
-                offset: const Offset(0, 2),
-              ),
-          ],
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: accentCyan.withValues(alpha: isDark ? 0.15 : 0.1),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(
-                Icons.dns_outlined,
-                size: 18,
-                color: accentCyan,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    activeServer?.name ?? 'Сервер не выбран',
-                    style: TextStyle(
-                      color: colorScheme.onSurface,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  activeServer?.name ?? 'Сервер не выбран',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: colorScheme.onSurface,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.2,
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    activeServer?.displayURL ?? 'Нажмите для настройки',
-                    style: TextStyle(
-                      color: colorScheme.onSurface.withValues(alpha: 0.45),
-                      fontSize: 12,
-                    ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  activeServer?.displayURL ?? 'Нажмите для настройки',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: colorScheme.onSurface.withValues(alpha: 0.5),
+                    fontSize: 12,
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-            Icon(
-              Icons.chevron_right_rounded,
-              color: colorScheme.onSurface.withValues(alpha: 0.25),
-              size: 22,
-            ),
-          ],
-        ),
+          ),
+          Icon(
+            Icons.chevron_right_rounded,
+            color: colorScheme.onSurface.withValues(alpha: 0.35),
+            size: 20,
+          ),
+        ],
       ),
     );
   }
@@ -485,42 +465,37 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
       obscureText: obscureText,
       style: TextStyle(
         color: colorScheme.onSurface,
-        fontSize: 15,
+        fontSize: 15.5,
       ),
       decoration: InputDecoration(
         labelText: label,
-        prefixIcon: Icon(icon, color: accentCyan.withValues(alpha: 0.7), size: 22),
+        prefixIcon: Icon(icon, color: accentCyan.withValues(alpha: 0.8), size: 21),
         suffixIcon: suffixIcon,
-        labelStyle: TextStyle(
-          color: colorScheme.onSurface.withValues(alpha: 0.5),
-          fontSize: 14,
-        ),
         filled: true,
         fillColor: isDark
-            ? mediumNavy.withValues(alpha: 0.4)
-            : Colors.white.withValues(alpha: 0.7),
+            ? AppTheme.secondaryDarkBackground.withValues(alpha: 0.85)
+            : Colors.white.withValues(alpha: 0.9),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(16),
           borderSide: BorderSide(
             color: isDark
-                ? Colors.white.withValues(alpha: 0.06)
-                : Colors.black.withValues(alpha: 0.08),
+                ? Colors.white.withAlpha(24)
+                : Colors.black.withAlpha(18),
           ),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(16),
           borderSide: BorderSide(color: accentCyan, width: 1.5),
         ),
         errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: AppTheme.errorRed.withValues(alpha: 0.5)),
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(color: AppTheme.errorRed.withValues(alpha: 0.6)),
         ),
         focusedErrorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(16),
           borderSide: const BorderSide(color: AppTheme.errorRed, width: 1.5),
         ),
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
       ),
       validator: validator,
       textInputAction: textInputAction,
@@ -529,140 +504,121 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
   }
 
   Widget _buildRememberMe(ColorScheme colorScheme, bool isDark, Color accentCyan) {
-    return Row(
-      children: [
-        SizedBox(
-          width: 24,
-          height: 24,
-          child: Checkbox(
-            value: _rememberMe,
-            onChanged: (v) => setState(() => _rememberMe = v ?? false),
-            activeColor: accentCyan,
-            side: BorderSide(
-              color: colorScheme.onSurface.withValues(alpha: 0.3),
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: () => setState(() => _rememberMe = !_rememberMe),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Запомнить логин и пароль',
+                style: TextStyle(
+                  color: colorScheme.onSurface.withValues(alpha: 0.78),
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
             ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        GestureDetector(
-          onTap: () => setState(() => _rememberMe = !_rememberMe),
-          child: Text(
-            'Запомнить логин и пароль',
-            style: TextStyle(
-              color: colorScheme.onSurface.withValues(alpha: 0.7),
-              fontSize: 14,
+            Switch.adaptive(
+              value: _rememberMe,
+              onChanged: (v) => setState(() => _rememberMe = v),
+              activeThumbColor: Colors.white,
+              activeTrackColor: accentCyan,
             ),
-          ),
+          ],
         ),
-      ],
+      ),
     );
   }
 
   Widget _buildSavedAccountsList(bool isDark, Color accentCyan, ColorScheme colorScheme) {
-    const mediumNavy = Color(0xFF142D4A);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Icon(Icons.people_outline, size: 18, color: accentCyan.withValues(alpha: 0.7)),
-            const SizedBox(width: 8),
-            Text(
-              'Сохранённые аккаунты',
-              style: TextStyle(
-                color: colorScheme.onSurface.withValues(alpha: 0.6),
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Row(
+            children: [
+              Text(
+                'СОХРАНЁННЫЕ АККАУНТЫ',
+                style: TextStyle(
+                  color: colorScheme.onSurface.withAlpha(140),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.6,
+                ),
               ),
-            ),
-            const Spacer(),
-            TextButton.icon(
-              onPressed: _confirmDeleteAll,
-              icon: Icon(Icons.delete_outline, size: 16,
-                  color: Colors.red.withValues(alpha: 0.7)),
-              label: Text('Очистить',
-                  style: TextStyle(fontSize: 12,
-                      color: Colors.red.withValues(alpha: 0.7))),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              const Spacer(),
+              TextButton(
+                onPressed: _confirmDeleteAll,
+                style: TextButton.styleFrom(
+                  foregroundColor: AppTheme.red(context),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: const Text('Очистить', style: TextStyle(fontSize: 12.5)),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
         const SizedBox(height: 8),
-        ..._savedCredentials.map((cred) => _buildSavedAccountTile(
-              cred, isDark, accentCyan, colorScheme, mediumNavy)),
-      ],
-    );
-  }
-
-  Widget _buildSavedAccountTile(
-    SavedCredential cred,
-    bool isDark,
-    Color accentCyan,
-    ColorScheme colorScheme,
-    Color mediumNavy,
-  ) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: isDark
-            ? mediumNavy.withValues(alpha: 0.4)
-            : Colors.white.withValues(alpha: 0.7),
-        borderRadius: BorderRadius.circular(12),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: () => _loginWithSaved(cred),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            child: Row(
-              children: [
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: accentCyan.withValues(alpha: isDark ? 0.15 : 0.1),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(Icons.person, size: 20, color: accentCyan),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+        IosGroupedSection(
+          dividerIndent: 58,
+          children: [
+            for (final cred in _savedCredentials)
+              InkWell(
+                onTap: () => _loginWithSaved(cred),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                  child: Row(
                     children: [
-                      Text(
-                        cred.username,
-                        style: TextStyle(
-                          color: colorScheme.onSurface,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
+                      IosSquircleIcon(
+                        icon: Icons.person_rounded,
+                        color: accentCyan,
+                        size: 32,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              cred.username,
+                              style: TextStyle(
+                                color: colorScheme.onSurface,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Text(
+                              cred.serverName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: colorScheme.onSurface.withAlpha(135),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      Text(
-                        cred.serverName,
-                        style: TextStyle(
-                          color: colorScheme.onSurface.withValues(alpha: 0.5),
-                          fontSize: 12,
-                        ),
+                      IosCircleIconButton(
+                        icon: Icons.close_rounded,
+                        tooltip: 'Удалить',
+                        size: 28,
+                        iconSize: 15,
+                        onPressed: () => _deleteSavedCredential(cred),
                       ),
                     ],
                   ),
                 ),
-                IconButton(
-                  icon: Icon(Icons.close, size: 18,
-                      color: colorScheme.onSurface.withValues(alpha: 0.3)),
-                  onPressed: () => _deleteSavedCredential(cred),
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                ),
-              ],
-            ),
-          ),
+              ),
+          ],
         ),
-      ),
+      ],
     );
   }
 

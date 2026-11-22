@@ -5,6 +5,7 @@ import '../../providers/activity_providers.dart';
 import '../../models/activity_models.dart';
 import '../../services/user_service.dart';
 import '../base_card.dart';
+import '../ios_ui.dart';
 import '../user_avatar_widget.dart';
 
 class IncidentActivityCard extends ConsumerWidget {
@@ -23,13 +24,17 @@ class IncidentActivityCard extends ConsumerWidget {
         children: [
           Row(
             children: [
-              Icon(Icons.history, color: Theme.of(context).colorScheme.onSurface.withAlpha(180), size: 20),
-              const SizedBox(width: 8),
+              const IosSquircleIcon(
+                icon: Icons.history_rounded,
+                color: Colors.indigo,
+                size: 30,
+              ),
+              const SizedBox(width: 10),
               Text(
                 'Лента активности',
                 style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
                   color: Theme.of(context).colorScheme.onSurface,
                 ),
               ),

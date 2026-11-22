@@ -19,6 +19,8 @@ import '../providers/offline_edit_permission.dart';
 import '../providers/connectivity_provider.dart';
 import '../utils/offline_write.dart';
 import '../services/chat_read_service.dart';
+import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 import 'incident_form_screen.dart';
 
 class IncidentDetailScreen extends ConsumerStatefulWidget {
@@ -47,9 +49,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        title: const Text('ИНЦИДЕНТ'),
-        backgroundColor: Colors.transparent,
-        elevation: 0,
+        title: const Text('Инцидент'),
       ),
       body: incidentAsync.when(
         data: (incident) => RefreshIndicator(
@@ -63,7 +63,16 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(16.0),
             physics: const AlwaysScrollableScrollPhysics(),
-            child: incident == null ? Center(child: Text('Инцидент не найден', style: TextStyle(color: Theme.of(context).colorScheme.onSurface))) : Column(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: incident == null
+                    ? const IosEmptyState(
+                        icon: Icons.warning_amber_rounded,
+                        iconColor: Colors.orange,
+                        title: 'Инцидент не найден',
+                      )
+                    : Column(
               children: [
                 IncidentHeaderCard(
                   incident: incident,
@@ -184,20 +193,19 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                 const SizedBox(height: 32), // Bottom padding
               ],
             ),
+              ),
+            ),
           ),
         ),
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (err, stack) => Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text('Ошибка загрузки: $err', style: TextStyle(color: Theme.of(context).colorScheme.onSurface)),
-              const SizedBox(height: 16),
-              ElevatedButton(
-                onPressed: () => ref.refresh(singleIncidentProvider(widget.incidentId)),
-                child: const Text('Повторить'),
-              ),
-            ],
+        error: (err, stack) => IosEmptyState(
+          icon: Icons.error_outline_rounded,
+          iconColor: AppTheme.red(context),
+          title: 'Ошибка загрузки',
+          subtitle: '$err',
+          action: FilledButton(
+            onPressed: () => ref.refresh(singleIncidentProvider(widget.incidentId)),
+            child: const Text('Повторить'),
           ),
         ),
       ),

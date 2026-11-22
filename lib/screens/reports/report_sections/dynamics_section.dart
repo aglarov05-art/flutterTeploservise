@@ -1,5 +1,7 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
+import '../../../widgets/ios_ui.dart';
+import '../../../utils/app_theme.dart';
 import '../report_utils.dart';
 import 'section_card.dart';
 
@@ -13,9 +15,7 @@ class DynamicsSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final cs = theme.colorScheme;
-
     // Масштабируем полосы от max(charged, paid), чтобы полоса оплат не вылезала.
     double maxVal = 1;
     for (final p in periods) {
@@ -62,20 +62,15 @@ class DynamicsSection extends StatelessWidget {
                 final chronicShare = (p['chronic_debt_share'] as num?)?.toDouble() ?? 0;
 
                 final collColor = collCurrent >= 80
-                    ? Colors.green
+                    ? AppTheme.green(context)
                     : collCurrent >= 50
-                        ? Colors.orange
-                        : Colors.red;
+                        ? AppTheme.orange(context)
+                        : AppTheme.red(context);
                 final deltaGood = debtDelta <= 0.01;
 
-                return Container(
+                return IosGlassCard(
                   margin: const EdgeInsets.only(bottom: 10),
                   padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    color: cs.surfaceContainerHighest.withAlpha(isDark ? 34 : 22),
-                    border: Border.all(color: cs.onSurface.withAlpha(16)),
-                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -89,34 +84,23 @@ class DynamicsSection extends StatelessWidget {
                           const SizedBox(width: 6),
                           Text('$count ЛС', style: TextStyle(fontSize: 10.5, color: cs.onSurfaceVariant)),
                           const Spacer(),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: (deltaGood ? Colors.green : Colors.red).withAlpha(22),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              'Долг ${debtDelta >= 0 ? "+" : "−"}${fmtMoney(debtDelta.abs())}₽',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                color: deltaGood ? Colors.green : Colors.red,
-                              ),
-                            ),
+                          IosStatusPill(
+                            label: 'Долг ${debtDelta >= 0 ? "+" : "−"}${fmtMoney(debtDelta.abs())}₽',
+                            color: deltaGood ? AppTheme.green(context) : AppTheme.red(context),
                           ),
                         ],
                       ),
                       const SizedBox(height: 8),
 
                       // Полосы Начислено / Оплачено
-                      _miniBar('Начисл.', charged, maxVal, Colors.blue, theme),
+                      _miniBar('Начисл.', charged, maxVal, AppTheme.accent(context), theme),
                       const SizedBox(height: 4),
-                      _miniBar('Оплач.', paid, maxVal, Colors.green, theme),
+                      _miniBar('Оплач.', paid, maxVal, AppTheme.green(context), theme),
                       if (recalc.abs() > 0.01) ...[
                         const SizedBox(height: 3),
                         Text(
                           'Перерасчёт: ${recalc >= 0 ? "+" : "−"}${fmtMoney(recalc.abs())}₽',
-                          style: const TextStyle(fontSize: 10, color: Colors.deepOrange),
+                          style: TextStyle(fontSize: 10, color: AppTheme.orange(context)),
                         ),
                       ],
                       const SizedBox(height: 8),
@@ -129,11 +113,11 @@ class DynamicsSection extends StatelessWidget {
                           _pill('Тек. сбор: ${collCurrent.toStringAsFixed(1)}%', collColor),
                           _pill(
                             'Платили: $paidAcc/$count (${payersShare.toStringAsFixed(0)}%)',
-                            payersShare >= 70 ? Colors.green : payersShare >= 40 ? Colors.orange : Colors.red,
+                            payersShare >= 70 ? AppTheme.green(context) : payersShare >= 40 ? AppTheme.orange(context) : AppTheme.red(context),
                           ),
                           _pill(
                             'Поступ./Нач.: ${cashflow.toStringAsFixed(0)}%',
-                            cashflow > 100 ? Colors.indigo : Colors.blueGrey,
+                            cashflow > 100 ? AppTheme.accent(context) : Colors.blueGrey,
                           ),
                         ],
                       ),
@@ -141,7 +125,7 @@ class DynamicsSection extends StatelessWidget {
                       // Разбивка поступлений месяца
                       if (paid > 0.01 && (paidCur > 0.01 || paidOld > 0.01 || paidAdv > 0.01)) ...[
                         const SizedBox(height: 7),
-                        _stackedBar(paidCur, paidOld, paidAdv),
+                        _stackedBar(context, paidCur, paidOld, paidAdv),
                         const SizedBox(height: 4),
                         Text(
                           'Деньги: текущие ${fmtMoney(paidCur)}₽'
@@ -162,7 +146,7 @@ class DynamicsSection extends StatelessWidget {
                               style: TextStyle(
                                 fontSize: 10.5,
                                 fontWeight: FontWeight.w600,
-                                color: grossDebt > 0 ? Colors.red : Colors.green,
+                                color: grossDebt > 0 ? AppTheme.red(context) : AppTheme.green(context),
                               ),
                             ),
                           ),
@@ -180,7 +164,7 @@ class DynamicsSection extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.w600,
-                            color: Colors.red.withAlpha(210),
+                            color: AppTheme.red(context).withAlpha(210),
                           ),
                         ),
                       ],
@@ -193,20 +177,10 @@ class DynamicsSection extends StatelessWidget {
   }
 
   Widget _pill(String text, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withAlpha(22),
-        borderRadius: BorderRadius.circular(7),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: color),
-      ),
-    );
+    return IosStatusPill(label: text, color: color);
   }
 
-  Widget _stackedBar(double cur, double oldDebt, double adv) {
+  Widget _stackedBar(BuildContext context, double cur, double oldDebt, double adv) {
     final sum = cur + oldDebt + adv;
     if (sum <= 0.01) return const SizedBox.shrink();
     return ClipRRect(
@@ -216,12 +190,12 @@ class DynamicsSection extends StatelessWidget {
           if (cur > 0.01)
             Expanded(
               flex: (cur / sum * 1000).round().clamp(1, 1000),
-              child: Container(height: 5, color: Colors.green),
+              child: Container(height: 5, color: AppTheme.green(context)),
             ),
           if (oldDebt > 0.01)
             Expanded(
               flex: (oldDebt / sum * 1000).round().clamp(1, 1000),
-              child: Container(height: 5, color: Colors.blue),
+              child: Container(height: 5, color: AppTheme.accent(context)),
             ),
           if (adv > 0.01)
             Expanded(

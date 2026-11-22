@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/connectivity_provider.dart';
+import '../utils/app_theme.dart';
+import 'ios_ui.dart';
 
 /// OFFLINE (фаза 6.5): заглушка для разделов, которым нужен сервер
 /// (отчёты, ГИС ЖКХ, импорт, резервные копии, монитор активности).
@@ -21,31 +23,14 @@ class OfflineGuard extends ConsumerWidget {
     final isOffline = ref.watch(isOfflineProvider);
     if (!isOffline) return child;
 
-    final onSurface = Theme.of(context).colorScheme.onSurface;
     return Scaffold(
       appBar: AppBar(title: feature != null ? Text(feature!) : null),
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.cloud_off, size: 64, color: onSurface.withAlpha(110)),
-              const SizedBox(height: 16),
-              Text(
-                'Недоступно без интернета',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: onSurface),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Этот раздел работает с сервером напрямую. '
-                'Откроется автоматически, когда связь восстановится.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: onSurface.withAlpha(150)),
-              ),
-            ],
-          ),
-        ),
+      body: IosEmptyState(
+        icon: Icons.cloud_off_rounded,
+        iconColor: AppTheme.orange(context),
+        title: 'Недоступно без интернета',
+        subtitle: 'Этот раздел работает с сервером напрямую. '
+            'Откроется автоматически, когда связь восстановится.',
       ),
     );
   }

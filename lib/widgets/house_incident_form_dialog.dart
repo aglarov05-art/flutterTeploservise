@@ -11,6 +11,7 @@ import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/incident_types.dart';
 import 'incident_type_picker.dart';
+import 'ios_ui.dart';
 import 'package:image_picker/image_picker.dart';
 
 class HouseIncidentFormDialog extends ConsumerStatefulWidget {
@@ -109,32 +110,43 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
       child: Container(
         width: 500, // Matching other dialog widths
         decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: BorderRadius.circular(20),
+          color: Theme.of(context).scaffoldBackgroundColor,
+          borderRadius: BorderRadius.circular(26),
+          border: Border.all(color: AppTheme.glassBorder(context), width: 0.9),
+          boxShadow: AppTheme.cardShadow(context),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             // Header
             Padding(
-              padding: const EdgeInsets.all(16.0),
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  IconButton(
-                    icon: Icon(Icons.close, color: Theme.of(context).colorScheme.onSurface.withAlpha(140)),
+                  IosCircleIconButton(
+                    icon: Icons.close_rounded,
+                    tooltip: 'Закрыть',
                     onPressed: () => Navigator.pop(context),
                   ),
-                  Text(
-                    'Новый инцидент',
-                    style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 18, fontWeight: FontWeight.bold),
+                  Expanded(
+                    child: Text(
+                      'Новый инцидент',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurface,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.25,
+                      ),
+                    ),
                   ),
                   state.isSaving
                       ? const Padding(
                           padding: EdgeInsets.symmetric(horizontal: 16),
                           child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
                         )
-                      : TextButton(
+                      : FilledButton(
                           onPressed: () async {
                             if (_formKey.currentState?.validate() ?? false) {
                               final success = await controller.save();
@@ -143,7 +155,11 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
                               }
                             }
                           },
-                          child: Text('Сохранить', style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.bold)),
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                          ),
+                          child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
                         ),
                 ],
               ),
@@ -444,32 +460,18 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
   }
 
   Widget _buildSectionTitle(String title) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4, bottom: 8),
-      child: Text(
-        title,
-        style: TextStyle(
-          color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7),
-          fontSize: 13,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
+    return IosSectionHeader(title, padding: const EdgeInsets.fromLTRB(4, 0, 4, 8));
   }
 
   Widget _buildContainer({required Widget child, EdgeInsets padding = const EdgeInsets.all(0)}) {
-    return Container(
-      padding: padding,
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.onSurface.withAlpha(13),
-        borderRadius: BorderRadius.circular(12),
-      ),
+    return IosGlassCard(
+      padding: padding == EdgeInsets.zero ? null : padding,
       child: child,
     );
   }
 
   Widget _buildDivider() {
-    return Divider(height: 1, color: Theme.of(context).colorScheme.onSurface.withAlpha(13), indent: 48, endIndent: 16);
+    return Divider(height: 1, color: Theme.of(context).colorScheme.onSurface.withAlpha(18), indent: 48, endIndent: 16);
   }
 
   Widget _buildRow(String title, String value, {required IconData icon, Widget? trailing, VoidCallback? onTap}) {
@@ -507,12 +509,9 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
           const SizedBox(width: 12),
           Text(title, style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15)),
           const Spacer(),
-          Switch(
+          Switch.adaptive(
             value: value,
             onChanged: onChanged,
-            activeThumbColor: Theme.of(context).colorScheme.surface,
-            activeTrackColor: Colors.blue,
-            inactiveTrackColor: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.2),
           ),
         ],
       ),

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
+import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 
 /// Экран управления жильцами — список, создание, редактирование, блокировка
 class ResidentsManagementScreen extends ConsumerStatefulWidget {
@@ -59,7 +61,6 @@ class _ResidentsManagementScreenState extends ConsumerState<ResidentsManagementS
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Управление жильцами'),
@@ -72,82 +73,94 @@ class _ResidentsManagementScreenState extends ConsumerState<ResidentsManagementS
         icon: const Icon(Icons.person_add),
         label: const Text('Добавить'),
       ),
-      body: Column(
-        children: [
-          // Поиск
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-            child: TextField(
-              controller: _searchCtrl,
-              onChanged: (_) => _onSearchChanged(),
-              decoration: InputDecoration(
-                hintText: 'Поиск по ФИО, логину, адресу, Л/С...',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: _searchCtrl.text.isNotEmpty
-                    ? IconButton(icon: const Icon(Icons.clear), onPressed: () { _searchCtrl.clear(); _load(); })
-                    : null,
-                filled: true,
-                fillColor: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 820),
+          child: Column(
+            children: [
+              // Поиск
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                child: IosSearchBar(
+                  controller: _searchCtrl,
+                  hintText: 'Поиск по ФИО, логину, адресу, Л/С...',
+                  onChanged: (_) {
+                    setState(() {});
+                    _onSearchChanged();
+                  },
+                  onClear: _load,
+                ),
               ),
-            ),
-          ),
-          // Фильтры
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            child: Row(
-              children: [
-                _filterChip('Все', 'all'),
-                const SizedBox(width: 6),
-                _filterChip('Активные', 'ACTIVE'),
-                const SizedBox(width: 6),
-                _filterChip('Заблокированные', 'BLOCKED'),
-                const Spacer(),
-                Text('${_residents.length} чел.', style: TextStyle(color: theme.colorScheme.onSurfaceVariant, fontSize: 12)),
-              ],
-            ),
-          ),
-          // Список
-          Expanded(
-            child: _isLoading
-                ? const Center(child: CircularProgressIndicator())
-                : _error != null
-                    ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
-                        const Icon(Icons.error_outline, size: 48, color: Colors.red),
-                        const SizedBox(height: 8),
-                        Text('Ошибка: $_error', textAlign: TextAlign.center),
-                        const SizedBox(height: 8),
-                        FilledButton(onPressed: _load, child: const Text('Повторить')),
-                      ]))
-                    : _residents.isEmpty
-                        ? const Center(child: Text('Нет жильцов', style: TextStyle(fontSize: 16)))
-                        : RefreshIndicator(
-                            onRefresh: _load,
-                            child: ListView.builder(
-                              padding: const EdgeInsets.fromLTRB(8, 0, 8, 80),
-                              itemCount: _residents.length,
-                              itemBuilder: (ctx, i) => _buildCard(_residents[i]),
+              // Фильтры
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: IosSegmentedControl<String>(
+                        segments: const {
+                          'all': 'Все',
+                          'ACTIVE': 'Активные',
+                          'BLOCKED': 'Блок.',
+                        },
+                        selected: _statusFilter,
+                        onChanged: (v) {
+                          setState(() => _statusFilter = v);
+                          _load();
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    IosStatusPill(
+                      label: '${_residents.length} чел.',
+                      color: AppTheme.accent(context),
+                    ),
+                  ],
+                ),
+              ),
+              // Список
+              Expanded(
+                child: _isLoading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _error != null
+                        ? IosEmptyState(
+                            icon: Icons.error_outline_rounded,
+                            iconColor: AppTheme.red(context),
+                            title: 'Ошибка загрузки',
+                            subtitle: _error!,
+                            action: FilledButton.icon(
+                              onPressed: _load,
+                              icon: const Icon(Icons.refresh_rounded, size: 18),
+                              label: const Text('Повторить'),
                             ),
-                          ),
+                          )
+                        : _residents.isEmpty
+                            ? IosEmptyState(
+                                icon: Icons.people_outline_rounded,
+                                iconColor: AppTheme.accent(context),
+                                title: 'Нет жильцов',
+                                subtitle: _searchCtrl.text.isNotEmpty
+                                    ? 'Попробуйте изменить поисковый запрос'
+                                    : 'Нажмите «Добавить», чтобы создать учётную запись жильца',
+                              )
+                            : RefreshIndicator(
+                                onRefresh: _load,
+                                child: ListView.builder(
+                                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 92),
+                                  itemCount: _residents.length,
+                                  itemBuilder: (ctx, i) => _buildCard(_residents[i]),
+                                ),
+                              ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
 
-  Widget _filterChip(String label, String value) {
-    final selected = _statusFilter == value;
-    return FilterChip(
-      label: Text(label, style: TextStyle(fontSize: 12)),
-      selected: selected,
-      onSelected: (_) {
-        setState(() => _statusFilter = value);
-        _load();
-      },
-    );
-  }
-
   Widget _buildCard(Map<String, dynamic> r) {
+    final cs = Theme.of(context).colorScheme;
     final fullName = r['full_name'] ?? r['username'] ?? '';
     final isBlocked = r['is_blocked'] == true;
     final isActive = r['is_active'] == true;
@@ -163,51 +176,72 @@ class _ResidentsManagementScreenState extends ConsumerState<ResidentsManagementS
     }
     if (account.isNotEmpty) subtitle += subtitle.isNotEmpty ? ' | Л/С: $account' : 'Л/С: $account';
 
-    return Card(
-      margin: const EdgeInsets.symmetric(vertical: 3),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: isBlocked ? const BorderSide(color: Colors.red, width: 1) : BorderSide.none,
-      ),
+    final statusColor = isBlocked
+        ? AppTheme.red(context)
+        : !isActive
+            ? cs.onSurface.withAlpha(110)
+            : AppTheme.green(context);
+
+    return IosGlassCard(
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      tintColor: isBlocked ? AppTheme.red(context) : null,
       child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        leading: CircleAvatar(
-          backgroundColor: isBlocked ? Colors.red : !isActive ? Colors.grey : Colors.green,
-          child: Icon(
-            isBlocked ? Icons.block : Icons.person,
-            color: Colors.white, size: 20,
-          ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        leading: IosSquircleIcon(
+          icon: isBlocked ? Icons.block_rounded : Icons.person_rounded,
+          color: statusColor,
+          size: 38,
         ),
         title: Row(
           children: [
-            Expanded(child: Text(fullName, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14), overflow: TextOverflow.ellipsis)),
-            if (isBlocked) Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(color: Colors.red.shade100, borderRadius: BorderRadius.circular(6)),
-              child: const Text('Заблокирован', style: TextStyle(fontSize: 10, color: Colors.red, fontWeight: FontWeight.w600)),
+            Expanded(
+              child: Text(
+                fullName,
+                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
+            if (isBlocked) ...[
+              const SizedBox(width: 8),
+              IosStatusPill(
+                label: 'Заблокирован',
+                color: AppTheme.red(context),
+              ),
+            ],
           ],
         ),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (subtitle.isNotEmpty) Text(subtitle, style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant), overflow: TextOverflow.ellipsis),
-            if (phone.isNotEmpty) Text('📱 $phone', style: const TextStyle(fontSize: 11)),
-            if (email.isNotEmpty) Text('✉️ $email', style: const TextStyle(fontSize: 11)),
+            if (subtitle.isNotEmpty)
+              Text(
+                subtitle,
+                style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(145)),
+                overflow: TextOverflow.ellipsis,
+              ),
+            if (phone.isNotEmpty) Text('📱 $phone', style: const TextStyle(fontSize: 11.5)),
+            if (email.isNotEmpty) Text('✉️ $email', style: const TextStyle(fontSize: 11.5)),
             if (r['promise_to_pay'] == true)
-              Text('🤝 Обещание оплатить${r['promise_date'] != null ? ' до ${r['promise_date']}' : ''}', style: TextStyle(fontSize: 11, color: Colors.orange[700], fontWeight: FontWeight.w600)),
+              Text(
+                '🤝 Обещание оплатить${r['promise_date'] != null ? ' до ${r['promise_date']}' : ''}',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: AppTheme.orange(context),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
           ],
         ),
         trailing: PopupMenuButton<String>(
           onSelected: (v) => _onAction(v, r),
           itemBuilder: (_) => [
-            const PopupMenuItem(value: 'edit', child: ListTile(dense: true, leading: Icon(Icons.edit), title: Text('Редактировать'))),
+            const PopupMenuItem(value: 'edit', child: ListTile(dense: true, leading: Icon(Icons.edit_rounded), title: Text('Редактировать'))),
             if (!isBlocked)
-              const PopupMenuItem(value: 'block', child: ListTile(dense: true, leading: Icon(Icons.block, color: Colors.red), title: Text('Заблокировать')))
+              const PopupMenuItem(value: 'block', child: ListTile(dense: true, leading: Icon(Icons.block_rounded, color: Colors.red), title: Text('Заблокировать')))
             else
-              const PopupMenuItem(value: 'unblock', child: ListTile(dense: true, leading: Icon(Icons.check_circle, color: Colors.green), title: Text('Разблокировать'))),
-            const PopupMenuItem(value: 'password', child: ListTile(dense: true, leading: Icon(Icons.lock_reset), title: Text('Сменить пароль'))),
-            const PopupMenuItem(value: 'delete', child: ListTile(dense: true, leading: Icon(Icons.delete, color: Colors.red), title: Text('Удалить'))),
+              const PopupMenuItem(value: 'unblock', child: ListTile(dense: true, leading: Icon(Icons.check_circle_rounded, color: Colors.green), title: Text('Разблокировать'))),
+            const PopupMenuItem(value: 'password', child: ListTile(dense: true, leading: Icon(Icons.lock_reset_rounded), title: Text('Сменить пароль'))),
+            const PopupMenuItem(value: 'delete', child: ListTile(dense: true, leading: Icon(Icons.delete_rounded, color: Colors.red), title: Text('Удалить'))),
           ],
         ),
         onTap: () => _editResident(r),
@@ -325,11 +359,11 @@ class _ResidentsManagementScreenState extends ConsumerState<ResidentsManagementS
     final result = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('🔑 Сменить пароль'),
+        title: const Text('Сменить пароль'),
         content: TextField(
           controller: ctrl,
           obscureText: true,
-          decoration: const InputDecoration(labelText: 'Новый пароль', border: OutlineInputBorder()),
+          decoration: const InputDecoration(labelText: 'Новый пароль'),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
@@ -492,7 +526,7 @@ class _ResidentEditDialogState extends State<_ResidentEditDialog> {
 
   Widget _field(TextEditingController ctrl, String label, IconData icon, {bool obscure = false, int maxLines = 1}) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: 10),
       child: TextField(
         controller: ctrl,
         obscureText: obscure,
@@ -500,7 +534,6 @@ class _ResidentEditDialogState extends State<_ResidentEditDialog> {
         decoration: InputDecoration(
           labelText: label,
           prefixIcon: Icon(icon, size: 20),
-          border: const OutlineInputBorder(),
           isDense: true,
         ),
       ),
@@ -551,9 +584,8 @@ class _ResidentEditDialogState extends State<_ResidentEditDialog> {
                           initialValue: _selectedLocationId,
                           isExpanded: true,
                           decoration: const InputDecoration(
-                            labelText: '🏠 Дом',
-                            prefixIcon: Icon(Icons.home, size: 20),
-                            border: OutlineInputBorder(),
+                            labelText: 'Дом',
+                            prefixIcon: Icon(Icons.home_rounded, size: 20),
                             isDense: true,
                           ),
                           items: _locations.map((loc) => DropdownMenuItem<int>(
@@ -580,9 +612,8 @@ class _ResidentEditDialogState extends State<_ResidentEditDialog> {
                               initialValue: _selectedApartment,
                               isExpanded: true,
                               decoration: const InputDecoration(
-                                labelText: '🚪 Квартира',
-                                prefixIcon: Icon(Icons.door_front_door, size: 20),
-                                border: OutlineInputBorder(),
+                                labelText: 'Квартира',
+                                prefixIcon: Icon(Icons.door_front_door_rounded, size: 20),
                                 isDense: true,
                               ),
                               items: _apartments.map((apt) => DropdownMenuItem<String>(
@@ -614,8 +645,8 @@ class _ResidentEditDialogState extends State<_ResidentEditDialog> {
               _field(widget.accountCtrl, 'Лицевой счёт', Icons.receipt),
               const Divider(),
               // Обещание оплатить
-              SwitchListTile(
-                title: const Text('🤝 Обещание оплатить', style: TextStyle(fontSize: 14)),
+              SwitchListTile.adaptive(
+                title: const Text('Обещание оплатить', style: TextStyle(fontSize: 14)),
                 value: _promiseToPay,
                 dense: true,
                 contentPadding: EdgeInsets.zero,
@@ -636,16 +667,20 @@ class _ResidentEditDialogState extends State<_ResidentEditDialog> {
                     },
                     child: InputDecorator(
                       decoration: const InputDecoration(
-                        labelText: '📅 До какого числа',
-                        prefixIcon: Icon(Icons.calendar_today, size: 20),
-                        border: OutlineInputBorder(),
+                        labelText: 'До какого числа',
+                        prefixIcon: Icon(Icons.calendar_today_rounded, size: 19),
                         isDense: true,
                       ),
                       child: Text(
                         _promiseDate != null
                             ? '${_promiseDate!.day.toString().padLeft(2, '0')}.${_promiseDate!.month.toString().padLeft(2, '0')}.${_promiseDate!.year}'
                             : 'Выберите дату',
-                        style: TextStyle(fontSize: 14, color: _promiseDate != null ? null : Colors.grey),
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: _promiseDate != null
+                              ? null
+                              : Theme.of(context).colorScheme.onSurface.withAlpha(120),
+                        ),
                       ),
                     ),
                   ),

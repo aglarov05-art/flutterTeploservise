@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/organization_models.dart';
 import '../services/backup_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 
 final backupsProvider =
     FutureProvider.family<BackupList, int>((ref, orgId) async {
@@ -70,7 +71,6 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
               decoration: const InputDecoration(
                 labelText: 'Примечание (необязательно)',
                 hintText: 'например: перед импортом данных',
-                border: OutlineInputBorder(),
               ),
             ),
           ],
@@ -292,111 +292,132 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
             ),
           ),
         ),
-        data: (list) => ListView(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
-          children: [
-            _intro(list, cs),
-            const SizedBox(height: 18),
-            _sectionTitle('Копии (${list.manual.length} из ${list.limitPerKind})'),
-            if (list.manual.isEmpty)
-              Text('Копий пока нет. Нажмите «Создать копию».',
-                  style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(150)))
-            else
-              ...list.manual.asMap().entries.map(
-                  (e) => _tile(e.value, cs, isLatest: e.key == 0)),
-            if (list.preRestore.isNotEmpty) ...[
-              const SizedBox(height: 18),
-              _sectionTitle('Состояния до откатов'),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text(
-                  'Снимаются автоматически перед каждым откатом. '
-                  'Выберите, чтобы отменить откат.',
-                  style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(150)),
-                ),
-              ),
-              ...list.preRestore.map((b) => _tile(b, cs)),
-            ],
-          ],
+        data: (list) => Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+              children: [
+                _intro(list, cs),
+                const SizedBox(height: 20),
+                IosSectionHeader('Копии (${list.manual.length} из ${list.limitPerKind})'),
+                if (list.manual.isEmpty)
+                  IosGlassCard(
+                    padding: const EdgeInsets.all(20),
+                    child: Text(
+                      'Копий пока нет. Нажмите «Создать копию».',
+                      style: TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(150)),
+                    ),
+                  )
+                else
+                  ...list.manual.asMap().entries.map(
+                      (e) => _tile(e.value, cs, isLatest: e.key == 0)),
+                if (list.preRestore.isNotEmpty) ...[
+                  const SizedBox(height: 20),
+                  const IosSectionHeader('Состояния до откатов'),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: Text(
+                      'Снимаются автоматически перед каждым откатом. '
+                      'Выберите, чтобы отменить откат.',
+                      style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(145)),
+                    ),
+                  ),
+                  ...list.preRestore.map((b) => _tile(b, cs)),
+                ],
+              ],
+            ),
+          ),
         ),
       ),
     );
   }
 
-  Widget _intro(BackupList list, ColorScheme cs) => Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: cs.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(12),
-        ),
+  Widget _intro(BackupList list, ColorScheme cs) => IosGlassCard(
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                const Icon(Icons.apartment, size: 18, color: AppTheme.primaryBlue),
-                const SizedBox(width: 8),
+                IosSquircleIcon(
+                  icon: Icons.apartment_rounded,
+                  color: AppTheme.accent(context),
+                  size: 34,
+                ),
+                const SizedBox(width: 12),
                 Expanded(
-                  child: Text(list.organization,
-                      style: TextStyle(
-                          fontWeight: FontWeight.w600, color: cs.onSurface)),
+                  child: Text(
+                    list.organization,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: cs.onSurface,
+                    ),
+                  ),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             Text(
               'Копия охватывает только эту организацию: дома, котельные, '
               'лицевые счета, начисления, оплаты, инциденты.\n\n'
               'Хранится до ${list.limitPerKind} копий — старые удаляются сами. '
               'Перед откатом текущее состояние сохраняется автоматически.',
-              style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(165)),
+              style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(160), height: 1.38),
             ),
           ],
         ),
       );
 
-  Widget _sectionTitle(String text) => Padding(
-        padding: const EdgeInsets.only(bottom: 10),
-        child: Text(
-          text.toUpperCase(),
-          style: TextStyle(
-            fontSize: 11.5,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0.4,
-            color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-          ),
-        ),
-      );
-
   Widget _tile(BackupInfo b, ColorScheme cs, {bool isLatest = false}) {
     if (b.broken) {
-      return Card(
-        margin: const EdgeInsets.only(bottom: 8),
-        child: ListTile(
-          dense: true,
-          leading: const Icon(Icons.broken_image_outlined,
-              color: AppTheme.errorRed, size: 20),
-          title: Text(b.backupId, style: const TextStyle(fontSize: 12)),
-          subtitle: const Text('Файл повреждён — восстановление невозможно',
-              style: TextStyle(fontSize: 11, color: AppTheme.errorRed)),
-          trailing: IconButton(
-            icon: const Icon(Icons.delete_outline, size: 18),
-            onPressed: _busy ? null : () => _delete(b),
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: IosGlassCard(
+          tintColor: AppTheme.red(context),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              IosSquircleIcon(
+                icon: Icons.broken_image_rounded,
+                color: AppTheme.red(context),
+                size: 34,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(b.backupId, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                    Text(
+                      'Файл повреждён — восстановление невозможно',
+                      style: TextStyle(fontSize: 11.5, color: AppTheme.red(context)),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.delete_outline_rounded, size: 19),
+                onPressed: _busy ? null : () => _delete(b),
+              ),
+            ],
           ),
         ),
       );
     }
 
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: IosGlassCard(
+        padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
         child: Row(
           children: [
-            Icon(
-              b.isPreRestore ? Icons.history : Icons.inventory_2_outlined,
-              size: 20,
-              color: b.isPreRestore ? AppTheme.warningOrange : AppTheme.primaryBlue,
+            IosSquircleIcon(
+              icon: b.isPreRestore ? Icons.history_rounded : Icons.inventory_2_rounded,
+              color: b.isPreRestore ? AppTheme.orange(context) : AppTheme.accent(context),
+              size: 36,
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -405,56 +426,55 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
                 children: [
                   Row(
                     children: [
-                      Text(b.dateLabel,
-                          style: const TextStyle(
-                              fontSize: 13, fontWeight: FontWeight.w500)),
+                      Flexible(
+                        child: Text(
+                          b.dateLabel,
+                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                        ),
+                      ),
                       if (isLatest) ...[
                         const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 1),
-                          decoration: BoxDecoration(
-                            color: AppTheme.successGreen.withAlpha(40),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: const Text('последняя',
-                              style: TextStyle(
-                                  fontSize: 10, color: AppTheme.successGreen)),
+                        IosStatusPill(
+                          label: 'последняя',
+                          color: AppTheme.green(context),
                         ),
                       ],
                     ],
                   ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 3),
                   Text(
                     [
                       '${b.totalRows} записей',
                       b.sizeLabel,
                       if (b.author != null) b.author!,
                     ].join(' · '),
-                    style: TextStyle(
-                        fontSize: 11, color: cs.onSurface.withAlpha(150)),
+                    style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(145)),
                   ),
                   if (b.note != null && b.note!.isNotEmpty)
-                    Text(b.note!,
-                        style: TextStyle(
-                            fontSize: 11,
-                            fontStyle: FontStyle.italic,
-                            color: cs.onSurface.withAlpha(130))),
+                    Text(
+                      b.note!,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontStyle: FontStyle.italic,
+                        color: cs.onSurface.withAlpha(130),
+                      ),
+                    ),
                   if (b.backupId == _lastSafetyId)
-                    const Text('снято перед последним откатом',
-                        style: TextStyle(
-                            fontSize: 10.5, color: AppTheme.warningOrange)),
+                    Text(
+                      'снято перед последним откатом',
+                      style: TextStyle(fontSize: 11, color: AppTheme.orange(context)),
+                    ),
                 ],
               ),
             ),
             IconButton(
-              icon: const Icon(Icons.restore, size: 20),
+              icon: const Icon(Icons.restore_rounded, size: 20),
               tooltip: b.isPreRestore ? 'Отменить откат' : 'Откатиться сюда',
-              color: AppTheme.errorRed,
+              color: AppTheme.red(context),
               onPressed: _busy ? null : () => _restore(b),
             ),
             IconButton(
-              icon: const Icon(Icons.delete_outline, size: 18),
+              icon: const Icon(Icons.delete_outline_rounded, size: 19),
               tooltip: 'Удалить копию',
               onPressed: _busy ? null : () => _delete(b),
             ),

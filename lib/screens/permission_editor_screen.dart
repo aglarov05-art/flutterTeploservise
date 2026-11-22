@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../services/user_service.dart';
+import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 
 /// Текст ошибки от сервера, а не `DioException.message`.
 ///
@@ -235,37 +237,22 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
             height: MediaQuery.of(ctx).size.height * 0.78,
             child: Column(
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.history, color: Colors.indigo),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'Журнал изменений прав',
-                          style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close),
-                        onPressed: () => Navigator.pop(ctx),
-                      ),
-                    ],
-                  ),
+                const IosSheetHeader(
+                  title: 'Журнал изменений прав',
+                  icon: Icons.history_rounded,
+                  iconColor: AppTheme.systemIndigo,
                 ),
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                  child: SegmentedButton<bool>(
-                    segments: [
-                      ButtonSegment(value: true, label: Text(widget.userName, overflow: TextOverflow.ellipsis)),
-                      const ButtonSegment(value: false, label: Text('Все пользователи')),
-                    ],
-                    selected: {onlyThisUser},
-                    onSelectionChanged: (v) => setSheetState(() => onlyThisUser = v.first),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                  child: IosSegmentedControl<bool>(
+                    segments: {
+                      true: widget.userName,
+                      false: 'Все пользователи',
+                    },
+                    selected: onlyThisUser,
+                    onChanged: (v) => setSheetState(() => onlyThisUser = v),
                   ),
                 ),
-                const Divider(height: 12),
                 Expanded(
                   child: FutureBuilder<Response>(
                     future: future,
@@ -363,26 +350,11 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
           builder: (ctx, snap) {
             return Column(
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.layers_outlined, color: Colors.indigo),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'Применить пресет роли',
-                          style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close),
-                        onPressed: () => Navigator.pop(ctx),
-                      ),
-                    ],
-                  ),
+                const IosSheetHeader(
+                  title: 'Применить пресет роли',
+                  icon: Icons.layers_rounded,
+                  iconColor: AppTheme.systemIndigo,
                 ),
-                const Divider(height: 1),
                 Expanded(
                   child: snap.connectionState == ConnectionState.waiting
                       ? const Center(child: CircularProgressIndicator())
@@ -489,125 +461,132 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   }
 
   Widget _buildError() {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.warning_amber_rounded, size: 48, color: Colors.orange),
-          const SizedBox(height: 16),
-          Text(_error!, textAlign: TextAlign.center),
-          const SizedBox(height: 16),
-          ElevatedButton(onPressed: _load, child: const Text('Повторить')),
-        ],
-      ),
+    return IosEmptyState(
+      icon: Icons.warning_amber_rounded,
+      iconColor: AppTheme.orange(context),
+      title: 'Не удалось загрузить права',
+      subtitle: _error,
+      action: FilledButton(onPressed: _load, child: const Text('Повторить')),
     );
   }
 
   Widget _buildContent(ThemeData theme) {
-    return ListView(
-      children: [
-        // Preset header
-        if (_roleName != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: Card(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+    final accent = AppTheme.accent(context);
+    final orange = AppTheme.orange(context);
+
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 680),
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+          children: [
+            // Preset header
+            if (_roleName != null) ...[
+              IosGlassCard(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
                 child: Row(
                   children: [
-                    Icon(Icons.shield_outlined, color: theme.colorScheme.primary),
+                    IosSquircleIcon(
+                      icon: Icons.shield_rounded,
+                      color: accent,
+                      size: 38,
+                    ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text('Базовый пресет', style: theme.textTheme.labelSmall),
-                          Text(_roleName!, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+                          Text(
+                            _roleName!,
+                            style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                          ),
                         ],
                       ),
                     ),
                     OutlinedButton(
                       onPressed: _isSaving ? null : _resetToPreset,
-                      child: const Text('Сбросить', style: TextStyle(fontSize: 12)),
+                      child: const Text('Сбросить', style: TextStyle(fontSize: 12.5)),
                     ),
                   ],
                 ),
               ),
-            ),
-          ),
+              const SizedBox(height: 12),
+            ],
 
-        // Матрица действует на всех, включая администратора. Предупреждаем
-        // о единственном необратимом действии: снятие права управления
-        // правами у самого себя или у последнего владельца сервер отклонит.
-        if (_isAdmin || _isSelf)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: Colors.amber.withAlpha(30),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.amber.withAlpha(90)),
+            if (_isAdmin || _isSelf) ...[
+              IosGlassCard(
+                tintColor: orange,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.warning_amber_rounded, size: 20, color: orange),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _isSelf
+                            ? 'Это ваши права. Ограничения подействуют и на вас. '
+                              'Право «Управление матрицей прав» себе снять нельзя — '
+                              'иначе вы потеряете доступ к этому экрану.'
+                            : 'Роль «Администратор» больше не даёт обхода: '
+                              'выключенные тумблеры ограничат и этого пользователя.',
+                        style: theme.textTheme.bodySmall?.copyWith(height: 1.38),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Icon(Icons.warning_amber_rounded, size: 18, color: Colors.amber.shade800),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    _isSelf
-                        ? 'Это ваши права. Ограничения подействуют и на вас. '
-                          'Право «Управление матрицей прав» себе снять нельзя — '
-                          'иначе вы потеряете доступ к этому экрану.'
-                        : 'Роль «Администратор» больше не даёт обхода: '
-                          'выключенные тумблеры ограничат и этого пользователя.',
-                    style: theme.textTheme.bodySmall?.copyWith(height: 1.35),
-                  ),
-                ),
-              ]),
-            ),
-          ),
+              const SizedBox(height: 18),
+            ],
 
-        // Permission sections
-        for (final section in _sections) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 20, 16, 4),
-            child: Row(
-              children: [
-                Icon(section.icon, size: 18, color: theme.colorScheme.secondary),
-                const SizedBox(width: 8),
-                Text(
-                  section.title,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.bold,
-                    color: theme.colorScheme.secondary,
-                  ),
+            // Permission sections
+            for (final section in _sections) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
+                child: Row(
+                  children: [
+                    Icon(section.icon, size: 16, color: accent),
+                    const SizedBox(width: 7),
+                    Text(
+                      section.title.toUpperCase(),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.6,
+                        color: theme.colorScheme.onSurface.withAlpha(145),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
-          Card(
-            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: Column(
-              children: [
-                for (int i = 0; i < section.items.length; i++) ...[
-                  SwitchListTile(
-                    title: Text(section.items[i].title, style: const TextStyle(fontSize: 14)),
-                    subtitle: Text(section.items[i].description, style: const TextStyle(fontSize: 11)),
-                    value: _values[section.items[i].key] ?? false,
-                    activeThumbColor: Colors.green,
-                    onChanged: (val) {
-                      setState(() => _values[section.items[i].key] = val);
-                    },
-                  ),
-                  if (i < section.items.length - 1)
-                    const Divider(height: 1, indent: 16, endIndent: 16),
+              ),
+              IosGroupedSection(
+                dividerIndent: 16,
+                children: [
+                  for (final item in section.items)
+                    SwitchListTile.adaptive(
+                      title: Text(item.title,
+                          style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500)),
+                      subtitle: Text(item.description,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: theme.colorScheme.onSurface.withAlpha(135),
+                          )),
+                      value: _values[item.key] ?? false,
+                      activeThumbColor: Colors.white,
+                      activeTrackColor: AppTheme.green(context),
+                      onChanged: (val) {
+                        setState(() => _values[item.key] = val);
+                      },
+                    ),
                 ],
-              ],
-            ),
-          ),
-        ],
-        const SizedBox(height: 32),
-      ],
+              ),
+              const SizedBox(height: 18),
+            ],
+          ],
+        ),
+      ),
     );
   }
 

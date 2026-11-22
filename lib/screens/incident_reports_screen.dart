@@ -10,6 +10,7 @@ import '../services/incident_report_service.dart';
 import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 
 final shiftsProvider = FutureProvider<List<ShiftInfo>>((ref) async {
   ref.watch(currentOrganizationProvider); // сброс кэша при смене организации
@@ -303,91 +304,82 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
       ),
       body: shifts.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(Icons.error_outline, size: 42, color: AppTheme.errorRed),
-                const SizedBox(height: 12),
-                Text(_errorText(e), textAlign: TextAlign.center),
-                const SizedBox(height: 14),
-                OutlinedButton(
-                  onPressed: () => ref.invalidate(shiftsProvider),
-                  child: const Text('Повторить'),
-                ),
-              ],
-            ),
+        error: (e, _) => IosEmptyState(
+          icon: Icons.error_outline_rounded,
+          iconColor: AppTheme.red(context),
+          title: 'Ошибка загрузки',
+          subtitle: _errorText(e),
+          action: OutlinedButton(
+            onPressed: () => ref.invalidate(shiftsProvider),
+            child: const Text('Повторить'),
           ),
         ),
         data: (list) {
           final current = list.isNotEmpty ? list.first : null;
           final past = list.length > 1 ? list.sublist(1) : const <ShiftInfo>[];
 
-          return ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              if (current != null) _currentShiftCard(current, cs),
-              const SizedBox(height: 22),
-              _sectionTitle('Прошлые смены'),
-              if (past.isEmpty)
-                Text('Пока нет данных',
-                    style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(150)))
-              else
-                ...past.map((s) => _shiftTile(s, cs)),
-              const SizedBox(height: 22),
-              _sectionTitle('Отчёт за период'),
-              _periodCard(cs),
-              const SizedBox(height: 24),
-            ],
+          return Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  if (current != null) _currentShiftCard(current, cs),
+                  const SizedBox(height: 22),
+                  const IosSectionHeader('Прошлые смены', padding: EdgeInsets.fromLTRB(4, 0, 4, 8)),
+                  if (past.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Text('Пока нет данных',
+                          style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(150))),
+                    )
+                  else
+                    ...past.map((s) => _shiftTile(s, cs)),
+                  const SizedBox(height: 22),
+                  const IosSectionHeader('Отчёт за период', padding: EdgeInsets.fromLTRB(4, 0, 4, 8)),
+                  _periodCard(cs),
+                  const SizedBox(height: 24),
+                ],
+              ),
+            ),
           );
         },
       ),
     );
   }
 
-  Widget _sectionTitle(String text) => Padding(
-        padding: const EdgeInsets.only(bottom: 10),
-        child: Text(
-          text.toUpperCase(),
-          style: TextStyle(
-            fontSize: 11.5,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0.5,
-            color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-          ),
-        ),
-      );
-
   Widget _currentShiftCard(ShiftInfo s, ColorScheme cs) {
-    return Container(
+    final accent = AppTheme.accent(context);
+    return IosGlassCard(
+      tintColor: accent,
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [AppTheme.primaryBlue.withAlpha(30), cs.surfaceContainerHighest],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppTheme.primaryBlue.withAlpha(60)),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(Icons.badge_outlined, size: 18, color: AppTheme.primaryBlue),
-              const SizedBox(width: 8),
-              Text('Текущее дежурство',
-                  style: TextStyle(
-                      fontSize: 14, fontWeight: FontWeight.w600, color: cs.onSurface)),
+              IosSquircleIcon(
+                icon: Icons.badge_outlined,
+                color: accent,
+                size: 32,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Текущее дежурство',
+                        style: TextStyle(
+                            fontSize: 15.5, fontWeight: FontWeight.w700, color: cs.onSurface)),
+                    const SizedBox(height: 2),
+                    Text(s.label,
+                        style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(165))),
+                  ],
+                ),
+              ),
             ],
           ),
-          const SizedBox(height: 6),
-          Text(s.label,
-              style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(175))),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           Wrap(
             spacing: 14,
             runSpacing: 6,
@@ -510,9 +502,8 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
       decoration: InputDecoration(
         labelText: label,
         isDense: true,
-        border: const OutlineInputBorder(),
         contentPadding:
-            const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       ),
       style: const TextStyle(fontSize: 12.5),
       items: [
@@ -549,24 +540,24 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
 
   Widget _shiftTile(ShiftInfo s, ColorScheme cs) {
     final empty = s.total == 0;
-    return Card(
+    return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 8),
       child: ListTile(
         dense: true,
         onTap: _busy ? null : () => _preview(shiftDate: s.shiftDate),
-        leading: Icon(
-          empty ? Icons.check_circle_outline : Icons.warning_amber_rounded,
-          color: empty ? cs.onSurface.withAlpha(90) : AppTheme.warningOrange,
-          size: 20,
+        leading: IosSquircleIcon(
+          icon: empty ? Icons.check_circle_outline_rounded : Icons.warning_amber_rounded,
+          color: empty ? AppTheme.green(context) : AppTheme.orange(context),
+          size: 30,
         ),
-        title: Text(s.label, style: const TextStyle(fontSize: 12.5)),
+        title: Text(s.label, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500)),
         subtitle: Text(
           empty
               ? 'инцидентов не было'
               : 'инцидентов ${s.total} · аварий ${s.boilerFailures} · '
                   'домов ${s.housesAffected}'
                   '${s.stillActive > 0 ? " · не закрыто ${s.stillActive}" : ""}',
-          style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(150)),
+          style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(150)),
         ),
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
@@ -600,76 +591,76 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
 
   Widget _periodCard(ColorScheme cs) {
     final range = _range;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            InkWell(
-              onTap: _busy ? null : _pickRange,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Row(
-                  children: [
-                    Icon(Icons.date_range, size: 18, color: cs.onSurface.withAlpha(150)),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        range == null
-                            ? 'Выбрать период'
-                            : '${_fmt(range.start)} — ${_fmt(range.end)}',
-                        style: const TextStyle(fontSize: 13),
-                      ),
+    return IosGlassCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            onTap: _busy ? null : _pickRange,
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                children: [
+                  IosSquircleIcon(
+                    icon: Icons.date_range_rounded,
+                    color: AppTheme.accent(context),
+                    size: 30,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      range == null
+                          ? 'Выбрать период'
+                          : '${_fmt(range.start)} — ${_fmt(range.end)}',
+                      style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500),
                     ),
-                    Icon(Icons.chevron_right, color: cs.onSurface.withAlpha(90)),
-                  ],
-                ),
+                  ),
+                  Icon(Icons.chevron_right_rounded, color: cs.onSurface.withAlpha(90)),
+                ],
               ),
             ),
-            const Divider(height: 14),
-            Text('Какие инциденты включить',
-                style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(150))),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              children: [
-                _filterChip('Все', null),
-                _filterChip('Активные', 'active'),
-                _filterChip('Завершённые', 'finished'),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: (_busy || range == null) ? null : () => _preview(),
-                    icon: const Icon(Icons.visibility_outlined, size: 18),
-                    label: const Text('Посмотреть'),
-                  ),
+          ),
+          const Divider(height: 18),
+          Text('Какие инциденты включить',
+              style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(150))),
+          const SizedBox(height: 10),
+          IosSegmentedControl<String?>(
+            segments: const {
+              null: 'Все',
+              'active': 'Активные',
+              'finished': 'Завершённые',
+            },
+            selected: _statusFilter,
+            onChanged: (v) {
+              if (!_busy) setState(() => _statusFilter = v);
+            },
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: (_busy || range == null) ? null : () => _preview(),
+                  icon: const Icon(Icons.visibility_outlined, size: 18),
+                  label: const Text('Посмотреть'),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: (_busy || range == null) ? null : _exportPeriod,
-                    icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
-                    label: const Text('PDF'),
-                  ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: (_busy || range == null) ? null : _exportPeriod,
+                  icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                  label: const Text('PDF'),
                 ),
-              ],
-            ),
-          ],
-        ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
-
-  Widget _filterChip(String label, String? value) => ChoiceChip(
-        label: Text(label, style: const TextStyle(fontSize: 12)),
-        selected: _statusFilter == value,
-        onSelected: _busy ? null : (_) => setState(() => _statusFilter = value),
-      );
 
   String _fmt(DateTime d) =>
       '${d.day.toString().padLeft(2, '0')}.'

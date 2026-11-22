@@ -7,6 +7,7 @@ import '../models/api_models.dart';
 import '../providers/user_presence_provider.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import 'ios_ui.dart';
 import 'user_avatar_widget.dart';
 
 /// Открывает модальную панель диагностики WebSocket-соединений.
@@ -232,17 +233,18 @@ class _WebSocketDiagnosticsSheetState
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final sheetBg = isDark ? const Color(0xFF161618) : const Color(0xFFF5F5F7);
-    final cardBg = isDark ? const Color(0xFF222226) : Colors.white;
-    final borderColor =
-        isDark ? Colors.white.withAlpha(20) : Colors.black.withAlpha(18);
+    final sheetBg = isDark ? AppTheme.darkBackground : AppTheme.lightBackground;
+    final cardBg = theme.colorScheme.surface;
+    final borderColor = AppTheme.glassBorder(context);
     final subtleText = theme.colorScheme.onSurface.withAlpha(145);
 
     return Container(
       height: MediaQuery.of(context).size.height * 0.84,
       decoration: BoxDecoration(
         color: sheetBg,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: const BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
       ),
       child: Column(
         children: [
@@ -273,7 +275,7 @@ class _WebSocketDiagnosticsSheetState
                       workerId: workerId,
                       subtleText: subtleText,
                     ),
-                    Divider(height: 1, color: borderColor),
+                    Divider(height: 0.75, thickness: 0.75, color: borderColor),
                     Expanded(
                       child: _buildBody(
                         context,
@@ -304,21 +306,13 @@ class _WebSocketDiagnosticsSheetState
         : null;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+      padding: const EdgeInsets.fromLTRB(16, 10, 12, 12),
       child: Row(
         children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: Colors.teal.withAlpha(32),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: const Icon(
-              Icons.hub_outlined,
-              color: Colors.tealAccent,
-              size: 22,
-            ),
+          const IosSquircleIcon(
+            icon: Icons.hub_outlined,
+            color: Colors.teal,
+            size: 38,
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -327,7 +321,11 @@ class _WebSocketDiagnosticsSheetState
               children: [
                 const Text(
                   'Диагностика WebSocket',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.25,
+                  ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -340,8 +338,8 @@ class _WebSocketDiagnosticsSheetState
                         height: 7,
                         decoration: BoxDecoration(
                           color: redisConnected
-                              ? AppTheme.successGreen
-                              : AppTheme.warningOrange,
+                              ? AppTheme.green(context)
+                              : AppTheme.orange(context),
                           shape: BoxShape.circle,
                         ),
                       ),
@@ -368,20 +366,28 @@ class _WebSocketDiagnosticsSheetState
               ],
             ),
           ),
-          IconButton(
-            icon: _isRefreshing
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
+          _isRefreshing
+              ? const SizedBox(
+                  width: 34,
+                  height: 34,
+                  child: Padding(
+                    padding: EdgeInsets.all(8),
                     child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.refresh_rounded),
-            tooltip: 'Обновить',
-            onPressed: _isRefreshing ? null : _refresh,
-          ),
-          IconButton(
-            icon: const Icon(Icons.close_rounded),
+                  ),
+                )
+              : IosCircleIconButton(
+                  icon: Icons.refresh_rounded,
+                  tooltip: 'Обновить',
+                  size: 32,
+                  iconSize: 18,
+                  onPressed: _refresh,
+                ),
+          const SizedBox(width: 6),
+          IosCircleIconButton(
+            icon: Icons.close_rounded,
             tooltip: 'Закрыть',
+            size: 32,
+            iconSize: 18,
             onPressed: () => Navigator.of(context).pop(),
           ),
         ],
@@ -405,34 +411,15 @@ class _WebSocketDiagnosticsSheetState
       final msg = err is DioException && err.response?.data is Map
           ? (err.response?.data['detail'] ?? err.message)
           : '$err';
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.cloud_off_rounded,
-                  size: 44, color: AppTheme.errorRed),
-              const SizedBox(height: 12),
-              const Text(
-                'Не удалось загрузить диагностику',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '$msg',
-                style: TextStyle(fontSize: 13, color: subtleText),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: _refresh,
-                icon: const Icon(Icons.refresh_rounded, size: 18),
-                label: const Text('Повторить'),
-              ),
-            ],
-          ),
+      return IosEmptyState(
+        icon: Icons.cloud_off_rounded,
+        iconColor: AppTheme.red(context),
+        title: 'Не удалось загрузить диагностику',
+        subtitle: '$msg',
+        action: FilledButton.icon(
+          onPressed: _refresh,
+          icon: const Icon(Icons.refresh_rounded, size: 18),
+          label: const Text('Повторить'),
         ),
       );
     }
@@ -442,171 +429,155 @@ class _WebSocketDiagnosticsSheetState
 
     return RefreshIndicator(
       onRefresh: _refresh,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
-        children: [
-          // ── 2×2 KPI карточки (без переносов слов) ──
-          Row(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
             children: [
-              Expanded(
-                child: _KpiCard(
-                  label: 'Сотрудников онлайн',
-                  value: parsed.onlineUsers,
-                  icon: Icons.people_alt_outlined,
-                  accent: AppTheme.successGreen,
-                  cardBg: cardBg,
-                  borderColor: borderColor,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _KpiCard(
-                  label: 'Устройств в сети',
-                  value: parsed.onlineDevices,
-                  icon: Icons.devices_outlined,
-                  accent: AppTheme.primaryBlue,
-                  cardBg: cardBg,
-                  borderColor: borderColor,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: _KpiCard(
-                  label: 'В очереди доставки',
-                  value: parsed.pendingMessages,
-                  icon: Icons.mark_chat_unread_outlined,
-                  accent: AppTheme.warningOrange,
-                  cardBg: cardBg,
-                  borderColor: borderColor,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _KpiCard(
-                  label: 'Разрывов связи',
-                  value: parsed.totalDisconnects,
-                  icon: Icons.link_off_rounded,
-                  accent: AppTheme.errorRed,
-                  cardBg: cardBg,
-                  borderColor: borderColor,
-                ),
-              ),
-            ],
-          ),
-
-          // ── Раздел 1: Сейчас онлайн ──
-          const SizedBox(height: 22),
-          _SectionTitle(
-            title: 'Сейчас онлайн',
-            count: parsed.connections.length,
-          ),
-          const SizedBox(height: 8),
-          if (parsed.connections.isEmpty)
-            _EmptyBanner(
-              icon: Icons.wifi_tethering_off_rounded,
-              color: subtleText,
-              title: 'Нет активных подключений',
-              subtitle:
-                  'Ни одно устройство вашей организации сейчас не держит WebSocket-канал.',
-              cardBg: cardBg,
-              borderColor: borderColor,
-            )
-          else
-            ...parsed.connections.map(
-              (conn) => _OnlineUserCard(
-                conn: conn,
-                cardBg: cardBg,
-                borderColor: borderColor,
-                subtleText: subtleText,
-                onCopyDeviceId: _copyDeviceId,
-              ),
-            ),
-
-          // ── Раздел 2: Причины отключений ──
-          const SizedBox(height: 20),
-          _SectionTitle(
-            title: 'Причины отключений',
-            count: parsed.reasons.length,
-          ),
-          const SizedBox(height: 8),
-          if (parsed.reasons.isEmpty)
-            _EmptyBanner(
-              icon: Icons.verified_outlined,
-              color: AppTheme.successGreen,
-              title: 'Разрывов не зафиксировано',
-              subtitle:
-                  'Соединения работают стабильно с момента последнего запуска сервера.',
-              cardBg: cardBg,
-              borderColor: borderColor,
-            )
-          else
-            ...parsed.reasons.map(
-              (r) => _ReasonCard(
-                item: r,
-                cardBg: cardBg,
-                borderColor: borderColor,
-                subtleText: subtleText,
-              ),
-            ),
-
-          // ── Раздел 3: Последние отключения ──
-          if (parsed.recentDisconnects.isNotEmpty) ...[
-            const SizedBox(height: 20),
-            _SectionTitle(
-              title: 'Последние отключения',
-              count: parsed.recentDisconnects.length,
-            ),
-            const SizedBox(height: 8),
-            ...parsed.recentDisconnects.map(
-              (ev) => _DisconnectEventCard(
-                event: ev,
-                cardBg: cardBg,
-                borderColor: borderColor,
-                subtleText: subtleText,
-                onCopyDeviceId: _copyDeviceId,
-              ),
-            ),
-          ],
-
-          // ── Подсказка ──
-          const SizedBox(height: 20),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppTheme.primaryBlue.withAlpha(18),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AppTheme.primaryBlue.withAlpha(45)),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Icon(
-                  Icons.info_outline_rounded,
-                  size: 18,
-                  color: AppTheme.primaryBlue,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Отображаются только сотрудники вашей организации. '
-                    'Код 1006 обычно появляется при сворачивании приложения на телефоне '
-                    'или переключении между Wi-Fi и мобильной сетью — переподключение '
-                    'происходит автоматически.',
-                    style: TextStyle(
-                      fontSize: 12,
-                      height: 1.35,
-                      color: subtleText,
+              // ── 2×2 KPI карточки (без переносов слов) ──
+              Row(
+                children: [
+                  Expanded(
+                    child: _KpiCard(
+                      label: 'Сотрудников онлайн',
+                      value: parsed.onlineUsers,
+                      icon: Icons.people_alt_outlined,
+                      accent: AppTheme.green(context),
                     ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _KpiCard(
+                      label: 'Устройств в сети',
+                      value: parsed.onlineDevices,
+                      icon: Icons.devices_outlined,
+                      accent: AppTheme.accent(context),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: _KpiCard(
+                      label: 'В очереди доставки',
+                      value: parsed.pendingMessages,
+                      icon: Icons.mark_chat_unread_outlined,
+                      accent: AppTheme.orange(context),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _KpiCard(
+                      label: 'Разрывов связи',
+                      value: parsed.totalDisconnects,
+                      icon: Icons.link_off_rounded,
+                      accent: AppTheme.red(context),
+                    ),
+                  ),
+                ],
+              ),
+
+              // ── Раздел 1: Сейчас онлайн ──
+              const SizedBox(height: 22),
+              _SectionTitle(
+                title: 'Сейчас онлайн',
+                count: parsed.connections.length,
+              ),
+              const SizedBox(height: 8),
+              if (parsed.connections.isEmpty)
+                _EmptyBanner(
+                  icon: Icons.wifi_tethering_off_rounded,
+                  color: subtleText,
+                  title: 'Нет активных подключений',
+                  subtitle:
+                      'Ни одно устройство вашей организации сейчас не держит WebSocket-канал.',
+                )
+              else
+                ...parsed.connections.map(
+                  (conn) => _OnlineUserCard(
+                    conn: conn,
+                    cardBg: cardBg,
+                    subtleText: subtleText,
+                    onCopyDeviceId: _copyDeviceId,
+                  ),
+                ),
+
+              // ── Раздел 2: Причины отключений ──
+              const SizedBox(height: 20),
+              _SectionTitle(
+                title: 'Причины отключений',
+                count: parsed.reasons.length,
+              ),
+              const SizedBox(height: 8),
+              if (parsed.reasons.isEmpty)
+                _EmptyBanner(
+                  icon: Icons.verified_outlined,
+                  color: AppTheme.green(context),
+                  title: 'Разрывов не зафиксировано',
+                  subtitle:
+                      'Соединения работают стабильно с момента последнего запуска сервера.',
+                )
+              else
+                ...parsed.reasons.map(
+                  (r) => _ReasonCard(
+                    item: r,
+                    subtleText: subtleText,
+                  ),
+                ),
+
+              // ── Раздел 3: Последние отключения ──
+              if (parsed.recentDisconnects.isNotEmpty) ...[
+                const SizedBox(height: 20),
+                _SectionTitle(
+                  title: 'Последние отключения',
+                  count: parsed.recentDisconnects.length,
+                ),
+                const SizedBox(height: 8),
+                ...parsed.recentDisconnects.map(
+                  (ev) => _DisconnectEventCard(
+                    event: ev,
+                    subtleText: subtleText,
+                    onCopyDeviceId: _copyDeviceId,
                   ),
                 ),
               ],
-            ),
+
+              // ── Подсказка ──
+              const SizedBox(height: 20),
+              IosGlassCard(
+                tintColor: AppTheme.accent(context),
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.info_outline_rounded,
+                      size: 18,
+                      color: AppTheme.accent(context),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Отображаются только сотрудники вашей организации. '
+                        'Код 1006 обычно появляется при сворачивании приложения на телефоне '
+                        'или переключении между Wi-Fi и мобильной сетью — переподключение '
+                        'происходит автоматически.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          height: 1.35,
+                          color: subtleText,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -943,41 +914,29 @@ class _KpiCard extends StatelessWidget {
   final int value;
   final IconData icon;
   final Color accent;
-  final Color cardBg;
-  final Color borderColor;
 
   const _KpiCard({
     required this.label,
     required this.value,
     required this.icon,
     required this.accent,
-    required this.cardBg,
-    required this.borderColor,
   });
 
   @override
   Widget build(BuildContext context) {
     final subtle = Theme.of(context).colorScheme.onSurface.withAlpha(155);
-    return Container(
+    return IosGlassCard(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: borderColor),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Container(
-                width: 30,
-                height: 30,
-                decoration: BoxDecoration(
-                  color: accent.withAlpha(30),
-                  borderRadius: BorderRadius.circular(9),
-                ),
-                child: Icon(icon, size: 17, color: accent),
+              IosSquircleIcon(
+                icon: icon,
+                color: accent,
+                size: 32,
+                iconSize: 17,
               ),
               const Spacer(),
               Text(
@@ -1016,29 +975,22 @@ class _SectionTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final subtle = Theme.of(context).colorScheme.onSurface.withAlpha(140);
-    return Row(
-      children: [
-        Text(
-          title,
-          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(width: 8),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-          decoration: BoxDecoration(
-            color: subtle.withAlpha(32),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Text(
-            '$count',
-            style: TextStyle(
-              fontSize: 11,
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Row(
+        children: [
+          Text(
+            title,
+            style: const TextStyle(
+              fontSize: 15,
               fontWeight: FontWeight.w700,
-              color: subtle,
+              letterSpacing: -0.2,
             ),
           ),
-        ),
-      ],
+          const SizedBox(width: 8),
+          IosStatusPill(label: '$count', color: subtle),
+        ],
+      ),
     );
   }
 }
@@ -1048,31 +1000,22 @@ class _EmptyBanner extends StatelessWidget {
   final Color color;
   final String title;
   final String subtitle;
-  final Color cardBg;
-  final Color borderColor;
 
   const _EmptyBanner({
     required this.icon,
     required this.color,
     required this.title,
     required this.subtitle,
-    required this.cardBg,
-    required this.borderColor,
   });
 
   @override
   Widget build(BuildContext context) {
     final subtle = Theme.of(context).colorScheme.onSurface.withAlpha(140);
-    return Container(
+    return IosGlassCard(
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: borderColor),
-      ),
       child: Row(
         children: [
-          Icon(icon, size: 22, color: color),
+          IosSquircleIcon(icon: icon, color: color, size: 36, iconSize: 19),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -1102,30 +1045,28 @@ class _EmptyBanner extends StatelessWidget {
 class _OnlineUserCard extends StatelessWidget {
   final _WsUserConnection conn;
   final Color cardBg;
-  final Color borderColor;
   final Color subtleText;
   final ValueChanged<String> onCopyDeviceId;
 
   const _OnlineUserCard({
     required this.conn,
     required this.cardBg,
-    required this.borderColor,
     required this.subtleText,
     required this.onCopyDeviceId,
   });
 
-  Color _roleColor(String role) {
+  Color _roleColor(BuildContext context, String role) {
     switch (role.toUpperCase()) {
       case 'ADMIN':
-        return AppTheme.errorRed;
+        return AppTheme.red(context);
       case 'SITE_MANAGER':
-        return AppTheme.warningOrange;
+        return AppTheme.orange(context);
       case 'DISPATCHER':
         return Colors.teal;
       case 'OFFICE_WORKER':
         return Colors.indigoAccent;
       case 'OPERATOR':
-        return AppTheme.primaryBlue;
+        return AppTheme.accent(context);
       default:
         return Colors.grey;
     }
@@ -1155,7 +1096,7 @@ class _OnlineUserCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final roleColor = _roleColor(conn.role);
+    final roleColor = _roleColor(context, conn.role);
     final subtitleParts = <String>[];
     if (conn.username != null && conn.username!.isNotEmpty) {
       subtitleParts.add('@${conn.username}');
@@ -1164,14 +1105,9 @@ class _OnlineUserCard extends StatelessWidget {
       subtitleParts.add(conn.position!.trim());
     }
 
-    return Container(
+    return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: borderColor),
-      ),
+      padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1193,7 +1129,7 @@ class _OnlineUserCard extends StatelessWidget {
                       width: 12,
                       height: 12,
                       decoration: BoxDecoration(
-                        color: AppTheme.successGreen,
+                        color: AppTheme.green(context),
                         shape: BoxShape.circle,
                         border: Border.all(color: cardBg, width: 2),
                       ),
@@ -1229,22 +1165,7 @@ class _OnlineUserCard extends StatelessWidget {
               ),
               if (conn.roleLabel.isNotEmpty) ...[
                 const SizedBox(width: 8),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: roleColor.withAlpha(28),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    conn.roleLabel,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: roleColor,
-                    ),
-                  ),
-                ),
+                IosStatusPill(label: conn.roleLabel, color: roleColor),
               ],
             ],
           ),
@@ -1259,26 +1180,23 @@ class _OnlineUserCard extends StatelessWidget {
               return Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: InkWell(
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(12),
                   onTap: () => onCopyDeviceId(dev.deviceId),
                   child: Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
-                      vertical: 7,
+                      vertical: 8,
                     ),
                     decoration: BoxDecoration(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .onSurface
-                          .withAlpha(12),
-                      borderRadius: BorderRadius.circular(10),
+                      color: AppTheme.subtleFill(context),
+                      borderRadius: BorderRadius.circular(12),
                     ),
                     child: Row(
                       children: [
                         Icon(
                           _deviceIcon(dev),
                           size: 16,
-                          color: AppTheme.primaryBlue,
+                          color: AppTheme.accent(context),
                         ),
                         const SizedBox(width: 8),
                         Expanded(
@@ -1309,23 +1227,9 @@ class _OnlineUserCard extends StatelessWidget {
                         ),
                         if (dev.pendingCount > 0) ...[
                           const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppTheme.warningOrange.withAlpha(32),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              'Очередь: ${dev.pendingCount}',
-                              style: const TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                                color: AppTheme.warningOrange,
-                              ),
-                            ),
+                          IosStatusPill(
+                            label: 'Очередь: ${dev.pendingCount}',
+                            color: AppTheme.orange(context),
                           ),
                         ],
                       ],
@@ -1343,46 +1247,30 @@ class _OnlineUserCard extends StatelessWidget {
 
 class _ReasonCard extends StatelessWidget {
   final _WsReasonSummary item;
-  final Color cardBg;
-  final Color borderColor;
   final Color subtleText;
 
   const _ReasonCard({
     required this.item,
-    required this.cardBg,
-    required this.borderColor,
     required this.subtleText,
   });
 
   @override
   Widget build(BuildContext context) {
     final badgeColor =
-        item.isNormal ? AppTheme.primaryBlue : AppTheme.warningOrange;
-    return Container(
+        item.isNormal ? AppTheme.accent(context) : AppTheme.orange(context);
+    return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: borderColor),
-      ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: 32,
-            height: 32,
-            decoration: BoxDecoration(
-              color: badgeColor.withAlpha(26),
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child: Icon(
-              item.isNormal
-                  ? Icons.logout_rounded
-                  : Icons.wifi_off_rounded,
-              size: 17,
-              color: badgeColor,
-            ),
+          IosSquircleIcon(
+            icon: item.isNormal
+                ? Icons.logout_rounded
+                : Icons.wifi_off_rounded,
+            color: badgeColor,
+            size: 34,
+            iconSize: 17,
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -1414,21 +1302,7 @@ class _ReasonCard extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            decoration: BoxDecoration(
-              color: badgeColor.withAlpha(28),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Text(
-              '${item.count}',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w800,
-                color: badgeColor,
-              ),
-            ),
-          ),
+          IosStatusPill(label: '${item.count}', color: badgeColor),
         ],
       ),
     );
@@ -1437,15 +1311,11 @@ class _ReasonCard extends StatelessWidget {
 
 class _DisconnectEventCard extends StatelessWidget {
   final _WsDisconnectEvent event;
-  final Color cardBg;
-  final Color borderColor;
   final Color subtleText;
   final ValueChanged<String> onCopyDeviceId;
 
   const _DisconnectEventCard({
     required this.event,
-    required this.cardBg,
-    required this.borderColor,
     required this.subtleText,
     required this.onCopyDeviceId,
   });
@@ -1453,21 +1323,16 @@ class _DisconnectEventCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color =
-        event.isNormal ? AppTheme.primaryBlue : AppTheme.errorRed;
+        event.isNormal ? AppTheme.accent(context) : AppTheme.red(context);
     final devLabel = formatWsDeviceLabel(
       model: event.deviceModel,
       os: event.deviceOs,
       type: event.deviceType,
     );
 
-    return Container(
+    return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: borderColor),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1502,22 +1367,7 @@ class _DisconnectEventCard extends StatelessWidget {
           const SizedBox(height: 6),
           Row(
             children: [
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: color.withAlpha(24),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  event.reasonLabel,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: color,
-                  ),
-                ),
-              ),
+              IosStatusPill(label: event.reasonLabel, color: color),
               const SizedBox(width: 8),
               Expanded(
                 child: GestureDetector(

@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
+import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 
 /// Экран архива начислений — аналог arh*.DBF / zaparh из FoxPro.
 /// Помесячные архивы, просмотр, экспорт (JSON/CSV).
@@ -46,114 +48,186 @@ class _ArchivesScreenState extends ConsumerState<ArchivesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Архив начислений'),
-        actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: _load)],
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: IosCircleIconButton(
+              icon: Icons.refresh_rounded,
+              tooltip: 'Обновить',
+              onPressed: _load,
+            ),
+          ),
+        ],
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : Column(
-              children: [
-                // Сводка
-                if (_summary.isNotEmpty) _buildSummary(theme),
-
-                // Периоды
-                Expanded(
-                  child: _periods.isEmpty
-                      ? const Center(child: Text('Нет архивных данных', style: TextStyle(color: Colors.grey)))
-                      : RefreshIndicator(
-                          onRefresh: _load,
-                          child: ListView.builder(
-                            padding: const EdgeInsets.all(12),
-                            itemCount: _periods.length,
-                            itemBuilder: (_, i) => _buildPeriodCard(_periods[i], theme),
-                          ),
-                        ),
+          : Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 820),
+                child: Column(
+                  children: [
+                    if (_summary.isNotEmpty) _buildSummary(context),
+                    Expanded(
+                      child: _periods.isEmpty
+                          ? const IosEmptyState(
+                              icon: Icons.archive_rounded,
+                              iconColor: AppTheme.systemIndigo,
+                              title: 'Нет архивных данных',
+                              subtitle: 'Помесячные архивы появятся после закрытия расчётных периодов',
+                            )
+                          : RefreshIndicator(
+                              onRefresh: _load,
+                              child: ListView.builder(
+                                padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                                itemCount: _periods.length,
+                                itemBuilder: (_, i) =>
+                                    _buildPeriodCard(context, _periods[i]),
+                              ),
+                            ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
     );
   }
 
-  Widget _buildSummary(ThemeData theme) {
-    return Container(
-      margin: const EdgeInsets.all(12),
+  Widget _buildSummary(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return IosGlassCard(
+      tintColor: AppTheme.systemIndigo,
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 10),
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(colors: [Colors.blueGrey.shade700, Colors.blueGrey.shade500]),
-        borderRadius: BorderRadius.circular(14),
-      ),
       child: Row(
         children: [
-          const Icon(Icons.archive, color: Colors.white, size: 32),
-          const SizedBox(width: 12),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('${_summary['total_documents'] ?? 0} документов', style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-              Text('${_summary['total_periods'] ?? 0} периодов', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-              if (_summary['earliest_period'] != null)
-                Text('С ${_summary['earliest_period']} по ${_summary['latest_period']}', style: const TextStyle(color: Colors.white60, fontSize: 11)),
-            ],
+          const IosSquircleIcon(
+            icon: Icons.archive_rounded,
+            color: AppTheme.systemIndigo,
+            size: 44,
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${_summary['total_documents'] ?? 0} документов',
+                  style: TextStyle(
+                    color: cs.onSurface,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.25,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${_summary['total_periods'] ?? 0} периодов'
+                  '${_summary['earliest_period'] != null ? ' · с ${_summary['earliest_period']} по ${_summary['latest_period']}' : ''}',
+                  style: TextStyle(
+                    color: cs.onSurface.withAlpha(145),
+                    fontSize: 12.5,
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildPeriodCard(Map<String, dynamic> period, ThemeData theme) {
+  Widget _buildPeriodCard(BuildContext context, Map<String, dynamic> period) {
+    final cs = Theme.of(context).colorScheme;
+    final accent = AppTheme.accent(context);
+    final green = AppTheme.green(context);
+    final red = AppTheme.red(context);
     final count = period['count'] ?? 0;
     final debt = (period['total_debt'] as num?)?.toDouble() ?? 0;
     final charged = (period['total_charged'] as num?)?.toDouble() ?? 0;
     final paid = (period['total_paid'] as num?)?.toDouble() ?? 0;
 
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () => _showPeriodDetails(period['period'], period['period_label']),
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return IosGlassCard(
+      margin: const EdgeInsets.only(bottom: 10),
+      onTap: () => _showPeriodDetails(period['period'], period['period_label']),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              Row(
-                children: [
-                  Icon(Icons.calendar_today, color: Colors.blueGrey.shade600, size: 18),
-                  const SizedBox(width: 8),
-                  Text(period['period_label'] ?? period['period'] ?? '', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
-                  const Spacer(),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(color: Colors.blueGrey.shade100, borderRadius: BorderRadius.circular(8)),
-                    child: Text('$count Л/С', style: TextStyle(color: Colors.blueGrey.shade700, fontSize: 11, fontWeight: FontWeight.w600)),
+              IosSquircleIcon(
+                icon: Icons.calendar_month_rounded,
+                color: accent,
+                size: 32,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  period['period_label'] ?? period['period'] ?? '',
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.2,
+                    color: cs.onSurface,
                   ),
-                ],
+                ),
               ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  _miniStat('Начислено', charged, Colors.blue),
-                  _miniStat('Оплачено', paid, Colors.green),
-                  _miniStat('Долг', debt, debt > 0 ? Colors.red : Colors.grey),
-                ],
-              ),
+              IosStatusPill(label: '$count Л/С', color: accent),
+              const SizedBox(width: 4),
+              Icon(Icons.chevron_right_rounded,
+                  color: cs.onSurface.withAlpha(90), size: 20),
             ],
           ),
-        ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+            decoration: BoxDecoration(
+              color: AppTheme.subtleFill(context),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                _miniStat(context, 'Начислено', charged, accent),
+                _miniStat(context, 'Оплачено', paid, green),
+                _miniStat(
+                  context,
+                  'Долг',
+                  debt,
+                  debt > 0 ? red : cs.onSurface.withAlpha(140),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _miniStat(String label, double value, Color color) {
+  Widget _miniStat(
+      BuildContext context, String label, double value, Color color) {
+    final cs = Theme.of(context).colorScheme;
     return Expanded(
       child: Column(
         children: [
-          Text('${value.toStringAsFixed(0)} ₽', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: color)),
-          Text(label, style: const TextStyle(fontSize: 10, color: Colors.grey)),
+          Text(
+            '${value.toStringAsFixed(0)} ₽',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              color: cs.onSurface.withAlpha(135),
+            ),
+          ),
         ],
       ),
     );
@@ -161,14 +235,17 @@ class _ArchivesScreenState extends ConsumerState<ArchivesScreen> {
 
   void _showPeriodDetails(String? period, String? label) {
     if (period == null) return;
-    // Extract YYYY-MM from YYYY-MM-DD
     final periodKey = period.length >= 7 ? period.substring(0, 7) : period;
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => _PeriodDetailSheet(periodKey: periodKey, label: label ?? periodKey, dio: ref.read(dioProvider)),
+      builder: (ctx) => _PeriodDetailSheet(
+        periodKey: periodKey,
+        label: label ?? periodKey,
+        dio: ref.read(dioProvider),
+      ),
     );
   }
 }
@@ -178,7 +255,11 @@ class _PeriodDetailSheet extends StatefulWidget {
   final String label;
   final Dio dio;
 
-  const _PeriodDetailSheet({required this.periodKey, required this.label, required this.dio});
+  const _PeriodDetailSheet({
+    required this.periodKey,
+    required this.label,
+    required this.dio,
+  });
 
   @override
   State<_PeriodDetailSheet> createState() => _PeriodDetailSheetState();
@@ -198,7 +279,8 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
 
   Future<void> _load() async {
     try {
-      final resp = await widget.dio.get('/archives/by-period', queryParameters: {'period': widget.periodKey, 'limit': 200});
+      final resp = await widget.dio.get('/archives/by-period',
+          queryParameters: {'period': widget.periodKey, 'limit': 200});
       if (mounted) {
         setState(() {
           _items = List<Map<String, dynamic>>.from(resp.data['items']);
@@ -213,76 +295,138 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final red = AppTheme.red(context);
+    final green = AppTheme.green(context);
+
     return Container(
-      height: MediaQuery.of(context).size.height * 0.8,
+      height: MediaQuery.of(context).size.height * 0.82,
       decoration: BoxDecoration(
         color: Theme.of(context).scaffoldBackgroundColor,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: const BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
       ),
       child: Column(
         children: [
-          Container(margin: const EdgeInsets.only(top: 10), width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey.shade400, borderRadius: BorderRadius.circular(2))),
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                const Icon(Icons.archive, color: Colors.blueGrey),
-                const SizedBox(width: 8),
-                Expanded(child: Text('${widget.label} ($_total)', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold))),
-                _isExporting
-                    ? const SizedBox(
-                        width: 24,
-                        height: 24,
+          IosSheetHeader(
+            title: widget.label,
+            subtitle: 'Записей в архиве: $_total',
+            icon: Icons.archive_rounded,
+            iconColor: AppTheme.systemIndigo,
+            actions: [
+              _isExporting
+                  ? const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 8),
+                      child: SizedBox(
+                        width: 22,
+                        height: 22,
                         child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : PopupMenuButton<String>(
-                        icon: const Icon(Icons.download, color: Colors.indigo),
-                        tooltip: 'Экспорт архива',
-                        onSelected: _export,
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(
-                            value: 'csv',
-                            child: ListTile(
-                              dense: true,
-                              leading: Icon(Icons.table_chart, color: Colors.green),
-                              title: Text('Экспорт CSV'),
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'json',
-                            child: ListTile(
-                              dense: true,
-                              leading: Icon(Icons.data_object, color: Colors.indigo),
-                              title: Text('Экспорт JSON'),
-                            ),
-                          ),
-                        ],
                       ),
-              ],
-            ),
+                    )
+                  : PopupMenuButton<String>(
+                      icon: Icon(
+                        Icons.download_rounded,
+                        color: AppTheme.accent(context),
+                      ),
+                      tooltip: 'Экспорт архива',
+                      onSelected: _export,
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'csv',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.table_chart_rounded, color: green),
+                            title: const Text('Экспорт CSV'),
+                          ),
+                        ),
+                        const PopupMenuItem(
+                          value: 'json',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.data_object_rounded,
+                                color: AppTheme.systemIndigo),
+                            title: Text('Экспорт JSON'),
+                          ),
+                        ),
+                      ],
+                    ),
+            ],
           ),
           Expanded(
             child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
-                : ListView.builder(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    itemCount: _items.length,
-                    itemBuilder: (_, i) {
-                      final d = _items[i];
-                      final debt = (d['debt_end'] as num?)?.toDouble() ?? 0;
-                      return ListTile(
-                        dense: true,
-                        leading: CircleAvatar(
-                          radius: 16,
-                          backgroundColor: debt > 0 ? Colors.red.shade50 : Colors.green.shade50,
-                          child: Icon(debt > 0 ? Icons.warning : Icons.check, size: 16, color: debt > 0 ? Colors.red : Colors.green),
-                        ),
-                        title: Text(d['resident'] ?? d['account_number'] ?? '', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
-                        subtitle: Text('Л/С: ${d['account_number']} | Начисл: ${(d['charged_total'] as num?)?.toStringAsFixed(0) ?? 0}₽', style: const TextStyle(fontSize: 11)),
-                        trailing: Text('${debt.toStringAsFixed(0)} ₽', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: debt > 0 ? Colors.red : Colors.green)),
-                      );
-                    },
-                  ),
+                : _items.isEmpty
+                    ? const IosEmptyState(
+                        icon: Icons.inbox_rounded,
+                        iconColor: AppTheme.systemIndigo,
+                        title: 'Записей не найдено',
+                      )
+                    : ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
+                        itemCount: _items.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (_, i) {
+                          final d = _items[i];
+                          final debt = (d['debt_end'] as num?)?.toDouble() ?? 0;
+                          final color = debt > 0 ? red : green;
+                          return IosGlassCard(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 10),
+                            child: Row(
+                              children: [
+                                IosSquircleIcon(
+                                  icon: debt > 0
+                                      ? Icons.warning_amber_rounded
+                                      : Icons.check_rounded,
+                                  color: color,
+                                  size: 34,
+                                  iconSize: 18,
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        d['resident'] ??
+                                            d['account_number'] ??
+                                            '',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: cs.onSurface,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        'Л/С: ${d['account_number']} · Начисл: ${(d['charged_total'] as num?)?.toStringAsFixed(0) ?? 0} ₽',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: cs.onSurface.withAlpha(140),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  '${debt.toStringAsFixed(0)} ₽',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: color,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
           ),
         ],
       ),
@@ -316,15 +460,17 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
       );
       if (!mounted) return;
       final msg = savedPath != null
-          ? '✅ Сохранено: $savedPath'
-          : '✅ Архив $fileName экспортирован';
+          ? 'Сохранено: $savedPath'
+          : 'Архив $fileName экспортирован';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(msg), backgroundColor: Colors.green),
+        SnackBar(content: Text(msg), backgroundColor: AppTheme.green(context)),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('❌ Ошибка экспорта: $e'), backgroundColor: Colors.red),
+        SnackBar(
+            content: Text('Ошибка экспорта: $e'),
+            backgroundColor: AppTheme.red(context)),
       );
     } finally {
       if (mounted) setState(() => _isExporting = false);

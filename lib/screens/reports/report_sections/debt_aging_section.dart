@@ -1,5 +1,7 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
+import '../../../widgets/ios_ui.dart';
+import '../../../utils/app_theme.dart';
 import '../report_utils.dart';
 import 'section_card.dart';
 
@@ -75,14 +77,10 @@ class DebtAgingSection extends StatelessWidget {
               children: [
                 // 1. Ключевые инсайты (Парето + Хроники)
                 if (top10Count > 0 || chronicCount > 0) ...[
-                  Container(
-                    width: double.infinity,
+                  IosGlassCard(
                     padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(10),
-                      color: Colors.red.withAlpha(isDark ? 22 : 12),
-                      border: Border.all(color: Colors.red.withAlpha(45)),
-                    ),
+                    margin: const EdgeInsets.only(bottom: 12),
+                    tintColor: AppTheme.red(context).withAlpha(15),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -111,7 +109,6 @@ class DebtAgingSection extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 12),
                 ],
 
                 // 2. Корзины старения по сроку неоплаты
@@ -134,14 +131,9 @@ class DebtAgingSection extends StatelessWidget {
                   final color = _bucketColors[key] ??
                       (isDark ? Colors.amber.shade300 : Colors.brown);
 
-                  return Container(
+                  return IosGlassCard(
                     margin: const EdgeInsets.only(bottom: 7),
                     padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(10),
-                      color: color.withAlpha(isDark ? 18 : 9),
-                      border: Border.all(color: color.withAlpha(40)),
-                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [

@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 import '../models/action_log_models.dart';
 import '../providers/action_log_providers.dart';
 import '../services/action_log_service.dart';
 import '../utils/app_theme.dart';
-import 'package:intl/intl.dart';
+import '../widgets/ios_ui.dart';
 
 /// Экран аудита операций с лицевыми счетами и платёжными документами.
 /// Доступен из Настройки → Платёжные документы → Аудит операций.
@@ -138,56 +139,36 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
         actions: [
           if (_flushing)
             const Padding(
-              padding: EdgeInsets.only(right: 16),
+              padding: EdgeInsets.only(right: 14),
               child: SizedBox(
-                width: 20,
-                height: 20,
+                width: 18,
+                height: 18,
                 child: CircularProgressIndicator(strokeWidth: 2),
               ),
             ),
-          IconButton(
-            icon: const Icon(Icons.refresh),
+          IosCircleIconButton(
+            icon: Icons.refresh_rounded,
+            tooltip: 'Обновить',
             onPressed: () {
               _requestFlush();
               _resetAndLoad();
             },
           ),
+          const SizedBox(width: 12),
         ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(108),
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 820),
           child: Column(
-            mainAxisSize: MainAxisSize.min,
             children: [
               Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                child: TextField(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: IosSearchBar(
                   controller: _searchController,
-                  style: const TextStyle(fontSize: 14),
-                  decoration: InputDecoration(
-                    hintText: 'Поиск по номеру счёта, ФИО, адресу...',
-                    prefixIcon: const Icon(Icons.search, size: 20),
-                    suffixIcon: _searchQuery.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear, size: 18),
-                            onPressed: () {
-                              _searchController.clear();
-                              _searchDebounce?.cancel();
-                              setState(() => _searchQuery = '');
-                              _resetAndLoad();
-                            },
-                          )
-                        : null,
-                    isDense: true,
-                    contentPadding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide(
-                          color: Theme.of(context).dividerColor),
-                    ),
-                  ),
+                  hintText: 'Поиск по номеру счёта, ФИО, адресу...',
                   onChanged: (text) {
+                    setState(() {});
                     _searchDebounce?.cancel();
                     _searchDebounce =
                         Timer(const Duration(milliseconds: 400), () {
@@ -198,54 +179,48 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
                       }
                     });
                   },
-                  onSubmitted: (text) {
+                  onSubmitted: () {
                     _searchDebounce?.cancel();
-                    final trimmed = text.trim();
+                    final trimmed = _searchController.text.trim();
                     if (trimmed != _searchQuery) {
                       setState(() => _searchQuery = trimmed);
                       _resetAndLoad();
                     }
                   },
+                  onClear: () {
+                    _searchDebounce?.cancel();
+                    setState(() => _searchQuery = '');
+                    _resetAndLoad();
+                  },
                 ),
               ),
               _buildFilterBar(usersAsync),
-            ],
-          ),
-        ),
-      ),
-      body: logsAsync.when(
-        skipLoadingOnReload: true,
-        data: (firstPage) {
-          if (_offset == 0 && _allLogs.isEmpty) {
-            _allLogs = List.from(firstPage);
-            _hasMore = firstPage.length >= _pageSize;
-          }
-          return _buildLogList();
-        },
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (err, _) => Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(Icons.error_outline,
-                    size: 48, color: AppTheme.errorRed),
-                const SizedBox(height: 12),
-                Text('Ошибка загрузки:\n$err',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .onSurface
-                            .withAlpha(180))),
-                const SizedBox(height: 16),
-                ElevatedButton(
-                  onPressed: _resetAndLoad,
-                  child: const Text('Повторить'),
+              Expanded(
+                child: logsAsync.when(
+                  skipLoadingOnReload: true,
+                  data: (firstPage) {
+                    if (_offset == 0 && _allLogs.isEmpty) {
+                      _allLogs = List.from(firstPage);
+                      _hasMore = firstPage.length >= _pageSize;
+                    }
+                    return _buildLogList();
+                  },
+                  loading: () =>
+                      const Center(child: CircularProgressIndicator()),
+                  error: (err, _) => IosEmptyState(
+                    icon: Icons.error_outline_rounded,
+                    iconColor: AppTheme.red(context),
+                    title: 'Ошибка загрузки',
+                    subtitle: '$err',
+                    action: FilledButton.icon(
+                      onPressed: _resetAndLoad,
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: const Text('Повторить'),
+                    ),
+                  ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -255,7 +230,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
   Widget _buildFilterBar(AsyncValue<List<ActionLogUser>> usersAsync) {
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Row(
         children: [
           _buildDropdown<String?>(
@@ -293,7 +268,8 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
                   final items = <DropdownMenuItem<int?>>[
                     const DropdownMenuItem<int?>(
                       value: null,
-                      child: Text('Все', style: TextStyle(fontSize: 13)),
+                      child: Text('Все пользователи',
+                          style: TextStyle(fontSize: 13)),
                     ),
                     ...users.map((u) => DropdownMenuItem<int?>(
                           value: u.id,
@@ -324,29 +300,28 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
     required ValueChanged<T?> onChanged,
     required String hint,
   }) {
+    final cs = Theme.of(context).colorScheme;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(12),
+        color: cs.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+            color: AppTheme.glassBorder(context),
+            width: AppTheme.cardBorderWidth),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<T>(
           value: value,
           items: items,
           onChanged: onChanged,
-          dropdownColor: Theme.of(context).colorScheme.surface,
+          dropdownColor: cs.surface,
           isDense: true,
           hint: Text(hint,
-              style: TextStyle(
-                  fontSize: 13,
-                  color: Theme.of(context)
-                      .colorScheme
-                      .onSurface
-                      .withAlpha(140))),
+              style:
+                  TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(140))),
           style: TextStyle(
-              fontSize: 13,
-              color: Theme.of(context).colorScheme.onSurface),
+              fontSize: 13, fontWeight: FontWeight.w500, color: cs.onSurface),
         ),
       ),
     );
@@ -354,39 +329,12 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
 
   Widget _buildLogList() {
     if (_allLogs.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.history_edu,
-                  size: 64,
-                  color: Theme.of(context)
-                      .colorScheme
-                      .onSurface
-                      .withAlpha(60)),
-              const SizedBox(height: 16),
-              Text('Нет записей аудита',
-                  style: TextStyle(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .onSurface
-                          .withAlpha(140),
-                      fontSize: 16)),
-              const SizedBox(height: 8),
-              Text(
-                  'Операции с лицевыми счетами и\nплатёжными документами будут отображаться здесь',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .onSurface
-                          .withAlpha(100),
-                      fontSize: 13)),
-            ],
-          ),
-        ),
+      return IosEmptyState(
+        icon: Icons.history_edu_rounded,
+        iconColor: AppTheme.systemIndigo,
+        title: 'Нет записей аудита',
+        subtitle:
+            'Операции с лицевыми счетами и платёжными документами будут отображаться здесь',
       );
     }
 
@@ -395,11 +343,12 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
         _requestFlush();
         _resetAndLoad();
       },
-      child: ListView.builder(
+      child: ListView.separated(
         controller: _scrollController,
         physics: const AlwaysScrollableScrollPhysics(),
         itemCount: _allLogs.length + (_hasMore ? 1 : 0),
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        separatorBuilder: (_, _) => const SizedBox(height: 8),
         itemBuilder: (context, index) {
           if (index >= _allLogs.length) {
             return const Padding(
@@ -414,16 +363,13 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
   }
 
   Widget _buildLogTile(ActionLogEntry log) {
+    final cs = Theme.of(context).colorScheme;
     final dateStr =
         DateFormat('dd.MM.yy HH:mm').format(log.timestamp.toLocal());
     final icon = _iconForAction(log.actionType);
     final iconColor = _colorForAction(log.actionType);
-    final categoryIcon = log.entityType == 'payment_document'
-        ? Icons.receipt_long_outlined
-        : Icons.account_balance_wallet_outlined;
-    final categoryColor = log.entityType == 'payment_document'
-        ? Colors.deepPurple
-        : Colors.teal;
+    final isPd = log.entityType == 'payment_document';
+    final categoryColor = isPd ? AppTheme.systemPurple : AppTheme.systemMint;
 
     final accountNumber = log.changes?['account_number']?.toString() ?? '';
     final periodDate = log.changes?['period_date']?.toString() ?? '';
@@ -431,124 +377,87 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
     String subtitle = '';
     if (accountNumber.isNotEmpty) subtitle += 'ЛС: $accountNumber';
     if (periodDate.isNotEmpty) {
-      if (subtitle.isNotEmpty) subtitle += ' • ';
+      if (subtitle.isNotEmpty) subtitle += ' · ';
       subtitle += 'Период: $periodDate';
     }
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      child: Container(
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: Theme.of(context).colorScheme.onSurface.withAlpha(20),
-            width: 1,
-          ),
-        ),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: () => _showLogDetails(log),
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Row(
+    return IosGlassCard(
+      onTap: () => _showLogDetails(log),
+      padding: const EdgeInsets.all(14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          IosSquircleIcon(icon: icon, color: iconColor, size: 38),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: iconColor.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(icon, color: iconColor, size: 22),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(categoryIcon, size: 14, color: categoryColor),
-                          const SizedBox(width: 4),
-                          Text(
-                            log.entityType == 'payment_document'
-                                ? 'Платёжный документ'
-                                : 'Лицевой счёт',
-                            style: TextStyle(
-                                fontSize: 11,
-                                color: categoryColor,
-                                fontWeight: FontWeight.w600),
-                          ),
-                          const Spacer(),
-                          Text(dateStr,
-                              style: TextStyle(
-                                  fontSize: 11,
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurface
-                                      .withAlpha(120))),
-                        ],
+                Row(
+                  children: [
+                    IosStatusPill(
+                      label: isPd ? 'Платёжный документ' : 'Лицевой счёт',
+                      color: categoryColor,
+                    ),
+                    const Spacer(),
+                    Text(
+                      dateStr,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: cs.onSurface.withAlpha(130),
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        log.displayDescription,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  log.displayDescription,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurface,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: cs.onSurface.withAlpha(150),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 5),
+                Row(
+                  children: [
+                    Icon(Icons.person_outline_rounded,
+                        size: 14, color: cs.onSurface.withAlpha(130)),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        log.userName ?? 'ID ${log.userId}',
                         style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w500,
-                            color: Theme.of(context).colorScheme.onSurface),
-                        maxLines: 2,
+                          fontSize: 12,
+                          color: cs.onSurface.withAlpha(140),
+                        ),
                         overflow: TextOverflow.ellipsis,
                       ),
-                      if (subtitle.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(subtitle,
-                            style: TextStyle(
-                                fontSize: 12,
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurface
-                                    .withAlpha(140))),
-                      ],
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          Icon(Icons.person_outline,
-                              size: 14,
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurface
-                                  .withAlpha(140)),
-                          const SizedBox(width: 4),
-                          Flexible(
-                            child: Text(
-                              log.userName ?? 'ID ${log.userId}',
-                              style: TextStyle(
-                                  fontSize: 12,
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurface
-                                      .withAlpha(140)),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                Icon(Icons.chevron_right,
-                    size: 20,
-                    color: Theme.of(context)
-                        .colorScheme
-                        .onSurface
-                        .withAlpha(60)),
               ],
             ),
           ),
-        ),
+          const SizedBox(width: 6),
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Icon(Icons.chevron_right_rounded,
+                size: 19, color: cs.onSurface.withAlpha(80)),
+          ),
+        ],
       ),
     );
   }
@@ -556,92 +465,79 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
   void _showLogDetails(ActionLogEntry log) {
     final dateStr =
         DateFormat('dd.MM.yyyy HH:mm:ss').format(log.timestamp.toLocal());
+    final actionColor = _colorForAction(log.actionType);
     showModalBottomSheet(
       context: context,
-      backgroundColor: Theme.of(context).colorScheme.surface,
+      backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
       builder: (ctx) {
         return DraggableScrollableSheet(
-          initialChildSize: 0.5,
-          minChildSize: 0.3,
-          maxChildSize: 0.85,
+          initialChildSize: 0.56,
+          minChildSize: 0.35,
+          maxChildSize: 0.88,
           expand: false,
           builder: (_, scrollController) {
-            return SingleChildScrollView(
-              controller: scrollController,
-              padding: const EdgeInsets.all(20),
+            return Container(
+              decoration: BoxDecoration(
+                color: Theme.of(ctx).scaffoldBackgroundColor,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(AppTheme.sheetCornerRadius),
+                ),
+              ),
               child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .onSurface
-                            .withAlpha(60),
-                        borderRadius: BorderRadius.circular(2),
+                  IosSheetHeader(
+                    title: log.actionLabel,
+                    subtitle: dateStr,
+                    icon: _iconForAction(log.actionType),
+                    iconColor: actionColor,
+                  ),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      controller: scrollController,
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          IosGlassCard(
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  log.displayDescription,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    color: Theme.of(ctx).colorScheme.onSurface,
+                                  ),
+                                ),
+                                Divider(
+                                  height: 20,
+                                  thickness: 0.75,
+                                  color: AppTheme.glassBorder(ctx),
+                                ),
+                                _detailRow('Пользователь',
+                                    log.userName ?? 'ID ${log.userId}'),
+                                _detailRow('Дата', dateStr),
+                                _detailRow('Действие', log.actionLabel),
+                                _detailRow('Категория', log.entityLabel),
+                                _detailRow('ID объекта', '${log.entityId}'),
+                                if (log.deviceId != null)
+                                  _detailRow('Устройство', log.deviceId!),
+                              ],
+                            ),
+                          ),
+                          if (log.changes != null &&
+                              log.changes!.isNotEmpty) ...[
+                            const SizedBox(height: 18),
+                            const IosSectionHeader('Изменения'),
+                            ..._buildChangesList(log.changes!),
+                          ],
+                        ],
                       ),
                     ),
                   ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: _colorForAction(log.actionType)
-                              .withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Icon(
-                          _iconForAction(log.actionType),
-                          color: _colorForAction(log.actionType),
-                          size: 20,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(log.displayDescription,
-                            style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w600,
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurface)),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  _detailRow('Пользователь',
-                      log.userName ?? 'ID ${log.userId}'),
-                  _detailRow('Дата', dateStr),
-                  _detailRow('Действие', log.actionLabel),
-                  _detailRow('Категория', log.entityLabel),
-                  _detailRow('ID объекта', '${log.entityId}'),
-                  if (log.deviceId != null)
-                    _detailRow('Устройство', log.deviceId!),
-                  if (log.changes != null &&
-                      log.changes!.isNotEmpty) ...[
-                    const SizedBox(height: 16),
-                    Text('Изменения:',
-                        style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onSurface)),
-                    const SizedBox(height: 8),
-                    ..._buildChangesList(log.changes!),
-                  ],
-                  const SizedBox(height: 24),
                 ],
               ),
             );
@@ -653,146 +549,132 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
 
   List<Widget> _buildChangesList(Map<String, dynamic> changes) {
     final widgets = <Widget>[];
-    final metaKeys = {'account_number', 'period_date', 'account_id', 'scope', 'type', 'screen'};
+    final metaKeys = {
+      'account_number',
+      'period_date',
+      'account_id',
+      'scope',
+      'type',
+      'screen'
+    };
 
     final metaEntries = changes.entries
         .where((e) => metaKeys.contains(e.key) && e.value is! Map)
         .toList();
     if (metaEntries.isNotEmpty) {
-      for (final entry in metaEntries) {
-        widgets.add(_buildMetaChip(
-            _humanFieldName(entry.key), '${entry.value}'));
-      }
-      widgets.add(const SizedBox(height: 8));
+      widgets.add(Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: metaEntries
+            .map((e) => _buildMetaChip(_humanFieldName(e.key), '${e.value}'))
+            .toList(),
+      ));
+      widgets.add(const SizedBox(height: 10));
     }
 
-    final changeEntries = changes.entries
-        .where((e) => !metaKeys.contains(e.key))
-        .toList();
+    final changeEntries =
+        changes.entries.where((e) => !metaKeys.contains(e.key)).toList();
     for (final entry in changeEntries) {
       final key = entry.key;
       final value = entry.value;
       if (value is Map) {
         final oldVal = value['old'] ?? value['old_value'] ?? '—';
         final newVal = value['new'] ?? value['new_value'] ?? '—';
-        widgets.add(_buildChangeRow(
-            _humanFieldName(key), '$oldVal', '$newVal'));
+        widgets.add(_buildChangeRow(_humanFieldName(key), '$oldVal', '$newVal'));
       } else {
-        widgets.add(_buildSimpleChangeRow(
-            _humanFieldName(key), '$value'));
+        widgets.add(_buildSimpleChangeRow(_humanFieldName(key), '$value'));
       }
     }
     return widgets;
   }
 
   Widget _buildMetaChip(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
-      child: Row(
-        children: [
-          Container(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: Theme.of(context)
-                  .colorScheme
-                  .onSurface
-                  .withAlpha(15),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Text('$label: $value',
-                style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context)
-                        .colorScheme
-                        .onSurface
-                        .withAlpha(160))),
-          ),
-        ],
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppTheme.glassBorder(context), width: 0.7),
+      ),
+      child: Text(
+        '$label: $value',
+        style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(185)),
       ),
     );
   }
 
   Widget _buildChangeRow(String field, String oldVal, String newVal) {
-    return Container(
+    final cs = Theme.of(context).colorScheme;
+    final red = AppTheme.red(context);
+    final green = AppTheme.green(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.onSurface.withAlpha(8),
-        borderRadius: BorderRadius.circular(10),
-      ),
+      padding: const EdgeInsets.all(12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(field,
               style: TextStyle(
-                  fontSize: 13,
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w600,
-                  color: Theme.of(context).colorScheme.onSurface)),
-          const SizedBox(height: 6),
+                  color: cs.onSurface)),
+          const SizedBox(height: 8),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
                 child: Container(
-                  padding: const EdgeInsets.all(8),
+                  padding: const EdgeInsets.all(9),
                   decoration: BoxDecoration(
-                    color: AppTheme.errorRed.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(8),
+                    color: red.withAlpha(isDark ? 32 : 18),
+                    borderRadius: BorderRadius.circular(10),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text('Было',
                           style: TextStyle(
-                              fontSize: 10,
+                              fontSize: 10.5,
                               fontWeight: FontWeight.w600,
-                              color: AppTheme.errorRed.withValues(alpha: 0.7))),
+                              color: red)),
                       const SizedBox(height: 2),
                       Text(oldVal,
                           style: TextStyle(
-                              fontSize: 12,
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurface
-                                  .withAlpha(180))),
+                              fontSize: 12.5,
+                              color: cs.onSurface.withAlpha(210))),
                     ],
                   ),
                 ),
               ),
               Padding(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                child: Icon(Icons.arrow_forward,
-                    size: 16,
-                    color: Theme.of(context)
-                        .colorScheme
-                        .onSurface
-                        .withAlpha(80)),
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                child: Icon(Icons.arrow_forward_rounded,
+                    size: 16, color: cs.onSurface.withAlpha(90)),
               ),
               Expanded(
                 child: Container(
-                  padding: const EdgeInsets.all(8),
+                  padding: const EdgeInsets.all(9),
                   decoration: BoxDecoration(
-                    color: AppTheme.successGreen.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(8),
+                    color: green.withAlpha(isDark ? 32 : 18),
+                    borderRadius: BorderRadius.circular(10),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text('Стало',
                           style: TextStyle(
-                              fontSize: 10,
+                              fontSize: 10.5,
                               fontWeight: FontWeight.w600,
-                              color: AppTheme.successGreen.withValues(alpha: 0.7))),
+                              color: green)),
                       const SizedBox(height: 2),
                       Text(newVal,
                           style: TextStyle(
-                              fontSize: 12,
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurface
-                                  .withAlpha(180))),
+                              fontSize: 12.5,
+                              color: cs.onSurface.withAlpha(210))),
                     ],
                   ),
                 ),
@@ -805,28 +687,23 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
   }
 
   Widget _buildSimpleChangeRow(String field, String value) {
-    return Container(
+    final cs = Theme.of(context).colorScheme;
+    return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 6),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.onSurface.withAlpha(8),
-        borderRadius: BorderRadius.circular(10),
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       child: Row(
         children: [
           Text('$field: ',
               style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 12.5,
                   fontWeight: FontWeight.w500,
-                  color: Theme.of(context)
-                      .colorScheme
-                      .onSurface
-                      .withAlpha(140))),
+                  color: cs.onSurface.withAlpha(145))),
           Expanded(
             child: Text(value,
                 style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurface)),
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurface)),
           ),
         ],
       ),
@@ -834,26 +711,24 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
   }
 
   Widget _detailRow(String label, String value) {
+    final cs = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
             width: 120,
             child: Text(label,
-                style: TextStyle(
-                    fontSize: 13,
-                    color: Theme.of(context)
-                        .colorScheme
-                        .onSurface
-                        .withAlpha(140))),
+                style:
+                    TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(140))),
           ),
           Expanded(
             child: Text(value,
                 style: TextStyle(
                     fontSize: 13,
-                    color: Theme.of(context).colorScheme.onSurface)),
+                    fontWeight: FontWeight.w500,
+                    color: cs.onSurface)),
           ),
         ],
       ),
@@ -909,7 +784,6 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
       'jku_identifier': 'Идентификатор ЖКУ',
       'open_date': 'Дата открытия',
       'close_date': 'Дата закрытия',
-      // Кассовые операции
       'service': 'Услуга',
       'amount': 'Сумма',
       'total_paid': 'Итого оплачено',
@@ -932,58 +806,58 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
   IconData _iconForAction(String actionType) {
     switch (actionType) {
       case 'create':
-        return Icons.add_circle_outline;
+        return Icons.add_circle_outline_rounded;
       case 'update':
         return Icons.edit_outlined;
       case 'delete':
       case 'delete_all':
-        return Icons.delete_outline;
+        return Icons.delete_outline_rounded;
       case 'payment':
       case 'pay_auto':
         return Icons.payments_outlined;
       case 'undo':
-        return Icons.undo;
+        return Icons.undo_rounded;
       case 'redo':
-        return Icons.redo;
+        return Icons.redo_rounded;
       case 'recalc':
         return Icons.calculate_outlined;
       case 'charge':
         return Icons.receipt_long_outlined;
       case 'correction':
-        return Icons.tune;
+        return Icons.tune_rounded;
       case 'period_close':
-        return Icons.calendar_today;
+        return Icons.calendar_today_rounded;
       default:
-        return Icons.info_outline;
+        return Icons.info_outline_rounded;
     }
   }
 
   Color _colorForAction(String actionType) {
     switch (actionType) {
       case 'create':
-        return AppTheme.successGreen;
+        return AppTheme.green(context);
       case 'update':
-        return AppTheme.primaryBlue;
+        return AppTheme.accent(context);
       case 'delete':
       case 'delete_all':
-        return AppTheme.errorRed;
+        return AppTheme.red(context);
       case 'payment':
       case 'pay_auto':
-        return const Color(0xFF2E7D32); // тёмно-зелёный
+        return AppTheme.green(context);
       case 'undo':
-        return Colors.orange;
+        return AppTheme.orange(context);
       case 'redo':
-        return Colors.teal;
+        return AppTheme.systemMint;
       case 'recalc':
-        return Colors.deepPurple;
+        return AppTheme.systemPurple;
       case 'charge':
-        return Colors.indigo;
+        return AppTheme.systemIndigo;
       case 'correction':
         return Colors.brown;
       case 'period_close':
         return Colors.blueGrey;
       default:
-        return Theme.of(context).colorScheme.onSurface.withAlpha(140);
+        return Colors.blueGrey;
     }
   }
 }

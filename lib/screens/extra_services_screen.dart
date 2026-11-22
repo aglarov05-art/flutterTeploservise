@@ -1,19 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
+import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
 
 /// Справочник дополнительных услуг организации: автостоянка,
 /// видеонаблюдение, интернет, консьерж.
-///
-/// Услуга заводится один раз, затем подключается конкретным лицевым
-/// счетам («кому начислять») и получает тариф на экране «Тарифы»
-/// («сколько стоит»). Подписка нужна потому, что автостоянка есть у
-/// части квартир дома — тариф дома начислил бы её всем.
-///
-/// Наименование для ГИС ЖКХ выбирается из справочника шаблона
-/// платёжных документов: портал сверяет его посимвольно и своё
-/// название организации не распознаёт — строка отклоняется вместе со
-/// всем платёжным документом.
 class ExtraServicesScreen extends ConsumerStatefulWidget {
   const ExtraServicesScreen({super.key});
 
@@ -70,162 +62,203 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(text),
-      backgroundColor: error ? Colors.red.shade700 : Colors.green.shade700,
+      backgroundColor: error ? AppTheme.red(context) : AppTheme.green(context),
     ));
   }
 
   String _errorText(Object e) {
     final text = '$e';
-    // Бэкенд объясняет отказ человеческим языком (занятый код, чужое
-    // наименование, услуга с начислениями) — показываем это, а не
-    // «DioException».
     final match = RegExp(r'"(?:detail|message)":"([^"]+)"').firstMatch(text);
     return match != null ? match.group(1)! : text;
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Дополнительные услуги'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
+          IosCircleIconButton(
+            icon: Icons.refresh_rounded,
             tooltip: 'Обновить',
             onPressed: _load,
           ),
+          const SizedBox(width: 12),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _editService(null),
-        icon: const Icon(Icons.add),
+        icon: const Icon(Icons.add_rounded),
         label: const Text('Услуга'),
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? _buildError(theme)
+              ? IosEmptyState(
+                  icon: Icons.error_outline_rounded,
+                  iconColor: AppTheme.red(context),
+                  title: 'Не удалось загрузить услуги',
+                  subtitle: _errorText(_error!),
+                  action: FilledButton.icon(
+                    onPressed: _load,
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Повторить'),
+                  ),
+                )
               : RefreshIndicator(
                   onRefresh: _load,
-                  child: _services.isEmpty
-                      ? _buildEmpty(theme)
-                      : ListView.separated(
-                          padding: const EdgeInsets.all(12),
-                          itemCount: _services.length + 1,
-                          separatorBuilder: (_, _) => const SizedBox(height: 8),
-                          itemBuilder: (ctx, i) {
-                            if (i == 0) return _buildHint(theme);
-                            return _buildServiceCard(theme, _services[i - 1]);
-                          },
-                        ),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 820),
+                      child: _services.isEmpty
+                          ? ListView(
+                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
+                              children: [
+                                _buildHint(context),
+                                const SizedBox(height: 16),
+                                IosEmptyState(
+                                  icon: Icons.local_parking_rounded,
+                                  iconColor: AppTheme.accent(context),
+                                  title: 'Услуг пока нет',
+                                  subtitle:
+                                      'Заведите дополнительную услугу, подключите её лицевым счетам и задайте тариф',
+                                  action: FilledButton.icon(
+                                    onPressed: () => _editService(null),
+                                    icon: const Icon(Icons.add_rounded, size: 18),
+                                    label: const Text('Добавить услугу'),
+                                  ),
+                                ),
+                              ],
+                            )
+                          : ListView.separated(
+                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
+                              itemCount: _services.length + 1,
+                              separatorBuilder: (_, _) => const SizedBox(height: 10),
+                              itemBuilder: (ctx, i) {
+                                if (i == 0) return _buildHint(ctx);
+                                return _buildServiceCard(ctx, _services[i - 1]);
+                              },
+                            ),
+                    ),
+                  ),
                 ),
     );
   }
 
-  Widget _buildError(ThemeData theme) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.error_outline, size: 48, color: Colors.red),
-              const SizedBox(height: 12),
-              Text(_errorText(_error!), textAlign: TextAlign.center),
-              const SizedBox(height: 12),
-              FilledButton(onPressed: _load, child: const Text('Повторить')),
-            ],
-          ),
-        ),
-      );
-
-  Widget _buildEmpty(ThemeData theme) => ListView(
-        padding: const EdgeInsets.all(24),
+  Widget _buildHint(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final accent = AppTheme.accent(context);
+    return IosGlassCard(
+      tintColor: accent,
+      padding: const EdgeInsets.all(14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _buildHint(theme),
-          const SizedBox(height: 24),
-          Icon(Icons.local_parking, size: 64, color: theme.disabledColor),
-          const SizedBox(height: 12),
-          Center(
+          IosSquircleIcon(
+            icon: Icons.info_outline_rounded,
+            color: accent,
+            size: 32,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
             child: Text(
-              'Услуг пока нет',
-              style: theme.textTheme.titleMedium,
+              'Порядок: завести услугу → подключить лицевым счетам → задать '
+              'тариф на экране «Тарифы» → начислить за период. '
+              'Касса примет по ней оплату, а выгрузка платёжных документов '
+              'в ГИС ЖКХ добавит её отдельной строкой.',
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.4,
+                color: cs.onSurface.withAlpha(205),
+              ),
             ),
           ),
         ],
-      );
+      ),
+    );
+  }
 
-  Widget _buildHint(ThemeData theme) => Card(
-        color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.4),
-        child: const Padding(
-          padding: EdgeInsets.all(12),
-          child: Text(
-            'Порядок: завести услугу → подключить лицевым счетам → задать '
-            'тариф на экране «Тарифы» → начислить за период. '
-            'Касса примет по ней оплату, а выгрузка платёжных документов '
-            'в ГИС ЖКХ добавит её отдельной строкой.',
-            style: TextStyle(fontSize: 12.5, height: 1.35),
-          ),
-        ),
-      );
-
-  Widget _buildServiceCard(ThemeData theme, Map<String, dynamic> service) {
+  Widget _buildServiceCard(BuildContext context, Map<String, dynamic> service) {
+    final cs = Theme.of(context).colorScheme;
     final isActive = service['is_active'] == true;
     final rate = (service['tariff_rate'] as num?)?.toDouble();
     final unit = unitLabels[service['unit']] ?? service['unit'];
-    return Card(
-      child: ListTile(
-        leading: CircleAvatar(
-          backgroundColor: isActive
-              ? theme.colorScheme.primaryContainer
-              : theme.disabledColor.withValues(alpha: 0.2),
-          child: Icon(
-            isActive ? Icons.add_business : Icons.visibility_off,
-            size: 20,
+    final accent = AppTheme.accent(context);
+    final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
+
+    return IosGlassCard(
+      onTap: () => _showSubscribers(service),
+      padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          IosSquircleIcon(
+            icon: isActive ? Icons.add_business_rounded : Icons.visibility_off_rounded,
+            color: isActive ? accent : Colors.blueGrey,
+            size: 38,
           ),
-        ),
-        title: Text(
-          service['name'] ?? service['code'],
-          style: TextStyle(
-            fontWeight: FontWeight.w600,
-            decoration: isActive ? null : TextDecoration.lineThrough,
-          ),
-        ),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const SizedBox(height: 2),
-            Text('В ГИС ЖКХ: ${service['gis_service_name']} '
-                '(${service['gis_service_kind']})'),
-            Text(
-              rate != null
-                  ? 'Код: ${service['code']} · тариф ${rate.toStringAsFixed(2)} ₽ $unit'
-                  : 'Код: ${service['code']} · тариф не задан',
-              style: TextStyle(
-                color: rate != null ? null : Colors.orange.shade800,
-              ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  service['name'] ?? service['code'],
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 15,
+                    color: cs.onSurface,
+                    decoration: isActive ? null : TextDecoration.lineThrough,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  'ГИС ЖКХ: ${service['gis_service_name']} (${service['gis_service_kind']})',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: cs.onSurface.withAlpha(145),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    IosStatusPill(
+                      label: 'Код: ${service['code']}',
+                      color: AppTheme.systemIndigo,
+                    ),
+                    IosStatusPill(
+                      label: rate != null
+                          ? '${rate.toStringAsFixed(2)} ₽ $unit'
+                          : 'Тариф не задан',
+                      color: rate != null ? green : orange,
+                    ),
+                  ],
+                ),
+              ],
             ),
-          ],
-        ),
-        isThreeLine: true,
-        trailing: PopupMenuButton<String>(
-          onSelected: (value) {
-            switch (value) {
-              case 'subscribers':
-                _showSubscribers(service);
-              case 'edit':
-                _editService(service);
-              case 'delete':
-                _deleteService(service);
-            }
-          },
-          itemBuilder: (_) => const [
-            PopupMenuItem(value: 'subscribers', child: Text('Кому подключена')),
-            PopupMenuItem(value: 'edit', child: Text('Изменить')),
-            PopupMenuItem(value: 'delete', child: Text('Удалить')),
-          ],
-        ),
-        onTap: () => _showSubscribers(service),
+          ),
+          PopupMenuButton<String>(
+            icon: Icon(Icons.more_horiz_rounded, color: cs.onSurface.withAlpha(150)),
+            onSelected: (value) {
+              switch (value) {
+                case 'subscribers':
+                  _showSubscribers(service);
+                case 'edit':
+                  _editService(service);
+                case 'delete':
+                  _deleteService(service);
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'subscribers', child: Text('Кому подключена')),
+              PopupMenuItem(value: 'edit', child: Text('Изменить')),
+              PopupMenuItem(value: 'delete', child: Text('Удалить')),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -258,7 +291,6 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen> {
                     decoration: const InputDecoration(
                       labelText: 'Название для оператора',
                       hintText: 'Автостоянка у 2-го подъезда',
-                      border: OutlineInputBorder(),
                       isDense: true,
                     ),
                   ),
@@ -268,7 +300,6 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen> {
                     isExpanded: true,
                     decoration: const InputDecoration(
                       labelText: 'Наименование в ГИС ЖКХ',
-                      border: OutlineInputBorder(),
                       isDense: true,
                       helperText: 'Из справочника «Услуги исполнителя» — '
                           'портал сверяет его посимвольно',
@@ -292,7 +323,6 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen> {
                       decoration: const InputDecoration(
                         labelText: 'Код',
                         hintText: 'parking',
-                        border: OutlineInputBorder(),
                         isDense: true,
                         helperText: 'Латиница, цифры, подчёркивание. '
                             'Потом не меняется',
@@ -303,7 +333,6 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen> {
                     InputDecorator(
                       decoration: const InputDecoration(
                         labelText: 'Код',
-                        border: OutlineInputBorder(),
                         isDense: true,
                       ),
                       child: Text(existing['code']),
@@ -313,7 +342,6 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen> {
                     initialValue: unit,
                     decoration: const InputDecoration(
                       labelText: 'Как считается начисление',
-                      border: OutlineInputBorder(),
                       isDense: true,
                     ),
                     items: unitLabels.entries
@@ -333,13 +361,12 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen> {
                     controller: noteCtrl,
                     decoration: const InputDecoration(
                       labelText: 'Примечание',
-                      border: OutlineInputBorder(),
                       isDense: true,
                     ),
                   ),
                   if (!isNew) ...[
-                    const SizedBox(height: 4),
-                    SwitchListTile(
+                    const SizedBox(height: 6),
+                    SwitchListTile.adaptive(
                       value: isActive,
                       onChanged: (v) => setDialogState(() => isActive = v),
                       title: const Text('Начислять по услуге'),
@@ -425,7 +452,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen> {
             child: const Text('Отмена'),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Удалить'),
           ),
@@ -448,7 +475,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      showDragHandle: true,
+      backgroundColor: Colors.transparent,
       builder: (ctx) => _SubscribersSheet(service: service),
     );
     await _load();
@@ -503,7 +530,7 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(text),
-      backgroundColor: error ? Colors.red.shade700 : Colors.green.shade700,
+      backgroundColor: error ? AppTheme.red(context) : AppTheme.green(context),
     ));
   }
 
@@ -535,14 +562,9 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet> {
               height: 420,
               child: Column(
                 children: [
-                  TextField(
+                  IosSearchBar(
                     controller: searchCtrl,
-                    decoration: const InputDecoration(
-                      hintText: 'Поиск дома',
-                      prefixIcon: Icon(Icons.search),
-                      isDense: true,
-                      border: OutlineInputBorder(),
-                    ),
+                    hintText: 'Поиск дома...',
                     onChanged: (value) => setDialogState(() {
                       final query = value.toLowerCase();
                       filtered = houses
@@ -553,16 +575,23 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet> {
                           .toList();
                     }),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   Expanded(
-                    child: ListView.builder(
-                      itemCount: filtered.length,
-                      itemBuilder: (_, i) => ListTile(
-                        dense: true,
-                        title: Text(filtered[i]['name'] ?? '—'),
-                        onTap: () => Navigator.pop(ctx, filtered[i]),
-                      ),
-                    ),
+                    child: filtered.isEmpty
+                        ? const Center(child: Text('Ничего не найдено'))
+                        : ListView.builder(
+                            itemCount: filtered.length,
+                            itemBuilder: (_, i) => ListTile(
+                              dense: true,
+                              leading: IosSquircleIcon(
+                                icon: Icons.apartment_rounded,
+                                color: AppTheme.accent(ctx),
+                                size: 28,
+                              ),
+                              title: Text(filtered[i]['name'] ?? '—'),
+                              onTap: () => Navigator.pop(ctx, filtered[i]),
+                            ),
+                          ),
                   ),
                 ],
               ),
@@ -605,7 +634,6 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet> {
           autofocus: true,
           decoration: const InputDecoration(
             labelText: 'Номер лицевого счёта',
-            border: OutlineInputBorder(),
             isDense: true,
           ),
           onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
@@ -669,87 +697,126 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
     final active = _items.where((i) => i['is_active'] == true).length;
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+
+    return Container(
+      decoration: BoxDecoration(
+        color: theme.scaffoldBackgroundColor,
+        borderRadius: const BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              widget.service['name'] ?? '',
-              style: theme.textTheme.titleLarge,
+            IosSheetHeader(
+              title: widget.service['name'] ?? 'Подписчики',
+              subtitle: 'Подключена счетам: $active из ${_items.length}',
+              icon: Icons.people_alt_rounded,
+              iconColor: AppTheme.accent(context),
             ),
-            Text(
-              'Подключена счетам: $active из ${_items.length}',
-              style: theme.textTheme.bodySmall,
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _addByAccountNumber,
-                    icon: const Icon(Icons.person_add_alt, size: 18),
-                    label: const Text('По номеру ЛС'),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _addByAccountNumber,
+                      icon: const Icon(Icons.person_add_alt_rounded, size: 18),
+                      label: const Text('По номеру ЛС'),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _addByHouse,
-                    icon: const Icon(Icons.apartment, size: 18),
-                    label: const Text('Всему дому'),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _addByHouse,
+                      icon: const Icon(Icons.apartment_rounded, size: 18),
+                      label: const Text('Всему дому'),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-            const SizedBox(height: 8),
             SizedBox(
               height: 360,
               child: _isLoading
                   ? const Center(child: CircularProgressIndicator())
                   : _error != null
-                      ? Center(child: Text(_error!))
+                      ? IosEmptyState(
+                          icon: Icons.error_outline_rounded,
+                          iconColor: AppTheme.red(context),
+                          title: 'Ошибка',
+                          subtitle: _error!,
+                        )
                       : _items.isEmpty
-                          ? Center(
-                              child: Text(
-                                'Пока никому не подключена',
-                                style: theme.textTheme.bodyMedium,
-                              ),
+                          ? IosEmptyState(
+                              icon: Icons.person_off_outlined,
+                              iconColor: AppTheme.accent(context),
+                              title: 'Никому не подключена',
+                              subtitle: 'Подключите услугу по номеру ЛС или сразу всему дому',
                             )
-                          : ListView.builder(
+                          : ListView.separated(
+                              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                               itemCount: _items.length,
+                              separatorBuilder: (_, _) => const SizedBox(height: 6),
                               itemBuilder: (_, i) {
                                 final item = _items[i];
                                 final isActive = item['is_active'] == true;
-                                return ListTile(
-                                  dense: true,
-                                  leading: Icon(
-                                    isActive
-                                        ? Icons.check_circle
-                                        : Icons.pause_circle_outline,
-                                    color: isActive
-                                        ? Colors.green
-                                        : theme.disabledColor,
-                                    size: 20,
-                                  ),
-                                  title: Text('ЛС ${item['account_number']}'
-                                      ' · ${item['fio'] ?? '—'}'),
-                                  subtitle: Text(
-                                    item['address'] ?? '',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  trailing: isActive
-                                      ? IconButton(
-                                          icon: const Icon(Icons.link_off,
-                                              size: 20),
+                                return IosGlassCard(
+                                  padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        isActive
+                                            ? Icons.check_circle_rounded
+                                            : Icons.pause_circle_outline_rounded,
+                                        color: isActive
+                                            ? AppTheme.green(context)
+                                            : cs.onSurface.withAlpha(90),
+                                        size: 20,
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              'ЛС ${item['account_number']} · ${item['fio'] ?? '—'}',
+                                              style: TextStyle(
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: cs.onSurface,
+                                              ),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                            if ((item['address'] ?? '').toString().isNotEmpty)
+                                              Text(
+                                                item['address'] ?? '',
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  color: cs.onSurface.withAlpha(135),
+                                                ),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                      if (isActive)
+                                        IosCircleIconButton(
+                                          icon: Icons.link_off_rounded,
+                                          size: 32,
+                                          iconSize: 18,
+                                          iconColor: AppTheme.red(context),
                                           tooltip: 'Отключить',
                                           onPressed: () => _disconnect(item),
-                                        )
-                                      : null,
+                                        ),
+                                    ],
+                                  ),
                                 );
                               },
                             ),

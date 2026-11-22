@@ -14,6 +14,7 @@ import '../widgets/incident_type_picker.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 import '../widgets/incident_filter_sheet.dart';
 import '../widgets/incident_card_settings_sheet.dart';
+import '../widgets/ios_ui.dart';
 import '../providers/incident_card_settings.dart';
 import '../providers/offline_edit_permission.dart';
 import '../providers/connectivity_provider.dart';
@@ -127,19 +128,14 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           skipLoadingOnReload: true,
           data: (viewModels) => _buildList(viewModels),
           loading: () => const Center(child: CircularProgressIndicator()),
-          error: (err, stack) => Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(Icons.error_outline, color: AppTheme.errorRed, size: 48),
-                const SizedBox(height: 16),
-                Text('Ошибка: $err', textAlign: TextAlign.center),
-                const SizedBox(height: 16),
-                ElevatedButton(
-                  onPressed: () => ref.invalidate(allIncidentsProvider),
-                  child: const Text('Повторить'),
-                ),
-              ],
+          error: (err, stack) => IosEmptyState(
+            icon: Icons.error_outline_rounded,
+            iconColor: AppTheme.red(context),
+            title: 'Ошибка загрузки',
+            subtitle: '$err',
+            action: FilledButton(
+              onPressed: () => ref.invalidate(allIncidentsProvider),
+              child: const Text('Повторить'),
             ),
           ),
         ),
@@ -150,11 +146,10 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       floatingActionButton: ref.watch(permissionStateProvider).hasPermission(PermissionKey.incidentCreate)
           ? FloatingActionButton.extended(
               onPressed: _createIncident,
-              backgroundColor: Colors.blue,
-              icon: const Icon(Icons.add, color: Colors.white),
+              icon: const Icon(Icons.add_rounded, color: Colors.white),
               label: const Text('Инцидент',
                   style: TextStyle(
-                      color: Colors.white, fontWeight: FontWeight.bold)),
+                      color: Colors.white, fontWeight: FontWeight.w600)),
             )
           : null,
     );
@@ -162,65 +157,32 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
 
   Widget _buildSearchBar() {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      child: Container(
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: TextField(
-          controller: _searchController,
-          onChanged: (value) => ref.read(incidentFilterProvider.notifier).updateSearchQuery(value),
-          decoration: InputDecoration(
-            hintText: 'Поиск по типу или деталям...',
-            prefixIcon: Icon(Icons.search, color: Theme.of(context).colorScheme.onSurface.withAlpha(140)),
-            border: InputBorder.none,
-            contentPadding: const EdgeInsets.symmetric(vertical: 12),
-            suffixIcon: _searchController.text.isNotEmpty
-                ? IconButton(
-                    icon: Icon(Icons.clear, color: Theme.of(context).colorScheme.onSurface.withAlpha(140)),
-                    onPressed: () {
-                      _searchController.clear();
-                      ref.read(incidentFilterProvider.notifier).updateSearchQuery('');
-                    },
-                  )
-                : null,
-          ),
-        ),
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+      child: IosSearchBar(
+        controller: _searchController,
+        hintText: 'Поиск по типу или деталям...',
+        onChanged: (value) {
+          setState(() {});
+          ref.read(incidentFilterProvider.notifier).updateSearchQuery(value);
+        },
+        onClear: () => setState(() {}),
       ),
     );
   }
 
   Widget _buildQuickFilters() {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      child: Row(
-        children: [
-          _FilterChip(
-            label: 'Активные',
-            isSelected: ref.watch(incidentFilterProvider).quickFilter == IncidentQuickFilter.active,
-            onSelected: () => ref.read(incidentFilterProvider.notifier).setQuickFilter(IncidentQuickFilter.active),
-          ),
-          const SizedBox(width: 8),
-          _FilterChip(
-            label: 'Мои',
-            isSelected: ref.watch(incidentFilterProvider).quickFilter == IncidentQuickFilter.assignedToMe,
-            onSelected: () => ref.read(incidentFilterProvider.notifier).setQuickFilter(IncidentQuickFilter.assignedToMe),
-          ),
-          const SizedBox(width: 8),
-          _FilterChip(
-            label: 'Завершённые',
-            isSelected: ref.watch(incidentFilterProvider).quickFilter == IncidentQuickFilter.completed,
-            onSelected: () => ref.read(incidentFilterProvider.notifier).setQuickFilter(IncidentQuickFilter.completed),
-          ),
-          const SizedBox(width: 8),
-          _FilterChip(
-            label: 'Все',
-            isSelected: ref.watch(incidentFilterProvider).quickFilter == IncidentQuickFilter.all,
-            onSelected: () => ref.read(incidentFilterProvider.notifier).setQuickFilter(IncidentQuickFilter.all),
-          ),
-        ],
+    final current = ref.watch(incidentFilterProvider).quickFilter;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: IosSegmentedControl<IncidentQuickFilter>(
+        segments: const {
+          IncidentQuickFilter.active: 'Активные',
+          IncidentQuickFilter.assignedToMe: 'Мои',
+          IncidentQuickFilter.completed: 'Заверш.',
+          IncidentQuickFilter.all: 'Все',
+        },
+        selected: current,
+        onChanged: (v) => ref.read(incidentFilterProvider.notifier).setQuickFilter(v),
       ),
     );
   }
@@ -228,16 +190,13 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
   Widget _buildList(List<IncidentViewModel> viewModels) {
     if (viewModels.isEmpty) {
       return ListView(
-        children: [
-          const SizedBox(height: 100),
-          Center(
-            child: Column(
-              children: [
-                Icon(Icons.search_off, size: 64, color: Theme.of(context).colorScheme.onSurface.withAlpha(60)),
-                const SizedBox(height: 16),
-                Text('Инцидентов не найдено', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 16)),
-              ],
-            ),
+        children: const [
+          SizedBox(height: 60),
+          IosEmptyState(
+            icon: Icons.search_off_rounded,
+            iconColor: Colors.grey,
+            title: 'Инцидентов не найдено',
+            subtitle: 'Попробуйте изменить фильтры или строку поиска',
           ),
         ],
       );
@@ -552,37 +511,5 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         builder: (context) => IncidentFormScreen(initialIncident: incident),
       ),
     ).then((_) => ref.invalidate(allIncidentsProvider));
-  }
-
-}
-
-class _FilterChip extends StatelessWidget {
-  final String label;
-  final bool isSelected;
-  final VoidCallback onSelected;
-
-  const _FilterChip({
-    required this.label,
-    required this.isSelected,
-    required this.onSelected,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return ChoiceChip(
-      label: Text(label),
-      selected: isSelected,
-      onSelected: (_) => onSelected(),
-      selectedColor: AppTheme.primaryBlue.withAlpha(100),
-      backgroundColor: Colors.transparent,
-      labelStyle: TextStyle(
-        color: isSelected ? Theme.of(context).colorScheme.onSurface : Theme.of(context).colorScheme.onSurface.withAlpha(180),
-        fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-      ),
-      shape: StadiumBorder(
-        side: BorderSide(color: isSelected ? AppTheme.primaryBlue : Theme.of(context).colorScheme.onSurface.withAlpha(60)),
-      ),
-      showCheckmark: false,
-    );
   }
 }

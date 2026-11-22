@@ -119,18 +119,28 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
         child: Container(
           width: double.infinity,
           padding: EdgeInsets.only(
-            top: topPadding + 6,
-            bottom: 6,
+            top: topPadding + 7,
+            bottom: 7,
             left: 16,
             right: 16,
           ),
           decoration: BoxDecoration(
-            color: bannerColor,
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Color.lerp(bannerColor, Colors.white, 0.08) ?? bannerColor,
+                bannerColor,
+              ],
+            ),
+            border: Border(
+              bottom: BorderSide(color: Colors.white.withAlpha(35), width: 0.5),
+            ),
             boxShadow: [
               BoxShadow(
-                color: bannerColor.withValues(alpha: 0.4),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
+                color: bannerColor.withValues(alpha: 0.32),
+                blurRadius: 10,
+                offset: const Offset(0, 3),
               ),
             ],
           ),

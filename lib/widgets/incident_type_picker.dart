@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../utils/app_theme.dart';
 import '../utils/incident_types.dart';
+import 'ios_ui.dart';
 
 /// Выбор типа инцидента: две колонки — УК и ресурсоснабжение.
 ///
@@ -25,7 +26,7 @@ class IncidentTypePicker extends StatefulWidget {
       isScrollControlled: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
       ),
       builder: (_) => IncidentTypePicker(selected: selected),
     );
@@ -65,7 +66,6 @@ class _IncidentTypePickerState extends State<IncidentTypePicker>
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     // 85% экрана: список длинный, но лист не должен закрывать всё.
     final height = MediaQuery.of(context).size.height * 0.85;
 
@@ -74,46 +74,23 @@ class _IncidentTypePickerState extends State<IncidentTypePicker>
         height: height,
         child: Column(
           children: [
-            // Полоска-ручка: лист тянется и закрывается свайпом.
-            Container(
-              margin: const EdgeInsets.only(top: 10, bottom: 6),
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: theme.colorScheme.onSurface.withAlpha(50),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(children: [
-                Text('Тип инцидента',
-                    style: theme.textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.bold)),
-                const Spacer(),
+            IosSheetHeader(
+              title: 'Тип инцидента',
+              icon: Icons.warning_amber_rounded,
+              iconColor: AppTheme.orange(context),
+              actions: [
                 TextButton.icon(
                   onPressed: _askCustom,
                   icon: const Icon(Icons.edit_outlined, size: 16),
-                  label: const Text('Свой вариант'),
+                  label: const Text('Свой'),
                 ),
-              ]),
+              ],
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: TextField(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+              child: IosSearchBar(
                 controller: _search,
-                decoration: InputDecoration(
-                  hintText: 'Поиск по типам',
-                  prefixIcon: const Icon(Icons.search, size: 20),
-                  suffixIcon: _query.isEmpty
-                      ? null
-                      : IconButton(
-                          icon: const Icon(Icons.close, size: 18),
-                          onPressed: () => _search.clear(),
-                        ),
-                  isDense: true,
-                  border: const OutlineInputBorder(),
-                ),
+                hintText: 'Поиск по типам...',
               ),
             ),
             // При поиске вкладки не нужны: ищем сразу по обеим зонам,
@@ -121,8 +98,6 @@ class _IncidentTypePickerState extends State<IncidentTypePicker>
             if (_query.isEmpty) ...[
               TabBar(
                 controller: _tabs,
-                labelColor: AppTheme.primaryBlue,
-                indicatorColor: AppTheme.primaryBlue,
                 tabs: const [
                   Tab(text: 'Ресурсоснабжение'),
                   Tab(text: 'Управляющая компания'),
@@ -255,7 +230,6 @@ class _IncidentTypePickerState extends State<IncidentTypePicker>
           maxLines: 3,
           decoration: const InputDecoration(
             hintText: 'Коротко: что случилось',
-            border: OutlineInputBorder(),
           ),
         ),
         actions: [

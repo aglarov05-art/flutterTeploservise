@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-
+import '../../../widgets/ios_ui.dart';
+import '../../../utils/app_theme.dart';
 import 'section_card.dart';
 
 /// Секции по кассе и платежам.
@@ -58,13 +59,8 @@ class _Metric extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return Container(
+    return IosGlassCard(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: color.withAlpha(18),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withAlpha(50)),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -102,7 +98,7 @@ class CashierShiftSection extends StatelessWidget {
     return ReportSectionCard(
       icon: Icons.point_of_sale,
       title: 'Кассовая смена',
-      color: Colors.green,
+      color: AppTheme.green(context),
       subtitle: _date(data['date'] as String?),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -112,18 +108,18 @@ class CashierShiftSection extends StatelessWidget {
             runSpacing: 8,
             children: [
               _Metric(label: 'Принято', value: _money(data['total'] as num?),
-                  color: Colors.green),
+                  color: AppTheme.green(context)),
               _Metric(label: 'Операций',
                   value: '${(data['operations'] as num?)?.toInt() ?? 0}',
-                  color: Colors.blue),
+                  color: AppTheme.accent(context)),
               _Metric(label: 'Лицевых счетов',
                   value: '${(data['accounts'] as num?)?.toInt() ?? 0}',
-                  color: Colors.indigo),
+                  color: AppTheme.accent(context)),
               _Metric(label: 'Средний платёж',
                   value: _money(data['average'] as num?), color: Colors.teal),
               if (undone > 0)
                 // Отмены — повод проверить смену, поэтому красным.
-                _Metric(label: 'Отмен', value: '$undone', color: Colors.red,
+                _Metric(label: 'Отмен', value: '$undone', color: AppTheme.red(context),
                     hint: 'в сумму не входят'),
             ],
           ),
@@ -186,7 +182,7 @@ class CashierShiftSection extends StatelessWidget {
                 Text(sub,
                     style: TextStyle(
                         fontSize: 10.5,
-                        color: warn ? Colors.red : cs.onSurface.withAlpha(140))),
+                        color: warn ? AppTheme.red(context) : cs.onSurface.withAlpha(140))),
               ],
             ),
           ),
@@ -231,7 +227,7 @@ class PaymentsRegisterSection extends StatelessWidget {
                       'Показаны первые ${rows.length} из $count. '
                       'Итоговая сумма — по всему периоду.',
                       style: TextStyle(
-                          fontSize: 11, color: Colors.orange.shade800),
+                          fontSize: 11, color: AppTheme.orange(context)),
                     ),
                   ),
                 ...rows.take(60).map((r) => _entry(context, r)),
@@ -302,7 +298,7 @@ class CashierPerformanceSection extends StatelessWidget {
     return ReportSectionCard(
       icon: Icons.badge,
       title: 'Работа кассиров',
-      color: Colors.indigo,
+      color: AppTheme.accent(context),
       subtitle: 'всего принято: ${_money(total)}',
       child: rows.isEmpty
           ? Text('Нет данных за период',
@@ -337,7 +333,7 @@ class CashierPerformanceSection extends StatelessWidget {
                           minHeight: 5,
                           backgroundColor: cs.onSurface.withAlpha(18),
                           valueColor: AlwaysStoppedAnimation(
-                              undone > 0 ? Colors.orange : Colors.indigo),
+                              undone > 0 ? AppTheme.orange(context) : AppTheme.accent(context)),
                         ),
                       ),
                       const SizedBox(height: 3),
@@ -349,7 +345,7 @@ class CashierPerformanceSection extends StatelessWidget {
                         style: TextStyle(
                             fontSize: 10.5,
                             color: undone > 0
-                                ? Colors.orange.shade800
+                                ? AppTheme.orange(context)
                                 : cs.onSurface.withAlpha(140)),
                       ),
                     ],
@@ -477,7 +473,7 @@ class CollectionSummarySection extends StatelessWidget {
     return ReportSectionCard(
       icon: Icons.account_balance_wallet,
       title: 'Собираемость (детально)',
-      color: Colors.blue,
+      color: AppTheme.accent(context),
       subtitle: '${uniqueAccounts > 0 ? "$uniqueAccounts ЛС · " : ""}${data['scope'] ?? 'вся база'}',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -486,18 +482,18 @@ class CollectionSummarySection extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              _Metric(label: 'Начислено', value: _money(data['charged'] as num?), color: Colors.blue),
-              _Metric(label: 'Поступило', value: _money(data['paid'] as num?), color: Colors.green),
-              _Metric(label: 'Валовой долг', value: _money(grossDebt), color: Colors.red),
+              _Metric(label: 'Начислено', value: _money(data['charged'] as num?), color: AppTheme.accent(context)),
+              _Metric(label: 'Поступило', value: _money(data['paid'] as num?), color: AppTheme.green(context)),
+              _Metric(label: 'Валовой долг', value: _money(grossDebt), color: AppTheme.red(context)),
               _Metric(
                 label: 'Изменение долга',
                 value: '${debtDelta >= 0 ? "+" : "−"}${_money(debtDelta.abs())}',
-                color: debtDelta <= 0.01 ? Colors.green : Colors.red,
+                color: debtDelta <= 0.01 ? AppTheme.green(context) : AppTheme.red(context),
               ),
               _Metric(
                 label: 'Должников',
                 value: '${(data['debtors_count'] as num?)?.toInt() ?? 0}',
-                color: Colors.orange,
+                color: AppTheme.orange(context),
               ),
               _Metric(
                 label: 'Ср. долг должника',
@@ -511,7 +507,7 @@ class CollectionSummarySection extends StatelessWidget {
             context,
             'Текущая собираемость (0–100%)',
             current,
-            current >= 80 ? Colors.green : current >= 50 ? Colors.orange : Colors.red,
+            current >= 80 ? AppTheme.green(context) : current >= 50 ? AppTheme.orange(context) : AppTheme.red(context),
             'закрыто начислений периода (по каждому ЛС без учёта чужих переплат)',
           ),
           const SizedBox(height: 9),
@@ -519,7 +515,7 @@ class CollectionSummarySection extends StatelessWidget {
             context,
             'Охват плательщиков',
             payersShare,
-            payersShare >= 70 ? Colors.green : payersShare >= 40 ? Colors.orange : Colors.red,
+            payersShare >= 70 ? AppTheme.green(context) : payersShare >= 40 ? AppTheme.orange(context) : AppTheme.red(context),
             uniqueAccounts > 0
                 ? '$paidAccounts из $uniqueAccounts ЛС платили ($unpaidAccounts внесли 0 ₽)'
                 : 'доля лицевых счетов с оплатой',
@@ -529,7 +525,7 @@ class CollectionSummarySection extends StatelessWidget {
             context,
             'Поступления к начислениям',
             cashflow,
-            Colors.indigo,
+            AppTheme.accent(context),
             cashflow > 100
                 ? 'выше 100% за счёт погашения прошлых долгов и авансов'
                 : 'все живые деньги периода к начисленному',
@@ -552,12 +548,12 @@ class CollectionSummarySection extends StatelessWidget {
                   if (paidCur > 0.01)
                     Expanded(
                       flex: (paidCur / paidSum * 1000).round().clamp(1, 1000),
-                      child: Container(height: 8, color: Colors.green),
+                      child: Container(height: 8, color: AppTheme.green(context)),
                     ),
                   if (paidDebt > 0.01)
                     Expanded(
                       flex: (paidDebt / paidSum * 1000).round().clamp(1, 1000),
-                      child: Container(height: 8, color: Colors.blue),
+                      child: Container(height: 8, color: AppTheme.accent(context)),
                     ),
                   if (paidAdv > 0.01)
                     Expanded(
@@ -569,19 +565,14 @@ class CollectionSummarySection extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 8),
-          _line(context, 'Текущие начисления', paidCur, color: Colors.green),
-          _line(context, 'Погашение прошлых долгов', paidDebt, color: Colors.blue),
+          _line(context, 'Текущие начисления', paidCur, color: AppTheme.green(context)),
+          _line(context, 'Погашение прошлых долгов', paidDebt, color: AppTheme.accent(context)),
           _line(context, 'Аванс / переплата вперёд', paidAdv, color: Colors.teal),
           if (chronicCount > 0 || top10Share > 0) ...[
             const SizedBox(height: 10),
-            Container(
-              width: double.infinity,
+            IosGlassCard(
               padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                color: Colors.red.withAlpha(isDark ? 22 : 12),
-                border: Border.all(color: Colors.red.withAlpha(45)),
-              ),
+              tintColor: AppTheme.red(context).withAlpha(isDark ? 22 : 12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -592,7 +583,7 @@ class CollectionSummarySection extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
-                        color: isDark ? Colors.red.shade200 : Colors.red.shade900,
+                        color: isDark ? Colors.red.shade200 : AppTheme.red(context),
                       ),
                     ),
                   if (top10Share > 0) ...[
@@ -683,7 +674,7 @@ class DebtDistributionSection extends StatelessWidget {
     return ReportSectionCard(
       icon: Icons.bar_chart,
       title: 'Распределение долгов',
-      color: Colors.red,
+      color: AppTheme.red(context),
       // Подпись важна: прежняя версия считала по топ-50, и цифры в
       // отчёте расходились с оборотной ведомостью.
       subtitle: 'должников $debtors · ${_money(totalDebt)} · '
@@ -727,7 +718,7 @@ class DebtDistributionSection extends StatelessWidget {
                             value: (count / maxCount).clamp(0.0, 1.0),
                             minHeight: 5,
                             backgroundColor: cs.onSurface.withAlpha(18),
-                            valueColor: const AlwaysStoppedAnimation(Colors.red),
+                            valueColor: AlwaysStoppedAnimation(AppTheme.red(context)),
                           ),
                         ),
                         const SizedBox(height: 2),
@@ -744,7 +735,7 @@ class DebtDistributionSection extends StatelessWidget {
                     child: Text(
                       'Без долга: ${(data['no_debt_count'] as num).toInt()} ЛС',
                       style: TextStyle(
-                          fontSize: 11.5, color: Colors.green.shade700),
+                          fontSize: 11.5, color: AppTheme.green(context)),
                     ),
                   ),
               ],

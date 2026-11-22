@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../widgets/connectivity_banner.dart';
-import 'map_screen.dart';
-import 'incident_list_screen.dart';
 import '../services/chat_read_service.dart';
+import '../utils/app_theme.dart';
+import '../widgets/connectivity_banner.dart';
+import '../widgets/ios_ui.dart';
+import 'incident_list_screen.dart';
+import 'map_screen.dart';
+import 'settings_screen.dart';
 
 class MainTabsScreen extends ConsumerStatefulWidget {
   const MainTabsScreen({super.key});
@@ -15,16 +18,15 @@ class MainTabsScreen extends ConsumerStatefulWidget {
 class _MainTabsScreenState extends ConsumerState<MainTabsScreen> {
   int _currentIndex = 0;
 
-  final List<Widget> _screens = [
-    const MapScreen(),
-    const IncidentListScreen(),
-    const PlaceholderScreen(title: 'Настройки'),
+  final List<Widget> _screens = const [
+    MapScreen(),
+    IncidentListScreen(),
+    SettingsScreen(),
   ];
 
   @override
   void initState() {
     super.initState();
-    // Загружаем счётчики непрочитанных при старте приложения
     Future.microtask(() {
       ref.read(unreadCountsProvider.notifier).fetchAll();
     });
@@ -34,6 +36,7 @@ class _MainTabsScreenState extends ConsumerState<MainTabsScreen> {
   Widget build(BuildContext context) {
     final unreadCounts = ref.watch(unreadCountsProvider);
     final hasUnread = unreadCounts.values.any((c) => c > 0);
+    final accent = AppTheme.accent(context);
 
     return Scaffold(
       body: Column(
@@ -50,44 +53,38 @@ class _MainTabsScreenState extends ConsumerState<MainTabsScreen> {
       bottomNavigationBar: Container(
         decoration: BoxDecoration(
           border: Border(
-            top: BorderSide(
-              color: Theme.of(context).colorScheme.onSurface.withAlpha(20),
-              width: 0.5,
-            ),
+            top: BorderSide(color: AppTheme.glassBorder(context), width: 0.75),
           ),
         ),
-        child: BottomNavigationBar(
-          currentIndex: _currentIndex,
-          onTap: (index) => setState(() => _currentIndex = index),
-          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          selectedItemColor: Theme.of(context).colorScheme.primary,
-          unselectedItemColor: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-          type: BottomNavigationBarType.fixed,
-          items: [
-            const BottomNavigationBarItem(
+        child: NavigationBar(
+          selectedIndex: _currentIndex,
+          onDestinationSelected: (index) => setState(() => _currentIndex = index),
+          height: 64,
+          destinations: [
+            const NavigationDestination(
               icon: Icon(Icons.map_outlined),
-              activeIcon: Icon(Icons.map),
+              selectedIcon: Icon(Icons.map_rounded),
               label: 'Карта',
             ),
-            BottomNavigationBarItem(
+            NavigationDestination(
               icon: Badge(
                 isLabelVisible: hasUnread,
-                backgroundColor: Colors.blue,
+                backgroundColor: accent,
                 smallSize: 8,
                 child: const Icon(Icons.article_outlined),
               ),
-              activeIcon: Badge(
+              selectedIcon: Badge(
                 isLabelVisible: hasUnread,
-                backgroundColor: Colors.blue,
+                backgroundColor: accent,
                 smallSize: 8,
-                child: const Icon(Icons.article),
+                child: const Icon(Icons.article_rounded),
               ),
               label: 'Журнал',
             ),
-            const BottomNavigationBarItem(
+            const NavigationDestination(
               icon: Icon(Icons.settings_outlined),
-              activeIcon: Icon(Icons.settings),
-              label: 'Профиль',
+              selectedIcon: Icon(Icons.settings_rounded),
+              label: 'Настройки',
             ),
           ],
         ),
@@ -104,11 +101,10 @@ class PlaceholderScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text(title)),
-      body: Center(
-        child: Text(
-          '$title - В разработке',
-          style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140)),
-        ),
+      body: IosEmptyState(
+        icon: Icons.construction_rounded,
+        title: title,
+        subtitle: 'Раздел находится в разработке',
       ),
     );
   }

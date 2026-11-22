@@ -23,7 +23,9 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../utils/app_theme.dart';
 import '../utils/gis_validators.dart';
+import 'ios_ui.dart';
 
 /// Одиночный выбор из списка с пунктом «Свой вариант».
 ///
@@ -194,7 +196,6 @@ class _SelectWithCustomInputState extends State<SelectWithCustomInput> {
         readOnly: widget.readOnly,
         decoration: InputDecoration(
           isDense: true,
-          border: const OutlineInputBorder(),
           suffixText: widget.unit,
           hintText: 'Своё значение',
           helperText: widget.values.isEmpty
@@ -210,17 +211,16 @@ class _SelectWithCustomInputState extends State<SelectWithCustomInput> {
     final isEmpty = value.isEmpty;
     return InkWell(
       onTap: widget.readOnly ? null : _openPicker,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(14),
       child: InputDecorator(
         isEmpty: false,
         decoration: InputDecoration(
           isDense: true,
-          border: const OutlineInputBorder(),
           contentPadding:
-              const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           suffixIcon: widget.readOnly
               ? null
-              : const Icon(Icons.unfold_more, size: 18),
+              : const Icon(Icons.unfold_more_rounded, size: 18),
         ),
         child: Text(
           isEmpty ? widget.emptyLabel : value,
@@ -243,7 +243,7 @@ class _SelectWithCustomInputState extends State<SelectWithCustomInput> {
     final result = await showModalBottomSheet<_PickResult>(
       context: context,
       isScrollControlled: true,
-      showDragHandle: true,
+      showDragHandle: false,
       builder: (ctx) => _ValuePickerSheet(
         title: widget.label,
         values: widget.values,
@@ -303,6 +303,7 @@ class _ValuePickerSheet extends StatefulWidget {
 
 class _ValuePickerSheetState extends State<_ValuePickerSheet> {
   late Set<String> _selected;
+  final _searchCtrl = TextEditingController();
   String _search = '';
 
   @override
@@ -312,7 +313,14 @@ class _ValuePickerSheetState extends State<_ValuePickerSheet> {
   }
 
   @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final accent = AppTheme.accent(context);
     final query = _search.trim().toLowerCase();
     final shown = query.isEmpty
         ? widget.values
@@ -330,71 +338,56 @@ class _ValuePickerSheetState extends State<_ValuePickerSheet> {
       maxChildSize: 0.92,
       builder: (_, controller) => Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    widget.title,
-                    style: const TextStyle(
-                        fontSize: 16, fontWeight: FontWeight.w600),
-                  ),
+          IosSheetHeader(
+            title: widget.title,
+            actions: [
+              if (widget.multiple)
+                TextButton(
+                  onPressed: () =>
+                      Navigator.pop(context, _PickResult(_selected)),
+                  child: const Text('Готово'),
                 ),
-                if (widget.multiple)
-                  TextButton(
-                    onPressed: () =>
-                        Navigator.pop(context, _PickResult(_selected)),
-                    child: const Text('Готово'),
-                  ),
-              ],
-            ),
+            ],
+            onClose: () => Navigator.pop(context),
           ),
           // Поиск нужен не всегда: в справочнике «Состояние» три
           // значения, а в «Материал сети» — сорок два.
           if (widget.values.length > 8)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: TextField(
-                decoration: InputDecoration(
-                  isDense: true,
-                  hintText: 'Поиск значения',
-                  prefixIcon: const Icon(Icons.search, size: 20),
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8)),
-                ),
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+              child: IosSearchBar(
+                controller: _searchCtrl,
+                hintText: 'Поиск значения',
                 onChanged: (v) => setState(() => _search = v),
               ),
             ),
           if (widget.multiple)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
                   'Можно выбрать несколько значений — в файл они уйдут '
                   'отдельными строками',
-                  style: TextStyle(fontSize: 11, color: Colors.grey[600]),
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: Theme.of(context).colorScheme.onSurface.withAlpha(135),
+                  ),
                 ),
               ),
             ),
-          const Divider(height: 1),
           Expanded(
             child: ListView(
               controller: controller,
+              padding: const EdgeInsets.symmetric(vertical: 4),
               children: [
                 if (!widget.multiple)
                   ListTile(
-                    leading: Icon(
-                      _selected.isEmpty
-                          ? Icons.radio_button_checked
-                          : Icons.radio_button_unchecked,
-                      color: _selected.isEmpty
-                          ? Theme.of(context).colorScheme.primary
-                          : null,
-                    ),
                     title: Text(widget.emptyLabel,
                         style: const TextStyle(fontStyle: FontStyle.italic)),
+                    trailing: _selected.isEmpty
+                        ? Icon(Icons.check_rounded, color: accent)
+                        : null,
                     onTap: () =>
                         Navigator.pop(context, const _PickResult(<String>{})),
                   ),
@@ -412,15 +405,17 @@ class _ValuePickerSheetState extends State<_ValuePickerSheet> {
                           }),
                         )
                       : ListTile(
-                          leading: Icon(
-                            _selected.contains(value)
-                                ? Icons.radio_button_checked
-                                : Icons.radio_button_unchecked,
-                            color: _selected.contains(value)
-                                ? Theme.of(context).colorScheme.primary
-                                : null,
+                          title: Text(
+                            value,
+                            style: TextStyle(
+                              fontWeight: _selected.contains(value)
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
+                            ),
                           ),
-                          title: Text(value),
+                          trailing: _selected.contains(value)
+                              ? Icon(Icons.check_rounded, color: accent)
+                              : null,
                           onTap: () => Navigator.pop(
                               context, _PickResult({value})),
                         ),
@@ -449,7 +444,7 @@ class _ValuePickerSheetState extends State<_ValuePickerSheet> {
                   if (widget.multiple) const SizedBox(width: 8),
                   Expanded(
                     child: FilledButton.tonalIcon(
-                      icon: const Icon(Icons.edit, size: 18),
+                      icon: const Icon(Icons.edit_rounded, size: 18),
                       label: const Text('Свой вариант'),
                       onPressed: () => Navigator.pop(
                           context, const _PickResult(<String>{}, manual: true)),
@@ -599,7 +594,6 @@ class _GisValueFieldState extends State<GisValueField> {
         decoration: InputDecoration(
           labelText: widget.label,
           isDense: true,
-          border: const OutlineInputBorder(),
           suffixText: isDate ? null : widget.unit,
           suffixIcon: isDate
               ? Row(

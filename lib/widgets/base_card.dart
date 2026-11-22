@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../utils/app_theme.dart';
+import 'ios_ui.dart';
 
 class BaseCard extends StatelessWidget {
   final Widget child;
@@ -15,15 +16,10 @@ class BaseCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius),
-        child: Padding(
-          padding: padding ?? const EdgeInsets.all(AppTheme.cardPadding),
-          child: child,
-        ),
-      ),
+    return IosGlassCard(
+      onTap: onTap,
+      padding: padding ?? const EdgeInsets.all(AppTheme.cardPadding),
+      child: child,
     );
   }
 }
