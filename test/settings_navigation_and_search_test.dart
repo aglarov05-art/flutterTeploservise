@@ -1,0 +1,313 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/models/api_models.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
+import 'package:teploservice_flutter/models/user_role.dart';
+import 'package:teploservice_flutter/providers/pending_count_provider.dart';
+import 'package:teploservice_flutter/providers/theme_provider.dart';
+import 'package:teploservice_flutter/screens/settings/settings_catalog.dart';
+import 'package:teploservice_flutter/screens/settings/settings_ios_widgets.dart';
+import 'package:teploservice_flutter/screens/settings_screen.dart';
+import 'package:teploservice_flutter/services/auth_service.dart';
+import 'package:teploservice_flutter/services/device_id_service.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/secure_storage_service.dart';
+import 'package:teploservice_flutter/utils/app_theme.dart';
+
+class _FakeAuthService extends AuthService {
+  final APIUserResponse _user;
+
+  _FakeAuthService(this._user)
+      : super(
+          Dio(),
+          SecureStorageService(),
+          DeviceIdService(SecureStorageService()),
+        );
+
+  @override
+  Future<APIUserResponse> getCurrentUser() async => _user;
+}
+
+class _FixedPermissionNotifier extends PermissionStateNotifier {
+  final PermissionSnapshot _snapshot;
+  _FixedPermissionNotifier(this._snapshot);
+
+  @override
+  PermissionSnapshot build() => _snapshot;
+}
+
+class _FixedThemeController extends ThemeController {
+  @override
+  ThemePreference build() => ThemePreference.dark;
+
+  @override
+  Future<void> setTheme(ThemePreference pref) async {
+    state = pref;
+  }
+}
+
+APIUserResponse _makeTestUser({UserRole role = UserRole.admin}) {
+  return APIUserResponse(
+    id: 1,
+    username: 'shamil_admin',
+    email: 'admin@teplo.ru',
+    lastName: 'Агларов',
+    firstName: 'Шамиль',
+    role: role,
+    isActive: true,
+    createdAt: '2026-01-01T00:00:00Z',
+  );
+}
+
+PermissionSnapshot _allPermsSnapshot() {
+  return const PermissionSnapshot(
+    isLoaded: true,
+    isAdmin: true,
+    permissions: {
+      PermissionKey.accountCreate: true,
+      PermissionKey.accountUpdate: true,
+      PermissionKey.dataExport: true,
+      PermissionKey.dataImport: true,
+      PermissionKey.userRead: true,
+      PermissionKey.residentRead: true,
+      PermissionKey.savedLocationRead: true,
+      PermissionKey.managementCompanyRead: true,
+    },
+  );
+}
+
+void main() {
+  group('searchSettingsCatalog', () {
+    final sampleCategories = [
+      const SettingsCategory(
+        id: 'billing',
+        title: 'Биллинг и начисления',
+        shortSummary: 'Тарифы, начисления, квитанции',
+        introDescription: 'Описание биллинга',
+        icon: Icons.calculate_rounded,
+        color: Colors.orange,
+        groupIndex: 0,
+        subgroups: [
+          SettingsSubgroup(
+            title: 'Тарифы и услуги',
+            entries: [
+              SettingsEntry(
+                id: 'tariffs',
+                title: 'Тарифы',
+                subtitle: 'Отопление, ГВС, ТБО',
+                icon: Icons.price_change,
+                iconColor: Colors.deepOrange,
+                keywords: ['ставки', 'цены', 'отопление'],
+              ),
+            ],
+          ),
+        ],
+      ),
+      const SettingsCategory(
+        id: 'docs',
+        title: 'Документы и оплаты',
+        shortSummary: 'Платёжки, XLS, аудит',
+        introDescription: 'Описание документов',
+        icon: Icons.receipt_long,
+        color: Colors.indigo,
+        groupIndex: 0,
+        subgroups: [
+          SettingsSubgroup(
+            title: 'Загрузка из таблиц',
+            entries: [
+              SettingsEntry(
+                id: 'import_xls',
+                title: 'Импорт XLS',
+                subtitle: 'Загрузка из Excel',
+                icon: Icons.upload_file,
+                iconColor: Colors.teal,
+                keywords: ['excel', 'эксель', 'таблица'],
+              ),
+            ],
+          ),
+        ],
+      ),
+      const SettingsCategory(
+        id: 'subs',
+        title: 'Абоненты и льготы',
+        shortSummary: 'Льготы, счётчики',
+        introDescription: 'Описание абонентов',
+        icon: Icons.card_giftcard,
+        color: Colors.green,
+        groupIndex: 0,
+        subgroups: [
+          SettingsSubgroup(
+            title: 'Показания',
+            entries: [
+              SettingsEntry(
+                id: 'meters',
+                title: 'Показания счётчиков',
+                subtitle: 'Ввод показаний воды и газа',
+                icon: Icons.speed,
+                iconColor: Colors.orange,
+                keywords: ['ипу', 'вода', 'газ'],
+              ),
+            ],
+          ),
+        ],
+      ),
+    ];
+
+    test('находит с нормализацией ё ↔ е и по синонимам', () {
+      final meterHits = searchSettingsCatalog(sampleCategories, 'счетчики');
+      expect(meterHits, isNotEmpty);
+      expect(meterHits.first.entry.id, 'meters');
+
+      final xlsHits = searchSettingsCatalog(sampleCategories, 'Эксель');
+      expect(xlsHits, isNotEmpty);
+      expect(xlsHits.first.entry.id, 'import_xls');
+      expect(xlsHits.first.breadcrumb, 'Документы и оплаты › Загрузка из таблиц');
+    });
+
+    test('учитывает только переданные категории (права доступа)', () {
+      final limited = [sampleCategories.first];
+      expect(searchSettingsCatalog(limited, 'эксель'), isEmpty);
+      expect(availableQuickSearches(limited), contains('Тарифы'));
+      expect(availableQuickSearches(limited), isNot(contains('Импорт XLS')));
+    });
+  });
+
+  group('SettingsScreen iOS UX', () {
+    Widget buildSettingsApp({
+      PermissionSnapshot? perms,
+      PendingCounts counts = const PendingCounts(),
+    }) {
+      return ProviderScope(
+        overrides: [
+          authServiceProvider.overrideWithValue(_FakeAuthService(_makeTestUser())),
+          permissionStateProvider.overrideWith(
+            () => _FixedPermissionNotifier(perms ?? _allPermsSnapshot()),
+          ),
+          pendingCountsProvider.overrideWith((ref) => Stream.value(counts)),
+          themeControllerProvider.overrideWith(_FixedThemeController.new),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const SettingsScreen(),
+        ),
+      );
+    }
+
+    testWidgets('главный экран показывает профиль, поиск и категории вместо простыни',
+        (tester) async {
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(buildSettingsApp());
+      await tester.pumpAndSettle();
+
+      expect(find.text('Настройки'), findsOneWidget);
+      expect(find.text('Агларов Шамиль'), findsOneWidget);
+      expect(find.byType(SettingsSearchBar), findsOneWidget);
+
+      // На главном экране видны категории, а не все 32 вложенных пункта сразу.
+      expect(find.text('Биллинг и начисления'), findsOneWidget);
+      expect(find.text('Документы и оплаты'), findsOneWidget);
+      expect(find.text('Абоненты и льготы'), findsOneWidget);
+      expect(find.text('Отчёты и аналитика'), findsOneWidget);
+      expect(find.text('Реквизиты организаций'), findsNothing);
+    });
+
+    testWidgets('переход в категорию показывает вводную карточку и подкатегории',
+        (tester) async {
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(buildSettingsApp());
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Биллинг и начисления'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('ТАРИФЫ И УСЛУГИ'), findsOneWidget);
+      expect(find.text('РАСЧЁТ И ПЕЧАТЬ'), findsOneWidget);
+      expect(find.text('Тарифы'), findsOneWidget);
+      expect(find.text('Дополнительные услуги'), findsOneWidget);
+      expect(find.text('Квитанции'), findsOneWidget);
+    });
+
+    testWidgets('живой поиск находит по синонимам и показывает путь категории',
+        (tester) async {
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(buildSettingsApp());
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'эксель');
+      await tester.pumpAndSettle();
+
+      expect(find.text('Документы и оплаты › Загрузка из таблиц'), findsOneWidget);
+
+      // Несуществующий запрос → дружелюбный empty-state + кнопка сброса.
+      await tester.enterText(find.byType(TextField), 'абракадабра123');
+      await tester.pumpAndSettle();
+
+      expect(find.text('Ничего не найдено'), findsOneWidget);
+      await tester.tap(find.text('Сбросить поиск'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Биллинг и начисления'), findsOneWidget);
+    });
+
+    testWidgets('баннер синхронизации появляется при наличии неотправленных изменений',
+        (tester) async {
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(buildSettingsApp(
+        counts: const PendingCounts(pending: 3, failed: 1),
+      ));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Есть ошибки синхронизации'), findsOneWidget);
+    });
+
+    testWidgets('на широком экране включается двухколоночный Split View',
+        (tester) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(buildSettingsApp());
+      await tester.pumpAndSettle();
+
+      // Слева категории, справа сразу содержимое активной категории (Биллинг).
+      expect(find.text('ТАРИФЫ И УСЛУГИ'), findsOneWidget);
+      expect(find.text('Тарифы'), findsOneWidget);
+
+      // Клик по «Оформление и карта» переключает правую панель.
+      await tester.scrollUntilVisible(
+        find.text('Оформление и карта'),
+        200,
+        scrollable: find
+            .byWidgetPredicate(
+              (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+            )
+            .first,
+      );
+      await tester.tap(find.text('Оформление и карта'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('ВНЕШНИЙ ВИД'), findsOneWidget);
+      expect(find.text('Тема приложения'), findsOneWidget);
+      expect(find.text('Показать трубы'), findsOneWidget);
+    });
+  });
+}

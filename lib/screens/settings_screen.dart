@@ -57,6 +57,9 @@ import '../widgets/logout_confirm.dart';
 import '../providers/pending_count_provider.dart';
 import 'sync_queue_screen.dart';
 import '../widgets/offline_guard.dart';
+import 'settings/settings_catalog.dart';
+import 'settings/settings_ios_widgets.dart';
+import 'settings/settings_category_screen.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -68,12 +71,37 @@ class SettingsScreen extends ConsumerStatefulWidget {
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   APIUserResponse? _currentUser;
   bool _isLoading = true;
-  bool _showPipes = true;
+  final ValueNotifier<bool> _showPipesNotifier = ValueNotifier<bool>(true);
+
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
+  String _searchQuery = '';
+  bool _isSearchFocused = false;
+
+  /// Активная категория в двухколоночном режиме на широких экранах (macOS/iPad).
+  String? _selectedCategoryId;
+  String? _highlightedEntryId;
 
   @override
   void initState() {
     super.initState();
     _loadCurrentUser();
+    _searchFocusNode.addListener(_onFocusChange);
+  }
+
+  void _onFocusChange() {
+    if (mounted) {
+      setState(() => _isSearchFocused = _searchFocusNode.hasFocus);
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchFocusNode.removeListener(_onFocusChange);
+    _searchFocusNode.dispose();
+    _searchController.dispose();
+    _showPipesNotifier.dispose();
+    super.dispose();
   }
 
   Future<void> _loadCurrentUser() async {
@@ -93,21 +121,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
-  Future<void> _confirmDeleteAllDocs() async {
+  Future<void> _confirmDeleteAllDocs(BuildContext hostContext) async {
     final confirmed = await showDialog<bool>(
-      context: context,
+      context: hostContext,
       builder: (ctx) => AlertDialog(
-        backgroundColor: Theme.of(context).colorScheme.surface,
+        backgroundColor: Theme.of(ctx).colorScheme.surface,
         title: Row(children: [
-          Icon(Icons.warning_amber, color: Colors.red, size: 28),
+          const Icon(Icons.warning_amber, color: Colors.red, size: 28),
           const SizedBox(width: 8),
-          Text('Удалить ВСЕ документы?', style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 18)),
+          Text('Удалить ВСЕ документы?',
+              style: TextStyle(color: Theme.of(ctx).colorScheme.onSurface, fontSize: 18)),
         ]),
         content: Text(
           'Будут удалены ВСЕ платёжные документы и кассирские операции. '
           'Это действие необратимо!\n\n'
           'После удаления загрузите данные заново через Импорт XLS.',
-          style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180)),
+          style: TextStyle(color: Theme.of(ctx).colorScheme.onSurface.withAlpha(180)),
         ),
         actions: [
           TextButton(
@@ -116,26 +145,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('УДАЛИТЬ ВСЁ', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+            child: const Text('УДАЛИТЬ ВСЁ',
+                style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
           ),
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !hostContext.mounted) return;
 
     try {
       final dio = ref.read(dioProvider);
-      final resp = await dio.delete('/payment-documents/delete-all', queryParameters: {'confirm': 'YES'});
+      final resp = await dio.delete('/payment-documents/delete-all',
+          queryParameters: {'confirm': 'YES'});
       final data = resp.data as Map<String, dynamic>? ?? {};
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('🗑️ Удалено: ${data['deleted_documents'] ?? 0} документов, ${data['deleted_operations'] ?? 0} операций'),
+      if (hostContext.mounted) {
+        ScaffoldMessenger.of(hostContext).showSnackBar(SnackBar(
+          content: Text(
+              '🗑️ Удалено: ${data['deleted_documents'] ?? 0} документов, ${data['deleted_operations'] ?? 0} операций'),
           backgroundColor: Colors.green,
         ));
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      if (hostContext.mounted) {
+        ScaffoldMessenger.of(hostContext).showSnackBar(SnackBar(
           content: Text('❌ Ошибка: $e'),
           backgroundColor: Colors.red,
         ));
@@ -148,12 +180,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   /// Сначала предпросмотр (`apply=false`) — сервер возвращает список того,
   /// что будет изменено. Запись только после подтверждения: журнал кассира
   /// учётный, «применить вслепую» здесь недопустимо.
-  Future<void> _fixDeclaredPeriods() async {
+  Future<void> _fixDeclaredPeriods(BuildContext hostContext) async {
     final dio = ref.read(dioProvider);
 
     // ── Шаг 1: предпросмотр ──
     showDialog(
-      context: context,
+      context: hostContext,
       barrierDismissible: false,
       builder: (_) => const Center(child: CircularProgressIndicator()),
     );
@@ -166,24 +198,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       );
       preview = (resp.data as Map).cast<String, dynamic>();
     } catch (e) {
-      if (mounted) Navigator.pop(context);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      if (hostContext.mounted) Navigator.pop(hostContext);
+      if (hostContext.mounted) {
+        ScaffoldMessenger.of(hostContext).showSnackBar(SnackBar(
           content: Text('❌ Не удалось проверить: ${_dioMessage(e)}'),
           backgroundColor: Colors.red,
         ));
       }
       return;
     }
-    if (mounted) Navigator.pop(context);
-    if (!mounted) return;
+    if (hostContext.mounted) Navigator.pop(hostContext);
+    if (!hostContext.mounted) return;
 
     final found = (preview['found'] as num?)?.toInt() ?? 0;
     final accounts = (preview['accounts_affected'] as num?)?.toInt() ?? 0;
     final items = (preview['items'] as List? ?? []).cast<Map<String, dynamic>>();
 
     if (found == 0) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      ScaffoldMessenger.of(hostContext).showSnackBar(const SnackBar(
         content: Text('✅ Все периоды оплаты соответствуют зачёту — править нечего'),
         backgroundColor: Colors.green,
       ));
@@ -192,7 +224,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     // ── Шаг 2: показываем КАЖДУЮ правку и просим подтверждение ──
     final confirmed = await showDialog<bool>(
-      context: context,
+      context: hostContext,
       builder: (ctx) => AlertDialog(
         backgroundColor: Theme.of(ctx).colorScheme.surface,
         title: Row(children: [
@@ -233,8 +265,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     itemCount: items.length,
                     itemBuilder: (_, i) {
                       final it = items[i];
-                      final amount =
-                          (it['amount'] as num?)?.toDouble() ?? 0;
+                      final amount = (it['amount'] as num?)?.toDouble() ?? 0;
                       return Padding(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 10, vertical: 6),
@@ -257,8 +288,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               style: TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w600,
-                                  color:
-                                      Theme.of(ctx).colorScheme.onSurface),
+                                  color: Theme.of(ctx).colorScheme.onSurface),
                             ),
                           ],
                         ),
@@ -284,11 +314,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !hostContext.mounted) return;
 
     // ── Шаг 3: применяем ──
     showDialog(
-      context: context,
+      context: hostContext,
       barrierDismissible: false,
       builder: (_) => const Center(child: CircularProgressIndicator()),
     );
@@ -298,23 +328,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         data: {'apply': true},
       );
       final data = (resp.data as Map).cast<String, dynamic>();
-      if (mounted) Navigator.pop(context);
-      if (!mounted) return;
+      if (hostContext.mounted) Navigator.pop(hostContext);
+      if (!hostContext.mounted) return;
 
       final changed = (data['changed'] as num?)?.toInt() ?? 0;
       final problems = (data['problems'] as List? ?? []).length;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      ScaffoldMessenger.of(hostContext).showSnackBar(SnackBar(
         content: Text(problems == 0
             ? '🔧 Исправлено операций: $changed'
             : '🔧 Исправлено: $changed. Без точного периода осталось: $problems '
-              '(платежи в аванс или входящий долг)'),
+                '(платежи в аванс или входящий долг)'),
         backgroundColor: Colors.green,
         duration: const Duration(seconds: 5),
       ));
     } catch (e) {
-      if (mounted) Navigator.pop(context);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      if (hostContext.mounted) Navigator.pop(hostContext);
+      if (hostContext.mounted) {
+        ScaffoldMessenger.of(hostContext).showSnackBar(SnackBar(
           content: Text('❌ Ошибка: ${_dioMessage(e)}'),
           backgroundColor: Colors.red,
         ));
@@ -342,13 +372,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
-  Future<void> _handleFullSync() async {
-    // Показать диалог загрузки
+  Future<void> _handleFullSync(BuildContext hostContext) async {
     showDialog(
-      context: context,
+      context: hostContext,
       barrierDismissible: false,
-      builder: (_) => AlertDialog(
-        backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Theme.of(ctx).colorScheme.surface,
         content: Row(
           children: [
             const CircularProgressIndicator(color: AppTheme.primaryBlue),
@@ -356,7 +385,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             Expanded(
               child: Text(
                 'Загрузка данных с сервера...',
-                style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
+                style: TextStyle(color: Theme.of(ctx).colorScheme.onSurface),
               ),
             ),
           ],
@@ -370,19 +399,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       final locService = ref.read(locationServiceProvider);
       final incService = ref.read(incidentServiceProvider);
 
-      // 1. Очищаем кэш
       await syncRepo.clearAllCachedData();
-
-      // 2. Загружаем все данные заново
       await Future.wait([
         bhService.getAllBoilerHouses(),
         locService.getAllSavedLocations(),
         incService.getAllIncidents(),
       ]);
 
-      if (mounted) {
-        Navigator.pop(context); // закрыть диалог загрузки
-        ScaffoldMessenger.of(context).showSnackBar(
+      if (hostContext.mounted) {
+        Navigator.pop(hostContext);
+        ScaffoldMessenger.of(hostContext).showSnackBar(
           const SnackBar(
             content: Text('✅ Все данные загружены с сервера'),
             backgroundColor: AppTheme.successGreen,
@@ -390,9 +416,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         );
       }
     } catch (e) {
-      if (mounted) {
-        Navigator.pop(context); // закрыть диалог загрузки
-        ScaffoldMessenger.of(context).showSnackBar(
+      if (hostContext.mounted) {
+        Navigator.pop(hostContext);
+        ScaffoldMessenger.of(hostContext).showSnackBar(
           SnackBar(
             content: Text('❌ Ошибка: $e'),
             backgroundColor: AppTheme.errorRed,
@@ -402,723 +428,1470 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
-  String _getInitials(APIUserResponse user) {
-    final first = user.firstName?.trim() ?? '';
-    final last = user.lastName?.trim() ?? '';
-    if (first.isNotEmpty && last.isNotEmpty) {
-      return '${first[0]}${last[0]}'.toUpperCase();
-    }
-    if (user.username.isNotEmpty) {
-      return user.username.substring(0, user.username.length >= 2 ? 2 : 1).toUpperCase();
-    }
-    return '?';
+  String _fullUserName(APIUserResponse user) {
+    final parts = [user.lastName, user.firstName, user.middleName]
+        .where((s) => s != null && s.trim().isNotEmpty)
+        .map((s) => s!.trim())
+        .toList();
+    if (parts.isNotEmpty) return parts.join(' ');
+    if (user.fullName?.trim().isNotEmpty == true) return user.fullName!.trim();
+    return user.username;
   }
 
+  String _themeLabel(ThemePreference pref) {
+    switch (pref) {
+      case ThemePreference.system:
+        return 'Система';
+      case ThemePreference.light:
+        return 'Светлая';
+      case ThemePreference.dark:
+        return 'Тёмная';
+    }
+  }
 
+  void _pushScreen(BuildContext hostContext, Widget screen) {
+    Navigator.push(
+      hostContext,
+      MaterialPageRoute(builder: (_) => screen),
+    );
+  }
+
+  /// Строит единое дерево категорий, подкатегорий и пунктов настроек с учётом
+  /// текущих прав пользователя, темы и статуса очереди синхронизации.
+  List<SettingsCategory> _buildCatalog(BuildContext hostContext, WidgetRef r) {
+    final perms = r.watch(permissionStateProvider);
+    final counts = r.watch(pendingCountsProvider).value ?? const PendingCounts();
+    final currentTheme = r.watch(themeControllerProvider);
+
+    final canAccountCreate = perms.hasPermission(PermissionKey.accountCreate);
+    final canAccountUpdate = perms.hasPermission(PermissionKey.accountUpdate);
+    final canDataExport = perms.hasPermission(PermissionKey.dataExport);
+    final canDataImport = perms.hasPermission(PermissionKey.dataImport);
+    final canUserRead = perms.hasPermission(PermissionKey.userRead);
+    final canResidentRead = perms.hasPermission(PermissionKey.residentRead);
+    final canLocationRead = perms.hasPermission(PermissionKey.savedLocationRead);
+    final canMcRead = perms.hasPermission(PermissionKey.managementCompanyRead);
+    final isSuperadmin = TenantService.isSuperadmin;
+    final isAdmin = perms.isAdmin;
+
+    final categories = <SettingsCategory>[
+      // ── Группа 0: Рабочие модули ЖКХ ──────────────────────────────────
+      SettingsCategory(
+        id: 'billing',
+        title: 'Биллинг и начисления',
+        shortSummary: 'Тарифы, начисления, квитанции, архив',
+        introDescription:
+            'Настраивайте тарифы и доп. услуги, запускайте массовые начисления, '
+            'печатайте квитанции и храните помесячные архивы.',
+        icon: Icons.calculate_rounded,
+        color: const Color(0xFFFF9500),
+        secondaryColor: const Color(0xFFE86A00),
+        groupIndex: 0,
+        subgroups: [
+          SettingsSubgroup(
+            title: 'Тарифы и услуги',
+            footer: 'Базовые тарифы ЖКУ и подключаемые дополнительные услуги.',
+            entries: [
+              SettingsEntry(
+                id: 'tariffs',
+                title: 'Тарифы',
+                subtitle: 'Отопление, ГВС, содержание, ТБО, ОДН и нормативы',
+                icon: Icons.price_change_outlined,
+                iconColor: Colors.deepOrange,
+                keywords: const [
+                  'тариф', 'цены', 'ставка', 'отопление', 'гвс', 'тбо', 'одн', 'норматив',
+                ],
+                onTap: () => _pushScreen(hostContext, const TariffsScreen()),
+              ),
+              SettingsEntry(
+                id: 'extra_services',
+                title: 'Дополнительные услуги',
+                subtitle: 'Автостоянка, видеонаблюдение, домофон и подключение к Л/С',
+                icon: Icons.add_business_outlined,
+                iconColor: Colors.indigo,
+                keywords: const [
+                  'доп услуги', 'дополнительные', 'автостоянка', 'видеонаблюдение', 'домофон', 'справочник',
+                ],
+                onTap: () => _pushScreen(hostContext, const ExtraServicesScreen()),
+              ),
+            ],
+          ),
+          SettingsSubgroup(
+            title: 'Расчёт и печать',
+            footer: 'Ежемесячный расчёт сумм, печать квитанций и просмотр прошлых периодов.',
+            entries: [
+              SettingsEntry(
+                id: 'billing_run',
+                title: 'Начисления',
+                subtitle: 'Массовое начисление по тарифам за выбранный период',
+                icon: Icons.calculate_outlined,
+                iconColor: Colors.purple,
+                keywords: const [
+                  'начислить', 'расчет', 'биллинг', 'месяц', 'период', 'массовое',
+                ],
+                onTap: () => _pushScreen(hostContext, const BillingScreen()),
+              ),
+              SettingsEntry(
+                id: 'receipts',
+                title: 'Квитанции',
+                subtitle: 'Формирование и массовая печать квитанций ЖКУ',
+                icon: Icons.receipt_long_rounded,
+                iconColor: Colors.teal,
+                keywords: const [
+                  'квитанция', 'печать', 'pdf', 'счет', 'qr', 'чек', 'платежка',
+                ],
+                onTap: () => _pushScreen(hostContext, const ReceiptGenerationScreen()),
+              ),
+              SettingsEntry(
+                id: 'archives',
+                title: 'Архив начислений',
+                subtitle: 'Помесячные архивы, просмотр истории и экспорт',
+                icon: Icons.archive_rounded,
+                iconColor: Colors.blueGrey,
+                keywords: const [
+                  'архив', 'история', 'прошлые месяцы', 'экспорт', 'периоды',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const OfflineGuard(feature: 'Архивы', child: ArchivesScreen()),
+                ),
+              ),
+            ],
+          ),
+          SettingsSubgroup(
+            title: 'Реквизиты',
+            entries: [
+              SettingsEntry(
+                id: 'org_requisites',
+                title: 'Реквизиты организаций',
+                subtitle: 'БИК, расчётный счёт, ИНН, КПП и банковские данные',
+                icon: Icons.account_balance_outlined,
+                iconColor: Colors.indigo,
+                keywords: const [
+                  'реквизиты', 'инн', 'кпп', 'бик', 'банк', 'расчетный счет', 'организация',
+                ],
+                onTap: () => _pushScreen(hostContext, const OrgRequisitesScreen()),
+              ),
+            ],
+          ),
+        ],
+      ),
+
+      SettingsCategory(
+        id: 'documents',
+        title: 'Документы и оплаты',
+        shortSummary: 'Платёжки, дисциплина, XLS, аудит',
+        introDescription:
+            'Все платёжные документы по лицевым счетам, контроль платёжной '
+            'дисциплины, импорт из Excel и журнал финансовых операций.',
+        icon: Icons.receipt_long_rounded,
+        color: const Color(0xFF5856D6),
+        secondaryColor: const Color(0xFF3F3CC4),
+        groupIndex: 0,
+        subgroups: [
+          SettingsSubgroup(
+            title: 'Учёт и контроль',
+            footer: 'Отслеживание оплат, должников и полная история правок.',
+            entries: [
+              SettingsEntry(
+                id: 'payment_documents',
+                title: 'Платёжные документы',
+                subtitle: 'Просмотр начислений, оплат и долгов по лицевым счетам',
+                icon: Icons.receipt_long_outlined,
+                iconColor: Colors.deepPurple,
+                keywords: const [
+                  'платежные документы', 'пд', 'долги', 'оплаты', 'касса', 'л/с', 'сальдо', 'деньги',
+                ],
+                onTap: () => _pushScreen(hostContext, const PaymentDocumentsScreen()),
+              ),
+              SettingsEntry(
+                id: 'activity_monitor',
+                title: 'Монитор активности',
+                subtitle: 'Кто платит стабильно, а кто злостный неплательщик',
+                icon: Icons.monitor_heart_outlined,
+                iconColor: Colors.redAccent,
+                keywords: const [
+                  'монитор', 'дисциплина', 'злостные', 'неплательщики', 'должники', 'обещания', 'долги',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const OfflineGuard(
+                    feature: 'Монитор активности',
+                    child: ActivityMonitorScreen(),
+                  ),
+                ),
+              ),
+              SettingsEntry(
+                id: 'audit_finance',
+                title: 'Аудит операций',
+                subtitle: 'История изменений лицевых счетов и платёжных документов',
+                icon: Icons.history_edu_rounded,
+                iconColor: Colors.amber.shade700,
+                keywords: const [
+                  'аудит', 'история', 'журнал', 'кассир', 'операции', 'изменения', 'кто поменял',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const OfflineGuard(
+                    feature: 'Аудит финансов',
+                    child: AuditFinanceScreen(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          SettingsSubgroup(
+            title: 'Загрузка из таблиц',
+            entries: [
+              SettingsEntry(
+                id: 'import_xls',
+                title: 'Импорт XLS',
+                subtitle: 'Загрузка лицевых счетов и платёжных документов из Excel',
+                icon: Icons.file_upload_outlined,
+                iconColor: Colors.teal,
+                keywords: const [
+                  'xls', 'xlsx', 'excel', 'эксель', 'таблица', 'импорт', 'загрузить файл',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const OfflineGuard(feature: 'Импорт', child: ImportXlsScreen()),
+                ),
+              ),
+            ],
+          ),
+          if (canAccountUpdate || canAccountCreate)
+            SettingsSubgroup(
+              title: 'Обслуживание базы',
+              footer: 'Сервисные операции с журналом кассира и документами.',
+              entries: [
+                if (canAccountUpdate)
+                  SettingsEntry(
+                    id: 'fix_declared_periods',
+                    title: 'Пересчитать периоды оплаты',
+                    subtitle: 'Исправляет «Оплачено за» в чеках прошлых платежей',
+                    icon: Icons.rule_rounded,
+                    iconColor: Colors.amber.shade700,
+                    showChevron: false,
+                    keywords: const [
+                      'пересчет', 'периоды', 'чеки', 'оплачено за', 'исправить', 'касса',
+                    ],
+                    onTap: () => _fixDeclaredPeriods(hostContext),
+                  ),
+                if (canAccountCreate)
+                  SettingsEntry(
+                    id: 'delete_all_docs',
+                    title: 'Удалить все документы',
+                    subtitle: 'Полная очистка платёжных документов и операций',
+                    icon: Icons.delete_forever_rounded,
+                    iconColor: AppTheme.errorRed,
+                    isDestructive: true,
+                    showChevron: false,
+                    keywords: const [
+                      'удалить', 'очистить', 'сбросить', 'все документы',
+                    ],
+                    onTap: () => _confirmDeleteAllDocs(hostContext),
+                  ),
+              ],
+            ),
+        ],
+      ),
+
+      SettingsCategory(
+        id: 'subscribers',
+        title: 'Абоненты и льготы',
+        shortSummary: 'Л/С, льготы, субсидии, счётчики, претензии',
+        introDescription:
+            'Массовое создание лицевых счетов, назначение льгот и субсидий, '
+            'ввод показаний счётчиков и работа с задолженностью.',
+        icon: Icons.card_giftcard_rounded,
+        color: const Color(0xFF30D158),
+        secondaryColor: const Color(0xFF1F9D42),
+        groupIndex: 0,
+        subgroups: [
+          if (canAccountCreate)
+            SettingsSubgroup(
+              title: 'Лицевые счета',
+              footer: 'Дома, где счета уже созданы, снимаются автоматически.',
+              entries: [
+                SettingsEntry(
+                  id: 'accounts_mass',
+                  title: 'Лицевые счета по квартирам',
+                  subtitle: 'Массовое создание сразу по домам котельных или из таблицы',
+                  icon: Icons.playlist_add_rounded,
+                  iconColor: Colors.indigo,
+                  keywords: const [
+                    'лицевые счета', 'л/с', 'квартиры', 'массовое создание', 'абоненты',
+                  ],
+                  onTap: () => _pushScreen(hostContext, const AccountsMassScreen()),
+                ),
+              ],
+            ),
+          SettingsSubgroup(
+            title: 'Льготы, субсидии и счётчики',
+            entries: [
+              SettingsEntry(
+                id: 'benefits',
+                title: 'Льготы',
+                subtitle: 'Назначение льгот по категориям (ветераны, инвалиды и др.)',
+                icon: Icons.card_giftcard_rounded,
+                iconColor: Colors.teal,
+                keywords: const [
+                  'льготы', 'скидки', 'ветеран', 'инвалид', 'многодетные',
+                ],
+                onTap: () => _pushScreen(hostContext, const BenefitsScreen()),
+              ),
+              SettingsEntry(
+                id: 'subsidies',
+                title: 'Субсидии',
+                subtitle: 'Назначение и учёт субсидий абонентов',
+                icon: Icons.monetization_on_rounded,
+                iconColor: Colors.deepPurple,
+                keywords: const [
+                  'субсидии', 'компенсации', 'помощь', 'соцзащита',
+                ],
+                onTap: () => _pushScreen(hostContext, const SubsidiesScreen()),
+              ),
+              SettingsEntry(
+                id: 'meter_readings',
+                title: 'Показания счётчиков',
+                subtitle: 'Ввод показаний газа, электричества и воды',
+                icon: Icons.speed_rounded,
+                iconColor: Colors.orange,
+                keywords: const [
+                  'счетчики', 'показания', 'ипу', 'приборы учета', 'вода', 'газ', 'свет', 'электричество',
+                ],
+                onTap: () => _pushScreen(hostContext, const MeterReadingsScreen()),
+              ),
+            ],
+          ),
+          SettingsSubgroup(
+            title: 'Работа с должниками',
+            entries: [
+              SettingsEntry(
+                id: 'debt_notices',
+                title: 'Уведомления о задолженности',
+                subtitle: 'Формирование претензий и досудебных уведомлений должникам',
+                icon: Icons.mail_outline_rounded,
+                iconColor: Colors.red,
+                keywords: const [
+                  'уведомления', 'претензии', 'долги', 'должники', 'суд', 'досудебное', 'письма',
+                ],
+                onTap: () => _pushScreen(hostContext, const DebtNoticesScreen()),
+              ),
+            ],
+          ),
+        ],
+      ),
+
+      SettingsCategory(
+        id: 'analytics',
+        title: 'Отчёты и аналитика',
+        shortSummary: 'Ведомости, реестры, конструктор отчётов',
+        introDescription:
+            'Готовые финансовые реестры, старение долгов, честная собираемость '
+            'и гибкий конструктор отчётов с экспортом в PDF и CSV.',
+        icon: Icons.assessment_rounded,
+        color: const Color(0xFF0A84FF),
+        secondaryColor: const Color(0xFF0055CC),
+        groupIndex: 0,
+        subgroups: [
+          SettingsSubgroup(
+            title: 'Финансовые отчёты',
+            footer: 'Доступен экспорт готовых отчётов в PDF, Excel и CSV.',
+            entries: [
+              SettingsEntry(
+                id: 'reports',
+                title: 'Реестры и отчёты',
+                subtitle: 'Оборотные ведомости, старение долгов, списки неплательщиков',
+                icon: Icons.assessment_outlined,
+                iconColor: Colors.blueGrey,
+                keywords: const [
+                  'отчеты', 'реестры', 'оборотная ведомость', 'собираемость', 'динамика', 'долги', 'pdf', 'excel',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const OfflineGuard(feature: 'Отчёты', child: ReportsScreen()),
+                ),
+              ),
+              SettingsEntry(
+                id: 'custom_reports',
+                title: 'Конструктор отчётов',
+                subtitle: 'Соберите нужные блоки аналитики, графики и сводки',
+                icon: Icons.auto_graph_rounded,
+                iconColor: Colors.deepPurple,
+                keywords: const [
+                  'конструктор', 'аналитика', 'сводка', 'графики', 'касса', 'парето', 'csv',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const OfflineGuard(
+                    feature: 'Конструктор отчётов',
+                    child: CustomReportScreen(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+
+      // ── Группа 1: Обмен данными, люди и справочники ────────────────────
+      if (canDataExport || canDataImport)
+        SettingsCategory(
+          id: 'gis_exchange',
+          title: 'ГИС ЖКХ и обмен данными',
+          shortSummary: 'Шаблоны портала, импорт JSON и ZIP',
+          introDescription:
+              'Выгрузка и загрузка официальных шаблонов портала ГИС ЖКХ '
+              'и резервный импорт данных по котельным и домам.',
+          icon: Icons.account_balance_rounded,
+          color: const Color(0xFF00B4A6),
+          secondaryColor: const Color(0xFF00837A),
+          groupIndex: 1,
+          subgroups: [
+            SettingsSubgroup(
+              title: 'Портал и импорт',
+              footer: 'Официальные шаблоны ГИС ЖКХ и импорт данных из выгрузок.',
+              entries: [
+                SettingsEntry(
+                  id: 'gis_jkh',
+                  title: 'Интеграция с ГИС ЖКХ',
+                  subtitle: 'Выгрузка и загрузка шаблонов МКД, ЛС, ПД, квитирования',
+                  icon: Icons.account_balance_outlined,
+                  iconColor: Colors.teal,
+                  keywords: const [
+                    'гис', 'жкх', 'мкд', 'шаблон', 'портал', 'квитирование', 'экспорт', 'выгрузка',
+                  ],
+                  onTap: () => _pushScreen(
+                    hostContext,
+                    const OfflineGuard(feature: 'ГИС ЖКХ', child: GisScreen()),
+                  ),
+                ),
+                if (canDataImport)
+                  SettingsEntry(
+                    id: 'data_import',
+                    title: 'Импорт данных',
+                    subtitle: 'Загрузка котельных, домов и архивов (JSON, ZIP)',
+                    icon: Icons.cloud_upload_outlined,
+                    iconColor: const Color(0xFF00A8CC),
+                    keywords: const [
+                      'импорт', 'загрузка', 'json', 'zip', 'архив', 'котельные', 'дома', 'перенос',
+                    ],
+                    onTap: () => _pushScreen(
+                      hostContext,
+                      const OfflineGuard(
+                        feature: 'Импорт данных',
+                        child: DataImportScreen(),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+
+      if (canUserRead || canResidentRead || canLocationRead || canMcRead || isSuperadmin)
+        SettingsCategory(
+          id: 'people_orgs',
+          title: 'Люди и справочники',
+          shortSummary: 'Сотрудники, жильцы, адреса, УК',
+          introDescription:
+              'Управление сотрудниками и правами доступа, базой жильцов, '
+              'справочником адресов и управляющими компаниями.',
+          icon: Icons.people_alt_rounded,
+          color: const Color(0xFF32ADE6),
+          secondaryColor: const Color(0xFF0077B6),
+          groupIndex: 1,
+          subgroups: [
+            if (canUserRead || canResidentRead)
+              SettingsSubgroup(
+                title: 'Пользователи и жильцы',
+                footer: 'Управление учётными записями сотрудников и жильцами домов.',
+                entries: [
+                  if (canUserRead)
+                    SettingsEntry(
+                      id: 'users_management',
+                      title: 'Управление пользователями',
+                      subtitle: 'Сотрудники, роли, права доступа, пароли и GPS',
+                      icon: Icons.people_outline_rounded,
+                      iconColor: AppTheme.primaryBlue,
+                      keywords: const [
+                        'пользователи', 'сотрудники', 'роли', 'права', 'пароль', 'блокировка', 'gps', 'доступ',
+                      ],
+                      onTap: () => _pushScreen(hostContext, const UserManagementScreen()),
+                    ),
+                  if (canResidentRead)
+                    SettingsEntry(
+                      id: 'residents_management',
+                      title: 'Управление жильцами',
+                      subtitle: 'Добавление, редактирование и блокировка жильцов',
+                      icon: Icons.groups_rounded,
+                      iconColor: Colors.amber.shade700,
+                      keywords: const [
+                        'жильцы', 'собственники', 'квартиранты', 'абоненты', 'личный кабинет',
+                      ],
+                      onTap: () => _pushScreen(hostContext, const ResidentsManagementScreen()),
+                    ),
+                ],
+              ),
+            if (canLocationRead || canMcRead)
+              SettingsSubgroup(
+                title: 'Справочники',
+                footer: 'Адреса домов и контактные данные управляющих компаний.',
+                entries: [
+                  if (canLocationRead)
+                    SettingsEntry(
+                      id: 'address_book',
+                      title: 'База адресов',
+                      subtitle: 'Дома без привязки к котельной',
+                      icon: Icons.home_work_outlined,
+                      iconColor: Colors.cyan,
+                      keywords: const [
+                        'адреса', 'дома', 'улицы', 'справочник', 'база', 'мкд',
+                      ],
+                      onTap: () => _pushScreen(hostContext, const AddressBookScreen()),
+                    ),
+                  if (canMcRead)
+                    SettingsEntry(
+                      id: 'management_companies',
+                      title: 'Управляющие компании',
+                      subtitle: 'Список УК, контакты и привязанные дома',
+                      icon: Icons.business_rounded,
+                      iconColor: const Color(0xFF00B894),
+                      keywords: const [
+                        'ук', 'управляющие компании', 'тсж', 'контакты', 'дома',
+                      ],
+                      onTap: () =>
+                          _pushScreen(hostContext, const ManagementCompanyListScreen()),
+                    ),
+                ],
+              ),
+            if (isSuperadmin)
+              SettingsSubgroup(
+                title: 'Сервис',
+                footer: 'Данные организаций полностью изолированы друг от друга.',
+                entries: [
+                  SettingsEntry(
+                    id: 'organizations',
+                    title: 'Организации',
+                    subtitle: 'Подключение новых управляющих компаний (суперадмин)',
+                    icon: Icons.apartment_outlined,
+                    iconColor: AppTheme.successGreen,
+                    keywords: const [
+                      'организации', 'тенант', 'суперадмин', 'компании', 'подключение',
+                    ],
+                    onTap: () => _pushScreen(hostContext, const OrganizationsScreen()),
+                  ),
+                ],
+              ),
+          ],
+        ),
+
+      // ── Группа 2: Приложение, карта и синхронизация ────────────────────
+      SettingsCategory(
+        id: 'appearance',
+        title: 'Оформление и карта',
+        shortSummary: 'Тема, подложка карты, теплотрассы',
+        introDescription:
+            'Настройте светлую или тёмную тему приложения, стиль подложки '
+            'карты и отображение теплотрасс.',
+        icon: Icons.palette_rounded,
+        color: const Color(0xFFAF52DE),
+        secondaryColor: const Color(0xFF8338B8),
+        groupIndex: 2,
+        trailingLabel: _themeLabel(currentTheme),
+        subgroups: [
+          SettingsSubgroup(
+            title: 'Внешний вид',
+            entries: [
+              SettingsEntry(
+                id: 'app_theme',
+                title: 'Тема приложения',
+                subtitle: 'Системная, светлая или тёмная тема',
+                icon: Icons.dark_mode_rounded,
+                iconColor: Colors.purple,
+                keywords: const [
+                  'тема', 'темная', 'светлая', 'ночь', 'день', 'дизайн', 'цвет', 'оформление',
+                ],
+                customBuilder: (ctx) => _buildThemeSelector(ctx, r),
+              ),
+            ],
+          ),
+          SettingsSubgroup(
+            title: 'Карта',
+            footer: 'Управление слоями и внешним видом карты объектов.',
+            entries: [
+              SettingsEntry(
+                id: 'show_pipes',
+                title: 'Показать трубы',
+                subtitle: 'Отображение теплотрасс на карте',
+                icon: Icons.route_rounded,
+                iconColor: Colors.teal,
+                keywords: const [
+                  'трубы', 'теплотрассы', 'сети', 'слои', 'карта',
+                ],
+                customBuilder: (ctx) => ValueListenableBuilder<bool>(
+                  valueListenable: _showPipesNotifier,
+                  builder: (bCtx, showPipes, _) => _buildToggleRow(
+                    bCtx,
+                    icon: Icons.route_rounded,
+                    iconColor: Colors.teal,
+                    title: 'Показать трубы',
+                    subtitle: 'Отображение теплотрасс на карте',
+                    value: showPipes,
+                    onChanged: (v) => _showPipesNotifier.value = v,
+                  ),
+                ),
+              ),
+              SettingsEntry(
+                id: 'map_tile',
+                title: 'Подложка карты',
+                subtitle: 'Выберите стиль карты (схема, спутник, тёмная и др.)',
+                icon: Icons.map_rounded,
+                iconColor: AppTheme.primaryBlue,
+                keywords: const [
+                  'карта', 'подложка', 'спутник', 'тайлы', 'стиль карты', '2gis', 'osm',
+                ],
+                customBuilder: (ctx) => _buildMapTileSelector(ctx, r),
+              ),
+            ],
+          ),
+          SettingsSubgroup(
+            title: 'Интерфейс и журнал',
+            entries: [
+              SettingsEntry(
+                id: 'buttons_setup',
+                title: 'Настройка кнопок и меню',
+                subtitle: 'Выберите быстрые действия и порядок элементов',
+                icon: Icons.tune_rounded,
+                iconColor: Colors.purpleAccent,
+                keywords: const ['кнопки', 'меню', 'быстрые действия', 'панель'],
+                onTap: () {
+                  ScaffoldMessenger.of(hostContext).showSnackBar(
+                    const SnackBar(content: Text('Настройка кнопок скоро появится')),
+                  );
+                },
+              ),
+              SettingsEntry(
+                id: 'tracking_setup',
+                title: 'Настройка отслеживаний действий',
+                subtitle: 'Управляйте типами событий журнала',
+                icon: Icons.power_settings_new_rounded,
+                iconColor: AppTheme.primaryBlue,
+                keywords: const ['отслеживание', 'журнал', 'события', 'логи'],
+                onTap: () {
+                  ScaffoldMessenger.of(hostContext).showSnackBar(
+                    const SnackBar(content: Text('Настройка отслеживаний скоро появится')),
+                  );
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
+
+      SettingsCategory(
+        id: 'sync_network',
+        title: 'Синхронизация и сеть',
+        shortSummary: counts.isEmpty
+            ? 'Всё синхронизировано, WebSocket'
+            : 'Не отправлено: ${counts.unsynced}'
+                '${counts.problems > 0 ? ' · ошибок: ${counts.problems}' : ''}',
+        introDescription:
+            'Управление офлайн-очередью, полная перезагрузка кэша с сервера '
+            'и диагностика реального времени.',
+        icon: Icons.cloud_sync_rounded,
+        color: counts.problems > 0 ? AppTheme.errorRed : const Color(0xFF64748B),
+        secondaryColor:
+            counts.problems > 0 ? const Color(0xFFC81E1E) : const Color(0xFF475569),
+        groupIndex: 2,
+        badgeCount: counts.problems > 0 ? counts.problems : counts.unsynced,
+        badgeIsError: counts.problems > 0,
+        subgroups: [
+          SettingsSubgroup(
+            title: 'Данные и офлайн',
+            footer: 'Полная пересинхронизация заново скачивает котельные, дома и инциденты.',
+            entries: [
+              SettingsEntry(
+                id: 'sync_queue',
+                title: 'Очередь синхронизации',
+                subtitle: counts.isEmpty
+                    ? 'Всё отправлено · данные для работы без сети'
+                    : 'Не отправлено: ${pluralChanges(counts.unsynced)}'
+                        '${counts.problems > 0 ? ' · ошибок: ${counts.problems}' : ''}',
+                icon: counts.problems > 0
+                    ? Icons.sync_problem_rounded
+                    : Icons.cloud_sync_outlined,
+                iconColor:
+                    counts.problems > 0 ? AppTheme.errorRed : Colors.blueAccent,
+                badgeCount: counts.problems > 0 ? counts.problems : counts.unsynced,
+                badgeIsError: counts.problems > 0,
+                keywords: const [
+                  'синхронизация', 'очередь', 'офлайн', 'без сети', 'не отправлено', 'кэш',
+                ],
+                onTap: () => _pushScreen(hostContext, const SyncQueueScreen()),
+              ),
+              SettingsEntry(
+                id: 'full_sync',
+                title: 'Загрузить все данные с сервера',
+                subtitle: 'Очистить локальный кэш и скачать свежие данные',
+                icon: Icons.cloud_download_outlined,
+                iconColor: Colors.orangeAccent,
+                showChevron: false,
+                keywords: const [
+                  'загрузить', 'обновить', 'кэш', 'пересинхронизация', 'сервер', 'сбросить кэш',
+                ],
+                onTap: () => _handleFullSync(hostContext),
+              ),
+            ],
+          ),
+          if (isAdmin)
+            SettingsSubgroup(
+              title: 'Диагностика',
+              entries: [
+                SettingsEntry(
+                  id: 'ws_diagnostics',
+                  title: 'Диагностика WebSocket',
+                  subtitle: 'Активные подключения, устройства и очереди доставки',
+                  icon: Icons.hub_outlined,
+                  iconColor: Colors.teal,
+                  keywords: const [
+                    'websocket', 'вебсокет', 'ws', 'сокет', 'диагностика', 'онлайн', 'подключения', 'сеть',
+                  ],
+                  onTap: () => _showWebSocketStatsDialog(hostContext),
+                ),
+              ],
+            ),
+        ],
+      ),
+    ];
+
+    return categories.where((c) => c.isNotEmpty).toList();
+  }
+
+  void _openCategory(
+    SettingsCategory category, {
+    required bool isSplitView,
+    String? highlightEntryId,
+  }) {
+    if (isSplitView) {
+      setState(() {
+        _selectedCategoryId = category.id;
+        _highlightedEntryId = highlightEntryId;
+      });
+      return;
+    }
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SettingsCategoryScreen(
+          highlightedEntryId: highlightEntryId,
+          categoryBuilder: (catCtx, catRef) {
+            final fresh = _buildCatalog(catCtx, catRef);
+            return fresh.firstWhere(
+              (c) => c.id == category.id,
+              orElse: () => category,
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  void _handleSearchMatchTap(
+    SettingsSearchMatch match, {
+    required bool isSplitView,
+  }) {
+    _searchFocusNode.unfocus();
+    if (match.entry.onTap != null && !match.entry.isInlineWidget) {
+      match.entry.onTap!();
+      return;
+    }
+    _openCategory(
+      match.category,
+      isSplitView: isSplitView,
+      highlightEntryId: match.entry.id,
+    );
+  }
+
+  void _cancelSearch() {
+    _searchController.clear();
+    _searchFocusNode.unfocus();
+    setState(() {
+      _searchQuery = '';
+      _isSearchFocused = false;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final categories = _buildCatalog(context, ref);
+
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      appBar: AppBar(
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        leading: IconButton(
-          icon: Icon(Icons.close, color: Theme.of(context).colorScheme.onSurface, size: 22),
-          onPressed: () => Navigator.pop(context),
-        ),
-        title: Text('Настройки',
-            style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w600)),
-        centerTitle: true,
-        actions: [
-          if (_currentUser != null) _buildUserBadge(),
-        ],
-      ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator(color: AppTheme.primaryBlue))
-          : _buildContent(),
-    );
-  }
-
-  Widget _buildUserBadge() {
-    final user = _currentUser!;
-    return Padding(
-      padding: const EdgeInsets.only(right: 12),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                user.username,
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurface,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              Text(
-                user.role.title,
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-                  fontSize: 11,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(width: 8),
-          Container(
-            width: 32,
-            height: 32,
-            decoration: const BoxDecoration(
-              color: AppTheme.primaryBlue,
-              shape: BoxShape.circle,
-            ),
-            alignment: Alignment.center,
-            child: Text(
-              _getInitials(user),
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurface,
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildContent() {
-    return ListView(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      children: [
-        // ═══════ Отображение ═══════
-        _buildSectionHeader('Отображение'),
-        const SizedBox(height: 8),
-        _buildCard([
-          // Показать трубы
-          _buildToggleRow(
-            icon: Icons.route,
-            iconColor: Colors.tealAccent,
-            title: 'Показать трубы',
-            subtitle: 'Отображение теплотрасс на карте',
-            value: _showPipes,
-            onChanged: (v) => setState(() => _showPipes = v),
-          ),
-          _buildDivider(),
-          // Тема приложения
-          _buildThemeSelector(),
-          _buildDivider(),
-          // Подложка карты
-          _buildMapTileSelector(),
-          _buildDivider(),
-          // Настройка кнопок и меню
-          _buildNavRow(
-            icon: Icons.tune,
-            iconColor: Colors.purpleAccent,
-            title: 'Настройка кнопок и меню',
-            subtitle: 'Выберите быстрые действия и порядок элементов',
-            onTap: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Настройка кнопок скоро появится')),
-              );
-            },
-          ),
-          _buildDivider(),
-          // Настройка отслеживаний действий
-          _buildNavRow(
-            icon: Icons.power_settings_new,
-            iconColor: AppTheme.primaryBlue,
-            title: 'Настройка отслеживаний действий',
-            subtitle: 'Управляйте типами событий журнала',
-            onTap: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Настройка отслеживаний скоро появится')),
-              );
-            },
-          ),
-        ]),
-        _buildSectionFooter('Управление отображением элементов на карте'),
-
-        const SizedBox(height: 24),
-
-        // ═══════ Суперадмин (владелец сервиса) ═══════
-        // Раздел только для is_superadmin: заведение новых управляющих
-        // компаний. Обычный админ своей организации его не видит — и не
-        // прошёл бы проверку на сервере (403).
-        if (TenantService.isSuperadmin) ...[
-          _buildSectionHeader('Сервис'),
-          const SizedBox(height: 8),
-          _buildCard([
-            _buildNavRow(
-              icon: Icons.apartment_outlined,
-              iconColor: AppTheme.successGreen,
-              title: 'Организации',
-              subtitle: 'Подключение новых управляющих компаний',
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const OrganizationsScreen()),
-                );
-              },
-            ),
-          ]),
-          _buildSectionFooter(
-              'Данные организаций изолированы друг от друга'),
-          const SizedBox(height: 24),
-        ],
-
-        // ═══════ Лицевые счета ═══════
-        // Своё право (account.create), а не права на обмен данными:
-        // счета создаются здесь, а шаблонами ГИС ниже только обмениваются.
-        if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountCreate)) ...[
-          _buildSectionHeader('Лицевые счета'),
-          const SizedBox(height: 8),
-          _buildCard([
-            _buildNavRow(
-              icon: Icons.playlist_add,
-              iconColor: Colors.indigo,
-              title: 'Лицевые счета по квартирам',
-              subtitle: 'Массовое создание сразу по домам котельных или из таблицы',
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const AccountsMassScreen()),
-                );
-              },
-            ),
-          ]),
-          _buildSectionFooter(
-              'Дома, где счета уже созданы, снимаются автоматически'),
-          const SizedBox(height: 24),
-        ],
-
-        // ═══════ Обмен данными и ГИС ЖКХ ═══════
-        // Обмен официальными шаблонами портала и импорт выгрузок. Видно тем,
-        // у кого есть хотя бы одно из прав на обмен данными.
-        if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.dataExport) ||
-            ref.watch(permissionStateProvider).hasPermission(PermissionKey.dataImport)) ...[
-          _buildSectionHeader('Обмен данными и ГИС ЖКХ'),
-          const SizedBox(height: 8),
-          _buildCard([
-            _buildNavRow(
-              icon: Icons.account_balance_outlined,
-              iconColor: Colors.teal,
-              title: 'Интеграция с ГИС ЖКХ',
-              subtitle: 'Выгрузка и загрузка шаблонов МКД, ЛС, ПД, квитирования',
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'ГИС ЖКХ', child: const GisScreen())),
-                );
-              },
-            ),
-            if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.dataImport)) ...[
-              _buildDivider(),
-              _buildNavRow(
-                icon: Icons.cloud_upload_outlined,
-                iconColor: const Color(0xFF00A8CC),
-                title: 'Импорт данных',
-                subtitle: 'Загрузка котельных, домов и архивов (JSON, ZIP)',
-                onTap: () {
-                  Navigator.push(
+      body: SafeArea(
+        child: _isLoading
+            ? const Center(
+                child: CircularProgressIndicator(color: AppTheme.primaryBlue),
+              )
+            : LayoutBuilder(
+                builder: (context, constraints) {
+                  final isSplitView = constraints.maxWidth >= 860;
+                  if (isSplitView) {
+                    return _buildSplitLayout(
+                      context,
+                      categories: categories,
+                      isDark: isDark,
+                      onSurface: onSurface,
+                    );
+                  }
+                  return _buildMobileLayout(
                     context,
-                    MaterialPageRoute(
-                      builder: (_) => OfflineGuard(
-                        feature: 'Импорт данных',
-                        child: const DataImportScreen(),
-                      ),
+                    categories: categories,
+                    isDark: isDark,
+                    onSurface: onSurface,
+                  );
+                },
+              ),
+      ),
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Мобильный макет (iOS 26/27 Settings)
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Widget _buildMobileLayout(
+    BuildContext context, {
+    required List<SettingsCategory> categories,
+    required bool isDark,
+    required Color onSurface,
+  }) {
+    final isSearching = _isSearchFocused || _searchQuery.isNotEmpty;
+
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 680),
+        child: Column(
+          children: [
+            _buildTopHeader(context, isDark: isDark, onSurface: onSurface),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+              child: SettingsSearchBar(
+                controller: _searchController,
+                focusNode: _searchFocusNode,
+                isSearching: isSearching,
+                onChanged: (v) => setState(() => _searchQuery = v),
+                onCancel: _cancelSearch,
+              ),
+            ),
+            Expanded(
+              child: _searchQuery.trim().isNotEmpty
+                  ? _buildSearchResultsList(
+                      context,
+                      categories: categories,
+                      isSplitView: false,
+                    )
+                  : _buildMainList(
+                      context,
+                      categories: categories,
+                      isSplitView: false,
+                      showQuickChips: _isSearchFocused,
                     ),
-                  );
-                },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Двухколоночный макет для широких экранов (iPadOS / macOS Settings)
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Widget _buildSplitLayout(
+    BuildContext context, {
+    required List<SettingsCategory> categories,
+    required bool isDark,
+    required Color onSurface,
+  }) {
+    final activeCategory = categories.isEmpty
+        ? null
+        : categories.firstWhere(
+            (c) => c.id == _selectedCategoryId,
+            orElse: () => categories.first,
+          );
+    final isSearching = _isSearchFocused || _searchQuery.isNotEmpty;
+
+    return Row(
+      children: [
+        // Левая боковая панель категорий + поиск
+        SizedBox(
+          width: 360,
+          child: Column(
+            children: [
+              _buildTopHeader(context, isDark: isDark, onSurface: onSurface),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                child: SettingsSearchBar(
+                  controller: _searchController,
+                  focusNode: _searchFocusNode,
+                  isSearching: isSearching,
+                  onChanged: (v) => setState(() => _searchQuery = v),
+                  onCancel: _cancelSearch,
+                ),
+              ),
+              Expanded(
+                child: _searchQuery.trim().isNotEmpty
+                    ? _buildSearchResultsList(
+                        context,
+                        categories: categories,
+                        isSplitView: true,
+                      )
+                    : _buildMainList(
+                        context,
+                        categories: categories,
+                        isSplitView: true,
+                        selectedCategoryId: activeCategory?.id,
+                        showQuickChips: _isSearchFocused,
+                      ),
               ),
             ],
-          ]),
-          _buildSectionFooter(
-              'Официальные шаблоны ГИС ЖКХ и импорт данных из выгрузок'),
-          const SizedBox(height: 24),
-        ],
-
-        // ═══════ Пользователи и жильцы ═══════
-        // Заголовок прячем вместе с содержимым: без прав на людей и жильцов
-        // осталась бы подпись над пустой карточкой.
-        if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.userRead) ||
-            ref.watch(permissionStateProvider).hasPermission(PermissionKey.residentRead)) ...[
-        _buildSectionHeader('Пользователи и жильцы'),
-        const SizedBox(height: 8),
-        _buildCard([
-          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.userRead))
-            _buildNavRow(
-              icon: Icons.people_outline,
-              iconColor: AppTheme.primaryBlue,
-              title: 'Управление пользователями',
-              subtitle: 'Создание, блокировка и выдача ролей',
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const UserManagementScreen()),
-                );
-              },
-            ),
-          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.userRead) &&
-              ref.watch(permissionStateProvider).hasPermission(PermissionKey.residentRead))
-            _buildDivider(),
-          // Жильцы — своё право. Раньше пункт был открыт всем, кто дошёл до
-          // настроек, а эндпоинты /residents вообще не проверяли права.
-          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.residentRead))
-            _buildNavRow(
-              icon: Icons.people_outline,
-              iconColor: Colors.amber,
-              title: 'Управление жильцами',
-              subtitle: 'Добавление, редактирование, блокировка жильцов',
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const ResidentsManagementScreen()),
-                );
-              },
-            ),
-        ]),
-        _buildSectionFooter('Управление учётными записями и жильцами домов'),
-
-        const SizedBox(height: 24),
-        ],
-
-        // ═══════ Биллинг и начисления ═══════
-        _buildSectionHeader('Биллинг и начисления'),
-        const SizedBox(height: 8),
-        _buildCard([
-          _buildNavRow(
-            icon: Icons.price_change_outlined,
-            iconColor: Colors.deepOrange,
-            title: 'Тарифы',
-            subtitle: 'Управление тарифами по услугам (отопление, ГВС, ТБО и др.)',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const TariffsScreen()),
-              );
-            },
           ),
-          _buildDivider(),
-          _buildNavRow(
-            icon: Icons.add_business_outlined,
-            iconColor: Colors.indigo,
-            title: 'Дополнительные услуги',
-            subtitle: 'Автостоянка, видеонаблюдение и другие услуги: '
-                'справочник и подключение лицевым счетам',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const ExtraServicesScreen()),
-              );
-            },
-          ),
-          _buildDivider(),
-          _buildNavRow(
-            icon: Icons.calculate_outlined,
-            iconColor: Colors.purple,
-            title: 'Начисления',
-            subtitle: 'Массовое начисление по тарифам за период',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const BillingScreen()),
-              );
-            },
-          ),
-          _buildDivider(),
-          _buildNavRow(
-            icon: Icons.receipt_long,
-            iconColor: Colors.teal,
-            title: 'Квитанции',
-            subtitle: 'Формирование и массовая печать квитанций ЖКУ',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const ReceiptGenerationScreen()),
-              );
-            },
-          ),
-          _buildDivider(),
-          _buildNavRow(
-            icon: Icons.archive,
-            iconColor: Colors.blueGrey,
-            title: 'Архив начислений',
-            subtitle: 'Помесячные архивы, просмотр и экспорт',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'Архивы', child: const ArchivesScreen())),
-              );
-            },
-          ),
-          _buildDivider(),
-          _buildNavRow(
-            icon: Icons.account_balance_outlined,
-            iconColor: Colors.indigo,
-            title: 'Реквизиты организаций',
-            subtitle: 'Управление БИК, расчётными счетами, ИНН',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const OrgRequisitesScreen()),
-              );
-            },
-          ),
-        ]),
-        _buildSectionFooter('Тарифы, начисления, квитанции и архивы'),
-
-        const SizedBox(height: 24),
-
-        // ═══════ Платёжные документы ═══════
-        _buildSectionHeader('Платёжные документы'),
-        const SizedBox(height: 8),
-        _buildCard([
-          _buildNavRow(
-            icon: Icons.receipt_long_outlined,
-            iconColor: Colors.deepPurple,
-            title: 'Платежные документы',
-            subtitle: 'Просмотр начислений и долгов по лицевым счетам',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const PaymentDocumentsScreen()),
-              );
-            },
-          ),
-          _buildDivider(),
-          _buildNavRow(
-            icon: Icons.monitor_heart_outlined,
-            iconColor: Colors.redAccent,
-            title: 'Монитор активности',
-            subtitle: 'Анализ платежной дисциплины жильцов',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'Монитор активности', child: const ActivityMonitorScreen())),
-              );
-            },
-          ),
-          _buildDivider(),
-          _buildNavRow(
-            icon: Icons.file_upload_outlined,
-            iconColor: Colors.teal,
-            title: 'Импорт XLS',
-            subtitle: 'Загрузка лицевых счетов и платежных документов из файла',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'Импорт', child: const ImportXlsScreen())),
-              );
-            },
-          ),
-          _buildDivider(),
-          _buildNavRow(
-            icon: Icons.history_edu,
-            iconColor: Colors.amber,
-            title: 'Аудит операций',
-            subtitle: 'История изменений лицевых счетов и платёжных документов',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'Аудит финансов', child: const AuditFinanceScreen())),
-              );
-            },
-          ),
-          // Правка журнала кассира — по праву на изменение лицевых счетов.
-          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountUpdate)) ...[
-            _buildDivider(),
-            _buildNavRow(
-              icon: Icons.rule,
-              iconColor: Colors.amber,
-              title: 'Пересчитать периоды оплаты',
-              subtitle: 'Исправляет «Оплачено за» в чеках прошлых платежей',
-              onTap: () => _fixDeclaredPeriods(),
-            ),
-          ],
-          // Право то же, что проверяет эндпоинт /delete-all (account.create):
-          // иначе кнопка скрылась бы у тех, кому сервер разрешает.
-          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountCreate)) ...[
-            _buildDivider(),
-            _buildNavRow(
-              icon: Icons.delete_forever,
-              iconColor: Colors.red,
-              title: 'Удалить все документы',
-              subtitle: 'Полная очистка платёжных документов и операций',
-              onTap: () => _confirmDeleteAllDocs(),
-            ),
-          ],
-        ]),
-        _buildSectionFooter('Просмотр, анализ и загрузка платёжных документов'),
-
-        const SizedBox(height: 24),
-
-        // ═══════ Абоненты и услуги ═══════
-        _buildSectionHeader('Абоненты и услуги'),
-        const SizedBox(height: 8),
-        _buildCard([
-          _buildNavRow(
-            icon: Icons.card_giftcard,
-            iconColor: Colors.teal,
-            title: 'Льготы',
-            subtitle: 'Управление льготами абонентов по категориям',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const BenefitsScreen()),
-              );
-            },
-          ),
-          _buildDivider(),
-          _buildNavRow(
-            icon: Icons.monetization_on,
-            iconColor: Colors.deepPurple,
-            title: 'Субсидии',
-            subtitle: 'Назначение и управление субсидиями абонентов',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const SubsidiesScreen()),
-              );
-            },
-          ),
-          _buildDivider(),
-          _buildNavRow(
-            icon: Icons.speed,
-            iconColor: Colors.orange,
-            title: 'Показания счётчиков',
-            subtitle: 'Ввод показаний газа, электричества, воды',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const MeterReadingsScreen()),
-              );
-            },
-          ),
-          _buildDivider(),
-          _buildNavRow(
-            icon: Icons.mail_outline,
-            iconColor: Colors.red,
-            title: 'Уведомления о задолженности',
-            subtitle: 'Формирование претензий и уведомлений должникам',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const DebtNoticesScreen()),
-              );
-            },
-          ),
-        ]),
-        _buildSectionFooter('Льготы, субсидии, счётчики и уведомления'),
-
-        const SizedBox(height: 24),
-
-        // ═══════ Реестры и отчёты ═══════
-        _buildSectionHeader('Аналитика'),
-        const SizedBox(height: 8),
-        _buildCard([
-          _buildNavRow(
-            icon: Icons.assessment_outlined,
-            iconColor: Colors.blueGrey,
-            title: 'Реестры и отчёты',
-            subtitle: 'Оборотные ведомости, реестры, списки неплательщиков',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'Отчёты', child: const ReportsScreen())),
-              );
-            },
-          ),
-          _buildDivider(),
-          _buildNavRow(
-            icon: Icons.auto_graph,
-            iconColor: Colors.deepPurple,
-            title: 'Конструктор отчётов',
-            subtitle: 'Настраиваемые аналитические отчёты',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => OfflineGuard(feature: 'Конструктор отчётов', child: const CustomReportScreen())),
-              );
-            },
-          ),
-        ]),
-        _buildSectionFooter('Формирование отчётов и аналитика'),
-
-        const SizedBox(height: 24),
-
-        // ═══════ Справочники (адреса и управляющие компании) ═══════
-        if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead) ||
-            ref.watch(permissionStateProvider).hasPermission(PermissionKey.managementCompanyRead)) ...[
-          _buildSectionHeader('Справочники'),
-          const SizedBox(height: 8),
-          _buildCard([
-            if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead))
-              _buildNavRow(
-                icon: Icons.home_work_outlined,
-                iconColor: Colors.cyan,
-                title: 'База адресов',
-                subtitle: 'Дома без привязки к котельной',
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const AddressBookScreen()),
-                  );
-                },
-              ),
-            if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead) &&
-                ref.watch(permissionStateProvider).hasPermission(PermissionKey.managementCompanyRead))
-              _buildDivider(),
-            if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.managementCompanyRead))
-              _buildNavRow(
-                icon: Icons.business_rounded,
-                iconColor: const Color(0xFF00B894),
-                title: 'Управляющие компании',
-                subtitle: 'Список УК, контакты и привязанные дома',
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const ManagementCompanyListScreen()),
-                  );
-                },
-              ),
-          ]),
-          _buildSectionFooter('База адресов и управляющие компании'),
-          const SizedBox(height: 24),
-        ],
-
-        // ═══════ Синхронизация ═══════
-        _buildSectionHeader('Синхронизация'),
-        const SizedBox(height: 8),
-        _buildCard([
-          _buildActionRow(
-            icon: Icons.cloud_download_outlined,
-            iconColor: Colors.orangeAccent,
-            title: 'Загрузить все данные с сервера',
-            onTap: _handleFullSync,
-          ),
-          // OFFLINE: очередь неотправленных изменений и данные без сети.
-          Builder(builder: (context) {
-            final counts = ref.watch(pendingCountsProvider).value ?? const PendingCounts();
-            return _buildNavRow(
-              icon: counts.problems > 0 ? Icons.sync_problem : Icons.cloud_sync_outlined,
-              iconColor: counts.problems > 0 ? AppTheme.errorRed : Colors.blueAccent,
-              title: 'Очередь синхронизации',
-              subtitle: counts.isEmpty
-                  ? 'Всё отправлено · данные для работы без сети'
-                  : 'Не отправлено: ${pluralChanges(counts.unsynced)}'
-                      '${counts.problems > 0 ? ' · ошибок: ${counts.problems}' : ''}',
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const SyncQueueScreen()),
-              ),
-            );
-          }),
-          if (ref.watch(permissionStateProvider).isAdmin) ...[
-            _buildDivider(),
-            _buildNavRow(
-              icon: Icons.hub_outlined,
-              iconColor: Colors.teal,
-              title: 'Диагностика WebSocket',
-              subtitle: 'Активные подключения, устройства и очереди доставки',
-              onTap: _showWebSocketStatsDialog,
-            ),
-          ],
-        ]),
-        _buildSectionFooter('Полная пересинхронизация данных с сервером'),
-
-        const SizedBox(height: 24),
-
-        // ═══════ Аккаунт ═══════
-        _buildSectionHeader('Аккаунт'),
-        const SizedBox(height: 8),
-        _buildCard([
-          _buildNavRow(
-            icon: Icons.person_outline,
-            iconColor: AppTheme.successGreen,
-            title: 'Профиль',
-            subtitle: 'Просмотр и редактирование профиля',
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const ProfileScreen()),
-              );
-            },
-          ),
-          _buildDivider(),
-          _buildActionRow(
-            icon: Icons.logout,
-            iconColor: AppTheme.errorRed,
-            title: 'Выйти из аккаунта',
-            titleColor: AppTheme.errorRed,
-            onTap: _handleLogout,
-          ),
-        ]),
-
-        const SizedBox(height: 40),
+        ),
+        VerticalDivider(
+          width: 1,
+          thickness: 1,
+          color: onSurface.withAlpha(isDark ? 20 : 18),
+        ),
+        // Правая панель выбранной категории
+        Expanded(
+          child: activeCategory == null
+              ? const Center(child: Text('Нет доступных разделов'))
+              : SettingsCategoryBody(
+                  key: ValueKey(activeCategory.id),
+                  category: activeCategory,
+                  highlightedEntryId: _highlightedEntryId,
+                  padding: const EdgeInsets.fromLTRB(28, 20, 28, 40),
+                ),
+        ),
       ],
     );
   }
 
-  // ─────────────────────────────────────────────────
-  // UI Building Blocks
-  // ─────────────────────────────────────────────────
-
-  Widget _buildSectionHeader(String title) {
+  /// Крупный iOS заголовок «Настройки» + стеклянная круглая кнопка закрытия.
+  Widget _buildTopHeader(
+    BuildContext context, {
+    required bool isDark,
+    required Color onSurface,
+  }) {
     return Padding(
-      padding: const EdgeInsets.only(left: 4),
-      child: Text(
-        title,
-        style: TextStyle(
-          color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-          fontSize: 13,
-          fontWeight: FontWeight.w500,
-          letterSpacing: 0.3,
+      padding: const EdgeInsets.fromLTRB(20, 10, 16, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              'Настройки',
+              style: TextStyle(
+                color: onSurface,
+                fontSize: 30,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.7,
+              ),
+            ),
+          ),
+          Material(
+            color: isDark
+                ? Colors.white.withAlpha(18)
+                : Colors.black.withAlpha(12),
+            shape: const CircleBorder(),
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: () => Navigator.pop(context),
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: Icon(
+                  Icons.close_rounded,
+                  color: onSurface.withAlpha(200),
+                  size: 20,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Главный список: карточка профиля + (опц.) статус синхронизации +
+  /// категории, сгруппированные в 3 аккуратные iOS-карточки + Выход.
+  Widget _buildMainList(
+    BuildContext context, {
+    required List<SettingsCategory> categories,
+    required bool isSplitView,
+    String? selectedCategoryId,
+    bool showQuickChips = false,
+  }) {
+    final counts = ref.watch(pendingCountsProvider).value ?? const PendingCounts();
+    final grouped = <int, List<SettingsCategory>>{};
+    for (final cat in categories) {
+      grouped.putIfAbsent(cat.groupIndex, () => []).add(cat);
+    }
+    final groupKeys = grouped.keys.toList()..sort();
+
+    final groupHeaders = <int, String>{
+      0: 'Работа и финансы',
+      1: 'Интеграции и справочники',
+      2: 'Приложение и система',
+    };
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 36),
+      children: [
+        if (showQuickChips) ...[
+          _buildQuickSearchChips(context, categories),
+          const SizedBox(height: 16),
+        ],
+
+        // ── Карточка профиля (Apple Account-style) ──
+        if (_currentUser != null) ...[
+          _buildProfileHeroCard(context, _currentUser!),
+          const SizedBox(height: 16),
+        ],
+
+        // ── Баннер синхронизации (только если есть неотправленные / ошибки) ──
+        if (!counts.isEmpty) ...[
+          _buildSyncAlertBanner(context, counts),
+          const SizedBox(height: 16),
+        ],
+
+        // ── Сгруппированные категории ──
+        for (int idx = 0; idx < groupKeys.length; idx++) ...[
+          if (groupHeaders[groupKeys[idx]] != null)
+            SettingsSectionLabel(groupHeaders[groupKeys[idx]]!),
+          SettingsGlassGroup(
+            children: [
+              for (final cat in grouped[groupKeys[idx]]!)
+                SettingsNavTile(
+                  icon: cat.icon,
+                  iconColor: cat.color,
+                  secondaryIconColor: cat.secondaryColor,
+                  title: cat.title,
+                  subtitle: cat.shortSummary,
+                  trailingText: cat.trailingLabel,
+                  badgeCount: cat.badgeCount,
+                  badgeIsError: cat.badgeIsError,
+                  showChevron: !isSplitView,
+                  isSelected: isSplitView && selectedCategoryId == cat.id,
+                  onTap: () => _openCategory(cat, isSplitView: isSplitView),
+                ),
+            ],
+          ),
+          const SizedBox(height: 20),
+        ],
+
+        // ── Выход из аккаунта (отдельная карточка внизу, как в iOS) ──
+        SettingsGlassGroup(
+          dividerIndent: 16,
+          children: [
+            InkWell(
+              onTap: _handleLogout,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.logout_rounded,
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? AppTheme.errorRed
+                          : AppTheme.errorRedLight,
+                      size: 19,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'Выйти из аккаунта',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? AppTheme.errorRed
+                              : AppTheme.errorRedLight,
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// Чипы «Часто ищут» при фокусе на строке поиска (пока текст пустой).
+  Widget _buildQuickSearchChips(
+    BuildContext context,
+    List<SettingsCategory> categories,
+  ) {
+    final suggestions = availableQuickSearches(categories);
+    if (suggestions.isEmpty) return const SizedBox.shrink();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final accent = isDark ? AppTheme.primaryBlue : AppTheme.primaryBlueLight;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SettingsSectionLabel('Часто ищут'),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: suggestions.map((label) {
+            return ActionChip(
+              avatar: Icon(Icons.search_rounded, size: 15, color: accent),
+              label: Text(
+                label,
+                style: TextStyle(
+                  color: onSurface,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              backgroundColor: Theme.of(context).colorScheme.surface,
+              side: BorderSide(
+                color: isDark
+                    ? Colors.white.withAlpha(22)
+                    : Colors.black.withAlpha(18),
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+              ),
+              onPressed: () {
+                _searchController.text = label;
+                _searchController.selection = TextSelection.fromPosition(
+                  TextPosition(offset: label.length),
+                );
+                setState(() => _searchQuery = label);
+              },
+            );
+          }).toList(),
+        ),
+      ],
+    );
+  }
+
+  /// Карточка профиля в стиле Apple Account вверху настроек.
+  Widget _buildProfileHeroCard(BuildContext context, APIUserResponse user) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final fullName = _fullUserName(user);
+
+    return SettingsGlassGroup(
+      dividerIndent: 16,
+      children: [
+        InkWell(
+          onTap: () => _pushScreen(context, const ProfileScreen()),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            child: Row(
+              children: [
+                UserAvatarWidget(
+                  avatarUrl: user.avatarUrl,
+                  displayName: fullName,
+                  userId: user.id,
+                  radius: 27,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        fullName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: onSurface,
+                          fontSize: 17.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.25,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${user.username} · ${user.role.title}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: onSurface.withAlpha(155),
+                          fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Профиль, фото и безопасность',
+                        style: TextStyle(
+                          color: onSurface.withAlpha(115),
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  color: onSurface.withAlpha(90),
+                  size: 22,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Компактный iOS-баннер при наличии неотправленных офлайн-изменений.
+  Widget _buildSyncAlertBanner(BuildContext context, PendingCounts counts) {
+    final isError = counts.problems > 0;
+    final color = isError ? AppTheme.errorRed : AppTheme.primaryBlue;
+
+    return SettingsGlassGroup(
+      dividerIndent: 16,
+      children: [
+        SettingsNavTile(
+          icon: isError ? Icons.sync_problem_rounded : Icons.cloud_sync_rounded,
+          iconColor: color,
+          title: isError ? 'Есть ошибки синхронизации' : 'Ожидают отправки',
+          subtitle: 'Не отправлено: ${pluralChanges(counts.unsynced)}'
+              '${isError ? ' · ошибок: ${counts.problems}' : ''}',
+          badgeCount: isError ? counts.problems : counts.unsynced,
+          badgeIsError: isError,
+          onTap: () => _pushScreen(context, const SyncQueueScreen()),
+        ),
+      ],
+    );
+  }
+
+  /// Результаты живого поиска с подсветкой совпадений и хлебными крошками.
+  Widget _buildSearchResultsList(
+    BuildContext context, {
+    required List<SettingsCategory> categories,
+    required bool isSplitView,
+  }) {
+    final matches = searchSettingsCatalog(categories, _searchQuery);
+    final normQ = normalizeSettingsQuery(_searchQuery);
+
+    // Также позволяем находить Профиль и Выход через поиск.
+    final matchesProfile = _currentUser != null &&
+        ('профиль аккаунт аватар фото логин пароль личные данные'.contains(normQ) ||
+            normalizeSettingsQuery(_fullUserName(_currentUser!)).contains(normQ));
+    final matchesLogout = 'выйти выход разлогиниться смена аккаунта'.contains(normQ);
+
+    final totalFound =
+        matches.length + (matchesProfile ? 1 : 0) + (matchesLogout ? 1 : 0);
+
+    if (totalFound == 0) {
+      final onSurface = Theme.of(context).colorScheme.onSurface;
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.search_off_rounded,
+                size: 52,
+                color: onSurface.withAlpha(70),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Ничего не найдено',
+                style: TextStyle(
+                  color: onSurface,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Попробуйте другое слово: «тарифы», «квитанции», «долги», «тема» или «ГИС»',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: onSurface.withAlpha(130),
+                  fontSize: 13.5,
+                  height: 1.35,
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextButton.icon(
+                onPressed: _cancelSearch,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Сбросить поиск'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final rows = <Widget>[];
+
+    if (matchesProfile) {
+      rows.add(_buildSearchResultRow(
+        context,
+        icon: Icons.person_rounded,
+        iconColor: AppTheme.successGreen,
+        title: 'Профиль',
+        breadcrumb: 'Аккаунт',
+        subtitle: '${_fullUserName(_currentUser!)} · ${_currentUser!.role.title}',
+        onTap: () {
+          _searchFocusNode.unfocus();
+          _pushScreen(context, const ProfileScreen());
+        },
+      ));
+    }
+
+    for (final m in matches) {
+      rows.add(_buildSearchResultRow(
+        context,
+        icon: m.entry.icon,
+        iconColor: m.entry.iconColor,
+        title: m.entry.title,
+        breadcrumb: m.breadcrumb,
+        subtitle: m.entry.subtitle,
+        isDestructive: m.entry.isDestructive,
+        onTap: () => _handleSearchMatchTap(m, isSplitView: isSplitView),
+      ));
+    }
+
+    if (matchesLogout) {
+      rows.add(_buildSearchResultRow(
+        context,
+        icon: Icons.logout_rounded,
+        iconColor: AppTheme.errorRed,
+        title: 'Выйти из аккаунта',
+        breadcrumb: 'Аккаунт',
+        subtitle: 'Завершить текущую сессию',
+        isDestructive: true,
+        onTap: () {
+          _searchFocusNode.unfocus();
+          _handleLogout();
+        },
+      ));
+    }
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 36),
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Text(
+            'НАЙДЕНО: $totalFound',
+            style: TextStyle(
+              color: onSurface.withAlpha(135),
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.6,
+            ),
+          ),
+        ),
+        SettingsGlassGroup(children: rows),
+      ],
+    );
+  }
+
+  Widget _buildSearchResultRow(
+    BuildContext context, {
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    required String breadcrumb,
+    required String subtitle,
+    bool isDestructive = false,
+    required VoidCallback onTap,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        child: Row(
+          children: [
+            SettingsSquircleIcon(icon: icon, color: iconColor, size: 32),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  HighlightedText(
+                    text: title,
+                    query: _searchQuery,
+                    style: TextStyle(
+                      color: isDestructive
+                          ? (isDark ? AppTheme.errorRed : AppTheme.errorRedLight)
+                          : onSurface,
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    breadcrumb,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: (isDark ? AppTheme.primaryBlue : AppTheme.primaryBlueLight)
+                          .withAlpha(220),
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  if (subtitle.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    HighlightedText(
+                      text: subtitle,
+                      query: _searchQuery,
+                      maxLines: 2,
+                      style: TextStyle(
+                        color: onSurface.withAlpha(135),
+                        fontSize: 12,
+                        height: 1.25,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            Icon(
+              Icons.chevron_right_rounded,
+              color: onSurface.withAlpha(90),
+              size: 20,
+            ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _buildSectionFooter(String text) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4, top: 8),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: Theme.of(context).colorScheme.onSurface.withAlpha(97),
-          fontSize: 12,
-        ),
-      ),
-    );
-  }
+  // ─────────────────────────────────────────────────────────────────────────
+  // Встроенные виджеты раздела «Оформление и карта»
+  // ─────────────────────────────────────────────────────────────────────────
 
-  Widget _buildCard(List<Widget> children) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: children,
-      ),
-    );
-  }
-
-  Widget _buildDivider() {
-    return Divider(
-      height: 1,
-      color: Theme.of(context).colorScheme.onSurface.withAlpha(15),
-      indent: 52,
-      endIndent: 16,
-    );
-  }
-
-  Widget _buildToggleRow({
+  Widget _buildToggleRow(
+    BuildContext ctx, {
     required IconData icon,
     required Color iconColor,
     required String title,
@@ -1126,19 +1899,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     required bool value,
     required ValueChanged<bool> onChanged,
   }) {
+    final onSurface = Theme.of(ctx).colorScheme.onSurface;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       child: Row(
         children: [
-          Icon(icon, color: iconColor, size: 24),
-          const SizedBox(width: 12),
+          SettingsSquircleIcon(icon: icon, color: iconColor, size: 32),
+          const SizedBox(width: 14),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16)),
+                Text(
+                  title,
+                  style: TextStyle(
+                    color: onSurface,
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
                 const SizedBox(height: 2),
-                Text(subtitle, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 12)),
+                Text(
+                  subtitle,
+                  style: TextStyle(color: onSurface.withAlpha(135), fontSize: 12.5),
+                ),
               ],
             ),
           ),
@@ -1152,29 +1936,62 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Widget _buildThemeSelector() {
-    final currentTheme = ref.watch(themeControllerProvider);
+  Widget _buildThemeSelector(BuildContext ctx, WidgetRef r) {
+    final currentTheme = r.watch(themeControllerProvider);
+    final isDark = Theme.of(ctx).brightness == Brightness.dark;
+    final onSurface = Theme.of(ctx).colorScheme.onSurface;
+
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Тема приложения',
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16)),
-          const SizedBox(height: 2),
-          Text('Системная, светлая или тёмная тема',
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 12)),
+          Row(
+            children: [
+              const SettingsSquircleIcon(
+                icon: Icons.dark_mode_rounded,
+                color: Color(0xFFAF52DE),
+                size: 30,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Тема приложения',
+                      style: TextStyle(
+                        color: onSurface,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Text(
+                      'Системная, светлая или тёмная тема',
+                      style: TextStyle(
+                        color: onSurface.withAlpha(135),
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 12),
           Container(
+            padding: const EdgeInsets.all(3),
             decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.surface,
-              borderRadius: BorderRadius.circular(8),
+              color: isDark
+                  ? Colors.white.withAlpha(14)
+                  : Colors.black.withAlpha(14),
+              borderRadius: BorderRadius.circular(12),
             ),
             child: Row(
               children: [
-                _buildThemeButton('Система', ThemePreference.system, currentTheme),
-                _buildThemeButton('Светлая', ThemePreference.light, currentTheme),
-                _buildThemeButton('Тёмная', ThemePreference.dark, currentTheme),
+                _buildThemeButton(ctx, r, 'Система', ThemePreference.system, currentTheme),
+                _buildThemeButton(ctx, r, 'Светлая', ThemePreference.light, currentTheme),
+                _buildThemeButton(ctx, r, 'Тёмная', ThemePreference.dark, currentTheme),
               ],
             ),
           ),
@@ -1183,30 +2000,45 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Widget _buildThemeButton(String label, ThemePreference pref, ThemePreference currentTheme) {
+  Widget _buildThemeButton(
+    BuildContext ctx,
+    WidgetRef r,
+    String label,
+    ThemePreference pref,
+    ThemePreference currentTheme,
+  ) {
     final isSelected = currentTheme == pref;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isDark = Theme.of(ctx).brightness == Brightness.dark;
+    final onSurface = Theme.of(ctx).colorScheme.onSurface;
+
     return Expanded(
       child: GestureDetector(
-        onTap: () => ref.read(themeControllerProvider.notifier).setTheme(pref),
+        onTap: () => r.read(themeControllerProvider.notifier).setTheme(pref),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
+          duration: const Duration(milliseconds: 180),
           padding: const EdgeInsets.symmetric(vertical: 8),
           decoration: BoxDecoration(
             color: isSelected
-                ? (isDark ? Theme.of(context).colorScheme.onSurface.withAlpha(30) : Colors.black.withAlpha(20))
+                ? (isDark ? const Color(0xFF3A3A3C) : Colors.white)
                 : Colors.transparent,
-            borderRadius: BorderRadius.circular(7),
+            borderRadius: BorderRadius.circular(9),
+            boxShadow: isSelected && !isDark
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withAlpha(18),
+                      blurRadius: 4,
+                      offset: const Offset(0, 1),
+                    ),
+                  ]
+                : null,
           ),
           alignment: Alignment.center,
           child: Text(
             label,
             style: TextStyle(
-              color: isSelected
-                  ? Theme.of(context).colorScheme.onSurface
-                  : Theme.of(context).colorScheme.onSurface.withAlpha(140),
-              fontSize: 14,
-              fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+              color: isSelected ? onSurface : onSurface.withAlpha(140),
+              fontSize: 13.5,
+              fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
             ),
           ),
         ),
@@ -1214,28 +2046,57 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Widget _buildMapTileSelector() {
-    final currentSource = ref.watch(mapTileSourceProvider);
+  Widget _buildMapTileSelector(BuildContext ctx, WidgetRef r) {
+    final currentSource = r.watch(mapTileSourceProvider);
+    final onSurface = Theme.of(ctx).colorScheme.onSurface;
+
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Подложка карты',
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16)),
-          const SizedBox(height: 2),
-          Text('Выберите стиль карты',
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 12)),
+          Row(
+            children: [
+              const SettingsSquircleIcon(
+                icon: Icons.map_rounded,
+                color: AppTheme.primaryBlue,
+                size: 30,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Подложка карты',
+                      style: TextStyle(
+                        color: onSurface,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Text(
+                      'Выберите стиль отображения карты',
+                      style: TextStyle(
+                        color: onSurface.withAlpha(135),
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 12),
           SizedBox(
-            height: 90,
+            height: 92,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: mapTileDisplayOptions.length,
               separatorBuilder: (_, _) => const SizedBox(width: 8),
-              itemBuilder: (context, index) {
+              itemBuilder: (itemCtx, index) {
                 final option = mapTileDisplayOptions[index];
-                return _buildTileOption(option, currentSource);
+                return _buildTileOption(itemCtx, r, option, currentSource);
               },
             ),
           ),
@@ -1244,37 +2105,46 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Widget _buildTileOption(MapTileDisplayInfo option, MapTileSource currentSource) {
+  Widget _buildTileOption(
+    BuildContext ctx,
+    WidgetRef r,
+    MapTileDisplayInfo option,
+    MapTileSource currentSource,
+  ) {
     final isSelected = currentSource == option.source;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isDark = Theme.of(ctx).brightness == Brightness.dark;
+    final onSurface = Theme.of(ctx).colorScheme.onSurface;
+    final accent = isDark ? AppTheme.primaryBlue : AppTheme.primaryBlueLight;
+
     return GestureDetector(
-      onTap: () => ref.read(mapTileSourceProvider.notifier).setSource(option.source),
+      onTap: () => r.read(mapTileSourceProvider.notifier).setSource(option.source),
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        width: 100,
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+        duration: const Duration(milliseconds: 180),
+        width: 102,
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
         decoration: BoxDecoration(
           color: isSelected
-              ? (isDark ? Theme.of(context).colorScheme.onSurface.withAlpha(30) : Colors.black.withAlpha(20))
-              : Theme.of(context).colorScheme.surface,
-          borderRadius: BorderRadius.circular(10),
-          border: isSelected
-              ? Border.all(color: AppTheme.primaryBlue, width: 2)
-              : Border.all(color: Colors.transparent, width: 2),
+              ? accent.withAlpha(isDark ? 36 : 22)
+              : (isDark ? Colors.white.withAlpha(10) : Colors.black.withAlpha(8)),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: isSelected
+                ? accent
+                : (isDark ? Colors.white.withAlpha(18) : Colors.black.withAlpha(14)),
+            width: isSelected ? 1.8 : 0.8,
+          ),
         ),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Text(option.icon, style: const TextStyle(fontSize: 22)),
-            const SizedBox(height: 4),
+            const SizedBox(height: 5),
             Text(
               option.displayName,
               style: TextStyle(
-                color: isSelected
-                    ? Theme.of(context).colorScheme.onSurface
-                    : Theme.of(context).colorScheme.onSurface.withAlpha(140),
+                color: isSelected ? onSurface : onSurface.withAlpha(155),
                 fontSize: 11,
-                fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
               ),
               textAlign: TextAlign.center,
               maxLines: 2,
@@ -1286,68 +2156,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Widget _buildNavRow({
-    required IconData icon,
-    required Color iconColor,
-    required String title,
-    required String subtitle,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Row(
-          children: [
-            Icon(icon, color: iconColor, size: 24),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16)),
-                  const SizedBox(height: 2),
-                  Text(subtitle, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 12)),
-                ],
-              ),
-            ),
-            Icon(Icons.chevron_right, color: Theme.of(context).colorScheme.onSurface.withAlpha(97), size: 20),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildActionRow({
-    required IconData icon,
-    required Color iconColor,
-    required String title,
-    Color? titleColor,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: Row(
-          children: [
-            Icon(icon, color: iconColor, size: 24),
-            const SizedBox(width: 12),
-            Text(
-              title,
-              style: TextStyle(
-                color: titleColor ?? Theme.of(context).colorScheme.onSurface,
-                fontSize: 16,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-  Future<void> _showWebSocketStatsDialog() {
-    return showWebSocketDiagnosticsSheet(context);
+  Future<void> _showWebSocketStatsDialog(BuildContext hostContext) {
+    return showWebSocketDiagnosticsSheet(hostContext);
   }
 }
 
