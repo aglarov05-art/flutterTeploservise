@@ -61,7 +61,7 @@ class _GisTransferScreenState extends ConsumerState<GisTransferScreen> {
   Future<void> _pick() async {
     final picked = await FilePicker.pickFiles(
       type: FileType.custom,
-      allowedExtensions: const ['xlsx', 'xlsm'],
+      allowedExtensions: const ['xlsx', 'xlsm', 'zip'],
       allowMultiple: true,
     );
     if (picked == null) return;
@@ -175,7 +175,7 @@ class _GisTransferScreenState extends ConsumerState<GisTransferScreen> {
                       onPressed: _busy ? null : _pick,
                       icon: const Icon(Icons.attach_file_rounded),
                       label: Text(_files.isEmpty
-                          ? 'Выбрать файлы (.xlsx / .xlsm)'
+                          ? 'Выбрать файлы (.xlsx / .xlsm / .zip)'
                           : 'Добавить ещё (выбрано ${_files.length})'),
                     ),
                     if (_files.isNotEmpty) ...[

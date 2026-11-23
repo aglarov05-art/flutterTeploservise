@@ -1435,7 +1435,14 @@ class _SoftDigitsFormatter extends TextInputFormatter {
   }
 }
 
-String _str(dynamic value) => value == null ? '' : '$value'.trim();
+String _str(dynamic value) {
+  if (value == null) return '';
+  return '$value'
+      .replaceAll('\r', '')
+      .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+'), '')
+      .replaceAll(RegExp(r'[\t\n]+'), ' ')
+      .trim();
+}
 
 String _formatApiError(Object error) {
   if (isNetworkError(error)) {

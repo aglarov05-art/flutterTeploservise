@@ -18,6 +18,10 @@ import '../widgets/ios_ui.dart';
 import 'gis_transfer_screen.dart';
 import 'gis_executors_screen.dart';
 
+/// Допустимые расширения для загрузки шаблонов и выгрузок ГИС ЖКХ
+/// (включая `.zip`-архивы напрямую с портала без предварительной распаковки).
+const List<String> gisImportAllowedExtensions = ['xlsx', 'xlsm', 'zip'];
+
 final gisTemplatesProvider = FutureProvider<List<GisTemplateInfo>>((ref) async {
   return ref.watch(gisServiceProvider).getTemplates();
 });
@@ -314,7 +318,8 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   Future<void> _import(String kind, String title) async {
     final picked = await FilePicker.pickFiles(
       type: FileType.custom,
-      allowedExtensions: const ['xlsx', 'xlsm'],
+      allowedExtensions: gisImportAllowedExtensions,
+      dialogTitle: 'Выберите файл (.xlsx, .xlsm) или архив (.zip)',
     );
     final path = picked?.files.single.path;
     if (path == null) return;
@@ -670,6 +675,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             'принятии к исполнению распоряжений без оферты» из портала — '
             'из неё берутся уникальные номера платежей, без них портал '
             'отклоняет файл целиком.';
+      case 'appeals':
+        return 'Можно загружать как .xlsx, так и .zip-архив с портала ГИС ЖКХ '
+            'напрямую — распаковывать вручную не нужно.';
       default:
         return null;
     }
@@ -791,7 +799,8 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                     onPressed: () async {
                       final picked = await FilePicker.pickFiles(
                         type: FileType.custom,
-                        allowedExtensions: const ['xlsx', 'xlsm'],
+                        allowedExtensions: gisImportAllowedExtensions,
+                        dialogTitle: 'Выберите выгрузку извещений (.xlsx или .zip)',
                       );
                       final path = picked?.files.single.path;
                       if (path != null) {

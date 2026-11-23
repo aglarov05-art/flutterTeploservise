@@ -169,8 +169,11 @@ class AuthInterceptor extends Interceptor {
           // SECURITY: не логируем содержимое токена
           logDebug('🔄 [AuthInterceptor] Retrying ${opts.method} ${opts.path} with new token');
 
+          final retryBaseUrl = opts.baseUrl.isNotEmpty
+              ? opts.baseUrl
+              : AppConstants.baseUrl;
           final retryDio = Dio(BaseOptions(
-            baseUrl: AppConstants.baseUrl,
+            baseUrl: retryBaseUrl,
             connectTimeout: opts.connectTimeout,
             receiveTimeout: opts.receiveTimeout,
           ));
@@ -185,6 +188,8 @@ class AuthInterceptor extends Interceptor {
             queryParameters: queryParams,
             options: Options(
               method: opts.method,
+              responseType: opts.responseType,
+              extra: opts.extra,
               headers: {
                 'Authorization': 'Bearer $newToken',
                 'X-Device-Id': deviceId,

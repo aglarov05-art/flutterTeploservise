@@ -9,11 +9,124 @@ import 'package:share_plus/share_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/permission_key.dart';
 import '../services/base_api_service.dart';
+import '../services/offline_cache_interceptor.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 import 'cashier_detail_screen.dart';
 import 'cashier_help_screen.dart';
+
+/// Очищает текстовое поле перед отправкой в query-параметры экспорта:
+/// удаляет `\r` (`%0D`) и управляющие символы, которые ломают DOCX/URL.
+String sanitizeExportField(String? value, {bool keepNewlines = false}) {
+  if (value == null) return '';
+  final noCr = value.replaceAll('\r\n', '\n').replaceAll('\r', '');
+  final noCtrl = noCr.replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+'), '');
+  if (keepNewlines) {
+    return noCtrl.trim();
+  }
+  return noCtrl.replaceAll(RegExp(r'[\t\n]+'), ' ').trim();
+}
+
+/// MIME-тип для экспортируемого файла (мобильный Share Sheet).
+String exportMimeTypeForExt(String ext) {
+  switch (ext) {
+    case 'pdf':
+      return 'application/pdf';
+    case 'xml':
+      return 'application/xml';
+    case 'json':
+      return 'application/json';
+    case 'zip':
+      return 'application/zip';
+    case 'docx':
+      return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    default:
+      return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  }
+}
+
+/// Человекочитаемое сообщение об ошибке экспорта без дампа длинного URL.
+String formatPaymentExportError(Object error) {
+  if (error is! DioException) {
+    if (error is HttpException) {
+      return 'Соединение с сервером прервано во время загрузки файла. '
+          'Попробуйте выбрать конкретный дом или повторить попытку.';
+    }
+    if (error is SocketException) {
+      return 'Нет связи с сервером. Проверьте подключение к интернету.';
+    }
+    return error.toString();
+  }
+
+  final data = error.response?.data;
+  try {
+    final decoded = data is List<int>
+        ? jsonDecode(utf8.decode(data))
+        : data is String
+            ? jsonDecode(data)
+            : data;
+    if (decoded is Map && decoded['detail'] != null) {
+      final detail = decoded['detail'];
+      if (detail is String && detail.trim().isNotEmpty) return detail.trim();
+      if (detail is List && detail.isNotEmpty) {
+        final first = detail.first;
+        if (first is Map && first['msg'] != null) {
+          return first['msg'].toString();
+        }
+      }
+      return detail.toString();
+    }
+  } catch (_) {
+    // Не JSON — разберём по типу DioException/статусу ниже.
+  }
+
+  final status = error.response?.statusCode;
+  if (status == 404) {
+    return 'Нет должников по заданным фильтрам.';
+  }
+  if (status == 422) {
+    return 'Некорректные параметры выгрузки. Проверьте даты и числовые поля.';
+  }
+  if (status == 502 || status == 503 || status == 504) {
+    return 'Сервер не успел сформировать файл (HTTP $status). '
+        'Выберите конкретный дом или сузьте фильтр и повторите.';
+  }
+  if (status != null && status >= 500) {
+    return 'Внутренняя ошибка сервера (HTTP $status). Повторите попытку позже.';
+  }
+
+  switch (error.type) {
+    case DioExceptionType.receiveTimeout:
+    case DioExceptionType.sendTimeout:
+    case DioExceptionType.connectionTimeout:
+      return 'Превышено время ожидания формирования файла. '
+          'Выберите конкретный дом или задайте минимальный долг.';
+    case DioExceptionType.connectionError:
+      return 'Нет связи с сервером. Проверьте подключение к интернету.';
+    case DioExceptionType.cancel:
+      return 'Экспорт отменён.';
+    case DioExceptionType.unknown:
+    case DioExceptionType.badResponse:
+    case DioExceptionType.badCertificate:
+      final inner = error.error;
+      if (inner is HttpException) {
+        return 'Соединение с сервером прервано во время загрузки файла. '
+            'Попробуйте выбрать конкретный дом или повторить попытку.';
+      }
+      if (inner is SocketException) {
+        return 'Нет связи с сервером. Проверьте подключение к интернету.';
+      }
+      if (inner is TimeoutException) {
+        return 'Превышено время ожидания ответа сервера.';
+      }
+      final msg = error.message;
+      if (msg != null && msg.trim().isNotEmpty && !msg.contains('http')) {
+        return msg.trim();
+      }
+      return 'Не удалось скачать файл. Проверьте соединение или сузьте фильтр.';
+  }
+}
 
 /// Собирает query-параметры для GET `/payment-documents/` и `/statistics`.
 ///
@@ -254,10 +367,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         queryParameters: params,
         options: Options(
           responseType: ResponseType.bytes,
-          // Генерация DOCX (судебные приказы, досудебные) — CPU-heavy:
-          // расчёт пени для каждого должника. На большом объёме 60 сек
-          // дефолтного таймаута не хватает → 502.
-          receiveTimeout: const Duration(minutes: 5),
+          // Генерация DOCX/ZIP (судебные приказы, досудебные) — потоковая:
+          // при большом числе должников даём запас до 15 мин (под nginx 900с)
+          // и обходим offline-кэш при ручном экспорте.
+          receiveTimeout: const Duration(minutes: 15),
+          extra: const {offlineBypassExtraKey: true},
         ),
       );
 
@@ -278,7 +392,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             : const Rect.fromLTWH(0, 0, 100, 100);
         await SharePlus.instance.share(
           ShareParams(
-            files: [XFile(tempFile.path, mimeType: ext == 'pdf' ? 'application/pdf' : ext == 'xml' ? 'application/xml' : ext == 'json' ? 'application/json' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')],
+            files: [XFile(tempFile.path, mimeType: exportMimeTypeForExt(ext))],
             subject: defaultName,
             sharePositionOrigin: shareOrigin,
           ),
@@ -315,39 +429,32 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         );
       }
     } catch (e) {
+      debugPrint('❌ [Export] $format error: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('❌ Ошибка экспорта: ${_exportErrorText(e)}'), backgroundColor: AppTheme.red(context)),
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('❌ Ошибка экспорта: ${_exportErrorText(e)}'),
+            backgroundColor: AppTheme.red(context),
+            duration: const Duration(seconds: 7),
+            action: SnackBarAction(
+              label: 'OK',
+              textColor: Colors.white,
+              onPressed: () {},
+            ),
+          ),
         );
       }
     } finally {
-      setState(() => _isExporting = false);
+      if (mounted) {
+        setState(() => _isExporting = false);
+      }
     }
   }
 
-  /// Текст ошибки экспорта.
-  ///
-  /// Запрос идёт с `ResponseType.bytes`, поэтому тело ошибки 400 от бэкенда
-  /// приходит списком байт и в сообщении выглядит как «[123, 34, 100...]».
-  /// Декодируем его, чтобы пользователь видел причину («Неизвестный режим
-  /// ставки», «Укажите дату ставки» и т.п.), а не дамп.
-  String _exportErrorText(Object error) {
-    if (error is! DioException) return error.toString();
-    final data = error.response?.data;
-    try {
-      final decoded = data is List<int>
-          ? jsonDecode(utf8.decode(data))
-          : data is String
-              ? jsonDecode(data)
-              : data;
-      if (decoded is Map && decoded['detail'] != null) {
-        return decoded['detail'].toString();
-      }
-    } catch (_) {
-      // Не JSON — покажем исходное сообщение Dio.
-    }
-    return error.message ?? error.toString();
-  }
+  /// Текст ошибки экспорта (делегирует чистой [formatPaymentExportError]).
+  String _exportErrorText(Object error) => formatPaymentExportError(error);
 
   Future<Map<String, String>?> _showDosudebSettings(String format) async {
     // Загружаем ВСЕ реквизиты организаций
@@ -404,18 +511,39 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     }
 
     final deadlineCtrl = TextEditingController(text: '20.10.2026');
-    final orgNameCtrl = TextEditingController(text: (defaults['org_name'] as String?) ?? 'ООО УК "СТАНДАРТ СЕРВИС"');
-    final directorTitleCtrl = TextEditingController(text: (defaults['director_title'] as String?) ?? 'Генеральный директор');
-    final directorNameCtrl = TextEditingController(text: (defaults['director_name'] as String?) ?? 'Агларов Ш.Р.');
-    final cityCtrl = TextEditingController(text: (defaults['city'] as String?) ?? 'г. Махачкала');
+    final orgNameCtrl = TextEditingController(
+      text: sanitizeExportField(defaults['org_name'] as String?).isNotEmpty
+          ? sanitizeExportField(defaults['org_name'] as String?)
+          : 'ООО УК "СТАНДАРТ СЕРВИС"',
+    );
+    final directorTitleCtrl = TextEditingController(
+      text: sanitizeExportField(defaults['director_title'] as String?).isNotEmpty
+          ? sanitizeExportField(defaults['director_title'] as String?)
+          : 'Генеральный директор',
+    );
+    final directorNameCtrl = TextEditingController(
+      text: sanitizeExportField(defaults['director_name'] as String?).isNotEmpty
+          ? sanitizeExportField(defaults['director_name'] as String?)
+          : 'Агларов Ш.Р.',
+    );
+    final cityCtrl = TextEditingController(
+      text: sanitizeExportField(defaults['city'] as String?).isNotEmpty
+          ? sanitizeExportField(defaults['city'] as String?)
+          : 'г. Махачкала',
+    );
 
     String buildRequisitesText(Map<String, dynamic> r) {
       final parts = <String>[];
-      if (r['bik'] != null && (r['bik'] as String).isNotEmpty) parts.add('БИК: ${r['bik']}');
-      if (r['account_number'] != null && (r['account_number'] as String).isNotEmpty) parts.add('Р/с: ${r['account_number']}');
-      if (r['inn'] != null && (r['inn'] as String).isNotEmpty) parts.add('ИНН: ${r['inn']}');
-      if (r['bank_name'] != null && (r['bank_name'] as String).isNotEmpty) parts.add('Банк: ${r['bank_name']}');
-      if (r['corr_account'] != null && (r['corr_account'] as String).isNotEmpty) parts.add('Корр/с: ${r['corr_account']}');
+      final bik = sanitizeExportField(r['bik'] as String?);
+      final acc = sanitizeExportField(r['account_number'] as String?);
+      final inn = sanitizeExportField(r['inn'] as String?);
+      final bank = sanitizeExportField(r['bank_name'] as String?);
+      final corr = sanitizeExportField(r['corr_account'] as String?);
+      if (bik.isNotEmpty) parts.add('БИК: $bik');
+      if (acc.isNotEmpty) parts.add('Р/с: $acc');
+      if (inn.isNotEmpty) parts.add('ИНН: $inn');
+      if (bank.isNotEmpty) parts.add('Банк: $bank');
+      if (corr.isNotEmpty) parts.add('Корр/с: $corr');
       return parts.join('\n');
     }
 
@@ -718,18 +846,20 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
               icon: const Icon(Icons.picture_as_pdf),
               label: const Text('Сформировать'),
               onPressed: () {
+                final cleanExcludeFio = sanitizeExportField(excludeFioCtrl.text);
                 Navigator.pop(ctx, {
-                  'deadline': deadlineCtrl.text,
-                  'org_name': orgNameCtrl.text,
-                  'director_title': directorTitleCtrl.text,
-                  'director_name': directorNameCtrl.text,
-                  'notice_date': noticeDateCtrl.text,
-                  'city': cityCtrl.text,
-                  if (isPersonal) 'requisites': requisitesCtrl.text,
+                  'deadline': sanitizeExportField(deadlineCtrl.text),
+                  'org_name': sanitizeExportField(orgNameCtrl.text),
+                  'director_title': sanitizeExportField(directorTitleCtrl.text),
+                  'director_name': sanitizeExportField(directorNameCtrl.text),
+                  'notice_date': sanitizeExportField(noticeDateCtrl.text),
+                  'city': sanitizeExportField(cityCtrl.text),
+                  if (isPersonal)
+                    'requisites': sanitizeExportField(requisitesCtrl.text, keepNewlines: true),
                   'exclude_promises': excludePromises.toString(),
                   'exclude_payers': excludePayers.toString(),
-                  if (excludeFioCtrl.text.trim().isNotEmpty)
-                    'exclude_fio': excludeFioCtrl.text.trim(),
+                  if (cleanExcludeFio.isNotEmpty)
+                    'exclude_fio': cleanExcludeFio,
                 });
               },
             ),
@@ -757,17 +887,33 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     }
     if (defaults.isEmpty && allRequisites.isNotEmpty) defaults = allRequisites.first;
 
-    final orgNameCtrl = TextEditingController(text: (defaults['org_name'] as String?) ?? 'ООО УК «Стандарт-Сервис»');
-    final directorTitleCtrl = TextEditingController(text: (defaults['director_title'] as String?) ?? 'Генеральный директор');
-    final directorNameCtrl = TextEditingController(text: (defaults['director_name'] as String?) ?? 'Агларов Ш.Р.');
-    final cityCtrl = TextEditingController(text: (defaults['city'] as String?) ?? 'г. Махачкала');
-    final orgAddressCtrl = TextEditingController(text: (defaults['address'] as String?) ?? '');
-    final orgInnCtrl = TextEditingController(text: (defaults['inn'] as String?) ?? '');
-    final orgOgrnCtrl = TextEditingController(text: (defaults['ogrn'] as String?) ?? '');
-    final bankNameCtrl = TextEditingController(text: (defaults['bank_name'] as String?) ?? '');
-    final bikCtrl = TextEditingController(text: (defaults['bik'] as String?) ?? '');
-    final bankAccountCtrl = TextEditingController(text: (defaults['account_number'] as String?) ?? '');
-    final corrAccountCtrl = TextEditingController(text: (defaults['corr_account'] as String?) ?? '');
+    final orgNameCtrl = TextEditingController(
+      text: sanitizeExportField(defaults['org_name'] as String?).isNotEmpty
+          ? sanitizeExportField(defaults['org_name'] as String?)
+          : 'ООО УК «Стандарт-Сервис»',
+    );
+    final directorTitleCtrl = TextEditingController(
+      text: sanitizeExportField(defaults['director_title'] as String?).isNotEmpty
+          ? sanitizeExportField(defaults['director_title'] as String?)
+          : 'Генеральный директор',
+    );
+    final directorNameCtrl = TextEditingController(
+      text: sanitizeExportField(defaults['director_name'] as String?).isNotEmpty
+          ? sanitizeExportField(defaults['director_name'] as String?)
+          : 'Агларов Ш.Р.',
+    );
+    final cityCtrl = TextEditingController(
+      text: sanitizeExportField(defaults['city'] as String?).isNotEmpty
+          ? sanitizeExportField(defaults['city'] as String?)
+          : 'г. Махачкала',
+    );
+    final orgAddressCtrl = TextEditingController(text: sanitizeExportField(defaults['address'] as String?));
+    final orgInnCtrl = TextEditingController(text: sanitizeExportField(defaults['inn'] as String?));
+    final orgOgrnCtrl = TextEditingController(text: sanitizeExportField(defaults['ogrn'] as String?));
+    final bankNameCtrl = TextEditingController(text: sanitizeExportField(defaults['bank_name'] as String?));
+    final bikCtrl = TextEditingController(text: sanitizeExportField(defaults['bik'] as String?));
+    final bankAccountCtrl = TextEditingController(text: sanitizeExportField(defaults['account_number'] as String?));
+    final corrAccountCtrl = TextEditingController(text: sanitizeExportField(defaults['corr_account'] as String?));
     final courtNameCtrl = TextEditingController(text: 'судебного участка №11');
     final courtAddressCtrl = TextEditingController(text: 'г. Махачкала');
     final contractDateCtrl = TextEditingController(text: '23.07.2022');
@@ -800,17 +946,17 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final partialAmountCtrl = TextEditingController();
 
     void fillFromRequisites(Map<String, dynamic> r, void Function(void Function()) setState) {
-      orgNameCtrl.text = (r['org_name'] as String?) ?? '';
-      directorTitleCtrl.text = (r['director_title'] as String?) ?? '';
-      directorNameCtrl.text = (r['director_name'] as String?) ?? '';
-      cityCtrl.text = (r['city'] as String?) ?? '';
-      orgAddressCtrl.text = (r['address'] as String?) ?? '';
-      orgInnCtrl.text = (r['inn'] as String?) ?? '';
-      orgOgrnCtrl.text = (r['ogrn'] as String?) ?? '';
-      bankNameCtrl.text = (r['bank_name'] as String?) ?? '';
-      bikCtrl.text = (r['bik'] as String?) ?? '';
-      bankAccountCtrl.text = (r['account_number'] as String?) ?? '';
-      corrAccountCtrl.text = (r['corr_account'] as String?) ?? '';
+      orgNameCtrl.text = sanitizeExportField(r['org_name'] as String?);
+      directorTitleCtrl.text = sanitizeExportField(r['director_title'] as String?);
+      directorNameCtrl.text = sanitizeExportField(r['director_name'] as String?);
+      cityCtrl.text = sanitizeExportField(r['city'] as String?);
+      orgAddressCtrl.text = sanitizeExportField(r['address'] as String?);
+      orgInnCtrl.text = sanitizeExportField(r['inn'] as String?);
+      orgOgrnCtrl.text = sanitizeExportField(r['ogrn'] as String?);
+      bankNameCtrl.text = sanitizeExportField(r['bank_name'] as String?);
+      bikCtrl.text = sanitizeExportField(r['bik'] as String?);
+      bankAccountCtrl.text = sanitizeExportField(r['account_number'] as String?);
+      corrAccountCtrl.text = sanitizeExportField(r['corr_account'] as String?);
       selectedReqId = r['id'] as int?;
       setState(() {});
     }
@@ -1072,46 +1218,53 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
               icon: const Icon(Icons.balance),
               label: const Text('Сформировать'),
               onPressed: () {
+                final cleanTariff =
+                    sanitizeExportField(tariffCtrl.text).replaceAll(',', '.');
+                final cleanExcludeFio = sanitizeExportField(excludeFioCtrl.text);
+                final cleanRateDate = sanitizeExportField(penaltyRateDateCtrl.text);
+                final cleanPenaltyStart = sanitizeExportField(penaltyStartCtrl.text);
+                final cleanPartialDate = sanitizeExportField(partialDateCtrl.text);
+                final cleanPartialAmount =
+                    sanitizeExportField(partialAmountCtrl.text).replaceAll(',', '.');
                 Navigator.pop(ctx, {
-                  'org_name': orgNameCtrl.text,
-                  'director_title': directorTitleCtrl.text,
-                  'director_name': directorNameCtrl.text,
-                  'city': cityCtrl.text,
-                  'org_address': orgAddressCtrl.text,
-                  'org_inn': orgInnCtrl.text,
-                  'org_ogrn': orgOgrnCtrl.text,
-                  'court_name': courtNameCtrl.text,
-                  'court_address': courtAddressCtrl.text,
-                  'contract_date': contractDateCtrl.text,
-                  'tariff_per_sqm': tariffCtrl.text,
-                  'period_from': periodFromCtrl.text,
-                  'period_to': periodToCtrl.text,
-                  'representative_name': representativeCtrl.text,
-                  'bank_name': bankNameCtrl.text,
-                  'bik': bikCtrl.text,
-                  'bank_account': bankAccountCtrl.text,
-                  'corr_account': corrAccountCtrl.text,
+                  'org_name': sanitizeExportField(orgNameCtrl.text),
+                  'director_title': sanitizeExportField(directorTitleCtrl.text),
+                  'director_name': sanitizeExportField(directorNameCtrl.text),
+                  'city': sanitizeExportField(cityCtrl.text),
+                  'org_address': sanitizeExportField(orgAddressCtrl.text),
+                  'org_inn': sanitizeExportField(orgInnCtrl.text),
+                  'org_ogrn': sanitizeExportField(orgOgrnCtrl.text),
+                  'court_name': sanitizeExportField(courtNameCtrl.text),
+                  'court_address': sanitizeExportField(courtAddressCtrl.text),
+                  'contract_date': sanitizeExportField(contractDateCtrl.text),
+                  'tariff_per_sqm': cleanTariff.isNotEmpty ? cleanTariff : '12.00',
+                  'period_from': sanitizeExportField(periodFromCtrl.text),
+                  'period_to': sanitizeExportField(periodToCtrl.text),
+                  'representative_name': sanitizeExportField(representativeCtrl.text),
+                  'bank_name': sanitizeExportField(bankNameCtrl.text),
+                  'bik': sanitizeExportField(bikCtrl.text),
+                  'bank_account': sanitizeExportField(bankAccountCtrl.text),
+                  'corr_account': sanitizeExportField(corrAccountCtrl.text),
                   'output_format': outputFormat,
                   'exclude_promises': excludePromises.toString(),
                   'exclude_payers': excludePayers.toString(),
-                  if (excludeFioCtrl.text.trim().isNotEmpty)
-                    'exclude_fio': excludeFioCtrl.text.trim(),
+                  if (cleanExcludeFio.isNotEmpty)
+                    'exclude_fio': cleanExcludeFio,
                   // Настройки расчёта пени
                   'penalty_fraction': penaltyFraction,
                   'penalty_rate_mode': penaltyRateMode,
-                  if (penaltyRateMode == 'UD' && penaltyRateDateCtrl.text.trim().isNotEmpty)
-                    'penalty_rate_date': penaltyRateDateCtrl.text.trim(),
-                  if (penaltyStartCtrl.text.trim().isNotEmpty)
-                    'penalty_start': penaltyStartCtrl.text.trim(),
+                  if (penaltyRateMode == 'UD' && cleanRateDate.isNotEmpty)
+                    'penalty_rate_date': cleanRateDate,
+                  if (cleanPenaltyStart.isNotEmpty)
+                    'penalty_start': cleanPenaltyStart,
                   'penalty_grace_days': penaltyGrace ? '30' : '0',
                   'penalty_jku_progressive': penaltyJkuProgressive.toString(),
                   'penalty_moratorium': penaltyMoratorium.toString(),
                   'partial_payment_auto': partialAuto.toString(),
-                  if (!partialAuto && partialDateCtrl.text.trim().isNotEmpty)
-                    'partial_payment_date': partialDateCtrl.text.trim(),
-                  if (!partialAuto && partialAmountCtrl.text.trim().isNotEmpty)
-                    'partial_payment_amount':
-                        partialAmountCtrl.text.trim().replaceAll(',', '.'),
+                  if (!partialAuto && cleanPartialDate.isNotEmpty)
+                    'partial_payment_date': cleanPartialDate,
+                  if (!partialAuto && cleanPartialAmount.isNotEmpty)
+                    'partial_payment_amount': cleanPartialAmount,
                 });
               },
             ),
