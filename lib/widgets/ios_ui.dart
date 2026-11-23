@@ -70,6 +70,7 @@ class IosGlassCard extends StatelessWidget {
   final EdgeInsetsGeometry? padding;
   final EdgeInsetsGeometry? margin;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final Color? tintColor;
   final double borderRadius;
 
@@ -79,6 +80,7 @@ class IosGlassCard extends StatelessWidget {
     this.padding,
     this.margin,
     this.onTap,
+    this.onLongPress,
     this.tintColor,
     this.borderRadius = AppTheme.cardCornerRadius,
   });
@@ -110,11 +112,12 @@ class IosGlassCard extends StatelessWidget {
         boxShadow: AppTheme.cardShadow(context),
       ),
       clipBehavior: Clip.antiAlias,
-      child: onTap != null
+      child: (onTap != null || onLongPress != null)
           ? Material(
               color: Colors.transparent,
               child: InkWell(
                 onTap: onTap,
+                onLongPress: onLongPress,
                 borderRadius: BorderRadius.circular(borderRadius),
                 child: inner,
               ),
@@ -987,21 +990,136 @@ Future<bool> showIosConfirmDialog(
   return answer == true;
 }
 
+/// Мягкий атмосферный фон в стиле iOS 27.2.1 / macOS Liquid Glass.
+///
+/// Заменяет резкую «чёрную пустоту» спокойным глубоким градиентом с еле
+/// заметными световыми бликами — приятно для глаз на больших мониторах и
+/// подчёркивает стеклянный объём карточек без нагрузки на GPU.
+class IosAmbientBackdrop extends StatelessWidget {
+  final Widget child;
+
+  const IosAmbientBackdrop({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final baseGradient = isDark
+        ? const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              Color(0xFF0E1422),
+              Color(0xFF141D32),
+              Color(0xFF0E1421),
+            ],
+            stops: [0.0, 0.52, 1.0],
+          )
+        : const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              Color(0xFFEDF1F8),
+              Color(0xFFF5F7FC),
+              Color(0xFFEAEFF7),
+            ],
+            stops: [0.0, 0.52, 1.0],
+          );
+
+    return DecoratedBox(
+      decoration: BoxDecoration(gradient: baseGradient),
+      child: Stack(
+        fit: StackFit.passthrough,
+        children: [
+          Positioned.fill(
+            child: IgnorePointer(
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: _IosAmbientGlowPainter(isDark: isDark),
+                ),
+              ),
+            ),
+          ),
+          child,
+        ],
+      ),
+    );
+  }
+}
+
+class _IosAmbientGlowPainter extends CustomPainter {
+  final bool isDark;
+
+  const _IosAmbientGlowPainter({required this.isDark});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final maxDim = size.width > size.height ? size.width : size.height;
+
+    void drawGlow(Offset center, double radius, Color color) {
+      final paint = Paint()
+        ..shader = RadialGradient(
+          colors: [color, color.withAlpha(0)],
+        ).createShader(Rect.fromCircle(center: center, radius: radius));
+      canvas.drawCircle(center, radius, paint);
+    }
+
+    if (isDark) {
+      drawGlow(
+        Offset(size.width * 0.14, size.height * 0.08),
+        maxDim * 0.50,
+        AppTheme.primaryBlue.withAlpha(28),
+      );
+      drawGlow(
+        Offset(size.width * 0.86, size.height * 0.18),
+        maxDim * 0.45,
+        AppTheme.systemIndigo.withAlpha(24),
+      );
+      drawGlow(
+        Offset(size.width * 0.50, size.height * 0.92),
+        maxDim * 0.48,
+        AppTheme.systemTeal.withAlpha(18),
+      );
+    } else {
+      drawGlow(
+        Offset(size.width * 0.16, size.height * 0.10),
+        maxDim * 0.46,
+        AppTheme.primaryBlueLight.withAlpha(15),
+      );
+      drawGlow(
+        Offset(size.width * 0.85, size.height * 0.20),
+        maxDim * 0.42,
+        AppTheme.systemIndigo.withAlpha(13),
+      );
+      drawGlow(
+        Offset(size.width * 0.48, size.height * 0.92),
+        maxDim * 0.44,
+        AppTheme.systemMint.withAlpha(11),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _IosAmbientGlowPainter oldDelegate) =>
+      oldDelegate.isDark != isDark;
+}
+
 /// Адаптивный контейнер для контента экранов.
 ///
 /// На мобильных и на десктопах (Windows / macOS) заполняет всю ширину окна
-/// без пустых чёрных полос по бокам, добавляя лишь мягкие адаптивные поля
-/// на широких мониторах.
+/// с мягким атмосферным фоном iOS 27.2.1 без пустых чёрных полос по бокам.
 class IosAdaptiveBody extends StatelessWidget {
   final Widget child;
   final double? maxWidth;
   final bool addDesktopPadding;
+  final bool useAmbientBackdrop;
 
   const IosAdaptiveBody({
     super.key,
     required this.child,
     this.maxWidth,
     this.addDesktopPadding = true,
+    this.useAmbientBackdrop = true,
   });
 
   @override
@@ -1032,6 +1150,8 @@ class IosAdaptiveBody extends StatelessWidget {
       );
     }
 
-    return SizedBox(width: double.infinity, child: content);
+    final wrapped = SizedBox(width: double.infinity, child: content);
+    if (!useAmbientBackdrop) return wrapped;
+    return IosAmbientBackdrop(child: wrapped);
   }
 }

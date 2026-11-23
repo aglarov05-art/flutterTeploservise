@@ -537,7 +537,8 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
           const SizedBox(width: 12),
         ],
       ),
-      body: incidentAsync.when(
+      body: IosAmbientBackdrop(
+        child: incidentAsync.when(
         data: (incident) => RefreshIndicator(
           onRefresh: _refresh,
           child: incident == null
@@ -663,6 +664,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
             icon: const Icon(Icons.refresh_rounded, size: 18),
             label: const Text('Повторить'),
           ),
+        ),
         ),
       ),
     );

@@ -439,13 +439,23 @@ final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((
   
   return allAsync.whenData((incidents) {
     return incidents.where((inc) {
-      // 1. Search Query
+      // 1. Search Query (по типу/заголовку, описанию, котельной, домам и номеру)
       if (filter.searchQuery.isNotEmpty) {
-        final query = filter.searchQuery.toLowerCase();
-        final matches = (inc.title?.toLowerCase().contains(query) ?? false) ||
-            (inc.description?.toLowerCase().contains(query) ?? false) ||
-            (inc.boilerHouse?.address.toLowerCase().contains(query) ?? false);
-        if (!matches) return false;
+        final query = filter.searchQuery.trim().toLowerCase();
+        if (query.isNotEmpty) {
+          final matchesHouses = inc.affectedHouseDetails?.any(
+                (d) =>
+                    d.savedLocation?.name.toLowerCase().contains(query) ??
+                    false,
+              ) ??
+              false;
+          final matches = (inc.title?.toLowerCase().contains(query) ?? false) ||
+              (inc.description?.toLowerCase().contains(query) ?? false) ||
+              (inc.boilerHouse?.address.toLowerCase().contains(query) ?? false) ||
+              matchesHouses ||
+              inc.id.toString().contains(query);
+          if (!matches) return false;
+        }
       }
 
       // 2. Quick Filter

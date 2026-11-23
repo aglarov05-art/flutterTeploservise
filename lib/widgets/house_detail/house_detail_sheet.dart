@@ -2,16 +2,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../models/api_models.dart';
 import '../../models/boiler_house_models.dart';
 import '../../models/incident_models.dart';
 import '../../models/location_models.dart';
 import '../../providers/map_providers.dart';
 import '../../screens/accounts_list_screen.dart';
 import '../../screens/house_structure_screen.dart';
+import '../../services/user_service.dart';
 import '../../utils/app_theme.dart';
 import '../house_incident_form_dialog.dart';
 import '../ios_ui.dart';
 import 'house_boiler_card.dart';
+import 'house_incidents_card.dart';
+import 'house_incidents_pdf_sheet.dart';
 import 'house_info_card.dart';
 import 'house_media_docs.dart';
 
@@ -139,16 +143,33 @@ class _HouseDetailSheet extends ConsumerWidget {
                 !inc.isScheduledLocal)
             .toList();
 
-    final houseActiveIncidents = data.incidents
+    final houseAllIncidents = data.incidents
+        .where((inc) =>
+            (inc.affectedHouseIds?.contains(loc.id) ?? false) ||
+            (inc.affectedHouseDetails
+                    ?.any((d) => d.savedLocationId == loc.id) ??
+                false))
+        .toList();
+
+    final houseActiveIncidents = houseAllIncidents
         .where((inc) =>
             inc.status != IncidentStatus.resolved &&
             inc.status != IncidentStatus.closed &&
-            !inc.isScheduledLocal &&
-            ((inc.affectedHouseIds?.contains(loc.id) ?? false) ||
-                (inc.affectedHouseDetails
-                        ?.any((d) => d.savedLocationId == loc.id) ??
-                    false)))
+            !inc.isScheduledLocal)
         .toList();
+
+    final hasCriticalActiveIncident = houseActiveIncidents.any((inc) =>
+        inc.severity?.trim() == '1' ||
+        inc.supplyFullyStopped == true ||
+        inc.resourceHotWaterStopped == 1 ||
+        inc.resourceHeatingStopped == 1);
+
+    final usersMap =
+        ref.watch(usersMapProvider).value ?? const <int, APIUserResponse>{};
+    final userNamesMap = <int, String>{
+      for (final entry in usersMap.entries)
+        entry.key: entry.value.formattedDisplayName,
+    };
 
     final accountsCount = loc.accountsCount ?? loc.accounts?.length ?? 0;
 
@@ -161,6 +182,12 @@ class _HouseDetailSheet extends ConsumerWidget {
         final glassBorder = AppTheme.glassBorder(sheetCtx);
         final subtitle = _buildSubtitle(loc);
 
+        final houseIconColor = houseActiveIncidents.isNotEmpty
+            ? (hasCriticalActiveIncident
+                ? AppTheme.red(sheetCtx)
+                : AppTheme.orange(sheetCtx))
+            : AppTheme.green(sheetCtx);
+
         final infoCard = HouseInfoCard(
           location: loc,
           onEdit: () {
@@ -169,11 +196,23 @@ class _HouseDetailSheet extends ConsumerWidget {
           },
         );
 
+        final incidentsCard = HouseIncidentsCard(
+          location: loc,
+          incidents: houseAllIncidents,
+          boilerHouse: linkedBH,
+          onCreateIncident: () => _handleCreateIncident(sheetCtx, loc),
+          onOpenJournal: () {
+            Navigator.pop(sheetCtx);
+            onOpenLocationIncidents(loc);
+          },
+        );
+
         final quickActions = _buildQuickActions(
           sheetCtx,
           loc: loc,
           accountsCount: accountsCount,
           houseActiveIncidentsCount: houseActiveIncidents.length,
+          houseTotalIncidentsCount: houseAllIncidents.length,
         );
 
         final boilerCard = linkedBH != null
@@ -215,7 +254,7 @@ class _HouseDetailSheet extends ConsumerWidget {
                 title: loc.name,
                 subtitle: subtitle.isNotEmpty ? subtitle : null,
                 icon: Icons.home_rounded,
-                iconColor: AppTheme.green(sheetCtx),
+                iconColor: houseIconColor,
                 onClose: () => Navigator.pop(sheetCtx),
                 actions: [
                   IosCircleIconButton(
@@ -244,6 +283,15 @@ class _HouseDetailSheet extends ConsumerWidget {
                         case 'incidents':
                           Navigator.pop(sheetCtx);
                           onOpenLocationIncidents(loc);
+                          break;
+                        case 'export_pdf':
+                          showHouseIncidentsPdfSheet(
+                            sheetCtx,
+                            location: loc,
+                            incidents: houseAllIncidents,
+                            boilerHouse: linkedBH,
+                            userNames: userNamesMap,
+                          );
                           break;
                         case 'delete':
                           Navigator.pop(sheetCtx);
@@ -282,6 +330,17 @@ class _HouseDetailSheet extends ConsumerWidget {
                           ],
                         ),
                       ),
+                      if (houseAllIncidents.isNotEmpty)
+                        const PopupMenuItem(
+                          value: 'export_pdf',
+                          child: Row(
+                            children: [
+                              Icon(Icons.picture_as_pdf_rounded, size: 19),
+                              SizedBox(width: 10),
+                              Text('Экспорт инцидентов в PDF'),
+                            ],
+                          ),
+                        ),
                       const PopupMenuDivider(),
                       PopupMenuItem(
                         value: 'delete',
@@ -321,10 +380,8 @@ class _HouseDetailSheet extends ConsumerWidget {
                                 child: Column(
                                   children: [
                                     infoCard,
-                                    if (boilerCard != null) ...[
-                                      const SizedBox(height: 16),
-                                      quickActions,
-                                    ],
+                                    const SizedBox(height: 16),
+                                    quickActions,
                                   ],
                                 ),
                               ),
@@ -333,13 +390,12 @@ class _HouseDetailSheet extends ConsumerWidget {
                                 flex: 10,
                                 child: Column(
                                   children: [
+                                    incidentsCard,
                                     if (boilerCard != null) ...[
+                                      const SizedBox(height: 16),
                                       boilerCard,
-                                      const SizedBox(height: 16),
-                                    ] else ...[
-                                      quickActions,
-                                      const SizedBox(height: 16),
                                     ],
+                                    const SizedBox(height: 16),
                                     photosCard,
                                   ],
                                 ),
@@ -355,6 +411,8 @@ class _HouseDetailSheet extends ConsumerWidget {
                       padding: const EdgeInsets.fromLTRB(16, 14, 16, 36),
                       children: [
                         infoCard,
+                        const SizedBox(height: 14),
+                        incidentsCard,
                         const SizedBox(height: 14),
                         quickActions,
                         if (boilerCard != null) ...[
@@ -380,6 +438,7 @@ class _HouseDetailSheet extends ConsumerWidget {
     required SavedLocationResponse loc,
     required int accountsCount,
     required int houseActiveIncidentsCount,
+    required int houseTotalIncidentsCount,
   }) {
     final accent = AppTheme.accent(sheetCtx);
     final orange = AppTheme.orange(sheetCtx);
@@ -445,11 +504,18 @@ class _HouseDetailSheet extends ConsumerWidget {
           title: 'Инциденты по дому',
           trailing: houseActiveIncidentsCount > 0
               ? IosStatusPill(
-                  label: '$houseActiveIncidentsCount',
+                  label: houseTotalIncidentsCount > houseActiveIncidentsCount
+                      ? '$houseActiveIncidentsCount / $houseTotalIncidentsCount'
+                      : '$houseActiveIncidentsCount',
                   color: red,
                   showDot: true,
                 )
-              : null,
+              : houseTotalIncidentsCount > 0
+                  ? IosStatusPill(
+                      label: '$houseTotalIncidentsCount',
+                      color: orange,
+                    )
+                  : null,
           onTap: () {
             Navigator.pop(sheetCtx);
             onOpenLocationIncidents(loc);

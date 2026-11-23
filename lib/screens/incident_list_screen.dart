@@ -24,7 +24,18 @@ import 'incident_detail_screen.dart';
 import 'incident_form_screen.dart';
 
 class IncidentListScreen extends ConsumerStatefulWidget {
-  const IncidentListScreen({super.key});
+  final int? locationId;
+  final String? locationName;
+  final int? boilerHouseId;
+  final String? boilerHouseName;
+
+  const IncidentListScreen({
+    super.key,
+    this.locationId,
+    this.locationName,
+    this.boilerHouseId,
+    this.boilerHouseName,
+  });
 
   @override
   ConsumerState<IncidentListScreen> createState() => _IncidentListScreenState();
@@ -33,13 +44,40 @@ class IncidentListScreen extends ConsumerStatefulWidget {
 class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
   final TextEditingController _searchController = TextEditingController();
   bool _isRefreshing = false;
+  int? _scopeLocationId;
+  String? _scopeLocationName;
+  int? _scopeBoilerHouseId;
+  String? _scopeBoilerHouseName;
 
   @override
   void initState() {
     super.initState();
+    _scopeLocationId = widget.locationId;
+    _scopeLocationName = widget.locationName;
+    _scopeBoilerHouseId = widget.boilerHouseId;
+    _scopeBoilerHouseName = widget.boilerHouseName;
+    // Синхронизируем поле поиска с глобальным состоянием фильтра,
+    // чтобы скрытый запрос не мог оставить журнал пустым при пустом поле.
+    _searchController.text = ref.read(incidentFilterProvider).searchQuery;
     Future.microtask(() {
       ref.read(unreadCountsProvider.notifier).fetchAll();
     });
+  }
+
+  bool _matchesScope(IncidentResponse inc) {
+    if (_scopeLocationId != null) {
+      final locId = _scopeLocationId!;
+      final inIds = inc.affectedHouseIds?.contains(locId) ?? false;
+      final inDetails = inc.affectedHouseDetails
+              ?.any((d) => d.savedLocationId == locId) ??
+          false;
+      if (!inIds && !inDetails) return false;
+    }
+    if (_scopeBoilerHouseId != null &&
+        inc.boilerHouseId != _scopeBoilerHouseId) {
+      return false;
+    }
+    return true;
   }
 
   @override
@@ -72,8 +110,17 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       ref.invalidate(allIncidentsProvider);
     });
 
-    final viewModelsAsync = ref.watch(incidentViewModelsProvider);
-    final allRaw = ref.watch(allIncidentsProvider).asData?.value ?? const <IncidentResponse>[];
+    final rawViewModelsAsync = ref.watch(incidentViewModelsProvider);
+    final hasScope = _scopeLocationId != null || _scopeBoilerHouseId != null;
+    final viewModelsAsync = hasScope
+        ? rawViewModelsAsync.whenData(
+            (list) => list.where((vm) => _matchesScope(vm.raw)).toList(),
+          )
+        : rawViewModelsAsync;
+    final allUnscoped = ref.watch(allIncidentsProvider).asData?.value ?? const <IncidentResponse>[];
+    final allRaw = hasScope
+        ? allUnscoped.where(_matchesScope).toList()
+        : allUnscoped;
     final currentUserId = ref.watch(currentUserProvider).asData?.value.id;
     final filterState = ref.watch(incidentFilterProvider);
     final perms = ref.watch(permissionStateProvider);
@@ -107,10 +154,30 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
 
     final screenWidth = MediaQuery.sizeOf(context).width;
     final isWideScreen = screenWidth >= 880;
+    final scopeSubtitle = _scopeLocationName != null
+        ? 'Дом: $_scopeLocationName'
+        : (_scopeBoilerHouseName != null ? 'Котельная: $_scopeBoilerHouseName' : null);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Журнал инцидентов'),
+        title: scopeSubtitle != null
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Журнал инцидентов'),
+                  Text(
+                    scopeSubtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: Theme.of(context).colorScheme.onSurface.withAlpha(145),
+                    ),
+                  ),
+                ],
+              )
+            : const Text('Журнал инцидентов'),
         actions: [
           if (canCreate && isWideScreen) ...[
             FilledButton.icon(
@@ -170,8 +237,9 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           const SizedBox(width: 12),
         ],
       ),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
+      body: IosAmbientBackdrop(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
           final width = constraints.maxWidth;
           final hPad = AppTheme.pageHorizontalPadding(width);
           final isDesktopRow = width >= 960;
@@ -259,6 +327,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             ],
           );
         },
+        ),
       ),
       floatingActionButton: canCreate && !isWideScreen
           ? FloatingActionButton.extended(
@@ -302,6 +371,37 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           color: AppTheme.green(context),
           icon: Icons.chat_bubble_rounded,
         ),
+      if (_scopeLocationId != null)
+        _removableFilterChip(
+          context,
+          label: 'Дом: ${_scopeLocationName ?? '#$_scopeLocationId'}',
+          color: AppTheme.green(context),
+          onRemove: () => setState(() {
+            _scopeLocationId = null;
+            _scopeLocationName = null;
+          }),
+        ),
+      if (_scopeBoilerHouseId != null)
+        _removableFilterChip(
+          context,
+          label: 'Котельная: ${_scopeBoilerHouseName ?? '#$_scopeBoilerHouseId'}',
+          color: AppTheme.orange(context),
+          onRemove: () => setState(() {
+            _scopeBoilerHouseId = null;
+            _scopeBoilerHouseName = null;
+          }),
+        ),
+      if (filterState.searchQuery.trim().isNotEmpty)
+        _removableFilterChip(
+          context,
+          label: 'Поиск: ${filterState.searchQuery.trim()}',
+          color: AppTheme.accent(context),
+          onRemove: () {
+            _searchController.clear();
+            notifier.updateSearchQuery('');
+            setState(() {});
+          },
+        ),
       if (filterState.period != IncidentPeriod.allTime)
         _removableFilterChip(
           context,
@@ -323,12 +423,15 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           color: AppTheme.red(context),
           onRemove: () => notifier.setStoppedHeating(null),
         ),
-      if (activeFiltersCount > 0)
+      if (activeFiltersCount > 0 || filterState.searchQuery.trim().isNotEmpty)
         TextButton.icon(
           onPressed: () {
+            _searchController.clear();
+            notifier.updateSearchQuery('');
             notifier.setPeriod(IncidentPeriod.allTime);
             notifier.setStoppedHotWater(null);
             notifier.setStoppedHeating(null);
+            setState(() {});
           },
           icon: const Icon(Icons.close_rounded, size: 15),
           label: const Text('Сбросить фильтры', style: TextStyle(fontSize: 12.5)),
@@ -384,6 +487,13 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
 
   Widget _buildContent(List<IncidentViewModel> viewModels, double width, double hPad) {
     if (viewModels.isEmpty) {
+      final filterState = ref.read(incidentFilterProvider);
+      final hasAnyFilter = filterState.searchQuery.trim().isNotEmpty ||
+          filterState.period != IncidentPeriod.allTime ||
+          filterState.stoppedHotWater == true ||
+          filterState.stoppedHeating == true ||
+          _scopeLocationId != null ||
+          _scopeBoilerHouseId != null;
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
@@ -393,6 +503,26 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             iconColor: AppTheme.accent(context),
             title: 'Инцидентов не найдено',
             subtitle: 'Попробуйте изменить фильтры, вкладку или строку поиска',
+            action: hasAnyFilter
+                ? FilledButton.tonalIcon(
+                    onPressed: () {
+                      final notifier = ref.read(incidentFilterProvider.notifier);
+                      _searchController.clear();
+                      notifier.updateSearchQuery('');
+                      notifier.setPeriod(IncidentPeriod.allTime);
+                      notifier.setStoppedHotWater(null);
+                      notifier.setStoppedHeating(null);
+                      setState(() {
+                        _scopeLocationId = null;
+                        _scopeLocationName = null;
+                        _scopeBoilerHouseId = null;
+                        _scopeBoilerHouseName = null;
+                      });
+                    },
+                    icon: const Icon(Icons.filter_alt_off_rounded, size: 18),
+                    label: const Text('Показать все инциденты'),
+                  )
+                : null,
           ),
         ],
       );

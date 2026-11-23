@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import '../providers/cached_tile_provider.dart';
 import 'incident_list_screen.dart';
@@ -32,7 +33,6 @@ import '../utils/address_search_helper.dart';
 import '../utils/app_theme.dart';
 import '../providers/map_tile_provider.dart';
 import '../services/chat_read_service.dart';
-import '../widgets/base_card.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/boiler_house_form_dialog.dart';
 import '../widgets/house_form_dialog.dart';
@@ -64,6 +64,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
   /// Currently selected boiler house for filtering the bottom list
   BoilerHouseResponse? _selectedBoilerHouse;
 
+  /// Локальный фильтр «Только с инцидентами» внутри списка домов выбранной котельной
+  bool _onlyHousesWithIncidents = false;
+
   /// Currently tapped item for the info popup
   dynamic _tappedItem; // BoilerHouseResponse or SavedLocationResponse
   LatLng? _tappedPosition;
@@ -71,9 +74,21 @@ class _MapScreenState extends ConsumerState<MapScreen>
   final DraggableScrollableController _sheetController = DraggableScrollableController();
   bool _isMenuOpen = false;
 
-  /// Предзагрузка тайлов соседних уровней зума
+  /// Предзагрузка тайлов соседних уровней зума (throttled + cancellable)
   Timer? _preloadTimer;
   StreamSubscription? _mapEventSubscription;
+  int _preloadGeneration = 0;
+  final Set<String> _prefetchedTileUrls = <String>{};
+
+  /// Собственное местоположение пользователя на карте (Apple Maps blue dot)
+  LatLng? _myLocation;
+  double? _myLocationAccuracy;
+  bool _isLocatingMe = false;
+
+  /// Кэш активных инцидентов по дому и котельной — O(1) вместо O(N*M)
+  List<IncidentResponse>? _indexedIncidentsRef;
+  Map<int, List<IncidentResponse>> _activeIncidentsByHouseCache = const {};
+  Map<int, List<IncidentResponse>> _activeIncidentsByBoilerCache = const {};
 
   /// Cached markers to avoid rebuilding the entire list on unrelated state changes
   List<Marker> _cachedMarkers = [];
@@ -127,16 +142,21 @@ class _MapScreenState extends ConsumerState<MapScreen>
       }
     });
 
-    // Предзагрузка тайлов: когда карта перестаёт двигаться на 500мс,
-    // фоново загружаем тайлы для следующего уровня зума
+    // Предзагрузка тайлов: когда карта перестаёт двигаться на 1200мс,
+    // мягко батчами подгружаем ближайшие тайлы соседнего зума.
     _mapEventSubscription = _mapController.mapEventStream.listen((_) {
+      _preloadGeneration++;
       _preloadTimer?.cancel();
-      _preloadTimer = Timer(const Duration(milliseconds: 500), _preloadAdjacentZoomTiles);
+      _preloadTimer = Timer(
+        const Duration(milliseconds: 1200),
+        _preloadAdjacentZoomTiles,
+      );
     });
   }
 
   @override
   void dispose() {
+    _preloadGeneration++;
     _preloadTimer?.cancel();
     _mapEventSubscription?.cancel();
     _refreshSubscription?.cancel();
@@ -151,27 +171,33 @@ class _MapScreenState extends ConsumerState<MapScreen>
   /// анимацию, если пользователь сразу зажал другой объект.
   AnimationController? _zoomAnimation;
 
-  /// Плавно приближает камеру к точке.
-  ///
-  /// `MapController.move()` ставит камеру мгновенно — на долгом удержании
-  /// это выглядит как рывок. Здесь центр и зум интерполируются за
-  /// ~600 мс с замедлением к концу.
-  void _animateCameraTo(LatLng target, double targetZoom) {
+  /// Плавно приближает камеру к точке в стиле Apple Maps.
+  void _animateCameraTo(
+    LatLng target,
+    double targetZoom, {
+    Duration duration = const Duration(milliseconds: 620),
+  }) {
+    _zoomAnimation?.stop();
     _zoomAnimation?.dispose();
+    _zoomAnimation = null;
 
     final camera = _mapController.camera;
     final startCenter = camera.center;
     final startZoom = camera.zoom;
 
     final controller = AnimationController(
-      duration: const Duration(milliseconds: 600),
+      duration: duration,
       vsync: this,
     );
     _zoomAnimation = controller;
 
-    final curve = CurvedAnimation(parent: controller, curve: Curves.easeOutCubic);
+    final curve = CurvedAnimation(
+      parent: controller,
+      curve: Curves.easeInOutCubic,
+    );
 
     controller.addListener(() {
+      if (!mounted) return;
       final t = curve.value;
       _mapController.move(
         LatLng(
@@ -183,13 +209,216 @@ class _MapScreenState extends ConsumerState<MapScreen>
     });
 
     controller.addStatusListener((status) {
-      if (status == AnimationStatus.completed) {
+      if (status == AnimationStatus.completed ||
+          status == AnimationStatus.dismissed) {
+        if (_zoomAnimation == controller) {
+          _zoomAnimation = null;
+        }
         controller.dispose();
-        if (_zoomAnimation == controller) _zoomAnimation = null;
       }
     });
 
     controller.forward();
+  }
+
+  void _zoomBy(double delta) {
+    final camera = _mapController.camera;
+    final nextZoom = (camera.zoom + delta).clamp(3.0, 20.0);
+    if ((nextZoom - camera.zoom).abs() < 0.01) return;
+    HapticFeedback.selectionClick();
+    _animateCameraTo(
+      camera.center,
+      nextZoom,
+      duration: const Duration(milliseconds: 240),
+    );
+  }
+
+  /// Долгое удержание на доме в таблице — свернуть шторку, плавно
+  /// приблизить карту к пину и подсветить карточку на карте.
+  void _flyToLocationFromTable(SavedLocationResponse loc) {
+    if (loc.latitude == 0 && loc.longitude == 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('У дома «${loc.name}» не заданы координаты'),
+          backgroundColor: AppTheme.orange(context),
+        ),
+      );
+      return;
+    }
+    HapticFeedback.mediumImpact();
+    _collapseSheet();
+    final target = LatLng(loc.latitude, loc.longitude);
+    setState(() {
+      _tappedItem = loc;
+      _tappedPosition = target;
+    });
+    _animateCameraTo(target, 17.5);
+  }
+
+  /// Долгое удержание на котельной в таблице — свернуть шторку, плавно
+  /// приблизить карту к пину и подсветить котельную на карте.
+  void _flyToBoilerHouseFromTable(BoilerHouseResponse bh) {
+    if (bh.latitude == 0 && bh.longitude == 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('У котельной «${bh.address}» не заданы координаты'),
+          backgroundColor: AppTheme.orange(context),
+        ),
+      );
+      return;
+    }
+    HapticFeedback.mediumImpact();
+    _collapseSheet();
+    final target = LatLng(bh.latitude, bh.longitude);
+    setState(() {
+      _tappedItem = bh;
+      _tappedPosition = target;
+    });
+    _animateCameraTo(target, 15.5);
+  }
+
+  /// Определить своё местоположение на карте и плавно приблизить камеру.
+  Future<void> _locateMe() async {
+    if (_isLocatingMe) return;
+    HapticFeedback.selectionClick();
+    setState(() => _isLocatingMe = true);
+
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('Службы геолокации отключены'),
+              backgroundColor: AppTheme.orange(context),
+              action: SnackBarAction(
+                label: 'Настройки',
+                textColor: Colors.white,
+                onPressed: () {
+                  Geolocator.openLocationSettings();
+                },
+              ),
+            ),
+          );
+        }
+        return;
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('Нет разрешения на определение местоположения'),
+              backgroundColor: AppTheme.orange(context),
+            ),
+          );
+        }
+        return;
+      }
+      if (permission == LocationPermission.deniedForever) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('Доступ к геолокации запрещён в настройках'),
+              backgroundColor: AppTheme.red(context),
+              action: SnackBarAction(
+                label: 'Настройки',
+                textColor: Colors.white,
+                onPressed: () {
+                  Geolocator.openAppSettings();
+                },
+              ),
+            ),
+          );
+        }
+        return;
+      }
+
+      // Быстрый отклик по последней известной точке, затем уточнение по GPS
+      Position? quickPos;
+      try {
+        quickPos = await Geolocator.getLastKnownPosition();
+      } catch (_) {}
+
+      if (quickPos != null && mounted) {
+        final quickLatLng = LatLng(quickPos.latitude, quickPos.longitude);
+        setState(() {
+          _myLocation = quickLatLng;
+          _myLocationAccuracy = quickPos!.accuracy;
+        });
+        _collapseSheet();
+        _animateCameraTo(quickLatLng, 16.5);
+      }
+
+      Position? freshPos;
+      try {
+        freshPos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: Duration(seconds: 10),
+          ),
+        );
+      } catch (_) {
+        freshPos = quickPos;
+      }
+
+      if (freshPos == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('Не удалось определить текущие координаты'),
+              backgroundColor: AppTheme.orange(context),
+            ),
+          );
+        }
+        return;
+      }
+
+      if (mounted) {
+        final target = LatLng(freshPos.latitude, freshPos.longitude);
+        setState(() {
+          _myLocation = target;
+          _myLocationAccuracy = freshPos!.accuracy;
+        });
+        _collapseSheet();
+        _animateCameraTo(target, 16.5);
+      }
+    } on UnsupportedError {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Геолокация не поддерживается на этой платформе'),
+            backgroundColor: AppTheme.orange(context),
+          ),
+        );
+      }
+    } on MissingPluginException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Геолокация недоступна на этом устройстве'),
+            backgroundColor: AppTheme.orange(context),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Не удалось определить местоположение: $e'),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLocatingMe = false);
+      }
+    }
   }
 
   /// Долгое удержание на котельной — плавно приблизиться к ней.
@@ -218,6 +447,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     if (_tappedItem is BoilerHouseResponse) {
       setState(() {
         _selectedBoilerHouse = _tappedItem as BoilerHouseResponse;
+        _onlyHousesWithIncidents = false;
         _tappedItem = null;
         _tappedPosition = null;
       });
@@ -370,9 +600,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
     }
   }
 
+  static const double _sheetCollapsedSize = 0.0;
+
   void _toggleSheet() {
     if (!_sheetController.isAttached) return;
-    if (_sheetController.size > 0.1) {
+    if (_sheetController.size > 0.12) {
       _collapseSheet();
     } else {
       _expandSheet();
@@ -381,9 +613,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
   void _collapseSheet() {
     FocusManager.instance.primaryFocus?.unfocus();
-    if (_sheetController.isAttached && _sheetController.size > 0.06) {
+    if (_sheetController.isAttached && _sheetController.size > 0.01) {
       _sheetController.animateTo(
-        0.05,
+        _sheetCollapsedSize,
         duration: const Duration(milliseconds: 280),
         curve: Curves.easeOutCubic,
       );
@@ -422,6 +654,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
   void _clearBoilerHouseFilter() {
     setState(() {
       _selectedBoilerHouse = null;
+      _onlyHousesWithIncidents = false;
     });
   }
 
@@ -435,92 +668,121 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
 
     final tileConfig = ref.watch(resolvedMapTileSourceProvider);
-    final usersState = ref.watch(usersWithPresenceProvider);
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: Stack(
         children: [
-          // 1. FlutterMap Layer
+          // 1. FlutterMap Layer (один RepaintBoundary на всю карту,
+          // без лишнего внешнего GestureDetector и без перестроения на presence)
           Positioned.fill(
-            child: GestureDetector(
-              onTap: _onMapTap,
-              child: Builder(builder: (context) {
-                // Rebuild markers only when marker-RELEVANT data actually changed,
-                // not on every MapDataState reference change. This prevents
-                // rapid rebuilds from multiple WebSocket updates.
-                final selectedBhId = _selectedBoilerHouse?.id;
-                final needsRebuild = _cachedMarkers.isEmpty ||
-                    _cachedSelectedBhId != selectedBhId ||
-                    !identical(_cachedTappedItem, _tappedItem) ||
-                    _cachedBhCount != mapData.boilerHouses.length ||
-                    _cachedLocCount != mapData.locations.length ||
-                    !_setsEqual(_cachedBhIncidentIds, mapData.boilerHouseIdsWithIncidents) ||
-                    !_setsEqual(_cachedLocIncidentIds, mapData.locationIdsWithIncidents) ||
-                    !_mapsEqual(_cachedBhColorStatuses, mapData.boilerHouseColorStatuses) ||
-                    !_mapsEqual(_cachedLocColorStatuses, mapData.locationColorStatuses);
-                if (needsRebuild) {
-                  _cachedMarkers = _buildMarkers(mapData);
-                  _cachedPolylines = _buildPolylines(mapData);
-                  _cachedSelectedBhId = selectedBhId;
-                  _cachedTappedItem = _tappedItem;
-                  _cachedBhCount = mapData.boilerHouses.length;
-                  _cachedLocCount = mapData.locations.length;
-                  _cachedBhIncidentIds = Set.of(mapData.boilerHouseIdsWithIncidents);
-                  _cachedLocIncidentIds = Set.of(mapData.locationIdsWithIncidents);
-                  _cachedBhColorStatuses = Map.of(mapData.boilerHouseColorStatuses);
-                  _cachedLocColorStatuses = Map.of(mapData.locationColorStatuses);
-                }
-                return RepaintBoundary(
-                  child: FlutterMap(
-                    key: const ValueKey('main_map'),
-                    mapController: _mapController,
-                    options: MapOptions(
-                      initialCenter: const LatLng(42.9849, 47.5047),
-                      initialZoom: 13,
-                      maxZoom: 20,
-                      // Запрещаем поворот карты — случайный поворот ломает
-                      // загрузку тайлов (вся карта становится белой)
-                      interactionOptions: const InteractionOptions(
-                        flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
-                      ),
-                      onTap: (_, _) => _onMapTap(),
-                      onLongPress: _onMapLongPress,
+            child: Builder(builder: (context) {
+              // Rebuild markers only when marker-RELEVANT data actually changed,
+              // not on every MapDataState reference change. This prevents
+              // rapid rebuilds from multiple WebSocket updates.
+              final selectedBhId = _selectedBoilerHouse?.id;
+              final needsRebuild = _cachedMarkers.isEmpty ||
+                  _cachedSelectedBhId != selectedBhId ||
+                  !identical(_cachedTappedItem, _tappedItem) ||
+                  _cachedBhCount != mapData.boilerHouses.length ||
+                  _cachedLocCount != mapData.locations.length ||
+                  !_setsEqual(_cachedBhIncidentIds, mapData.boilerHouseIdsWithIncidents) ||
+                  !_setsEqual(_cachedLocIncidentIds, mapData.locationIdsWithIncidents) ||
+                  !_mapsEqual(_cachedBhColorStatuses, mapData.boilerHouseColorStatuses) ||
+                  !_mapsEqual(_cachedLocColorStatuses, mapData.locationColorStatuses);
+              if (needsRebuild) {
+                _cachedMarkers = _buildMarkers(mapData);
+                _cachedPolylines = _buildPolylines(mapData);
+                _cachedSelectedBhId = selectedBhId;
+                _cachedTappedItem = _tappedItem;
+                _cachedBhCount = mapData.boilerHouses.length;
+                _cachedLocCount = mapData.locations.length;
+                _cachedBhIncidentIds = Set.of(mapData.boilerHouseIdsWithIncidents);
+                _cachedLocIncidentIds = Set.of(mapData.locationIdsWithIncidents);
+                _cachedBhColorStatuses = Map.of(mapData.boilerHouseColorStatuses);
+                _cachedLocColorStatuses = Map.of(mapData.locationColorStatuses);
+              }
+              return RepaintBoundary(
+                child: FlutterMap(
+                  key: const ValueKey('main_map'),
+                  mapController: _mapController,
+                  options: MapOptions(
+                    initialCenter: const LatLng(42.9849, 47.5047),
+                    initialZoom: 13,
+                    maxZoom: 20,
+                    // Запрещаем поворот карты — случайный поворот ломает
+                    // загрузку тайлов (вся карта становится белой)
+                    interactionOptions: const InteractionOptions(
+                      flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
                     ),
-                    children: [
-                      TileLayer(
-                        // НЕ используем ValueKey(urlTemplate) — при смене темы
-                        // ключ меняется → Flutter уничтожает TileLayer целиком
-                        // → все тайлы из памяти пропадают и грузятся заново.
-                        // didUpdateWidget сам обработает смену URL корректно.
-                        urlTemplate: tileConfig.urlTemplate,
-                        subdomains: tileConfig.subdomains,
-                        userAgentPackageName: 'com.example.teploservice',
-                        tileProvider: CachedTileProviderManager.instance.tileProvider,
-                        keepBuffer: 15,
-                        panBuffer: 3,
-                        // CARTO тайлы доступны до zoom 20
-                        maxZoom: 20,
-                        // Если тайл не загрузился — удаляем его, чтобы не
-                        // показывать пустой белый квадрат навсегда
-                        evictErrorTileStrategy: EvictErrorTileStrategy.dispose,
-                        // Показывать тайлы мгновенно (без мигающей анимации)
-                        tileDisplay: const TileDisplay.instantaneous(),
-                        tileBuilder: tileConfig.needsDarkFilter 
-                          ? _darkModeTileBuilder 
-                          : (Theme.of(context).brightness == Brightness.light 
-                            ? _lightModeTileBuilder 
-                            : null),
-                      ),
-                      PolylineLayer(polylines: _cachedPolylines),
-                      MarkerLayer(markers: _cachedMarkers),
-                      // User location markers
-                      MarkerLayer(markers: _buildUserMarkers(usersState)),
-                    ],
+                    onTap: (_, _) => _onMapTap(),
+                    onLongPress: _onMapLongPress,
                   ),
-                );
-              }),
-            ),
+                  children: [
+                    TileLayer(
+                      // НЕ используем ValueKey(urlTemplate) — при смене темы
+                      // ключ меняется → Flutter уничтожает TileLayer целиком
+                      // → все тайлы из памяти пропадают и грузятся заново.
+                      // didUpdateWidget сам обработает смену URL корректно.
+                      urlTemplate: tileConfig.urlTemplate,
+                      subdomains: tileConfig.subdomains,
+                      userAgentPackageName: 'com.example.teploservice',
+                      tileProvider: CachedTileProviderManager.instance.tileProvider,
+                      // Оптимальный буфер тайлов: ~6x меньше GPU-памяти и
+                      // сетевой нагрузки при плавном панорамировании на любых устройствах.
+                      keepBuffer: 4,
+                      panBuffer: 1,
+                      maxZoom: 20,
+                      evictErrorTileStrategy: EvictErrorTileStrategy.dispose,
+                      tileDisplay: const TileDisplay.instantaneous(),
+                      tileBuilder: tileConfig.needsDarkFilter
+                          ? _darkModeTileBuilder
+                          : (Theme.of(context).brightness == Brightness.light
+                              ? _lightModeTileBuilder
+                              : null),
+                    ),
+                    if (_cachedPolylines.isNotEmpty)
+                      PolylineLayer(polylines: _cachedPolylines),
+                    if (_myLocation != null)
+                      CircleLayer(
+                        circles: [
+                          CircleMarker(
+                            point: _myLocation!,
+                            radius: (_myLocationAccuracy ?? 35).clamp(15.0, 120.0),
+                            useRadiusInMeter: true,
+                            color: AppTheme.accent(context).withValues(alpha: 0.14),
+                            borderColor: AppTheme.accent(context).withValues(alpha: 0.42),
+                            borderStrokeWidth: 1.2,
+                          ),
+                        ],
+                      ),
+                    MarkerLayer(markers: _cachedMarkers),
+                    if (_myLocation != null)
+                      MarkerLayer(
+                        markers: [
+                          Marker(
+                            key: const ValueKey('my_location_dot'),
+                            point: _myLocation!,
+                            width: 34,
+                            height: 34,
+                            child: _MyLocationDot(color: AppTheme.accent(context)),
+                          ),
+                        ],
+                      ),
+                    // Изолированный слой сотрудников: обновления GPS/presence
+                    // не перестраивают карту, тайлы и шторку.
+                    Consumer(
+                      builder: (ctx, ref, _) {
+                        final usersState = ref.watch(usersWithPresenceProvider);
+                        final markers = _buildUserMarkers(usersState);
+                        if (markers.isEmpty) return const SizedBox.shrink();
+                        return MarkerLayer(markers: markers);
+                      },
+                    ),
+                  ],
+                ),
+              );
+            }),
           ),
 
           // Offline Banner
@@ -537,69 +799,114 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
           // 3. Top-Left Control Buttons (Journal & Incidents & Profile)
           SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.only(left: 12.0, top: 12.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.actionLogRead))
-                    _buildTopButton(
-                      label: 'Журнал',
-                      icon: Icons.assignment_outlined,
-                      color: AppTheme.green(context),
-                      onTap: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(builder: (context) => const ActionLogListScreen()),
-                        );
-                      },
-                    ),
-                  const SizedBox(height: 12),
-                  Builder(
-                    builder: (context) {
-                      // Live count of active incidents
-                      final activeCount = ref.watch(allIncidentsProvider).whenOrNull(
-                        data: (incidents) => incidents.where((i) {
-                          final s = i.status;
-                          return s != IncidentStatus.resolved && s != IncidentStatus.closed;
-                        }).length,
-                      ) ?? 0;
-                      
-                      final unreadCounts = ref.watch(unreadCountsProvider);
-                      final totalUnread = unreadCounts.values.fold(0, (a, b) => a + b);
-                      
-                      Widget button = _buildTopButton(
-                        label: 'Инциденты',
-                        icon: Icons.chat_outlined,
-                        color: activeCount > 0 ? AppTheme.red(context) : AppTheme.green(context),
-                        badgeCount: activeCount,
+            child: RepaintBoundary(
+              child: Padding(
+                padding: const EdgeInsets.only(left: 12.0, top: 12.0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.actionLogRead))
+                      _buildTopButton(
+                        label: 'Журнал',
+                        icon: Icons.assignment_outlined,
+                        color: AppTheme.green(context),
                         onTap: () {
                           Navigator.push(
                             context,
-                            MaterialPageRoute(builder: (context) => const IncidentListScreen()),
+                            MaterialPageRoute(builder: (context) => const ActionLogListScreen()),
                           );
                         },
-                      );
-                      
-                      if (totalUnread > 0) {
-                        button = _UnreadShakeWrapper(child: button);
-                      }
-                      
-                      return button;
-                    },
-                  ),
-                  // OFFLINE: очередь неотправленных изменений (скрыт, если пуста).
-                  const Padding(
-                    padding: EdgeInsets.only(top: 12),
-                    child: SyncStatusBadge(),
-                  ),
-                ],
+                      ),
+                    const SizedBox(height: 12),
+                    Consumer(
+                      builder: (context, ref, _) {
+                        // Live count of active incidents
+                        final activeCount = ref.watch(allIncidentsProvider).whenOrNull(
+                          data: (incidents) => incidents.where((i) {
+                            final s = i.status;
+                            return s != IncidentStatus.resolved && s != IncidentStatus.closed;
+                          }).length,
+                        ) ?? 0;
+
+                        final unreadCounts = ref.watch(unreadCountsProvider);
+                        final totalUnread = unreadCounts.values.fold(0, (a, b) => a + b);
+
+                        Widget button = _buildTopButton(
+                          label: 'Инциденты',
+                          icon: Icons.chat_outlined,
+                          color: activeCount > 0 ? AppTheme.red(context) : AppTheme.green(context),
+                          badgeCount: activeCount,
+                          onTap: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(builder: (context) => const IncidentListScreen()),
+                            );
+                          },
+                        );
+
+                        if (totalUnread > 0) {
+                          button = _UnreadShakeWrapper(child: button);
+                        }
+
+                        return button;
+                      },
+                    ),
+                    // OFFLINE: очередь неотправленных изменений (скрыт, если пуста).
+                    const Padding(
+                      padding: EdgeInsets.only(top: 12),
+                      child: SyncStatusBadge(),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
 
+          // 3b. Apple Maps iOS Liquid Glass Map Controls (моё местоположение + зум)
+          Positioned(
+            top: MediaQuery.of(context).padding.top + 68,
+            right: 12,
+            child: RepaintBoundary(child: _buildMapControlsPill()),
+          ),
+
           // 4. Draggable Bottom Sheet with Search Bar Inside
           _buildDraggableSheet(mapData, sections),
+
+          // 4b. Apple Maps iOS 27.2.1 Liquid Glass пилюля возврата скрытой шторки
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 0,
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: Center(
+                  child: _CollapsedSheetPill(
+                    sheetController: _sheetController,
+                    label: (_selectedBoilerHouse?.address.trim().isNotEmpty ??
+                            false)
+                        ? _selectedBoilerHouse!.address.trim()
+                        : 'Объекты',
+                    incidentCount: _selectedBoilerHouse != null
+                        ? _activeIncidentsForBoilerHouse(
+                            mapData,
+                            _selectedBoilerHouse!.id,
+                          ).length
+                        : mapData.incidents
+                            .where(
+                              (inc) =>
+                                  inc.status != IncidentStatus.resolved &&
+                                  inc.status != IncidentStatus.closed &&
+                                  !inc.isScheduledLocal,
+                            )
+                            .length,
+                    onExpand: _expandSheet,
+                  ),
+                ),
+              ),
+            ),
+          ),
 
           // 5. Menu Backdrop — закрывает меню тапом вне панели, не дёргая карту
           Positioned.fill(
@@ -709,6 +1016,106 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     ),
                   ),
                 ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Стеклянная панель управления картой в стиле Apple Maps iOS 27.2.1:
+  /// «Найти меня» + плавный зум + / −.
+  Widget _buildMapControlsPill() {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final accent = AppTheme.accent(context);
+    final bg = isDark
+        ? AppTheme.effectiveDarkSurface.withValues(alpha: 0.86)
+        : Colors.white.withValues(alpha: 0.90);
+    final dividerColor = AppTheme.glassBorder(context);
+
+    Widget buildBtn({
+      required String tooltip,
+      required VoidCallback? onTap,
+      required Widget child,
+    }) {
+      return Tooltip(
+        message: tooltip,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(
+            width: 44,
+            height: 44,
+            child: Center(child: child),
+          ),
+        ),
+      );
+    }
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(22),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+        child: Material(
+          color: bg,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: dividerColor, width: 0.9),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.34 : 0.12),
+                  blurRadius: 14,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                buildBtn(
+                  tooltip: 'Моё местоположение',
+                  onTap: _isLocatingMe ? null : _locateMe,
+                  child: _isLocatingMe
+                      ? SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: accent,
+                          ),
+                        )
+                      : Icon(
+                          _myLocation != null
+                              ? Icons.near_me_rounded
+                              : Icons.my_location_rounded,
+                          size: 20,
+                          color: _myLocation != null
+                              ? accent
+                              : onSurface.withAlpha(215),
+                        ),
+                ),
+                Container(width: 28, height: 0.7, color: dividerColor),
+                buildBtn(
+                  tooltip: 'Приблизить',
+                  onTap: () => _zoomBy(1.0),
+                  child: Icon(
+                    Icons.add_rounded,
+                    size: 21,
+                    color: onSurface.withAlpha(215),
+                  ),
+                ),
+                Container(width: 28, height: 0.7, color: dividerColor),
+                buildBtn(
+                  tooltip: 'Отдалить',
+                  onTap: () => _zoomBy(-1.0),
+                  child: Icon(
+                    Icons.remove_rounded,
+                    size: 21,
+                    color: onSurface.withAlpha(215),
+                  ),
+                ),
               ],
             ),
           ),
@@ -827,22 +1234,25 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
 
   // --------------------------------------------------------------------------
-  // Draggable Bottom Sheet
+  // Draggable Bottom Sheet (iOS 27.2.1 Liquid Glass, адаптивная сетка 1/2/3 кол.)
   // --------------------------------------------------------------------------
   Widget _buildDraggableSheet(MapDataState mapData, List<String> sections) {
     return DraggableScrollableSheet(
       controller: _sheetController,
       initialChildSize: 0.5,
-      minChildSize: 0.05,
-      maxChildSize: 0.5,
+      minChildSize: _sheetCollapsedSize,
+      maxChildSize: 0.85,
       snap: true,
-      snapSizes: const [0.05, 0.5],
+      snapSizes: const [_sheetCollapsedSize, 0.5, 0.85],
       builder: (context, scrollController) {
         final isDark = Theme.of(context).brightness == Brightness.dark;
-        return Container(
+        final viewportHeight = MediaQuery.sizeOf(context).height;
+        final sheetContainer = Container(
           decoration: BoxDecoration(
             color: Theme.of(context).scaffoldBackgroundColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
+            borderRadius: const BorderRadius.vertical(
+              top: Radius.circular(AppTheme.sheetCornerRadius),
+            ),
             border: Border(
               top: BorderSide(
                 color: AppTheme.glassBorder(context),
@@ -851,144 +1261,400 @@ class _MapScreenState extends ConsumerState<MapScreen>
             ),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.16),
+                color: Theme.of(context)
+                    .colorScheme
+                    .shadow
+                    .withValues(alpha: isDark ? 0.45 : 0.16),
                 blurRadius: 24,
                 offset: const Offset(0, -4),
               ),
             ],
           ),
-          child: SingleChildScrollView(
-            controller: scrollController,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // 1. Draggable Handle
-                Container(
-                  margin: const EdgeInsets.symmetric(vertical: 10),
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.onSurface.withAlpha(55),
-                    borderRadius: BorderRadius.circular(2),
+          clipBehavior: Clip.antiAlias,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final sheetWidth = constraints.maxWidth;
+              final hPad = AppTheme.pageHorizontalPadding(sheetWidth);
+              final columns = sheetWidth >= 1360
+                  ? 3
+                  : sheetWidth >= 840
+                      ? 2
+                      : 1;
+              final isWide = sheetWidth >= 840;
+
+              return CustomScrollView(
+                controller: scrollController,
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // 1. Draggable Handle (тап и перетаскивание мышью/пальцем)
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: _toggleSheet,
+                          onVerticalDragUpdate: (details) {
+                            if (!_sheetController.isAttached ||
+                                viewportHeight <= 0) {
+                              return;
+                            }
+                            final next = (_sheetController.size -
+                                    details.delta.dy / viewportHeight)
+                                .clamp(_sheetCollapsedSize, 0.85);
+                            _sheetController.jumpTo(next);
+                          },
+                          onVerticalDragEnd: (details) {
+                            if (!_sheetController.isAttached) return;
+                            final v = details.primaryVelocity ?? 0;
+                            final cur = _sheetController.size;
+                            double target;
+                            if (v > 300) {
+                              target = cur > 0.55 ? 0.5 : _sheetCollapsedSize;
+                            } else if (v < -300) {
+                              target = cur < 0.45 ? 0.5 : 0.85;
+                            } else if (cur < 0.25) {
+                              target = _sheetCollapsedSize;
+                            } else if (cur < 0.68) {
+                              target = 0.5;
+                            } else {
+                              target = 0.85;
+                            }
+                            if (target == _sheetCollapsedSize) {
+                              FocusManager.instance.primaryFocus?.unfocus();
+                            }
+                            _sheetController.animateTo(
+                              target,
+                              duration: const Duration(milliseconds: 240),
+                              curve: Curves.easeOutCubic,
+                            );
+                          },
+                          child: SizedBox(
+                            width: double.infinity,
+                            height: 28,
+                            child: Center(
+                              child: Container(
+                                width: 40,
+                                height: 4,
+                                decoration: BoxDecoration(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurface
+                                      .withAlpha(65),
+                                  borderRadius: BorderRadius.circular(2),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+
+                        // 2. Search Bar & Filter Capsules
+                        Padding(
+                          padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 10),
+                          child: _buildSearchBar(sections, sheetWidth),
+                        ),
+
+                        // 3. Header when viewing a selected boiler house
+                        if (_selectedBoilerHouse != null)
+                          _buildFilterHeader(
+                            mapData,
+                            hPad: hPad,
+                            isWide: isWide,
+                          ),
+                      ],
+                    ),
                   ),
-                ),
 
-                // 2. Search Bar ATTACHED to the sheet
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: _buildSearchBar(sections),
-                ),
-
-                // 3. Header with back button when filtering
-                if (_selectedBoilerHouse != null)
-                  _buildFilterHeader(),
-                
-                // 4. List Content
-                mapData.isLoading
-                    ? const Padding(
-                        padding: EdgeInsets.all(20),
-                        child: Center(child: CircularProgressIndicator()))
-                    : _buildList(mapData),
-              ],
-            ),
+                  // 4. Adaptive List / Grid Content
+                  if (mapData.isLoading)
+                    const SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.all(32),
+                        child: Center(child: CircularProgressIndicator()),
+                      ),
+                    )
+                  else
+                    ..._buildListSlivers(
+                      mapData,
+                      hPad: hPad,
+                      columns: columns,
+                      isWide: isWide,
+                    ),
+                ],
+              );
+            },
           ),
+        );
+
+        return AnimatedBuilder(
+          animation: _sheetController,
+          child: sheetContainer,
+          builder: (context, child) {
+            final size =
+                _sheetController.isAttached ? _sheetController.size : 0.5;
+            final isHidden = size <= 0.005;
+            final opacity = ((size - 0.005) / 0.025).clamp(0.0, 1.0);
+            return IgnorePointer(
+              ignoring: isHidden,
+              child: Opacity(
+                opacity: opacity,
+                child: child,
+              ),
+            );
+          },
         );
       },
     );
   }
 
   // --------------------------------------------------------------------------
-  // Search Bar (Updated style to match screenshot)
+  // Search Bar & Incident Toggle Capsule
   // --------------------------------------------------------------------------
-  Widget _buildSearchBar(List<String> sections) {
+  Widget _buildSearchBar(List<String> sections, double sheetWidth) {
     final searchQuery = ref.watch(mapSearchQueryProvider);
     final filter = ref.watch(mapFilterProvider);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final rawMapData = ref.watch(mapDataProvider);
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final showInlineToggle = sheetWidth >= 560;
+
+    final int problemCount;
+    if (_selectedBoilerHouse != null) {
+      final bhId = _selectedBoilerHouse!.id;
+      problemCount = rawMapData.locations
+          .where((loc) => loc.boilerHouseId == bhId)
+          .where((loc) => _activeIncidentsForHouse(rawMapData, loc.id).isNotEmpty)
+          .length;
+    } else {
+      problemCount = rawMapData.boilerHouses
+          .where((bh) =>
+              (filter.selectedSection == null ||
+                  bh.siteNumber == filter.selectedSection) &&
+              rawMapData.boilerHouseIdsWithIncidents.contains(bh.id))
+          .length;
+    }
+
+    final searchField = Container(
+      height: 44,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surface,
+        borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: 0.8,
+        ),
+        boxShadow: AppTheme.cardShadow(context),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.search_rounded, color: onSurface.withAlpha(125), size: 19),
+          const SizedBox(width: 8),
+          Expanded(
+            child: TextField(
+              controller: _searchController,
+              onChanged: (value) =>
+                  ref.read(mapSearchQueryProvider.notifier).update(value),
+              style: TextStyle(color: onSurface, fontSize: 14),
+              decoration: InputDecoration(
+                filled: false,
+                hintText: _selectedBoilerHouse != null
+                    ? 'Адрес дома, УК, кадастровый номер…'
+                    : 'Название, адрес дома, начальник, участок…',
+                hintStyle: TextStyle(
+                  color: onSurface.withAlpha(105),
+                  fontSize: 13.5,
+                ),
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                contentPadding: EdgeInsets.zero,
+                isDense: true,
+              ),
+            ),
+          ),
+          if (searchQuery.isNotEmpty)
+            IconButton(
+              icon: Icon(
+                Icons.cancel_rounded,
+                color: onSurface.withAlpha(115),
+                size: 18,
+              ),
+              tooltip: 'Очистить поиск',
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(),
+              onPressed: () {
+                _searchController.clear();
+                ref.read(mapSearchQueryProvider.notifier).update('');
+              },
+            ),
+        ],
+      ),
+    );
+
+    final showSectionChips =
+        _selectedBoilerHouse == null && sections.isNotEmpty;
+    final showMobileFilterRow = !showInlineToggle &&
+        (_selectedBoilerHouse == null || filter.showOnlyIncidents);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          height: 44,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: BoxDecoration(
-            color: isDark ? AppTheme.secondaryDarkBackground : Colors.white,
-            borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
-            border: Border.all(
-              color: AppTheme.glassBorder(context),
-              width: 0.8,
-            ),
-            boxShadow: AppTheme.cardShadow(context),
-          ),
-          child: Row(
+        if (showInlineToggle)
+          Row(
             children: [
-              Icon(Icons.search_rounded, color: onSurface.withAlpha(125), size: 19),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  controller: _searchController,
-                  onChanged: (value) => ref.read(mapSearchQueryProvider.notifier).update(value),
-                  style: TextStyle(color: onSurface, fontSize: 14),
-                  decoration: InputDecoration(
-                    filled: false,
-                    hintText: 'Название, адрес дома, начальник, участок…',
-                    hintStyle: TextStyle(color: onSurface.withAlpha(100), fontSize: 13.5),
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    contentPadding: EdgeInsets.zero,
-                    isDense: true,
-                  ),
-                ),
+              Expanded(child: searchField),
+              const SizedBox(width: 10),
+              _buildIncidentsToggleCapsule(
+                isSelected: filter.showOnlyIncidents,
+                problemCount: problemCount,
+                onTap: () =>
+                    ref.read(mapFilterProvider.notifier).toggleOnlyIncidents(),
+                height: 44,
               ),
-              if (searchQuery.isNotEmpty)
-                IconButton(
-                  icon: Icon(Icons.cancel_rounded, color: onSurface.withAlpha(110), size: 18),
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
-                  onPressed: () {
-                    _searchController.clear();
-                    ref.read(mapSearchQueryProvider.notifier).update('');
-                  },
-                ),
-              VerticalDivider(width: 16, indent: 10, endIndent: 10, color: onSurface.withAlpha(30)),
-              IconButton(
-                icon: Icon(
-                  filter.showOnlyIncidents ? Icons.warning_rounded : Icons.warning_amber_rounded,
-                  color: filter.showOnlyIncidents ? AppTheme.red(context) : onSurface.withAlpha(145),
-                  size: 20,
-                ),
-                tooltip: 'Только с инцидентами',
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(),
-                onPressed: () => ref.read(mapFilterProvider.notifier).toggleOnlyIncidents(),
-              ),
-              const SizedBox(width: 2),
             ],
-          ),
-        ),
-        if (sections.isNotEmpty)
+          )
+        else
+          searchField,
+        if (showSectionChips || showMobileFilterRow)
           SizedBox(
-            height: 48,
+            height: 46,
             child: ListView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.only(top: 8),
               children: [
-                _buildFilterChip(
-                  label: 'Все',
-                  isSelected: filter.selectedSection == null,
-                  onSelected: () => ref.read(mapFilterProvider.notifier).setSection(null),
-                ),
-                ...sections.map((section) => _buildFilterChip(
+                if (showMobileFilterRow) ...[
+                  _buildIncidentsToggleCapsule(
+                    isSelected: filter.showOnlyIncidents,
+                    problemCount: problemCount,
+                    onTap: () => ref
+                        .read(mapFilterProvider.notifier)
+                        .toggleOnlyIncidents(),
+                    height: 36,
+                  ),
+                  if (showSectionChips) const SizedBox(width: 8),
+                ],
+                if (showSectionChips) ...[
+                  _buildFilterChip(
+                    label: 'Все участки',
+                    isSelected: filter.selectedSection == null,
+                    onSelected: () =>
+                        ref.read(mapFilterProvider.notifier).setSection(null),
+                  ),
+                  ...sections.map(
+                    (section) => _buildFilterChip(
                       label: 'Уч. $section',
                       isSelected: filter.selectedSection == section,
-                      onSelected: () => ref.read(mapFilterProvider.notifier).setSection(section),
-                    )),
+                      onSelected: () => ref
+                          .read(mapFilterProvider.notifier)
+                          .setSection(section),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
       ],
+    );
+  }
+
+  Widget _buildIncidentsToggleCapsule({
+    required bool isSelected,
+    required int problemCount,
+    required VoidCallback onTap,
+    double height = 44,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final red = AppTheme.red(context);
+    final hasProblems = problemCount > 0;
+
+    final bgColor = isSelected
+        ? red
+        : hasProblems
+            ? Color.alphaBlend(
+                red.withAlpha(isDark ? 24 : 14),
+                Theme.of(context).colorScheme.surface,
+              )
+            : Theme.of(context).colorScheme.surface;
+    final borderColor = isSelected
+        ? red
+        : hasProblems
+            ? red.withAlpha(isDark ? 95 : 70)
+            : AppTheme.glassBorder(context);
+    final fgColor = isSelected
+        ? Colors.white
+        : hasProblems
+            ? red
+            : onSurface.withAlpha(195);
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          height: height,
+          padding: const EdgeInsets.symmetric(horizontal: 13),
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+            border: Border.all(color: borderColor, width: 0.9),
+            boxShadow: isSelected
+                ? [
+                    BoxShadow(
+                      color: red.withAlpha(isDark ? 65 : 42),
+                      blurRadius: 10,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : AppTheme.cardShadow(context),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                isSelected
+                    ? Icons.warning_rounded
+                    : Icons.warning_amber_rounded,
+                color: fgColor,
+                size: 16,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                'С инцидентами',
+                style: TextStyle(
+                  color: fgColor,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: -0.1,
+                ),
+              ),
+              if (hasProblems) ...[
+                const SizedBox(width: 7),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6.5, vertical: 1.5),
+                  decoration: BoxDecoration(
+                    color: isSelected
+                        ? Colors.white.withAlpha(55)
+                        : red.withAlpha(isDark ? 45 : 28),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    '$problemCount',
+                    style: TextStyle(
+                      color: isSelected ? Colors.white : red,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -1021,26 +1687,33 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   // --------------------------------------------------------------------------
-  // Green polylines: boiler house → linked houses
+  // Green polylines: boiler house → linked houses (O(BH + LOC) single pass)
   // --------------------------------------------------------------------------
   List<Polyline> _buildPolylines(MapDataState data) {
-    final polylines = <Polyline>[];
-
+    final bhPoints = <int, LatLng>{};
     for (final bh in data.boilerHouses) {
-      if (_selectedBoilerHouse != null && bh.id != _selectedBoilerHouse!.id) continue;
-
-      if (bh.latitude == 0 && bh.longitude == 0) continue;
-      final bhPoint = LatLng(bh.latitude, bh.longitude);
-
-      for (final loc in data.locations) {
-        if (loc.boilerHouseId == bh.id && loc.latitude != 0 && loc.longitude != 0) {
-          polylines.add(Polyline(
-            points: [bhPoint, LatLng(loc.latitude, loc.longitude)],
-            color: AppTheme.green(context).withValues(alpha: 0.6),
-            strokeWidth: 2.0,
-          ));
-        }
+      if (_selectedBoilerHouse != null && bh.id != _selectedBoilerHouse!.id) {
+        continue;
       }
+      if (bh.latitude == 0 && bh.longitude == 0) continue;
+      bhPoints[bh.id] = LatLng(bh.latitude, bh.longitude);
+    }
+    if (bhPoints.isEmpty) return const [];
+
+    final lineColor = AppTheme.green(context).withValues(alpha: 0.55);
+    final polylines = <Polyline>[];
+    for (final loc in data.locations) {
+      final bhId = loc.boilerHouseId;
+      if (bhId == null) continue;
+      final bhPoint = bhPoints[bhId];
+      if (bhPoint == null || (loc.latitude == 0 && loc.longitude == 0)) {
+        continue;
+      }
+      polylines.add(Polyline(
+        points: [bhPoint, LatLng(loc.latitude, loc.longitude)],
+        color: lineColor,
+        strokeWidth: 2.0,
+      ));
     }
     return polylines;
   }
@@ -1253,82 +1926,99 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   // --------------------------------------------------------------------------
-  // Markers
+  // Markers (лёгкие DecoratedBox без per-pin RepaintBoundary/AnimationController)
   // --------------------------------------------------------------------------
   List<Marker> _buildMarkers(MapDataState data) {
     final markers = <Marker>[];
+    final green = AppTheme.green(context);
+    final selectedBorder = AppTheme.accent(context);
 
     for (final bh in data.boilerHouses) {
-      if (_selectedBoilerHouse != null && bh.id != _selectedBoilerHouse!.id) continue;
-      
+      if (_selectedBoilerHouse != null && bh.id != _selectedBoilerHouse!.id) {
+        continue;
+      }
       if (bh.latitude == 0 && bh.longitude == 0) continue;
       final colorStatus = data.colorStatusForBoilerHouse(bh.id);
-      final isSelected = _tappedItem is BoilerHouseResponse && (_tappedItem as BoilerHouseResponse).id == bh.id;
+      final isSelected = _tappedItem is BoilerHouseResponse &&
+          (_tappedItem as BoilerHouseResponse).id == bh.id;
+      final pinColor = _pinColorFromStatus(colorStatus);
       markers.add(Marker(
         key: ValueKey('bh_${bh.id}'),
         point: LatLng(bh.latitude, bh.longitude),
-        width: isSelected ? 44 : 36,
-        height: isSelected ? 44 : 36,
-        child: RepaintBoundary(
-          child: GestureDetector(
-            onTap: () => _onBoilerHouseMarkerTap(bh),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 300),
-              curve: Curves.easeInOut,
-              decoration: BoxDecoration(
-                color: _pinColorFromStatus(colorStatus),
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: isSelected ? Colors.yellow : Colors.white,
-                  width: isSelected ? 3 : 2,
-                ),
-                boxShadow: [
-                  BoxShadow(color: Colors.black.withValues(alpha: 0.3), blurRadius: 4),
-                ],
+        width: isSelected ? 46 : 36,
+        height: isSelected ? 46 : 36,
+        child: GestureDetector(
+          onTap: () => _onBoilerHouseMarkerTap(bh),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: pinColor,
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: Colors.white,
+                width: isSelected ? 3.2 : 2.0,
               ),
-              child: Icon(Icons.factory, color: Theme.of(context).colorScheme.onSurface, size: 18),
+              boxShadow: [
+                BoxShadow(
+                  color: (isSelected ? selectedBorder : Colors.black)
+                      .withValues(alpha: isSelected ? 0.55 : 0.28),
+                  blurRadius: isSelected ? 10 : 4,
+                  spreadRadius: isSelected ? 2 : 0,
+                ),
+              ],
+            ),
+            child: Icon(
+              Icons.factory_rounded,
+              color: Colors.white,
+              size: isSelected ? 21 : 17,
             ),
           ),
         ),
       ));
-
     }
 
     for (final loc in data.locations) {
       // ONLY SHOW HOUSES LINKED TO BOILER HOUSES
       if (loc.boilerHouseId == null || loc.boilerHouseId == 0) continue;
-
-      if (_selectedBoilerHouse != null && loc.boilerHouseId != _selectedBoilerHouse!.id) continue;
-
+      if (_selectedBoilerHouse != null &&
+          loc.boilerHouseId != _selectedBoilerHouse!.id) {
+        continue;
+      }
       if (loc.latitude == 0 && loc.longitude == 0) continue;
       final locColorStatus = data.colorStatusForLocation(loc.id);
-      final isSelected = _tappedItem is SavedLocationResponse && (_tappedItem as SavedLocationResponse).id == loc.id;
+      final isSelected = _tappedItem is SavedLocationResponse &&
+          (_tappedItem as SavedLocationResponse).id == loc.id;
+      final pinColor = locColorStatus == 'normal'
+          ? green
+          : _pinColorFromStatus(locColorStatus);
       markers.add(Marker(
         key: ValueKey('loc_${loc.id}'),
         point: LatLng(loc.latitude, loc.longitude),
-        width: isSelected ? 34 : 28,
-        height: isSelected ? 34 : 28,
-        child: RepaintBoundary(
-          child: GestureDetector(
-            onTap: () => _onLocationMarkerTap(loc),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 300),
-              curve: Curves.easeInOut,
-              decoration: BoxDecoration(
-                // Цвет дома — идентично iOS HouseAnnotation (per-location)
-                color: locColorStatus == 'normal'
-                    ? AppTheme.green(context)
-                    : _pinColorFromStatus(locColorStatus),
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: isSelected ? Colors.yellow : Colors.white,
-                  width: isSelected ? 2.5 : 1.5,
-                ),
-                boxShadow: [
-                  BoxShadow(color: Colors.black.withValues(alpha: 0.3), blurRadius: 4),
-                ],
+        width: isSelected ? 36 : 28,
+        height: isSelected ? 36 : 28,
+        child: GestureDetector(
+          onTap: () => _onLocationMarkerTap(loc),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              // Цвет дома — идентично iOS HouseAnnotation (per-location)
+              color: pinColor,
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: Colors.white,
+                width: isSelected ? 2.8 : 1.6,
               ),
-              child: Icon(Icons.home, color: Theme.of(context).colorScheme.onSurface, size: 14),
+              boxShadow: [
+                BoxShadow(
+                  color: (isSelected ? pinColor : Colors.black)
+                      .withValues(alpha: isSelected ? 0.55 : 0.26),
+                  blurRadius: isSelected ? 10 : 3.5,
+                  spreadRadius: isSelected ? 2 : 0,
+                ),
+              ],
+            ),
+            child: Icon(
+              Icons.home_rounded,
+              color: Colors.white,
+              size: isSelected ? 17 : 14,
             ),
           ),
         ),
@@ -1382,12 +2072,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
     }
 
     final hasIncident = incidentCount > 0;
-    final screenWidth = MediaQuery.of(context).size.width;
-
-    final calloutWidth = screenWidth * 0.50;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final calloutWidth = math.min(screenWidth - 32, 340.0);
 
     return Positioned(
-      top: MediaQuery.of(context).size.height * 0.20,
+      top: MediaQuery.sizeOf(context).height * 0.16,
       left: (screenWidth - calloutWidth) / 2,
       child: GestureDetector(
         onTap: _onPopupTap,
@@ -1401,25 +2090,30 @@ class _MapScreenState extends ConsumerState<MapScreen>
               children: [
                 // Title label
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.95),
-                    borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
+                    color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.96),
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
+                    border: Border(
+                      top: BorderSide(color: AppTheme.glassBorder(context), width: 0.8),
+                      left: BorderSide(color: AppTheme.glassBorder(context), width: 0.8),
+                      right: BorderSide(color: AppTheme.glassBorder(context), width: 0.8),
+                    ),
                   ),
                   child: Text(
                     'Котельная',
                     style: TextStyle(
-                      color: Theme.of(context).colorScheme.onSurface.withAlpha(128),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
+                      color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),
                 // Main card
                 Container(
-                  padding: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.96),
+                    color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.97),
                     borderRadius: const BorderRadius.only(
                       topRight: Radius.circular(18),
                       bottomLeft: Radius.circular(18),
@@ -1431,7 +2125,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     ),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.32),
+                        color: Colors.black.withValues(alpha: 0.28),
                         blurRadius: 18,
                         offset: const Offset(0, 6),
                       ),
@@ -1445,36 +2139,37 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         bh.address,
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.onSurface,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 15,
+                          letterSpacing: -0.2,
                         ),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      const SizedBox(height: 6),
-                      _buildCalloutRow('👤', 'Начальник: ${bh.siteManager ?? "—"}'),
-                      const SizedBox(height: 3),
-                      _buildCalloutRow('📍', 'Участок: ${bh.siteNumber ?? "—"}'),
-                      const SizedBox(height: 3),
-                      _buildCalloutRow('🏠', 'Домов: $houseCount'),
-                      const SizedBox(height: 3),
-                      _buildCalloutRow('👥', 'Жильцов всего: $totalResidents'),
-                      const SizedBox(height: 5),
+                      const SizedBox(height: 8),
+                      _buildCalloutRow(Icons.person_outline_rounded, 'Начальник: ${bh.siteManager ?? "—"}'),
+                      const SizedBox(height: 4),
+                      _buildCalloutRow(Icons.tag_rounded, 'Участок: ${bh.siteNumber ?? "—"}'),
+                      const SizedBox(height: 4),
+                      _buildCalloutRow(Icons.home_work_outlined, 'Домов: $houseCount'),
+                      const SizedBox(height: 4),
+                      _buildCalloutRow(Icons.people_outline_rounded, 'Жильцов всего: $totalResidents'),
+                      const SizedBox(height: 7),
                       if (!hasIncident)
-                        _buildStatusRow('✅', 'Норма', AppTheme.green(context))
+                        _buildStatusRow(Icons.check_circle_rounded, 'Норма', AppTheme.green(context))
                       else ...[
-                        _buildStatusRow('⚠️', 'Есть инциденты', AppTheme.orange(context)),
+                        _buildStatusRow(Icons.warning_amber_rounded, 'Активных инцидентов: $incidentCount', AppTheme.orange(context)),
                         if (residentsWithoutHeating > 0) ...[
-                          const SizedBox(height: 2),
-                          _buildStatusRow('⚠️', 'Без отопл.: $residentsWithoutHeating чел.', AppTheme.red(context)),
+                          const SizedBox(height: 3),
+                          _buildStatusRow(Icons.local_fire_department_rounded, 'Без отопл.: $residentsWithoutHeating чел.', AppTheme.red(context)),
                         ],
                         if (residentsWithoutHotWater > 0) ...[
-                          const SizedBox(height: 2),
-                          _buildStatusRow('⚠️', 'Без ГВС: $residentsWithoutHotWater чел.', AppTheme.red(context)),
+                          const SizedBox(height: 3),
+                          _buildStatusRow(Icons.water_drop_rounded, 'Без ГВС: $residentsWithoutHotWater чел.', AppTheme.red(context)),
                         ],
                       ],
                       // Кнопка 2GIS
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 8),
                       _build2GISButton(bh.latitude, bh.longitude),
                     ],
                   ),
@@ -1498,12 +2193,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         : null;
     
     final hasIncident = data.locationIdsWithIncidents.contains(loc.id);
-    
-    final houseIncidents = data.incidents.where((inc) =>
-      (inc.affectedHouseIds?.contains(loc.id) ?? false) &&
-      inc.status != IncidentStatus.resolved &&
-      inc.status != IncidentStatus.closed
-    ).toList();
+    final houseIncidents = _activeIncidentsForHouse(data, loc.id);
     
     bool hotWaterStopped = false;
     bool heatingStopped = false;
@@ -1518,11 +2208,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
     final accountsCount = loc.accountsCount ?? loc.accounts?.length ?? 0;
     final servicesProvided = !hotWaterStopped && !heatingStopped && !hasIncident;
-    final screenWidth = MediaQuery.of(context).size.width;
-    final calloutWidth = screenWidth * 0.50;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final calloutWidth = math.min(screenWidth - 32, 340.0);
 
     return Positioned(
-      top: MediaQuery.of(context).size.height * 0.20,
+      top: MediaQuery.sizeOf(context).height * 0.16,
       left: (screenWidth - calloutWidth) / 2,
       child: GestureDetector(
         onTap: _onPopupTap,
@@ -1536,17 +2226,23 @@ class _MapScreenState extends ConsumerState<MapScreen>
               children: [
                 // Title label
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.95),
-                    borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
+                    color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.96),
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
+                    border: Border(
+                      top: BorderSide(color: AppTheme.glassBorder(context), width: 0.8),
+                      left: BorderSide(color: AppTheme.glassBorder(context), width: 0.8),
+                      right: BorderSide(color: AppTheme.glassBorder(context), width: 0.8),
+                    ),
                   ),
                   child: Text(
                     loc.name,
                     style: TextStyle(
                       color: Theme.of(context).colorScheme.onSurface,
                       fontSize: 13,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.15,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -1556,9 +2252,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 Stack(
                   children: [
                     Container(
-                      padding: const EdgeInsets.only(left: 12, right: 38, top: 10, bottom: 12),
+                      padding: const EdgeInsets.only(left: 14, right: 42, top: 12, bottom: 14),
                       decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.96),
+                        color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.97),
                         borderRadius: const BorderRadius.only(
                           topRight: Radius.circular(18),
                           bottomLeft: Radius.circular(18),
@@ -1570,7 +2266,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         ),
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.32),
+                            color: Colors.black.withValues(alpha: 0.28),
                             blurRadius: 18,
                             offset: const Offset(0, 6),
                           ),
@@ -1581,25 +2277,33 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (accountsCount > 0) ...[
-                            _buildCalloutRow('📋', 'Лицевых счетов: $accountsCount'),
-                            const SizedBox(height: 3),
+                            _buildCalloutRow(Icons.receipt_long_rounded, 'Лицевых счетов: $accountsCount'),
+                            const SizedBox(height: 4),
                           ],
-                          _buildCalloutRow('👥', 'Жильцов: ${loc.residentsCount ?? 0}'),
-                          const SizedBox(height: 5),
+                          _buildCalloutRow(Icons.people_outline_rounded, 'Жильцов: ${loc.residentsCount ?? 0}'),
+                          const SizedBox(height: 7),
                           if (servicesProvided)
-                            _buildStatusRow('✅', 'Услуги подаются', AppTheme.green(context))
+                            _buildStatusRow(Icons.check_circle_rounded, 'Услуги подаются', AppTheme.green(context))
                           else ...[
+                            if (houseIncidents.isNotEmpty) ...[
+                              _buildStatusRow(
+                                Icons.warning_amber_rounded,
+                                _formatIncidentCount(houseIncidents.length),
+                                AppTheme.red(context),
+                              ),
+                              const SizedBox(height: 3),
+                            ],
                             if (hotWaterStopped) ...[
-                              _buildStatusRow('🚫', 'ГВС отключено', AppTheme.red(context)),
-                              const SizedBox(height: 2),
+                              _buildStatusRow(Icons.water_drop_rounded, 'ГВС отключено', AppTheme.red(context)),
+                              const SizedBox(height: 3),
                             ],
                             if (heatingStopped) ...[
-                              _buildStatusRow('🚫', 'Отопление отключено', AppTheme.red(context)),
-                              const SizedBox(height: 2),
+                              _buildStatusRow(Icons.local_fire_department_rounded, 'Отопление отключено', AppTheme.red(context)),
+                              const SizedBox(height: 3),
                             ],
                             if (residentsAffected > 0) ...[
                               _buildStatusRow(
-                                '⚠️',
+                                Icons.people_rounded,
                                 hotWaterStopped && heatingStopped
                                     ? 'Без отопления и ГВС: $residentsAffected чел.'
                                     : hotWaterStopped
@@ -1607,46 +2311,34 @@ class _MapScreenState extends ConsumerState<MapScreen>
                                         : 'Без отопления: $residentsAffected чел.',
                                 AppTheme.orange(context),
                               ),
-                              const SizedBox(height: 2),
+                              const SizedBox(height: 3),
                             ],
                           ],
                           if (linkedBH != null) ...[
-                            const SizedBox(height: 3),
-                            Row(
-                              children: [
-                                const Text('🏭 ', style: TextStyle(fontSize: 12)),
-                                Expanded(
-                                  child: Text(
-                                    'Котельная: ${linkedBH.address}',
-                                    style: TextStyle(
-                                      color: Theme.of(context).colorScheme.onSurface.withAlpha(153),
-                                      fontSize: 12,
-                                    ),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ],
+                            const SizedBox(height: 4),
+                            _buildCalloutRow(
+                              Icons.factory_rounded,
+                              'Котельная: ${linkedBH.address}',
                             ),
                           ],
                           // Кнопка 2GIS
-                          const SizedBox(height: 4),
+                          const SizedBox(height: 8),
                           _build2GISButton(loc.latitude, loc.longitude),
                         ],
                       ),
                     ),
                     // Info button
                     Positioned(
-                      top: 8,
-                      right: 8,
+                      top: 10,
+                      right: 10,
                       child: Container(
-                        width: 26,
-                        height: 26,
+                        width: 28,
+                        height: 28,
                         decoration: BoxDecoration(
                           color: AppTheme.accent(context),
                           shape: BoxShape.circle,
                         ),
-                        child: const Icon(Icons.info_outline_rounded, color: Colors.white, size: 15),
+                        child: const Icon(Icons.chevron_right_rounded, color: Colors.white, size: 18),
                       ),
                     ),
                   ],
@@ -1659,20 +2351,21 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
-  Widget _buildCalloutRow(String emoji, String text) {
+  Widget _buildCalloutRow(IconData icon, String text) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(emoji, style: const TextStyle(fontSize: 12)),
-        const SizedBox(width: 4),
+        Icon(icon, size: 14, color: onSurface.withAlpha(140)),
+        const SizedBox(width: 6),
         Flexible(
           child: Text(
             text,
             style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurface.withAlpha(217),
+              color: onSurface.withAlpha(220),
               fontSize: 13,
             ),
-            maxLines: 1,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
         ),
@@ -1680,12 +2373,12 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
-  Widget _buildStatusRow(String emoji, String text, Color color) {
+  Widget _buildStatusRow(IconData icon, String text, Color color) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(emoji, style: const TextStyle(fontSize: 12)),
-        const SizedBox(width: 4),
+        Icon(icon, size: 14, color: color),
+        const SizedBox(width: 6),
         Flexible(
           child: Text(
             text,
@@ -1714,8 +2407,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text('🗺', style: TextStyle(fontSize: 12)),
-            const SizedBox(width: 4),
+            Icon(Icons.map_rounded, size: 14, color: accent),
+            const SizedBox(width: 5),
             Text(
               'Найти в 2ГИС',
               style: TextStyle(
@@ -1752,7 +2445,249 @@ class _MapScreenState extends ConsumerState<MapScreen>
     }
   }
 
-  Widget _buildList(MapDataState data) {
+  // --------------------------------------------------------------------------
+  // Incident helpers for bottom sheet table/grid
+  // --------------------------------------------------------------------------
+
+  DateTime _incidentTimestamp(IncidentResponse inc) {
+    final raw = inc.startedAt ?? inc.createdAt;
+    if (raw != null) {
+      final dt = DateTime.tryParse(raw);
+      if (dt != null) return dt;
+    }
+    return DateTime.fromMillisecondsSinceEpoch(0);
+  }
+
+  /// Индексирует активные инциденты один раз на снапшот — O(INC) вместо O(LOC * INC).
+  void _ensureIncidentIndexes(MapDataState data) {
+    if (identical(_indexedIncidentsRef, data.incidents)) return;
+    _indexedIncidentsRef = data.incidents;
+
+    final byHouse = <int, List<IncidentResponse>>{};
+    final byBoiler = <int, List<IncidentResponse>>{};
+
+    for (final inc in data.incidents) {
+      if (inc.status == IncidentStatus.resolved ||
+          inc.status == IncidentStatus.closed ||
+          inc.isScheduledLocal) {
+        continue;
+      }
+
+      if (inc.boilerHouseId != null) {
+        (byBoiler[inc.boilerHouseId!] ??= <IncidentResponse>[]).add(inc);
+      }
+
+      final houseIds = <int>{};
+      if (inc.affectedHouseIds != null) {
+        houseIds.addAll(inc.affectedHouseIds!);
+      }
+      if (inc.affectedHouseDetails != null) {
+        for (final d in inc.affectedHouseDetails!) {
+          houseIds.add(d.savedLocationId);
+        }
+      }
+      for (final locId in houseIds) {
+        (byHouse[locId] ??= <IncidentResponse>[]).add(inc);
+      }
+    }
+
+    int cmpNewest(IncidentResponse a, IncidentResponse b) {
+      final tCmp = _incidentTimestamp(b).compareTo(_incidentTimestamp(a));
+      if (tCmp != 0) return tCmp;
+      return b.id.compareTo(a.id);
+    }
+
+    for (final list in byHouse.values) {
+      if (list.length > 1) list.sort(cmpNewest);
+    }
+    for (final list in byBoiler.values) {
+      if (list.length > 1) list.sort(cmpNewest);
+    }
+
+    _activeIncidentsByHouseCache = byHouse;
+    _activeIncidentsByBoilerCache = byBoiler;
+  }
+
+  List<IncidentResponse> _activeIncidentsForHouse(
+    MapDataState data,
+    int locationId,
+  ) {
+    _ensureIncidentIndexes(data);
+    return _activeIncidentsByHouseCache[locationId] ?? const <IncidentResponse>[];
+  }
+
+  List<IncidentResponse> _activeIncidentsForBoilerHouse(
+    MapDataState data,
+    int boilerHouseId,
+  ) {
+    _ensureIncidentIndexes(data);
+    return _activeIncidentsByBoilerCache[boilerHouseId] ?? const <IncidentResponse>[];
+  }
+
+  bool _isCriticalIncident(IncidentResponse inc) =>
+      inc.supplyFullyStopped == true ||
+      inc.resourceHotWaterStopped == 1 ||
+      inc.resourceHeatingStopped == 1 ||
+      inc.severity == '1';
+
+  Color _statusColorForIncidents(
+    BuildContext context,
+    List<IncidentResponse> incidents, {
+    String? fallbackColorStatus,
+  }) {
+    if (incidents.any(_isCriticalIncident) || fallbackColorStatus == 'full') {
+      return AppTheme.red(context);
+    }
+    return AppTheme.orange(context);
+  }
+
+  /// Правильное русское склонение: «1 инцидент», «2 инцидента», «5 инцидентов».
+  String _formatIncidentCount(int count) {
+    final mod10 = count % 10;
+    final mod100 = count % 100;
+    if (mod100 >= 11 && mod100 <= 19) return '$count инцидентов';
+    if (mod10 == 1) return '$count инцидент';
+    if (mod10 >= 2 && mod10 <= 4) return '$count инцидента';
+    return '$count инцидентов';
+  }
+
+  String _buildBoilerHouseMetaLine(BoilerHouseResponse bh) {
+    final parts = <String>[];
+    final manager = bh.siteManager?.trim();
+    if (manager != null && manager.isNotEmpty && manager != '?') {
+      parts.add('Нач.: $manager');
+    }
+    final section = bh.siteNumber?.trim();
+    if (section != null && section.isNotEmpty && section != '?') {
+      parts.add('Участок $section');
+    }
+    return parts.join(' · ');
+  }
+
+  Widget _buildMetaChip(
+    BuildContext context,
+    String text, {
+    IconData? icon,
+    double? maxWidth,
+  }) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return Container(
+      constraints: maxWidth != null ? BoxConstraints(maxWidth: maxWidth) : null,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+      decoration: BoxDecoration(
+        color: AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 12, color: onSurface.withAlpha(130)),
+            const SizedBox(width: 4),
+          ],
+          Flexible(
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: onSurface.withAlpha(175),
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildResourceMiniPill(
+    BuildContext context,
+    String label,
+    IconData icon,
+    Color color,
+  ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withAlpha(isDark ? 48 : 30),
+        borderRadius: BorderRadius.circular(7),
+        border: Border.all(
+          color: color.withAlpha(isDark ? 95 : 70),
+          width: 0.6,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 11, color: color),
+          const SizedBox(width: 3),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              height: 1.1,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAdaptiveSliverGrid({
+    required int itemCount,
+    required int columns,
+    required double hPad,
+    required Widget Function(BuildContext context, int index) itemBuilder,
+  }) {
+    final gap = columns == 1 ? 8.0 : 10.0;
+    final rowCount = (itemCount + columns - 1) ~/ columns;
+
+    return SliverPadding(
+      padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 40),
+      sliver: SliverList.builder(
+        itemCount: rowCount,
+        itemBuilder: (context, rowIndex) {
+          final isLastRow = rowIndex == rowCount - 1;
+          if (columns == 1) {
+            return Padding(
+              padding: EdgeInsets.only(bottom: isLastRow ? 0 : gap),
+              child: itemBuilder(context, rowIndex),
+            );
+          }
+
+          final start = rowIndex * columns;
+          return Padding(
+            padding: EdgeInsets.only(bottom: isLastRow ? 0 : gap),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (int c = 0; c < columns; c++) ...[
+                  if (c > 0) SizedBox(width: gap),
+                  Expanded(
+                    child: start + c < itemCount
+                        ? itemBuilder(context, start + c)
+                        : const SizedBox.shrink(),
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  List<Widget> _buildListSlivers(
+    MapDataState data, {
+    required double hPad,
+    required int columns,
+    required bool isWide,
+  }) {
     if (_selectedBoilerHouse != null) {
       // Поиск внутри котельной фильтруем ЗДЕСЬ, по самому запросу.
       //
@@ -1762,78 +2697,493 @@ class _MapScreenState extends ConsumerState<MapScreen>
       // неработающий поиск: что бы оператор ни набрал, список не
       // менялся, потому что сама котельная уже совпала с запросом.
       final query = ref.watch(mapSearchQueryProvider).trim().toLowerCase();
-      final filteredLocations = data.locations
+      final queryFiltered = data.locations
           .where((loc) => loc.boilerHouseId == _selectedBoilerHouse!.id)
           .where((loc) => query.isEmpty || _houseMatches(loc, query))
           .toList();
 
-      if (filteredLocations.isEmpty) {
-        return Padding(
-          padding: const EdgeInsets.only(top: 40),
-          child: Center(
-            child: Text(
-              query.isEmpty
-                  ? 'Нет привязанных домов'
-                  : 'Нет домов по запросу «$query»',
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
+      // Предвычисляем активные инциденты для каждого дома один раз
+      final incidentsByHouse = <int, List<IncidentResponse>>{};
+      for (final loc in queryFiltered) {
+        final houseIncs = _activeIncidentsForHouse(data, loc.id);
+        if (houseIncs.isNotEmpty) {
+          incidentsByHouse[loc.id] = houseIncs;
+        }
+      }
+      final incidentHousesCount = incidentsByHouse.length;
+
+      final displayedLocations = _onlyHousesWithIncidents
+          ? queryFiltered
+              .where((loc) => incidentsByHouse.containsKey(loc.id))
+              .toList()
+          : queryFiltered.toList();
+
+      // Дома с активными инцидентами ВСЕГДА сортируются в начало списка:
+      // 1) с инцидентами выше спокойных
+      // 2) по убыванию количества активных инцидентов
+      // 3) критические (красные) выше предупреждений (оранжевых)
+      // 4) по свежести последнего инцидента
+      // 5) по названию дома и id
+      displayedLocations.sort((a, b) {
+        final aIncs = incidentsByHouse[a.id] ?? const <IncidentResponse>[];
+        final bIncs = incidentsByHouse[b.id] ?? const <IncidentResponse>[];
+        final aHas = aIncs.isNotEmpty;
+        final bHas = bIncs.isNotEmpty;
+        if (aHas != bHas) return aHas ? -1 : 1;
+
+        if (aHas && bHas) {
+          final countCmp = bIncs.length.compareTo(aIncs.length);
+          if (countCmp != 0) return countCmp;
+
+          final aCrit = aIncs.any(_isCriticalIncident);
+          final bCrit = bIncs.any(_isCriticalIncident);
+          if (aCrit != bCrit) return aCrit ? -1 : 1;
+
+          final timeCmp = _incidentTimestamp(bIncs.first)
+              .compareTo(_incidentTimestamp(aIncs.first));
+          if (timeCmp != 0) return timeCmp;
+        }
+
+        final nameCmp = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        if (nameCmp != 0) return nameCmp;
+        return a.id.compareTo(b.id);
+      });
+
+      final slivers = <Widget>[];
+
+      if (incidentHousesCount > 0 || _onlyHousesWithIncidents) {
+        slivers.add(
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 10),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: IosSegmentedControl<bool>(
+                    segments: {
+                      false: 'Все (${queryFiltered.length})',
+                      true: 'С инцидентами ($incidentHousesCount)',
+                    },
+                    selected: _onlyHousesWithIncidents,
+                    onChanged: (val) =>
+                        setState(() => _onlyHousesWithIncidents = val),
+                  ),
+                ),
               ),
             ),
           ),
         );
       }
 
-      return ListView.builder(
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(6, 0, 6, 40),
-        itemCount: filteredLocations.length,
-        itemBuilder: (context, index) => _buildLocationItem(context, filteredLocations[index]),
+      if (displayedLocations.isEmpty) {
+        final Widget emptyWidget;
+        if (_onlyHousesWithIncidents) {
+          emptyWidget = IosEmptyState(
+            icon: Icons.check_circle_outline_rounded,
+            iconColor: AppTheme.green(context),
+            title: 'Нет домов с инцидентами',
+            subtitle: query.isEmpty
+                ? 'По выбранной котельной нет домов с активными инцидентами'
+                : 'По запросу «$query» нет домов с активными инцидентами',
+            action: FilledButton.tonal(
+              onPressed: () => setState(() => _onlyHousesWithIncidents = false),
+              child: const Text('Показать все дома'),
+            ),
+          );
+        } else if (query.isNotEmpty) {
+          emptyWidget = IosEmptyState(
+            icon: Icons.search_off_rounded,
+            iconColor: AppTheme.accent(context),
+            title: 'Дома не найдены',
+            subtitle: 'По запросу «$query» нет совпадений в этой котельной',
+          );
+        } else {
+          emptyWidget = IosEmptyState(
+            icon: Icons.home_work_outlined,
+            iconColor: AppTheme.accent(context),
+            title: 'Нет привязанных домов',
+            subtitle: 'Удерживайте точку на карте, чтобы добавить дом к котельной',
+          );
+        }
+        slivers.add(SliverToBoxAdapter(child: emptyWidget));
+        return slivers;
+      }
+
+      slivers.add(
+        _buildAdaptiveSliverGrid(
+          itemCount: displayedLocations.length,
+          columns: columns,
+          hPad: hPad,
+          itemBuilder: (context, index) {
+            final loc = displayedLocations[index];
+            return _buildLocationItem(
+              context,
+              loc,
+              incidentsByHouse[loc.id] ?? const <IncidentResponse>[],
+              isWide: isWide,
+            );
+          },
+        ),
       );
+      return slivers;
     }
 
+    // ── Список котельных ──
     final totalItems = data.boilerHouses.length;
-    
     if (totalItems == 0) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 40),
-        child: Center(child: Text('Нет результатов', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140)))),
-      );
+      final filter = ref.watch(mapFilterProvider);
+      final query = ref.watch(mapSearchQueryProvider).trim();
+      final hasFilters = filter.showOnlyIncidents ||
+          filter.selectedSection != null ||
+          query.isNotEmpty;
+
+      return [
+        SliverToBoxAdapter(
+          child: IosEmptyState(
+            icon: filter.showOnlyIncidents
+                ? Icons.check_circle_outline_rounded
+                : Icons.search_off_rounded,
+            iconColor: filter.showOnlyIncidents
+                ? AppTheme.green(context)
+                : AppTheme.accent(context),
+            title: filter.showOnlyIncidents
+                ? 'Нет котельных с инцидентами'
+                : 'Ничего не найдено',
+            subtitle: hasFilters
+                ? 'Попробуйте изменить поисковый запрос или сбросить фильтры'
+                : 'Список котельных пока пуст',
+            action: hasFilters
+                ? FilledButton.tonal(
+                    onPressed: () {
+                      _searchController.clear();
+                      ref.read(mapSearchQueryProvider.notifier).update('');
+                      if (filter.selectedSection != null) {
+                        ref.read(mapFilterProvider.notifier).setSection(null);
+                      }
+                      if (filter.showOnlyIncidents) {
+                        ref
+                            .read(mapFilterProvider.notifier)
+                            .toggleOnlyIncidents();
+                      }
+                    },
+                    child: const Text('Сбросить фильтры'),
+                  )
+                : null,
+          ),
+        ),
+      ];
     }
 
-    return ListView.separated(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(6, 0, 6, 40),
-      itemCount: totalItems,
-      separatorBuilder: (context, index) => Divider(
-        height: 1,
-        thickness: 0.5,
-        indent: 16,
-        endIndent: 16,
-        color: Theme.of(context).colorScheme.onSurface.withAlpha(30),
+    return [
+      _buildAdaptiveSliverGrid(
+        itemCount: totalItems,
+        columns: columns,
+        hPad: hPad,
+        itemBuilder: (context, index) => _buildBoilerHouseItem(
+          context,
+          data,
+          data.boilerHouses[index],
+          isWide: isWide,
+        ),
       ),
-      itemBuilder: (context, index) {
-        return _buildBoilerHouseItem(context, data, data.boilerHouses[index]);
-      },
-    );
+    ];
   }
 
-  Widget _buildBoilerHouseItem(BuildContext context, MapDataState data, BoilerHouseResponse bh) {
-    // Calculate local active incident count
-    final activeIncidents = data.incidents.where((inc) => 
-      inc.boilerHouseId == bh.id && 
-      inc.status != IncidentStatus.resolved && 
-      inc.status != IncidentStatus.closed &&
-      !inc.isScheduledLocal
-    ).toList();
-    
+  Widget _buildBoilerHouseItem(
+    BuildContext context,
+    MapDataState data,
+    BoilerHouseResponse bh, {
+    required bool isWide,
+  }) {
+    final activeIncidents = _activeIncidentsForBoilerHouse(data, bh.id);
     final incidentCount = activeIncidents.length;
     final hasIncident = incidentCount > 0;
-    
-    // Find house count for this boiler house
-    final houseCount = data.locations.where((loc) => loc.boilerHouseId == bh.id).length;
-    
+    final houseCount =
+        data.locations.where((loc) => loc.boilerHouseId == bh.id).length;
+    final statusColor = hasIncident
+        ? _statusColorForIncidents(
+            context,
+            activeIncidents,
+            fallbackColorStatus: data.colorStatusForBoilerHouse(bh.id),
+          )
+        : AppTheme.orange(context);
+
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final metaLine = _buildBoilerHouseMetaLine(bh);
+
+    void openBoilerHouse() {
+      setState(() {
+        _selectedBoilerHouse = bh;
+        _onlyHousesWithIncidents = false;
+        _tappedItem = null;
+        _tappedPosition = null;
+      });
+      if (bh.latitude != 0 || bh.longitude != 0) {
+        _animateCameraTo(LatLng(bh.latitude, bh.longitude), 14.5);
+      }
+    }
+
+    final latestIncident = hasIncident ? activeIncidents.first : null;
+    final latestTitle = latestIncident != null
+        ? ((latestIncident.title != null &&
+                latestIncident.title!.trim().isNotEmpty)
+            ? latestIncident.title!.trim()
+            : 'Инцидент #${latestIncident.id}')
+        : null;
+
+    final card = IosGlassCard(
+      tintColor: hasIncident ? statusColor : null,
+      padding: EdgeInsets.zero,
+      onTap: openBoilerHouse,
+      onLongPress: () => _flyToBoilerHouseFromTable(bh),
+      child: Stack(
+        children: [
+          if (hasIncident)
+            Positioned(
+              left: 0,
+              top: 0,
+              bottom: 0,
+              child: Container(width: 3.5, color: statusColor),
+            ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(hasIncident ? 15.5 : 14, 13, 12, 13),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    IosSquircleIcon(
+                      icon: Icons.local_fire_department_rounded,
+                      color: statusColor,
+                      size: 40,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            bh.address,
+                            style: TextStyle(
+                              color: onSurface,
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.25,
+                              height: 1.2,
+                            ),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          if (metaLine.isNotEmpty) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              metaLine,
+                              style: TextStyle(
+                                color: onSurface.withAlpha(145),
+                                fontSize: 12.5,
+                                height: 1.25,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    if (isWide)
+                      IosCirclePopupMenuButton<String>(
+                        icon: Icons.more_horiz_rounded,
+                        tooltip: 'Действия',
+                        size: 30,
+                        iconSize: 17,
+                        onSelected: (action) {
+                          switch (action) {
+                            case 'open':
+                              openBoilerHouse();
+                            case 'locate':
+                              _flyToBoilerHouseFromTable(bh);
+                            case 'incidents':
+                              _showBoilerHouseIncidents(bh);
+                            case 'edit':
+                              _editBoilerHouse(bh);
+                            case 'delete':
+                              _deleteBoilerHouse(bh);
+                          }
+                        },
+                        itemBuilder: (ctx) => [
+                          PopupMenuItem(
+                            value: 'open',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.home_work_outlined,
+                                  size: 18,
+                                  color: AppTheme.accent(ctx),
+                                ),
+                                const SizedBox(width: 10),
+                                const Text('Открыть дома'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'locate',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.location_searching_rounded,
+                                  size: 18,
+                                  color: AppTheme.green(ctx),
+                                ),
+                                const SizedBox(width: 10),
+                                const Text('Показать на карте'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'incidents',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.warning_amber_rounded,
+                                  size: 18,
+                                  color: hasIncident
+                                      ? statusColor
+                                      : AppTheme.accent(ctx),
+                                ),
+                                const SizedBox(width: 10),
+                                const Text('Инциденты'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'edit',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.edit_rounded,
+                                  size: 18,
+                                  color: AppTheme.orange(ctx),
+                                ),
+                                const SizedBox(width: 10),
+                                const Text('Редактировать'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'delete',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 18,
+                                  color: AppTheme.red(ctx),
+                                ),
+                                const SizedBox(width: 10),
+                                Text(
+                                  'Удалить',
+                                  style: TextStyle(color: AppTheme.red(ctx)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      )
+                    else
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Icon(
+                          Icons.chevron_right_rounded,
+                          color: onSurface.withAlpha(80),
+                          size: 20,
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (hasIncident)
+                      Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          onTap: () => _showBoilerHouseIncidents(bh),
+                          borderRadius: BorderRadius.circular(12),
+                          child: IosStatusPill(
+                            label: _formatIncidentCount(incidentCount),
+                            color: statusColor,
+                            showDot: true,
+                          ),
+                        ),
+                      ),
+                    IosStatusPill(
+                      label: 'Домов: $houseCount',
+                      color: AppTheme.accent(context),
+                      icon: Icons.home_rounded,
+                    ),
+                    if (bh.totalBoilersCount != null &&
+                        bh.totalBoilersCount! > 0)
+                      _buildMetaChip(
+                        context,
+                        'Котлов: ${bh.totalBoilersCount}',
+                        icon: Icons.heat_pump_outlined,
+                      ),
+                  ],
+                ),
+                if (latestTitle != null) ...[
+                  const SizedBox(height: 9),
+                  Container(
+                    width: double.infinity,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: statusColor.withAlpha(isDark ? 28 : 18),
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(
+                        color: statusColor.withAlpha(isDark ? 60 : 42),
+                        width: 0.6,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.error_outline_rounded,
+                          size: 14,
+                          color: statusColor,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            latestTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: onSurface,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (isWide) return card;
+
     return Slidable(
       key: ValueKey('bh_${bh.id}'),
       endActionPane: ActionPane(
@@ -1848,12 +3198,26 @@ class _MapScreenState extends ConsumerState<MapScreen>
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                  decoration: BoxDecoration(color: AppTheme.red(context), borderRadius: BorderRadius.circular(18)),
-                  child: const Icon(Icons.delete_outline_rounded, color: Colors.white, size: 22),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: AppTheme.red(context),
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: const Icon(
+                    Icons.delete_outline_rounded,
+                    color: Colors.white,
+                    size: 22,
+                  ),
                 ),
                 const SizedBox(height: 8),
-                Text('Удалить', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180), fontSize: 12)),
+                Text(
+                  'Удалить',
+                  style: TextStyle(
+                    color: onSurface.withAlpha(180),
+                    fontSize: 12,
+                  ),
+                ),
               ],
             ),
           ),
@@ -1865,12 +3229,26 @@ class _MapScreenState extends ConsumerState<MapScreen>
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                  decoration: BoxDecoration(color: AppTheme.orange(context), borderRadius: BorderRadius.circular(18)),
-                  child: const Icon(Icons.edit_rounded, color: Colors.white, size: 22),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: AppTheme.orange(context),
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: const Icon(
+                    Icons.edit_rounded,
+                    color: Colors.white,
+                    size: 22,
+                  ),
                 ),
                 const SizedBox(height: 8),
-                Text('Редакт.', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180), fontSize: 12)),
+                Text(
+                  'Редакт.',
+                  style: TextStyle(
+                    color: onSurface.withAlpha(180),
+                    fontSize: 12,
+                  ),
+                ),
               ],
             ),
           ),
@@ -1882,74 +3260,362 @@ class _MapScreenState extends ConsumerState<MapScreen>
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                  decoration: BoxDecoration(color: AppTheme.accent(context), borderRadius: BorderRadius.circular(18)),
-                  child: const Icon(Icons.warning_amber_rounded, color: Colors.white, size: 22),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: AppTheme.accent(context),
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: const Icon(
+                    Icons.warning_amber_rounded,
+                    color: Colors.white,
+                    size: 22,
+                  ),
                 ),
                 const SizedBox(height: 8),
-                Text('Инциденты', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180), fontSize: 12)),
+                Text(
+                  'Инциденты',
+                  style: TextStyle(
+                    color: onSurface.withAlpha(180),
+                    fontSize: 12,
+                  ),
+                ),
               ],
             ),
           ),
         ],
       ),
-      child: BaseCard(
-        onTap: () {
-          setState(() {
-            _selectedBoilerHouse = bh;
-            _tappedItem = null;
-            _tappedPosition = null;
-          });
-          _mapController.move(LatLng(bh.latitude, bh.longitude), 14);
-        },
-        child: Row(
-          children: [
-            const SizedBox(width: 4), // Small padding to compensate for removed icon
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '${bh.address} Котельная', 
-                    style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 6),
-                  if (hasIncident) ...[
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            '⚠️ Инциденты: $incidentCount | Нач: ${bh.siteManager ?? "?"} | Участок: ${bh.siteNumber ?? "?"} | 🏠 домов: $houseCount',
-                            style: const TextStyle(
-                              color: Color(0xFFFFA726), // OrangeAccent-like color from screenshot
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ] else ...[
-                    Text(
-                      'Нач: ${bh.siteManager ?? "?"} | Участок: ${bh.siteNumber ?? "?"} | 🏠 домов: $houseCount',
-                      style: Theme.of(context).textTheme.labelSmall,
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            Icon(Icons.chevron_right, color: Theme.of(context).colorScheme.onSurface.withAlpha(60)),
-          ],
-        ),
-      ),
+      child: card,
     );
   }
 
-  Widget _buildLocationItem(BuildContext context, SavedLocationResponse loc) {
+  Widget _buildLocationItem(
+    BuildContext context,
+    SavedLocationResponse loc,
+    List<IncidentResponse> houseIncidents, {
+    required bool isWide,
+  }) {
+    final hasIncident = houseIncidents.isNotEmpty;
+    final statusColor = hasIncident
+        ? _statusColorForIncidents(context, houseIncidents)
+        : AppTheme.green(context);
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accountsCount = loc.accountsCount ?? loc.accounts?.length ?? 0;
+
+    final hotWaterStopped = houseIncidents.any(
+      (i) => i.resourceHotWaterStopped == 1 || i.supplyFullyStopped == true,
+    );
+    final heatingStopped = houseIncidents.any(
+      (i) => i.resourceHeatingStopped == 1 || i.supplyFullyStopped == true,
+    );
+
+    final latestIncident = hasIncident ? houseIncidents.first : null;
+    final latestTitle = latestIncident != null
+        ? ((latestIncident.title != null &&
+                latestIncident.title!.trim().isNotEmpty)
+            ? latestIncident.title!.trim()
+            : 'Инцидент #${latestIncident.id}')
+        : null;
+
+    void openHouse() {
+      if (loc.latitude != 0 || loc.longitude != 0) {
+        _animateCameraTo(LatLng(loc.latitude, loc.longitude), 16.5);
+      }
+      _showHouseDetailSheet(loc);
+    }
+
+    final hasMetaChips = (loc.floors != null && loc.floors! > 0) ||
+        (loc.residentsCount != null && loc.residentsCount! > 0) ||
+        (loc.managementCompanyName != null &&
+            loc.managementCompanyName!.trim().isNotEmpty) ||
+        accountsCount > 0;
+
+    final card = IosGlassCard(
+      tintColor: hasIncident ? statusColor : null,
+      padding: EdgeInsets.zero,
+      onTap: openHouse,
+      onLongPress: () => _flyToLocationFromTable(loc),
+      child: Stack(
+        children: [
+          if (hasIncident)
+            Positioned(
+              left: 0,
+              top: 0,
+              bottom: 0,
+              child: Container(width: 3.5, color: statusColor),
+            ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(hasIncident ? 15.5 : 14, 13, 12, 13),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // Top row: icon + address + incident pill + menu/chevron
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    IosSquircleIcon(
+                      icon: hasIncident
+                          ? Icons.warning_amber_rounded
+                          : Icons.home_rounded,
+                      color: statusColor,
+                      size: 40,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            loc.name,
+                            style: TextStyle(
+                              color: onSurface,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.2,
+                              height: 1.2,
+                            ),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          if (hasIncident) ...[
+                            const SizedBox(height: 5),
+                            IosStatusPill(
+                              label: _formatIncidentCount(houseIncidents.length),
+                              color: statusColor,
+                              showDot: true,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    if (isWide)
+                      IosCirclePopupMenuButton<String>(
+                        icon: Icons.more_horiz_rounded,
+                        tooltip: 'Действия',
+                        size: 30,
+                        iconSize: 17,
+                        onSelected: (action) {
+                          switch (action) {
+                            case 'open':
+                              openHouse();
+                            case 'locate':
+                              _flyToLocationFromTable(loc);
+                            case 'edit':
+                              _editLocation(loc);
+                            case 'incidents':
+                              _showLocationIncidents(loc);
+                            case 'delete':
+                              _deleteLocation(loc);
+                          }
+                        },
+                        itemBuilder: (ctx) => [
+                          PopupMenuItem(
+                            value: 'open',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.open_in_new_rounded,
+                                  size: 18,
+                                  color: AppTheme.accent(ctx),
+                                ),
+                                const SizedBox(width: 10),
+                                const Text('Открыть карточку'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'locate',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.location_searching_rounded,
+                                  size: 18,
+                                  color: AppTheme.green(ctx),
+                                ),
+                                const SizedBox(width: 10),
+                                const Text('Показать на карте'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'edit',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.edit_rounded,
+                                  size: 18,
+                                  color: AppTheme.orange(ctx),
+                                ),
+                                const SizedBox(width: 10),
+                                const Text('Редактировать'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'incidents',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.warning_amber_rounded,
+                                  size: 18,
+                                  color: hasIncident
+                                      ? statusColor
+                                      : AppTheme.accent(ctx),
+                                ),
+                                const SizedBox(width: 10),
+                                const Text('Инциденты'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'delete',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 18,
+                                  color: AppTheme.red(ctx),
+                                ),
+                                const SizedBox(width: 10),
+                                Text(
+                                  'Удалить',
+                                  style: TextStyle(color: AppTheme.red(ctx)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      )
+                    else
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Icon(
+                          Icons.chevron_right_rounded,
+                          color: onSurface.withAlpha(80),
+                          size: 20,
+                        ),
+                      ),
+                  ],
+                ),
+
+                // Preview of latest active incident + stopped resource pills
+                if (latestTitle != null) ...[
+                  const SizedBox(height: 9),
+                  Container(
+                    width: double.infinity,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: statusColor.withAlpha(isDark ? 30 : 18),
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(
+                        color: statusColor.withAlpha(isDark ? 65 : 46),
+                        width: 0.65,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.error_outline_rounded,
+                              size: 14,
+                              color: statusColor,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                latestTitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: onSurface,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (hotWaterStopped || heatingStopped) ...[
+                          const SizedBox(height: 5),
+                          Wrap(
+                            spacing: 5,
+                            runSpacing: 4,
+                            children: [
+                              if (hotWaterStopped)
+                                _buildResourceMiniPill(
+                                  context,
+                                  'ГВС',
+                                  Icons.water_drop_rounded,
+                                  AppTheme.red(context),
+                                ),
+                              if (heatingStopped)
+                                _buildResourceMiniPill(
+                                  context,
+                                  'Отопление',
+                                  Icons.local_fire_department_rounded,
+                                  AppTheme.red(context),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+
+                // Meta pills: floors, residents, management company, accounts count
+                if (hasMetaChips) ...[
+                  const SizedBox(height: 9),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 5,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (loc.floors != null && loc.floors! > 0)
+                        _buildMetaChip(
+                          context,
+                          '${loc.floors} эт.',
+                          icon: Icons.layers_outlined,
+                        ),
+                      if (loc.residentsCount != null && loc.residentsCount! > 0)
+                        _buildMetaChip(
+                          context,
+                          '${loc.residentsCount} жил.',
+                          icon: Icons.people_outline_rounded,
+                        ),
+                      if (loc.managementCompanyName != null &&
+                          loc.managementCompanyName!.trim().isNotEmpty)
+                        _buildMetaChip(
+                          context,
+                          loc.managementCompanyName!.trim(),
+                          icon: Icons.business_outlined,
+                          maxWidth: 180,
+                        ),
+                      if (accountsCount > 0)
+                        IosStatusPill(
+                          label: 'ЛС: $accountsCount',
+                          color: AppTheme.accent(context),
+                          icon: Icons.receipt_long_rounded,
+                        ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (isWide) return card;
+
     return Slidable(
       key: ValueKey('loc_${loc.id}'),
       endActionPane: ActionPane(
@@ -1964,12 +3630,26 @@ class _MapScreenState extends ConsumerState<MapScreen>
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                  decoration: BoxDecoration(color: AppTheme.red(context), borderRadius: BorderRadius.circular(18)),
-                  child: const Icon(Icons.delete_outline_rounded, color: Colors.white, size: 22),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: AppTheme.red(context),
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: const Icon(
+                    Icons.delete_outline_rounded,
+                    color: Colors.white,
+                    size: 22,
+                  ),
                 ),
                 const SizedBox(height: 8),
-                Text('Удалить', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180), fontSize: 12)),
+                Text(
+                  'Удалить',
+                  style: TextStyle(
+                    color: onSurface.withAlpha(180),
+                    fontSize: 12,
+                  ),
+                ),
               ],
             ),
           ),
@@ -1981,12 +3661,26 @@ class _MapScreenState extends ConsumerState<MapScreen>
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                  decoration: BoxDecoration(color: AppTheme.orange(context), borderRadius: BorderRadius.circular(18)),
-                  child: const Icon(Icons.edit_rounded, color: Colors.white, size: 22),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: AppTheme.orange(context),
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: const Icon(
+                    Icons.edit_rounded,
+                    color: Colors.white,
+                    size: 22,
+                  ),
                 ),
                 const SizedBox(height: 8),
-                Text('Редакт.', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180), fontSize: 12)),
+                Text(
+                  'Редакт.',
+                  style: TextStyle(
+                    color: onSurface.withAlpha(180),
+                    fontSize: 12,
+                  ),
+                ),
               ],
             ),
           ),
@@ -1998,76 +3692,34 @@ class _MapScreenState extends ConsumerState<MapScreen>
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                  decoration: BoxDecoration(color: AppTheme.accent(context), borderRadius: BorderRadius.circular(18)),
-                  child: const Icon(Icons.warning_amber_rounded, color: Colors.white, size: 22),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: AppTheme.accent(context),
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: const Icon(
+                    Icons.warning_amber_rounded,
+                    color: Colors.white,
+                    size: 22,
+                  ),
                 ),
                 const SizedBox(height: 8),
-                Text('Инциденты', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180), fontSize: 12)),
+                Text(
+                  'Инциденты',
+                  style: TextStyle(
+                    color: onSurface.withAlpha(180),
+                    fontSize: 12,
+                  ),
+                ),
               ],
             ),
           ),
         ],
       ),
-      child: BaseCard(
-        onTap: () {
-          if (loc.latitude != 0 && loc.longitude != 0) {
-            _mapController.move(LatLng(loc.latitude, loc.longitude), 16);
-          }
-          _showHouseDetailSheet(loc);
-        },
-        child: Row(
-          children: [
-            IosSquircleIcon(
-              icon: Icons.home_rounded,
-              color: AppTheme.green(context),
-              size: 40,
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    loc.name, 
-                    style: Theme.of(context).textTheme.headlineMedium,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _buildLocationSubtitle(loc), 
-                    style: Theme.of(context).textTheme.labelSmall,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-            if (loc.accounts != null && loc.accounts!.isNotEmpty)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(25),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  '${loc.accounts!.length}',
-                  style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180), fontSize: 12),
-                ),
-              ),
-            const SizedBox(width: 8),
-            Icon(Icons.chevron_right, color: Theme.of(context).colorScheme.onSurface.withAlpha(60)),
-          ],
-        ),
-      ),
+      child: card,
     );
   }
-
-  // --------------------------------------------------------------------------
-  // Search Bar
-  // --------------------------------------------------------------------------
-
 
   Widget _buildFilterChip({
     required String label,
@@ -2075,7 +3727,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
     required VoidCallback onSelected,
   }) {
     final accent = AppTheme.accent(context);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Padding(
       padding: const EdgeInsets.only(right: 8.0),
       child: ChoiceChip(
@@ -2092,7 +3743,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         selected: isSelected,
         onSelected: (_) => onSelected(),
         selectedColor: accent,
-        backgroundColor: isDark ? AppTheme.secondaryDarkBackground : Colors.white,
+        backgroundColor: Theme.of(context).colorScheme.surface,
         shape: StadiumBorder(
           side: BorderSide(
             color: isSelected ? accent : AppTheme.glassBorder(context),
@@ -2104,73 +3755,140 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
-
-
   // --------------------------------------------------------------------------
-  // Draggable Bottom Sheet
+  // Selected Boiler House Glass Header
   // --------------------------------------------------------------------------
-
-
-  Widget _buildFilterHeader() {
+  Widget _buildFilterHeader(
+    MapDataState data, {
+    required double hPad,
+    required bool isWide,
+  }) {
     final bh = _selectedBoilerHouse!;
-    final data = ref.read(filteredMapDataProvider);
-    
-    // Calculate local active incident count
-    final activeIncidents = data.incidents.where((inc) => 
-      inc.boilerHouseId == bh.id && 
-      inc.status != IncidentStatus.resolved && 
-      inc.status != IncidentStatus.closed &&
-      !inc.isScheduledLocal
-    ).toList();
+    final activeIncidents = _activeIncidentsForBoilerHouse(data, bh.id);
     final incidentCount = activeIncidents.length;
-    final houseCount = data.locations.where((loc) => loc.boilerHouseId == bh.id).length;
+    final houseCount =
+        data.locations.where((loc) => loc.boilerHouseId == bh.id).length;
     final hasIncident = incidentCount > 0;
+    final bhStatusColor = hasIncident
+        ? _statusColorForIncidents(
+            context,
+            activeIncidents,
+            fallbackColorStatus: data.colorStatusForBoilerHouse(bh.id),
+          )
+        : AppTheme.orange(context);
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      child: Row(
-        children: [
-          IconButton(
-            icon: Icon(Icons.arrow_back_ios, color: AppTheme.accent(context), size: 20),
-            onPressed: _clearBoilerHouseFilter,
-            tooltip: 'Показать все',
-          ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  bh.address,
-                  style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w600, fontSize: 14),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (hasIncident)
-                  Text(
-                    '⚠️ Инциденты: $incidentCount | Нач: ${bh.siteManager ?? "?"} | Участок: ${bh.siteNumber ?? "?"} | 🏠 домов: $houseCount',
-                    style: const TextStyle(color: Color(0xFFFFA726), fontSize: 11, fontWeight: FontWeight.w500),
-                  )
-                else
-                  Text(
-                    'Нач: ${bh.siteManager ?? "?"} | Участок: ${bh.siteNumber ?? "?"} | 🏠 домов: $houseCount',
-                    style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(128), fontSize: 11),
-                  ),
-              ],
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final metaLine = _buildBoilerHouseMetaLine(bh);
+
+    final statusPills = Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        IosStatusPill(
+          label: 'Домов: $houseCount',
+          color: AppTheme.accent(context),
+          icon: Icons.home_rounded,
+        ),
+        if (hasIncident)
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: () => _showBoilerHouseIncidents(bh),
+              borderRadius: BorderRadius.circular(12),
+              child: IosStatusPill(
+                label: 'Инцидентов: $incidentCount',
+                color: AppTheme.red(context),
+                showDot: true,
+              ),
             ),
           ),
-        ],
+      ],
+    );
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 10),
+      child: IosGlassCard(
+        tintColor: hasIncident ? bhStatusColor : null,
+        padding: EdgeInsets.zero,
+        child: Stack(
+          children: [
+            if (hasIncident)
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                child: Container(width: 3.5, color: bhStatusColor),
+              ),
+            Padding(
+              padding: EdgeInsets.fromLTRB(hasIncident ? 15.5 : 14, 12, 14, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      IosCircleIconButton(
+                        icon: Icons.arrow_back_ios_new_rounded,
+                        tooltip: 'К списку котельных',
+                        size: 34,
+                        iconSize: 16,
+                        onPressed: _clearBoilerHouseFilter,
+                      ),
+                      const SizedBox(width: 10),
+                      IosSquircleIcon(
+                        icon: Icons.local_fire_department_rounded,
+                        color: bhStatusColor,
+                        size: 36,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              bh.address,
+                              style: TextStyle(
+                                color: onSurface,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 15.5,
+                                letterSpacing: -0.25,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (metaLine.isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                metaLine,
+                                style: TextStyle(
+                                  color: onSurface.withAlpha(145),
+                                  fontSize: 12.5,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      if (isWide) ...[
+                        const SizedBox(width: 12),
+                        statusPills,
+                      ],
+                    ],
+                  ),
+                  if (!isWide) ...[
+                    const SizedBox(height: 10),
+                    statusPills,
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
-  }
-
-
-
-  String _buildLocationSubtitle(SavedLocationResponse loc) {
-    final parts = <String>[];
-    if (loc.floors != null && loc.floors! > 0) parts.add('${loc.floors} эт.');
-    if (loc.residentsCount != null && loc.residentsCount! > 0) parts.add('${loc.residentsCount} жил.');
-    if (loc.managementCompanyName != null) parts.add(loc.managementCompanyName!);
-    return parts.isEmpty ? '' : parts.join(' • ');
   }
 
   // --------------------------------------------------------------------------
@@ -2255,10 +3973,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   void _showBoilerHouseIncidents(BoilerHouseResponse bh) {
-    ref.read(incidentFilterProvider.notifier).updateSearchQuery(bh.address);
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (context) => const IncidentListScreen()),
+      MaterialPageRoute(
+        builder: (context) => IncidentListScreen(
+          boilerHouseId: bh.id,
+          boilerHouseName: bh.address,
+        ),
+      ),
     );
   }
 
@@ -2446,49 +4168,81 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   void _showLocationIncidents(SavedLocationResponse loc) {
-    ref.read(incidentFilterProvider.notifier).updateSearchQuery(loc.name);
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (context) => const IncidentListScreen()),
+      MaterialPageRoute(
+        builder: (context) => IncidentListScreen(
+          locationId: loc.id,
+          locationName: loc.name,
+        ),
+      ),
     );
   }
 
   // --------------------------------------------------------------------------
-  // Предзагрузка тайлов соседних уровней зума
+  // Предзагрузка тайлов соседних уровней зума (мягко батчами + отмена при движении)
   // --------------------------------------------------------------------------
 
-  /// Вызывается когда карта «успокоилась» (500мс без движения).
-  /// Фоново загружает тайлы для zoom+1 и zoom-1 в Hive-кэш,
-  /// чтобы при следующем зуме они были уже готовы.
-  void _preloadAdjacentZoomTiles() {
-    if (!mounted) return;
+  /// Вызывается когда карта «успокоилась» (1200мс без движения).
+  /// Бережно предзагружает до 18 ближайших тайлов соседних зумов батчами по 3,
+  /// прерываясь сразу при новом движении карты и полностью пропуская работу офлайн.
+  Future<void> _preloadAdjacentZoomTiles() async {
+    if (!mounted || ref.read(isOfflineProvider)) return;
 
+    final generation = _preloadGeneration;
     final camera = _mapController.camera;
     final currentZoom = camera.zoom.round();
     final bounds = camera.visibleBounds;
     final tileConfig = ref.read(resolvedMapTileSourceProvider);
 
-    // Предзагружаем тайлы для zoom+1 (приближение) и zoom-1 (отдаление)
+    final urls = <String>[];
     for (final targetZoom in [currentZoom + 1, currentZoom - 1]) {
-      if (targetZoom < 1 || targetZoom > 20) continue;
+      if (targetZoom < 3 || targetZoom > 20) continue;
 
       final minX = _lngToTileX(bounds.west, targetZoom);
       final maxX = _lngToTileX(bounds.east, targetZoom);
       final minY = _latToTileY(bounds.north, targetZoom);
       final maxY = _latToTileY(bounds.south, targetZoom);
 
-      // Ограничиваем количество тайлов (не более 64 за раз)
       final tileCount = (maxX - minX + 1) * (maxY - minY + 1);
-      if (tileCount > 64) continue;
+      if (tileCount > 24) continue;
 
       for (var x = minX; x <= maxX; x++) {
         for (var y = minY; y <= maxY; y++) {
           final url = _buildTileUrl(
-            tileConfig.urlTemplate, targetZoom, x, y, tileConfig.subdomains,
+            tileConfig.urlTemplate,
+            targetZoom,
+            x,
+            y,
+            tileConfig.subdomains,
           );
-          CachedTileProviderManager.instance.prefetchTile(url);
+          if (_prefetchedTileUrls.contains(url)) continue;
+          urls.add(url);
+          if (urls.length >= 18) break;
         }
+        if (urls.length >= 18) break;
       }
+      if (urls.length >= 18) break;
+    }
+
+    if (urls.isEmpty) return;
+
+    const batchSize = 3;
+    for (var i = 0; i < urls.length; i += batchSize) {
+      if (!mounted || generation != _preloadGeneration) return;
+      final end = math.min(i + batchSize, urls.length);
+      final batch = urls.sublist(i, end);
+      await Future.wait(
+        batch.map((url) async {
+          final ok = await CachedTileProviderManager.instance.prefetchTile(url);
+          if (ok) {
+            if (_prefetchedTileUrls.length > 500) {
+              _prefetchedTileUrls.clear();
+            }
+            _prefetchedTileUrls.add(url);
+          }
+        }),
+      );
     }
   }
 
@@ -2581,6 +4335,243 @@ class _UnreadShakeWrapperState extends State<_UnreadShakeWrapper>
         );
       },
       child: widget.child,
+    );
+  }
+}
+
+/// Синяя пульсирующая точка текущего местоположения в стиле Apple Maps iOS.
+class _MyLocationDot extends StatefulWidget {
+  final Color color;
+
+  const _MyLocationDot({required this.color});
+
+  @override
+  State<_MyLocationDot> createState() => _MyLocationDotState();
+}
+
+class _MyLocationDotState extends State<_MyLocationDot>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1800),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, child) {
+          final pulseScale = 0.85 + _controller.value * 0.35;
+          final pulseAlpha = ((1 - _controller.value) * 90 + 30).round();
+          return Stack(
+            alignment: Alignment.center,
+            children: [
+              Transform.scale(
+                scale: pulseScale,
+                child: Container(
+                  width: 28,
+                  height: 28,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: widget.color.withAlpha(pulseAlpha),
+                  ),
+                ),
+              ),
+              child!,
+            ],
+          );
+        },
+        child: Container(
+          width: 16,
+          height: 16,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: widget.color,
+            border: Border.all(color: Colors.white, width: 2.6),
+            boxShadow: [
+              BoxShadow(
+                color: widget.color.withAlpha(110),
+                blurRadius: 6,
+                spreadRadius: 1,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Плавающая iOS 27.2.1 Liquid Glass пилюля Apple Maps внизу по центру.
+/// Появляется только когда нижняя шторка полностью скрыта (`size <= 0.04`),
+/// изолируя подписку на [DraggableScrollableController] от [MapScreen].
+class _CollapsedSheetPill extends StatelessWidget {
+  final DraggableScrollableController sheetController;
+  final String label;
+  final int incidentCount;
+  final VoidCallback onExpand;
+
+  const _CollapsedSheetPill({
+    required this.sheetController,
+    required this.label,
+    required this.incidentCount,
+    required this.onExpand,
+  });
+
+  void _triggerExpand() {
+    HapticFeedback.selectionClick();
+    onExpand();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final colorScheme = theme.colorScheme;
+    final pillRadius = BorderRadius.circular(AppTheme.pillCornerRadius);
+    final glassSurface = colorScheme.surface.withValues(
+      alpha: isDark ? 0.86 : 0.92,
+    );
+
+    final pillBody = Semantics(
+      button: true,
+      label: 'Показать таблицу: $label',
+      child: Tooltip(
+        message: 'Показать список объектов',
+        child: GestureDetector(
+          onVerticalDragEnd: (details) {
+            if ((details.primaryVelocity ?? 0) < 0) {
+              _triggerExpand();
+            }
+          },
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: pillRadius,
+              boxShadow: [
+                BoxShadow(
+                  color: colorScheme.shadow.withValues(
+                    alpha: isDark ? 0.38 : 0.16,
+                  ),
+                  blurRadius: 18,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: pillRadius,
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                child: Material(
+                  color: glassSurface,
+                  child: InkWell(
+                    key: const ValueKey('collapsed_sheet_pill'),
+                    onTap: _triggerExpand,
+                    borderRadius: pillRadius,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: pillRadius,
+                        border: Border.all(
+                          color: AppTheme.glassBorder(context),
+                          width: 0.9,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.keyboard_arrow_up_rounded,
+                            size: 20,
+                            color: colorScheme.onSurface.withValues(alpha: 0.85),
+                          ),
+                          const SizedBox(width: 6),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 200),
+                            child: Text(
+                              label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: colorScheme.onSurface,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -0.2,
+                              ),
+                            ),
+                          ),
+                          if (incidentCount > 0) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppTheme.red(context),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '$incidentCount',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.15,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: sheetController,
+        child: pillBody,
+        builder: (context, child) {
+          final size = sheetController.isAttached ? sheetController.size : 0.5;
+          final isVisible = size <= 0.04;
+          return IgnorePointer(
+            ignoring: !isVisible,
+            child: AnimatedSlide(
+              offset: isVisible ? Offset.zero : const Offset(0, 0.35),
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              child: AnimatedOpacity(
+                opacity: isVisible ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                child: child,
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 }

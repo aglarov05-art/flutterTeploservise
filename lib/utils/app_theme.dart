@@ -11,15 +11,15 @@ class AppTheme {
   static bool get isDesktopPlatform =>
       !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
 
-  // ── Dark mode colors (iOS system palette + macOS/Windows desktop graphite) ──
-  static const Color darkBackground = Color(0xFF000000);
-  static const Color secondaryDarkBackground = Color(0xFF1C1C1E); // secondarySystemBackground
-  static const Color tertiaryDarkBackground = Color(0xFF2C2C2E); // tertiarySystemBackground
-  static const Color quaternaryDarkBackground = Color(0xFF3A3A3C);
+  // ── Dark mode colors (iOS 27.2.1 Liquid Glass midnight slate — без «чёрных дыр») ──
+  static const Color darkBackground = Color(0xFF0D121F);
+  static const Color secondaryDarkBackground = Color(0xFF171E2E); // secondarySystemBackground
+  static const Color tertiaryDarkBackground = Color(0xFF222B40); // tertiarySystemBackground
+  static const Color quaternaryDarkBackground = Color(0xFF2E3852);
 
-  static const Color desktopDarkBackground = Color(0xFF111115);
-  static const Color desktopSecondaryDarkBackground = Color(0xFF1C1C22);
-  static const Color desktopTertiaryDarkBackground = Color(0xFF282830);
+  static const Color desktopDarkBackground = Color(0xFF101624);
+  static const Color desktopSecondaryDarkBackground = Color(0xFF1A2234);
+  static const Color desktopTertiaryDarkBackground = Color(0xFF242E45);
 
   static Color get effectiveDarkBackground =>
       isDesktopPlatform ? desktopDarkBackground : darkBackground;
@@ -83,12 +83,12 @@ class AppTheme {
 
   static Color glassBorder(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark
-          ? Colors.white.withAlpha(isDesktopPlatform ? 28 : 22)
+          ? Colors.white.withAlpha(isDesktopPlatform ? 32 : 24)
           : Colors.black.withAlpha(16);
 
   static Color subtleFill(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark
-          ? Colors.white.withAlpha(14)
+          ? Colors.white.withAlpha(16)
           : Colors.black.withAlpha(10);
 
   /// Адаптивный горизонтальный отступ экрана — на десктопе заполняем окно
