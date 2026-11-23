@@ -95,7 +95,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(text),
-      backgroundColor: error ? Colors.red : Colors.green,
+      backgroundColor: error ? AppTheme.red(context) : AppTheme.green(context),
     ));
   }
 
@@ -135,8 +135,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen> {
               : RefreshIndicator(
                   onRefresh: _load,
                   child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 760),
+                    child: IosAdaptiveBody(
                       child: ListView(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
                         children: [
@@ -627,23 +626,14 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen> {
     }
   }
 
-  Future<bool> _confirm(String title) async {
-    final result = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Отмена')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Удалить'),
-          ),
-        ],
-      ),
+  Future<bool> _confirm(String title) {
+    return showIosConfirmDialog(
+      context,
+      title: title,
+      message: 'Запись будет удалена без возможности восстановления.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
-    return result == true;
   }
 }

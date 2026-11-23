@@ -105,7 +105,7 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(SnackBar(
       content: Text(text),
-      backgroundColor: error ? Colors.red : Colors.green,
+      backgroundColor: error ? AppTheme.red(context) : AppTheme.green(context),
       duration: Duration(seconds: error ? 6 : 2),
     ));
   }
@@ -164,8 +164,7 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
               : RefreshIndicator(
                   onRefresh: _load,
                   child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 760),
+                    child: IosAdaptiveBody(
                       child: ListView(
                         padding: const EdgeInsets.fromLTRB(0, 4, 0, 96),
                         children: [
@@ -306,7 +305,7 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
             onPressed: _busy ? null : onDuplicate,
           ),
           IconButton(
-            icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
+            icon: Icon(Icons.delete_outline, size: 20, color: AppTheme.red(context)),
             tooltip: 'Удалить',
             onPressed: _busy ? null : onDelete,
           ),
@@ -440,12 +439,13 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
 
   Widget _chip(String text, IconData icon, {bool warning = false}) {
     final scheme = Theme.of(context).colorScheme;
-    final color = warning ? Colors.orange.shade800 : scheme.onSurface;
+    final orange = AppTheme.orange(context);
+    final color = warning ? orange : scheme.onSurface;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
         color: warning
-            ? Colors.orange.withValues(alpha: 0.12)
+            ? orange.withValues(alpha: 0.12)
             : scheme.onSurface.withValues(alpha: 0.06),
         borderRadius: BorderRadius.circular(8),
       ),
@@ -611,25 +611,15 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
     }
   }
 
-  Future<bool> _confirm(String title, String? detail) async {
-    final result = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: detail == null ? null : Text(detail),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Отмена')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Удалить'),
-          ),
-        ],
-      ),
+  Future<bool> _confirm(String title, String? detail) {
+    return showIosConfirmDialog(
+      context,
+      title: title,
+      message: detail ?? '',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
-    return result == true;
   }
 }
 
@@ -746,7 +736,7 @@ class _EntranceDialogState extends State<_EntranceDialog> {
                       ? 'Необязательное поле'
                       : 'Не меньше года дома (${widget.houseYearBuilt})',
                   helperStyle: yearBelowHouse
-                      ? TextStyle(color: Colors.orange.shade800)
+                      ? TextStyle(color: AppTheme.orange(context))
                       : null,
                 ),
                 onChanged: (_) => setState(() {}),
@@ -766,7 +756,7 @@ class _EntranceDialogState extends State<_EntranceDialog> {
                     'Портал отклоняет подъезд с годом меньше года дома '
                     '(SRV004047). Такой год в выгрузку не попадёт.',
                     style:
-                        TextStyle(fontSize: 11, color: Colors.orange.shade800),
+                        TextStyle(fontSize: 11, color: AppTheme.orange(context)),
                   ),
                 ),
               SwitchListTile.adaptive(
@@ -900,13 +890,12 @@ class _LiftDialogState extends State<_LiftDialog> {
                   decoration: InputDecoration(
                     labelText: 'Подъезд',
                     isDense: true,
-                    border: const OutlineInputBorder(),
                     helperMaxLines: 3,
                     helperText: widget.entrances.isEmpty
                         ? 'Подъезды не заведены — сначала добавьте подъезд'
                         : 'Портал связывает лифт с подъездом по его номеру',
                     helperStyle: _entranceId == null
-                        ? TextStyle(color: Colors.orange.shade800)
+                        ? TextStyle(color: AppTheme.orange(context))
                         : null,
                   ),
                   items: [
@@ -933,7 +922,6 @@ class _LiftDialogState extends State<_LiftDialog> {
                     labelText: 'Предельный срок эксплуатации',
                     suffixText: 'год',
                     isDense: true,
-                    border: OutlineInputBorder(),
                   ),
                   validator: (v) {
                     final year = int.tryParse((v ?? '').trim());

@@ -63,7 +63,12 @@ import 'settings/settings_ios_widgets.dart';
 import 'settings/settings_category_screen.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
-  const SettingsScreen({super.key});
+  /// Если задан, открывает сразу отдельную страницу указанной категории
+  /// (например, `'documents'` — «Документы и оплаты» из главного меню карты),
+  /// сохраняя все её подгруппы, права и сервисные операции.
+  final String? standaloneCategoryId;
+
+  const SettingsScreen({super.key, this.standaloneCategoryId});
 
   @override
   ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
@@ -123,36 +128,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _confirmDeleteAllDocs(BuildContext hostContext) async {
-    final confirmed = await showDialog<bool>(
-      context: hostContext,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Theme.of(ctx).colorScheme.surface,
-        title: Row(children: [
-          const Icon(Icons.warning_amber, color: Colors.red, size: 28),
-          const SizedBox(width: 8),
-          Text('Удалить ВСЕ документы?',
-              style: TextStyle(color: Theme.of(ctx).colorScheme.onSurface, fontSize: 18)),
-        ]),
-        content: Text(
-          'Будут удалены ВСЕ платёжные документы и кассирские операции. '
+    final confirmed = await showIosConfirmDialog(
+      hostContext,
+      title: 'Удалить ВСЕ документы?',
+      message: 'Будут удалены ВСЕ платёжные документы и кассирские операции. '
           'Это действие необратимо!\n\n'
           'После удаления загрузите данные заново через Импорт XLS.',
-          style: TextStyle(color: Theme.of(ctx).colorScheme.onSurface.withAlpha(180)),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Отмена'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('УДАЛИТЬ ВСЁ',
-                style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
-          ),
-        ],
-      ),
+      confirmLabel: 'УДАЛИТЬ ВСЁ',
+      isDestructive: true,
+      icon: Icons.warning_amber_rounded,
     );
-    if (confirmed != true || !hostContext.mounted) return;
+    if (!confirmed || !hostContext.mounted) return;
 
     try {
       final dio = ref.read(dioProvider);
@@ -163,14 +149,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ScaffoldMessenger.of(hostContext).showSnackBar(SnackBar(
           content: Text(
               '🗑️ Удалено: ${data['deleted_documents'] ?? 0} документов, ${data['deleted_operations'] ?? 0} операций'),
-          backgroundColor: Colors.green,
+          backgroundColor: AppTheme.green(hostContext),
         ));
       }
     } catch (e) {
       if (hostContext.mounted) {
         ScaffoldMessenger.of(hostContext).showSnackBar(SnackBar(
           content: Text('❌ Ошибка: $e'),
-          backgroundColor: Colors.red,
+          backgroundColor: AppTheme.red(hostContext),
         ));
       }
     }
@@ -203,7 +189,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       if (hostContext.mounted) {
         ScaffoldMessenger.of(hostContext).showSnackBar(SnackBar(
           content: Text('❌ Не удалось проверить: ${_dioMessage(e)}'),
-          backgroundColor: Colors.red,
+          backgroundColor: AppTheme.red(hostContext),
         ));
       }
       return;
@@ -216,9 +202,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final items = (preview['items'] as List? ?? []).cast<Map<String, dynamic>>();
 
     if (found == 0) {
-      ScaffoldMessenger.of(hostContext).showSnackBar(const SnackBar(
-        content: Text('✅ Все периоды оплаты соответствуют зачёту — править нечего'),
-        backgroundColor: Colors.green,
+      ScaffoldMessenger.of(hostContext).showSnackBar(SnackBar(
+        content: const Text('✅ Все периоды оплаты соответствуют зачёту — править нечего'),
+        backgroundColor: AppTheme.green(hostContext),
       ));
       return;
     }
@@ -229,7 +215,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       builder: (ctx) => AlertDialog(
         backgroundColor: Theme.of(ctx).colorScheme.surface,
         title: Row(children: [
-          const Icon(Icons.rule, color: Colors.amber, size: 26),
+          Icon(Icons.rule, color: AppTheme.orange(ctx), size: 26),
           const SizedBox(width: 8),
           Expanded(
             child: Text('Пересчёт периодов',
@@ -309,8 +295,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
             child: Text('Применить ($found)',
-                style: const TextStyle(
-                    color: Colors.amber, fontWeight: FontWeight.bold)),
+                style: TextStyle(
+                    color: AppTheme.orange(ctx), fontWeight: FontWeight.bold)),
           ),
         ],
       ),
@@ -339,7 +325,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ? '🔧 Исправлено операций: $changed'
             : '🔧 Исправлено: $changed. Без точного периода осталось: $problems '
                 '(платежи в аванс или входящий долг)'),
-        backgroundColor: Colors.green,
+        backgroundColor: AppTheme.green(hostContext),
         duration: const Duration(seconds: 5),
       ));
     } catch (e) {
@@ -347,7 +333,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       if (hostContext.mounted) {
         ScaffoldMessenger.of(hostContext).showSnackBar(SnackBar(
           content: Text('❌ Ошибка: ${_dioMessage(e)}'),
-          backgroundColor: Colors.red,
+          backgroundColor: AppTheme.red(hostContext),
         ));
       }
     }
@@ -381,7 +367,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         backgroundColor: Theme.of(ctx).colorScheme.surface,
         content: Row(
           children: [
-            const CircularProgressIndicator(color: AppTheme.primaryBlue),
+            CircularProgressIndicator(color: AppTheme.accent(ctx)),
             const SizedBox(width: 24),
             Expanded(
               child: Text(
@@ -410,9 +396,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       if (hostContext.mounted) {
         Navigator.pop(hostContext);
         ScaffoldMessenger.of(hostContext).showSnackBar(
-          const SnackBar(
-            content: Text('✅ Все данные загружены с сервера'),
-            backgroundColor: AppTheme.successGreen,
+          SnackBar(
+            content: const Text('✅ Все данные загружены с сервера'),
+            backgroundColor: AppTheme.green(hostContext),
           ),
         );
       }
@@ -422,7 +408,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ScaffoldMessenger.of(hostContext).showSnackBar(
           SnackBar(
             content: Text('❌ Ошибка: $e'),
-            backgroundColor: AppTheme.errorRed,
+            backgroundColor: AppTheme.red(hostContext),
           ),
         );
       }
@@ -610,7 +596,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 title: 'Монитор активности',
                 subtitle: 'Кто платит стабильно, а кто злостный неплательщик',
                 icon: Icons.monitor_heart_outlined,
-                iconColor: Colors.redAccent,
+                iconColor: AppTheme.red(hostContext),
                 keywords: const [
                   'монитор', 'дисциплина', 'злостные', 'неплательщики', 'должники', 'обещания', 'долги',
                 ],
@@ -684,7 +670,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     title: 'Удалить все документы',
                     subtitle: 'Полная очистка платёжных документов и операций',
                     icon: Icons.delete_forever_rounded,
-                    iconColor: AppTheme.errorRed,
+                    iconColor: AppTheme.red(hostContext),
                     isDestructive: true,
                     showChevron: false,
                     keywords: const [
@@ -757,7 +743,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 title: 'Показания счётчиков',
                 subtitle: 'Ввод показаний газа, электричества и воды',
                 icon: Icons.speed_rounded,
-                iconColor: Colors.orange,
+                iconColor: AppTheme.orange(hostContext),
                 keywords: const [
                   'счетчики', 'показания', 'ипу', 'приборы учета', 'вода', 'газ', 'свет', 'электричество',
                 ],
@@ -773,7 +759,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 title: 'Уведомления о задолженности',
                 subtitle: 'Формирование претензий и досудебных уведомлений должникам',
                 icon: Icons.mail_outline_rounded,
-                iconColor: Colors.red,
+                iconColor: AppTheme.red(hostContext),
                 keywords: const [
                   'уведомления', 'претензии', 'долги', 'должники', 'суд', 'досудебное', 'письма',
                 ],
@@ -915,7 +901,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       title: 'Управление пользователями',
                       subtitle: 'Сотрудники, роли, права доступа, пароли и GPS',
                       icon: Icons.people_outline_rounded,
-                      iconColor: AppTheme.primaryBlue,
+                      iconColor: AppTheme.accent(hostContext),
                       keywords: const [
                         'пользователи', 'сотрудники', 'роли', 'права', 'пароль', 'блокировка', 'gps', 'доступ',
                       ],
@@ -977,7 +963,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     title: 'Организации',
                     subtitle: 'Подключение новых управляющих компаний (суперадмин)',
                     icon: Icons.apartment_outlined,
-                    iconColor: AppTheme.successGreen,
+                    iconColor: AppTheme.green(hostContext),
                     keywords: const [
                       'организации', 'тенант', 'суперадмин', 'компании', 'подключение',
                     ],
@@ -1049,7 +1035,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 title: 'Подложка карты',
                 subtitle: 'Выберите стиль карты (схема, спутник, тёмная и др.)',
                 icon: Icons.map_rounded,
-                iconColor: AppTheme.primaryBlue,
+                iconColor: AppTheme.accent(hostContext),
                 keywords: const [
                   'карта', 'подложка', 'спутник', 'тайлы', 'стиль карты', '2gis', 'osm',
                 ],
@@ -1078,7 +1064,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 title: 'Настройка отслеживаний действий',
                 subtitle: 'Управляйте типами событий журнала',
                 icon: Icons.power_settings_new_rounded,
-                iconColor: AppTheme.primaryBlue,
+                iconColor: AppTheme.accent(hostContext),
                 keywords: const ['отслеживание', 'журнал', 'события', 'логи'],
                 onTap: () {
                   ScaffoldMessenger.of(hostContext).showSnackBar(
@@ -1102,7 +1088,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             'Управление офлайн-очередью, полная перезагрузка кэша с сервера '
             'и диагностика реального времени.',
         icon: Icons.cloud_sync_rounded,
-        color: counts.problems > 0 ? AppTheme.errorRed : const Color(0xFF64748B),
+        color: counts.problems > 0 ? AppTheme.red(hostContext) : const Color(0xFF64748B),
         secondaryColor:
             counts.problems > 0 ? const Color(0xFFC81E1E) : const Color(0xFF475569),
         groupIndex: 2,
@@ -1123,8 +1109,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 icon: counts.problems > 0
                     ? Icons.sync_problem_rounded
                     : Icons.cloud_sync_outlined,
-                iconColor:
-                    counts.problems > 0 ? AppTheme.errorRed : Colors.blueAccent,
+                iconColor: counts.problems > 0
+                    ? AppTheme.red(hostContext)
+                    : AppTheme.accent(hostContext),
                 badgeCount: counts.problems > 0 ? counts.problems : counts.unsynced,
                 badgeIsError: counts.problems > 0,
                 keywords: const [
@@ -1137,7 +1124,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 title: 'Загрузить все данные с сервера',
                 subtitle: 'Очистить локальный кэш и скачать свежие данные',
                 icon: Icons.cloud_download_outlined,
-                iconColor: Colors.orangeAccent,
+                iconColor: AppTheme.orange(hostContext),
                 showChevron: false,
                 keywords: const [
                   'загрузить', 'обновить', 'кэш', 'пересинхронизация', 'сервер', 'сбросить кэш',
@@ -1231,12 +1218,32 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final categories = _buildCatalog(context, ref);
 
+    if (widget.standaloneCategoryId != null) {
+      final standalone = categories
+          .where((c) => c.id == widget.standaloneCategoryId)
+          .firstOrNull;
+      if (standalone != null) {
+        return Scaffold(
+          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+          appBar: AppBar(
+            title: Text(standalone.title),
+            centerTitle: true,
+          ),
+          body: _isLoading
+              ? Center(
+                  child: CircularProgressIndicator(color: AppTheme.accent(context)),
+                )
+              : SettingsCategoryBody(category: standalone),
+        );
+      }
+    }
+
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: SafeArea(
         child: _isLoading
-            ? const Center(
-                child: CircularProgressIndicator(color: AppTheme.primaryBlue),
+            ? Center(
+                child: CircularProgressIndicator(color: AppTheme.accent(context)),
               )
             : LayoutBuilder(
                 builder: (context, constraints) {
@@ -1275,8 +1282,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     return Align(
       alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 680),
+      child: IosAdaptiveBody(
         child: Column(
           children: [
             _buildTopHeader(context, isDark: isDark, onSurface: onSurface),
@@ -1508,9 +1514,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   children: [
                     Icon(
                       Icons.logout_rounded,
-                      color: Theme.of(context).brightness == Brightness.dark
-                          ? AppTheme.errorRed
-                          : AppTheme.errorRedLight,
+                      color: AppTheme.red(context),
                       size: 19,
                     ),
                     const SizedBox(width: 8),
@@ -1520,9 +1524,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: Theme.of(context).brightness == Brightness.dark
-                              ? AppTheme.errorRed
-                              : AppTheme.errorRedLight,
+                          color: AppTheme.red(context),
                           fontSize: 15.5,
                           fontWeight: FontWeight.w600,
                         ),
@@ -1547,7 +1549,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     if (suggestions.isEmpty) return const SizedBox.shrink();
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    final accent = isDark ? AppTheme.primaryBlue : AppTheme.primaryBlueLight;
+    final accent = AppTheme.accent(context);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1663,7 +1665,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   /// Компактный iOS-баннер при наличии неотправленных офлайн-изменений.
   Widget _buildSyncAlertBanner(BuildContext context, PendingCounts counts) {
     final isError = counts.problems > 0;
-    final color = isError ? AppTheme.errorRed : AppTheme.primaryBlue;
+    final color = isError ? AppTheme.red(context) : AppTheme.accent(context);
 
     return SettingsGlassGroup(
       dividerIndent: 16,
@@ -1751,7 +1753,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       rows.add(_buildSearchResultRow(
         context,
         icon: Icons.person_rounded,
-        iconColor: AppTheme.successGreen,
+        iconColor: AppTheme.green(context),
         title: 'Профиль',
         breadcrumb: 'Аккаунт',
         subtitle: '${_fullUserName(_currentUser!)} · ${_currentUser!.role.title}',
@@ -1779,7 +1781,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       rows.add(_buildSearchResultRow(
         context,
         icon: Icons.logout_rounded,
-        iconColor: AppTheme.errorRed,
+        iconColor: AppTheme.red(context),
         title: 'Выйти из аккаунта',
         breadcrumb: 'Аккаунт',
         subtitle: 'Завершить текущую сессию',
@@ -1821,7 +1823,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     bool isDestructive = false,
     required VoidCallback onTap,
   }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
 
     return InkWell(
@@ -1841,7 +1842,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     query: _searchQuery,
                     style: TextStyle(
                       color: isDestructive
-                          ? (isDark ? AppTheme.errorRed : AppTheme.errorRedLight)
+                          ? AppTheme.red(context)
                           : onSurface,
                       fontSize: 15.5,
                       fontWeight: FontWeight.w600,
@@ -1853,8 +1854,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: (isDark ? AppTheme.primaryBlue : AppTheme.primaryBlueLight)
-                          .withAlpha(220),
+                      color: AppTheme.accent(context).withAlpha(220),
                       fontSize: 11.5,
                       fontWeight: FontWeight.w500,
                     ),
@@ -1930,7 +1930,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           Switch.adaptive(
             value: value,
             onChanged: onChanged,
-            activeThumbColor: AppTheme.successGreen,
+            activeThumbColor: AppTheme.green(ctx),
           ),
         ],
       ),
@@ -2058,9 +2058,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         children: [
           Row(
             children: [
-              const SettingsSquircleIcon(
+              SettingsSquircleIcon(
                 icon: Icons.map_rounded,
-                color: AppTheme.primaryBlue,
+                color: AppTheme.accent(ctx),
                 size: 30,
               ),
               const SizedBox(width: 12),
@@ -2115,7 +2115,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final isSelected = currentSource == option.source;
     final isDark = Theme.of(ctx).brightness == Brightness.dark;
     final onSurface = Theme.of(ctx).colorScheme.onSurface;
-    final accent = isDark ? AppTheme.primaryBlue : AppTheme.primaryBlueLight;
+    final accent = AppTheme.accent(ctx);
 
     return GestureDetector(
       onTap: () => r.read(mapTileSourceProvider.notifier).setSource(option.source),
@@ -2251,12 +2251,15 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
           // Создавать пользователей — только с правом user.create.
           // Кнопка была видна всем, кто попал на экран (user.read), и
           // заполненная форма упиралась в 403 на отправке.
-          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.userCreate))
-            IconButton(
-              icon: Icon(Icons.person_add_alt_1_outlined, color: AppTheme.accent(context), size: 24),
+          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.userCreate)) ...[
+            IosCircleIconButton(
+              icon: Icons.person_add_alt_1_outlined,
+              iconColor: AppTheme.accent(context),
               tooltip: 'Создать пользователя',
               onPressed: () => _showCreateUserDialog(context),
             ),
+            const SizedBox(width: 12),
+          ],
         ],
       ),
       body: usersState.isLoading
@@ -2300,8 +2303,7 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
     return RefreshIndicator(
       onRefresh: () => ref.read(usersWithPresenceProvider.notifier).refresh(),
       child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 780),
+        child: IosAdaptiveBody(
           child: ListView(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             children: [
@@ -2429,7 +2431,7 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
                       width: 14,
                       height: 14,
                       decoration: BoxDecoration(
-                        color: AppTheme.successGreen,
+                        color: AppTheme.green(context),
                         shape: BoxShape.circle,
                         border: Border.all(color: Theme.of(context).colorScheme.surface, width: 2),
                       ),
@@ -2486,7 +2488,7 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
                     Text(
                       lastSeen,
                       style: TextStyle(
-                        color: isOnline ? AppTheme.successGreen : Theme.of(context).colorScheme.onSurface.withAlpha(97),
+                        color: isOnline ? AppTheme.green(context) : Theme.of(context).colorScheme.onSurface.withAlpha(97),
                         fontSize: 12,
                       ),
                     ),
@@ -2513,9 +2515,9 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
                   if (me.id == user.id) {
                     if (mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Невозможно деактивировать самого себя'),
-                          backgroundColor: AppTheme.errorRed,
+                        SnackBar(
+                          content: const Text('Невозможно деактивировать самого себя'),
+                          backgroundColor: AppTheme.red(context),
                         ),
                       );
                     }
@@ -2528,29 +2530,16 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
 
                 if (!newValue) {
                   // Confirm deactivation
-                  final confirmed = await showDialog<bool>(
-                    context: context,
-                    builder: (ctx) => AlertDialog(
-                      backgroundColor: Theme.of(context).colorScheme.surface,
-                      title: Text('Деактивация', style: TextStyle(color: Theme.of(context).colorScheme.onSurface)),
-                      content: Text(
+                  final confirmed = await showIosConfirmDialog(
+                    context,
+                    title: 'Деактивация',
+                    message:
                         'Деактивировать пользователя ${_getFullName(user)}?\n\nПользователь будет отключён от системы и не сможет войти.',
-                        style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180)),
-                      ),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.pop(ctx, false),
-                          child: const Text('Отмена'),
-                        ),
-                        TextButton(
-                          onPressed: () => Navigator.pop(ctx, true),
-                          child: const Text('Деактивировать',
-                              style: TextStyle(color: AppTheme.errorRed)),
-                        ),
-                      ],
-                    ),
+                    confirmLabel: 'Деактивировать',
+                    isDestructive: true,
+                    icon: Icons.person_off_rounded,
                   );
-                  if (confirmed != true) return;
+                  if (!confirmed || !mounted) return;
                 }
 
                 final success = await ref
@@ -2565,12 +2554,12 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
                             ? (newValue ? '${_getFullName(user)} активирован' : '${_getFullName(user)} деактивирован')
                             : 'Ошибка. Проверьте права доступа.',
                       ),
-                      backgroundColor: success ? AppTheme.successGreen : AppTheme.errorRed,
+                      backgroundColor: success ? AppTheme.green(context) : AppTheme.red(context),
                     ),
                   );
                 }
               },
-              activeThumbColor: AppTheme.primaryBlue,
+              activeThumbColor: AppTheme.accent(context),
             ),
           ],
         ),
@@ -2588,7 +2577,7 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Пользователь $createdUsername создан'),
-          backgroundColor: AppTheme.successGreen,
+          backgroundColor: AppTheme.green(context),
         ),
       );
     }
@@ -2734,8 +2723,9 @@ class UserProfileScreen extends ConsumerWidget {
       appBar: AppBar(
         title: const Text('Профиль'),
         actions: [
-          PopupMenuButton<String>(
-            icon: Icon(Icons.more_horiz_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(180), size: 24),
+          IosCirclePopupMenuButton<String>(
+            icon: Icons.more_horiz_rounded,
+            tooltip: 'Действия',
             onSelected: (value) {
               if (value == 'activity') {
                 _showUserAccountActivity(context, ref);
@@ -2745,7 +2735,7 @@ class UserProfileScreen extends ConsumerWidget {
                 _refreshLatestLocation(context, ref);
               }
             },
-            itemBuilder: (_) => [
+            itemBuilder: (ctx) => [
               if (perms.hasPermission(PermissionKey.userRead)) ...[
                 const PopupMenuItem(
                   value: 'ping_gps',
@@ -2756,13 +2746,13 @@ class UserProfileScreen extends ConsumerWidget {
                     title: Text('Запросить GPS (Ping)'),
                   ),
                 ),
-                const PopupMenuItem(
+                PopupMenuItem(
                   value: 'refresh_gps',
                   child: ListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.gps_fixed, color: Colors.blue),
-                    title: Text('Обновить координаты'),
+                    leading: Icon(Icons.gps_fixed, color: AppTheme.accent(ctx)),
+                    title: const Text('Обновить координаты'),
                   ),
                 ),
               ],
@@ -2778,13 +2768,13 @@ class UserProfileScreen extends ConsumerWidget {
                 ),
             ],
           ),
+          const SizedBox(width: 12),
         ],
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 740),
+          child: IosAdaptiveBody(
             child: Column(
               children: [
                 const SizedBox(height: 16),
@@ -2908,7 +2898,7 @@ class UserProfileScreen extends ConsumerWidget {
                         }),
                       // Матрицу прав меняет только тот, кому это разрешено.
                       if (perms.hasPermission(PermissionKey.userManagePermissions))
-                        _buildActionButton(context, Icons.tune_rounded, 'Права\nдоступа', Colors.blueAccent, () {
+                        _buildActionButton(context, Icons.tune_rounded, 'Права\nдоступа', AppTheme.accent(context), () {
                           Navigator.push(
                             context,
                             MaterialPageRoute(
@@ -3012,23 +3002,23 @@ class UserProfileScreen extends ConsumerWidget {
         title = 'Запрос координат отправлен';
         subtitle = 'Сотрудник онлайн — координаты обновятся через несколько секунд. '
             'Дополнительно push на $apnsDevices устр.';
-        color = AppTheme.successGreen;
+        color = AppTheme.green(context);
         icon = Icons.check_circle_outline_rounded;
       } else if (isOnline) {
         title = 'Запрос координат отправлен';
         subtitle = 'Сотрудник онлайн — координаты обновятся через несколько секунд';
-        color = AppTheme.successGreen;
+        color = AppTheme.green(context);
         icon = Icons.check_circle_outline_rounded;
       } else if (apnsDevices > 0) {
         title = 'Push-уведомление отправлено';
         subtitle = 'Сотрудник не в сети — тихий push на $apnsDevices устр. '
             'Координаты придут, когда приложение проснётся (до 15 мин)';
-        color = AppTheme.warningOrange;
+        color = AppTheme.orange(context);
         icon = Icons.notifications_active_outlined;
       } else {
         title = 'Запрос отправлен';
         subtitle = 'Координаты обновятся при следующем подключении устройства';
-        color = AppTheme.primaryBlue;
+        color = AppTheme.accent(context);
         icon = Icons.wifi_rounded;
       }
 
@@ -3082,7 +3072,7 @@ class UserProfileScreen extends ConsumerWidget {
               Expanded(child: Text(msg)),
             ],
           ),
-          backgroundColor: AppTheme.warningOrange,
+          backgroundColor: AppTheme.orange(context),
           behavior: SnackBarBehavior.floating,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         ),
@@ -3090,7 +3080,7 @@ class UserProfileScreen extends ConsumerWidget {
     } catch (e) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Ошибка: $e'), backgroundColor: AppTheme.errorRed),
+        SnackBar(content: Text('Ошибка: $e'), backgroundColor: AppTheme.red(context)),
       );
     }
   }
@@ -3120,7 +3110,7 @@ class UserProfileScreen extends ConsumerWidget {
               '📍 ${lat.toStringAsFixed(5)}, ${lng.toStringAsFixed(5)}'
               '${device.isNotEmpty ? ' ($device)' : ''}',
             ),
-            backgroundColor: Colors.green,
+            backgroundColor: AppTheme.green(context),
           ),
         );
       }
@@ -3130,7 +3120,7 @@ class UserProfileScreen extends ConsumerWidget {
           ? (e.response?.data['detail'] ?? e.message)
           : e.message;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Координаты недоступны: $detail'), backgroundColor: Colors.orange),
+        SnackBar(content: Text('Координаты недоступны: $detail'), backgroundColor: AppTheme.orange(context)),
       );
     } catch (_) {}
   }
@@ -3164,17 +3154,17 @@ class UserProfileScreen extends ConsumerWidget {
     };
 
     // Цвета и иконки для типов действий
-    Color actionColor(String action) {
+    Color actionColor(BuildContext ctx, String action) {
       switch (action) {
         case 'login':
         case 'create':
-          return AppTheme.successGreen;
+          return AppTheme.green(ctx);
         case 'logout':
-          return AppTheme.warningOrange;
+          return AppTheme.orange(ctx);
         case 'delete':
-          return AppTheme.errorRed;
+          return AppTheme.red(ctx);
         default:
-          return Colors.indigo;
+          return AppTheme.systemIndigo;
       }
     }
 
@@ -3296,7 +3286,7 @@ class UserProfileScreen extends ConsumerWidget {
                     itemBuilder: (_, i) {
                       final row = items[i];
                       final action = row['action_type']?.toString() ?? 'update';
-                      final color = actionColor(action);
+                      final color = actionColor(ctx, action);
                       final icon = actionIcon(action);
                       final label = row['message']?.toString() ?? actionLabels[action] ?? action;
                       final ts = formatTimestamp(row['timestamp']?.toString());
@@ -3520,10 +3510,10 @@ class UserProfileScreen extends ConsumerWidget {
                       padding: const EdgeInsets.all(8),
                       margin: const EdgeInsets.only(bottom: 12),
                       decoration: BoxDecoration(
-                        color: AppTheme.errorRed.withAlpha(20),
+                        color: AppTheme.red(ctx).withAlpha(20),
                         borderRadius: BorderRadius.circular(8),
                       ),
-                      child: Text(errorMessage!, style: const TextStyle(color: AppTheme.errorRed, fontSize: 13)),
+                      child: Text(errorMessage!, style: TextStyle(color: AppTheme.red(ctx), fontSize: 13)),
                     ),
                   buildField(usernameCtrl, 'Логин', TextInputType.text, autocapitalize: false),
                   buildField(emailCtrl, 'Email', TextInputType.emailAddress, autocapitalize: false),
@@ -3633,7 +3623,7 @@ class UserProfileScreen extends ConsumerWidget {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text('Пользователь ${usernameCtrl.text.trim()} обновлён'),
-                          backgroundColor: AppTheme.successGreen,
+                          backgroundColor: AppTheme.green(context),
                         ),
                       );
                     }
@@ -3650,7 +3640,7 @@ class UserProfileScreen extends ConsumerWidget {
                     });
                   }
                 },
-                style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primaryBlue),
+                style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accent(ctx)),
                 child: isLoading
                     ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                     : const Text('Сохранить', style: TextStyle(color: Colors.white)),
@@ -3687,10 +3677,10 @@ class UserProfileScreen extends ConsumerWidget {
                     padding: const EdgeInsets.all(8),
                     margin: const EdgeInsets.only(bottom: 12),
                     decoration: BoxDecoration(
-                      color: AppTheme.errorRed.withAlpha(20),
+                      color: AppTheme.red(ctx).withAlpha(20),
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: Text(errorMessage!, style: const TextStyle(color: AppTheme.errorRed, fontSize: 13)),
+                    child: Text(errorMessage!, style: TextStyle(color: AppTheme.red(ctx), fontSize: 13)),
                   ),
                 TextField(
                   controller: passwordCtrl,
@@ -3732,7 +3722,7 @@ class UserProfileScreen extends ConsumerWidget {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text('Пароль ${user.username} изменён'),
-                          backgroundColor: AppTheme.successGreen,
+                          backgroundColor: AppTheme.green(context),
                         ),
                       );
                     }
@@ -3749,7 +3739,7 @@ class UserProfileScreen extends ConsumerWidget {
                     });
                   }
                 },
-                style: ElevatedButton.styleFrom(backgroundColor: AppTheme.warningOrange),
+                style: ElevatedButton.styleFrom(backgroundColor: AppTheme.orange(ctx)),
                 child: isLoading
                     ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                     : const Text('Сменить', style: TextStyle(color: Colors.white)),
@@ -3818,7 +3808,6 @@ class UserProfileScreen extends ConsumerWidget {
                       decoration: InputDecoration(
                         labelText: 'Новый начальник',
                         labelStyle: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140)),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                       ),
                       items: managers.map((m) {
                         final name = [m.lastName, m.firstName, m.middleName]
@@ -3861,7 +3850,7 @@ class UserProfileScreen extends ConsumerWidget {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
                                     content: Text('✅ Передано ${result.updatedCount} котельных → $newName'),
-                                    backgroundColor: AppTheme.successGreen,
+                                    backgroundColor: AppTheme.green(context),
                                   ),
                                 );
                               }
@@ -3874,7 +3863,7 @@ class UserProfileScreen extends ConsumerWidget {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
                                     content: Text('Ошибка: $detail'),
-                                    backgroundColor: AppTheme.errorRed,
+                                    backgroundColor: AppTheme.red(context),
                                   ),
                                 );
                               }
@@ -3882,7 +3871,7 @@ class UserProfileScreen extends ConsumerWidget {
                               setDialogState(() => isLoading = false);
                               if (context.mounted) {
                                 ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text('Ошибка: $e'), backgroundColor: AppTheme.errorRed),
+                                  SnackBar(content: Text('Ошибка: $e'), backgroundColor: AppTheme.red(context)),
                                 );
                               }
                             }

@@ -244,6 +244,11 @@ class _SelectWithCustomInputState extends State<SelectWithCustomInput> {
       context: context,
       isScrollControlled: true,
       showDragHandle: false,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
+      ),
       builder: (ctx) => _ValuePickerSheet(
         title: widget.label,
         values: widget.values,
@@ -340,6 +345,10 @@ class _ValuePickerSheetState extends State<_ValuePickerSheet> {
         children: [
           IosSheetHeader(
             title: widget.title,
+            icon: widget.multiple
+                ? Icons.checklist_rounded
+                : Icons.list_rounded,
+            iconColor: accent,
             actions: [
               if (widget.multiple)
                 TextButton(
@@ -393,11 +402,11 @@ class _ValuePickerSheetState extends State<_ValuePickerSheet> {
                   ),
                 for (final value in shown)
                   widget.multiple
-                      ? CheckboxListTile(
+                      ? SwitchListTile.adaptive(
                           value: _selected.contains(value),
                           title: Text(value),
                           onChanged: (on) => setState(() {
-                            if (on == true) {
+                            if (on) {
                               _selected.add(value);
                             } else {
                               _selected.remove(value);

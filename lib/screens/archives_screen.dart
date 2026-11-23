@@ -65,8 +65,7 @@ class _ArchivesScreenState extends ConsumerState<ArchivesScreen> {
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 820),
+              child: IosAdaptiveBody(
                 child: Column(
                   children: [
                     if (_summary.isNotEmpty) _buildSummary(context),

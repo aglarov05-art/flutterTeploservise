@@ -164,7 +164,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       );
       if (mounted) await _showExportResult(title, result);
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), isError: true);
     } finally {
       if (mounted) setState(() => _busyKind = null);
     }
@@ -178,14 +178,13 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   /// и её нужно сначала дозаполнить.
   Future<void> _showExportResult(String title, GisExportResult r) async {
     if (!r.hasStats) {
-      _toast('Файл готов. Загрузите его в личном кабинете ГИС ЖКХ.',
-          AppTheme.successGreen);
+      _toast('Файл готов. Загрузите его в личном кабинете ГИС ЖКХ.');
       return;
     }
 
     if (r.skipped == 0) {
       _toast('Файл готов: ${r.exported} записей. '
-          'Загрузите его в личном кабинете ГИС ЖКХ.', AppTheme.successGreen);
+          'Загрузите его в личном кабинете ГИС ЖКХ.');
       return;
     }
 
@@ -205,7 +204,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                   padding: const EdgeInsets.all(10),
                   margin: const EdgeInsets.only(bottom: 10),
                   decoration: BoxDecoration(
-                    color: Colors.orange.withAlpha(30),
+                    color: AppTheme.orange(ctx).withAlpha(30),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
@@ -221,14 +220,14 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                   style: const TextStyle(fontWeight: FontWeight.w600)),
               const SizedBox(height: 4),
               Text('Пропущено: ${r.skipped}',
-                  style: const TextStyle(color: AppTheme.warningOrange)),
+                  style: TextStyle(color: AppTheme.orange(ctx))),
               if (r.problems > 0) ...[
                 const SizedBox(height: 4),
                 // Документы без ЖКУ, тарифа или услуг портал отклонил бы
                 // (INT008207, INT008051), поэтому они вынесены в отдельный
                 // файл с причиной и подсказкой.
                 Text('В файле проблем: ${r.problems}',
-                    style: const TextStyle(color: AppTheme.errorRed)),
+                    style: TextStyle(color: AppTheme.red(ctx))),
               ],
               const SizedBox(height: 10),
               const Text(
@@ -286,7 +285,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         subject: 'Проблемные платежные документы',
       );
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), isError: true);
     } finally {
       if (mounted) setState(() => _busyKind = null);
     }
@@ -302,9 +301,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         mimeType: _mime,
         subject: title,
       );
-      _toast('Пустой шаблон сохранён', AppTheme.successGreen);
+      _toast('Пустой шаблон сохранён');
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), isError: true);
     } finally {
       if (mounted) setState(() => _busyKind = null);
     }
@@ -340,7 +339,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           );
       if (mounted) await _showResult(title, result);
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), isError: true);
     } finally {
       if (mounted) setState(() => _busyKind = null);
     }
@@ -489,8 +488,8 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                       ),
                       error: (e, _) => Text(
                         'Не удалось загрузить котельные: $e',
-                        style: const TextStyle(
-                            fontSize: 12, color: AppTheme.errorRed),
+                        style: TextStyle(
+                            fontSize: 12, color: AppTheme.red(ctx)),
                       ),
                       data: (list) => DropdownButtonFormField<int?>(
                         initialValue: boilerHouseId,
@@ -603,12 +602,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              _stat('Создано', r.created, AppTheme.successGreen),
-              _stat('Обновлено', r.updated, AppTheme.primaryBlue),
+              _stat('Создано', r.created, AppTheme.green(ctx)),
+              _stat('Обновлено', r.updated, AppTheme.accent(ctx)),
               if (r.skipped > 0)
-                _stat('Пропущено', r.skipped, AppTheme.warningOrange),
+                _stat('Пропущено', r.skipped, AppTheme.orange(ctx)),
               if (r.errorsTotal > 0)
-                _stat('Ошибок', r.errorsTotal, AppTheme.errorRed),
+                _stat('Ошибок', r.errorsTotal, AppTheme.red(ctx)),
               if (r.warnings.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 const Text('Замечания:',
@@ -623,9 +622,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
               ],
               if (r.errors.isNotEmpty) ...[
                 const SizedBox(height: 12),
-                const Text('Ошибки:',
+                Text('Ошибки:',
                     style: TextStyle(
-                        fontWeight: FontWeight.w600, color: AppTheme.errorRed)),
+                        fontWeight: FontWeight.w600, color: AppTheme.red(ctx))),
                 const SizedBox(height: 4),
                 ...r.errors.take(20).map(
                       (e) => Padding(
@@ -925,12 +924,13 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     }
   }
 
-  void _toast(String text, Color color) {
+  void _toast(String text, {bool isError = false}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(text),
-        backgroundColor: color,
+        backgroundColor:
+            isError ? AppTheme.red(context) : AppTheme.green(context),
         duration: const Duration(seconds: 4),
       ),
     );
@@ -978,8 +978,8 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         title: const Text('ГИС ЖКХ'),
         actions: [
           // Справочник исполнителей: от кого уходят ответы на обращения.
-          IconButton(
-            icon: const Icon(Icons.people_outline),
+          IosCircleIconButton(
+            icon: Icons.people_outline_rounded,
             tooltip: 'Исполнители ГИС ЖКХ',
             onPressed: () => Navigator.push(
               context,
@@ -987,10 +987,13 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                   builder: (_) => const GisExecutorsScreen()),
             ),
           ),
-          IconButton(
-            icon: const Icon(Icons.refresh),
+          const SizedBox(width: 6),
+          IosCircleIconButton(
+            icon: Icons.refresh_rounded,
+            tooltip: 'Обновить',
             onPressed: _busy ? null : () => ref.invalidate(gisTemplatesProvider),
           ),
+          const SizedBox(width: 12),
         ],
       ),
       body: templates.when(
@@ -1007,8 +1010,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           ),
         ),
         data: (list) => Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 820),
+          child: IosAdaptiveBody(
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
               children: [
@@ -1368,10 +1370,10 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     try {
       final service = ref.read(gisServiceProvider);
       await service.bindWorksTemplate(houseGuid, house['id'] as int);
-      _toast('Привязано к ${house['name']}', Colors.green);
+      _toast('Привязано к ${house['name']}');
       setState(() {}); // пересборка FutureBuilder
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), isError: true);
     } finally {
       if (mounted) setState(() => _busyKind = null);
     }
@@ -1560,68 +1562,52 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     try {
       final service = ref.read(gisServiceProvider);
       await service.bindPlanTemplate(workListGuid, house['id'] as int);
-      _toast('Привязано к ${house['name']}', Colors.green);
+      _toast('Привязано к ${house['name']}');
       setState(() {});
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), isError: true);
     } finally {
       if (mounted) setState(() => _busyKind = null);
     }
   }
 
   Future<void> _deleteWorksTemplate(String houseGuid) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Удалить шаблон?'),
-        content: const Text('Шаблон перечня работ будет удалён.'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Отмена')),
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Удалить',
-                  style: TextStyle(color: Colors.red))),
-        ],
-      ),
+    final confirm = await showIosConfirmDialog(
+      context,
+      title: 'Удалить шаблон?',
+      message: 'Шаблон перечня работ будет удалён.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
-    if (confirm != true) return;
+    if (!confirm) return;
     try {
       final service = ref.read(gisServiceProvider);
       await service.deleteWorksTemplate(houseGuid);
-      _toast('Шаблон удалён', Colors.green);
+      _toast('Шаблон удалён');
       setState(() {});
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), isError: true);
     }
   }
 
   Future<void> _deletePlanTemplate(String workListGuid) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Удалить шаблон?'),
-        content: const Text('Шаблон плана работ будет удалён.'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Отмена')),
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Удалить',
-                  style: TextStyle(color: Colors.red))),
-        ],
-      ),
+    final confirm = await showIosConfirmDialog(
+      context,
+      title: 'Удалить шаблон?',
+      message: 'Шаблон плана работ будет удалён.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
-    if (confirm != true) return;
+    if (!confirm) return;
     try {
       final service = ref.read(gisServiceProvider);
       await service.deletePlanTemplate(workListGuid);
-      _toast('Шаблон удалён', Colors.green);
+      _toast('Шаблон удалён');
       setState(() {});
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), isError: true);
     }
   }
 
@@ -1673,13 +1659,13 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                       if (errors.isNotEmpty) ...[
                         const SizedBox(height: 8),
                         Text('Ошибки: ${errors.length}',
-                            style: const TextStyle(color: Colors.red)),
+                            style: TextStyle(color: AppTheme.red(ctx))),
                         for (final e in errors)
                           Padding(
                             padding: const EdgeInsets.only(top: 2),
                             child: Text('• ${e['file']}: ${e['error']}',
-                                style: const TextStyle(
-                                    fontSize: 12, color: Colors.red)),
+                                style: TextStyle(
+                                    fontSize: 12, color: AppTheme.red(ctx))),
                           ),
                       ],
                       const SizedBox(height: 4),
@@ -1730,7 +1716,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                     });
                                   });
                                 } catch (e) {
-                                  _toast(_errorText(e), AppTheme.errorRed);
+                                  _toast(_errorText(e), isError: true);
                                 }
                               },
                             ),
@@ -1750,7 +1736,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         ),
       );
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), isError: true);
     } finally {
       if (mounted) setState(() => _busyKind = null);
     }
@@ -2004,40 +1990,32 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     try {
       final service = ref.read(gisServiceProvider);
       await service.bindReportTemplate(reportingPeriodGuid, house['id'] as int);
-      _toast('Привязано к ${house['name']}', Colors.green);
+      _toast('Привязано к ${house['name']}');
       setState(() {});
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), isError: true);
     } finally {
       if (mounted) setState(() => _busyKind = null);
     }
   }
 
   Future<void> _deleteReportTemplate(String reportingPeriodGuid) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Удалить шаблон?'),
-        content: const Text('Шаблон фиксации работ будет удалён.'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Отмена')),
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Удалить',
-                  style: TextStyle(color: Colors.red))),
-        ],
-      ),
+    final confirm = await showIosConfirmDialog(
+      context,
+      title: 'Удалить шаблон?',
+      message: 'Шаблон фиксации работ будет удалён.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
-    if (confirm != true) return;
+    if (!confirm) return;
     try {
       final service = ref.read(gisServiceProvider);
       await service.deleteReportTemplate(reportingPeriodGuid);
-      _toast('Шаблон удалён', Colors.green);
+      _toast('Шаблон удалён');
       setState(() {});
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), isError: true);
     }
   }
 
@@ -2088,13 +2066,13 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                       if (errors.isNotEmpty) ...[
                         const SizedBox(height: 8),
                         Text('Ошибки: ${errors.length}',
-                            style: const TextStyle(color: Colors.red)),
+                            style: TextStyle(color: AppTheme.red(ctx))),
                         for (final e in errors)
                           Padding(
                             padding: const EdgeInsets.only(top: 2),
                             child: Text('• ${e['file']}: ${e['error']}',
-                                style: const TextStyle(
-                                    fontSize: 12, color: Colors.red)),
+                                style: TextStyle(
+                                    fontSize: 12, color: AppTheme.red(ctx))),
                           ),
                       ],
                       const SizedBox(height: 4),
@@ -2145,7 +2123,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                     });
                                   });
                                 } catch (e) {
-                                  _toast(_errorText(e), AppTheme.errorRed);
+                                  _toast(_errorText(e), isError: true);
                                 }
                               },
                             ),
@@ -2165,7 +2143,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         ),
       );
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), isError: true);
     } finally {
       if (mounted) setState(() => _busyKind = null);
     }
@@ -2323,7 +2301,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                     });
                                   });
                                 } catch (e) {
-                                  _toast(_errorText(e), AppTheme.errorRed);
+                                  _toast(_errorText(e), isError: true);
                                 }
                               },
                             ),
@@ -2343,7 +2321,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         ),
       );
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), isError: true);
     } finally {
       if (mounted) setState(() => _busyKind = null);
     }

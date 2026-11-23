@@ -146,8 +146,7 @@ class _DataImportScreenState extends ConsumerState<DataImportScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Импорт данных')),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
+        child: IosAdaptiveBody(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
             children: [

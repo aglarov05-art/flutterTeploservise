@@ -75,27 +75,16 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
         state.assignedTo != null;
     if (!dirty) return true;
 
-    final answer = await showDialog<bool>(
-      context: context,
+    return showIosConfirmDialog(
+      context,
+      title: 'Выйти без сохранения?',
+      message: 'Инцидент не будет создан.',
+      cancelLabel: 'Продолжить',
+      confirmLabel: 'Выйти',
+      isDestructive: true,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Выйти без сохранения?'),
-        content: const Text('Инцидент не будет создан.',
-            style: TextStyle(fontSize: 13)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Продолжить'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Выйти'),
-          ),
-        ],
-      ),
+      icon: Icons.warning_amber_rounded,
     );
-    return answer == true;
   }
 
   Widget _buildDialog(
@@ -104,128 +93,177 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
     IncidentFormController controller,
     AsyncValue usersAsync,
   ) {
-    return Dialog(
-      backgroundColor: Colors.transparent,
+    final red = AppTheme.red(context);
+    final orange = AppTheme.orange(context);
+    final accent = AppTheme.accent(context);
+    final green = AppTheme.green(context);
+
+    return IosDialogShell(
+      maxWidth: 660,
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-      child: Container(
-        width: 500, // Matching other dialog widths
-        decoration: BoxDecoration(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          borderRadius: BorderRadius.circular(26),
-          border: Border.all(color: AppTheme.glassBorder(context), width: 0.9),
-          boxShadow: AppTheme.cardShadow(context),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // Header
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  IosCircleIconButton(
-                    icon: Icons.close_rounded,
-                    tooltip: 'Закрыть',
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                  Expanded(
-                    child: Text(
-                      'Новый инцидент',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.onSurface,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.25,
-                      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Header
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                IosCircleIconButton(
+                  icon: Icons.close_rounded,
+                  tooltip: 'Закрыть',
+                  onPressed: () => Navigator.pop(context),
+                ),
+                Expanded(
+                  child: Text(
+                    'Новый инцидент',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurface,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.25,
                     ),
                   ),
-                  state.isSaving
-                      ? const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 16),
-                          child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
-                        )
-                      : FilledButton(
-                          onPressed: () async {
-                            if (_formKey.currentState?.validate() ?? false) {
-                              final success = await controller.save();
-                              if (success && context.mounted) {
-                                Navigator.pop(context, true);
-                              }
+                ),
+                state.isSaving
+                    ? const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 16),
+                        child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                      )
+                    : FilledButton(
+                        onPressed: () async {
+                          if (_formKey.currentState?.validate() ?? false) {
+                            final success = await controller.save();
+                            if (success && context.mounted) {
+                              Navigator.pop(context, true);
                             }
-                          },
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                          ),
-                          child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
+                          }
+                        },
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
                         ),
-                ],
-              ),
+                        child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
+                      ),
+              ],
             ),
-            
-            // Content
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                child: Form(
-                  key: _formKey,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (state.errorMessage != null)
-                        Container(
-                          margin: const EdgeInsets.only(bottom: 16.0),
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: AppTheme.errorRed.withValues(alpha: 0.1),
-                            border: Border.all(color: AppTheme.errorRed),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.error_outline, color: AppTheme.errorRed),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  state.errorMessage!, 
-                                  style: const TextStyle(color: AppTheme.errorRed, fontWeight: FontWeight.bold)
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      _buildSectionTitle('Основная информация'),
-                      _buildContainer(
-                        child: Column(
+          ),
+          Divider(height: 0.75, thickness: 0.75, color: AppTheme.glassBorder(context)),
+
+          // Content
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (state.errorMessage != null)
+                      IosGlassCard(
+                        tintColor: red,
+                        borderRadius: 14,
+                        margin: const EdgeInsets.only(bottom: 16.0),
+                        padding: const EdgeInsets.all(12),
+                        child: Row(
                           children: [
-                            _buildRow(
-                              'Тип',
-                              state.title.isEmpty ? 'Инцидент' : state.title,
-                              icon: Icons.list,
-                              trailing: Icon(Icons.chevron_right, color: Theme.of(context).colorScheme.onSurface.withAlpha(97), size: 20),
-                              onTap: () => _showTypeSelector(context, state, controller),
-                            ),
-                            _buildDivider(),
-                            _buildDropdownRow<IncidentStatus>(
-                              'Статус',
-                              state.status,
-                              IncidentStatus.values.map((s) => DropdownMenuItem(value: s, child: Text(s.title, style: const TextStyle(color: AppTheme.errorRed)))).toList(),
-                              (v) { if (v != null) controller.updateStatus(v); },
-                              icon: Icons.flag,
-                            ),
-                            _buildDivider(),
-                            _buildDropdownRow<String>(
-                              'Серьёзность',
-                              state.severity,
-                              ['1', '2', '3'].map((s) => DropdownMenuItem(value: s, child: Text(s, style: const TextStyle(color: Color(0xFFFFA726))))).toList(),
-                              (v) { if (v != null) controller.updateSeverity(v); },
-                              icon: Icons.warning_amber_rounded,
+                            IosSquircleIcon(icon: Icons.error_outline_rounded, color: red, size: 28),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                state.errorMessage!,
+                                style: TextStyle(color: red, fontWeight: FontWeight.w600),
+                              ),
                             ),
                           ],
                         ),
                       ),
+                    _buildSectionTitle('Основная информация'),
+                    _buildContainer(
+                      child: Column(
+                        children: [
+                          _buildRow(
+                            'Тип',
+                            state.title.isEmpty ? 'Инцидент' : state.title,
+                            icon: Icons.list_rounded,
+                            trailing: Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(97), size: 20),
+                            onTap: () => _showTypeSelector(context, state, controller),
+                          ),
+                          _buildDivider(),
+                          _buildDropdownRow<IncidentStatus>(
+                            'Статус',
+                            state.status,
+                            IncidentStatus.values.map((s) => DropdownMenuItem(value: s, child: Text(s.title, style: TextStyle(color: red)))).toList(),
+                            (v) { if (v != null) controller.updateStatus(v); },
+                            icon: Icons.flag_rounded,
+                          ),
+                          _buildDivider(),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    IosSquircleIcon(icon: Icons.warning_amber_rounded, color: orange, size: 26),
+                                    const SizedBox(width: 10),
+                                    Text(
+                                      'Серьёзность',
+                                      style: TextStyle(
+                                        color: Theme.of(context).colorScheme.onSurface,
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                Row(
+                                  children: [
+                                    for (final item in [
+                                      ('1', '1 · Крит.', red),
+                                      ('2', '2 · Высок.', orange),
+                                      ('3', '3 · Обычн.', accent),
+                                    ]) ...[
+                                      Expanded(
+                                        child: GestureDetector(
+                                          onTap: () => controller.updateSeverity(item.$1),
+                                          child: AnimatedContainer(
+                                            duration: const Duration(milliseconds: 160),
+                                            padding: const EdgeInsets.symmetric(vertical: 8),
+                                            alignment: Alignment.center,
+                                            decoration: BoxDecoration(
+                                              color: state.severity == item.$1
+                                                  ? item.$3
+                                                  : item.$3.withAlpha(Theme.of(context).brightness == Brightness.dark ? 28 : 18),
+                                              borderRadius: BorderRadius.circular(12),
+                                              border: Border.all(
+                                                color: state.severity == item.$1 ? item.$3 : item.$3.withAlpha(90),
+                                              ),
+                                            ),
+                                            child: Text(
+                                              item.$2,
+                                              style: TextStyle(
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: state.severity == item.$1 ? Colors.white : item.$3,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      if (item.$1 != '3') const SizedBox(width: 8),
+                                    ],
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                       
                       const SizedBox(height: 16),
                       _buildSectionTitle('Сроки'),
@@ -298,7 +336,7 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
                                       const SizedBox(width: 4),
                                       GestureDetector(
                                         onTap: () => controller.updateFinishedAt(null),
-                                        child: const Icon(Icons.clear, color: Colors.red, size: 18),
+                                        child: Icon(Icons.close_rounded, color: red, size: 18),
                                       ),
                                     ],
                                   ],
@@ -308,12 +346,10 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
                             _buildDivider(),
                             // ─── Тумблер авто-завершения ───
                             _buildToggleRow(
-                              state.autoResolveOnFinish 
-                                ? 'Авто-завершение' 
-                                : 'Авто-завершение',
-                              Icons.check_circle_outline, 
-                              state.autoResolveOnFinish ? Colors.green : Colors.grey, 
-                              state.autoResolveOnFinish, 
+                              'Авто-завершение',
+                              Icons.check_circle_outline_rounded,
+                              state.autoResolveOnFinish ? green : Colors.blueGrey,
+                              state.autoResolveOnFinish,
                               (value) {
                                 // Если включают автозавершение и нет finishedAt — предлагаем задать
                                 if (value && state.finishedAt == null) {
@@ -335,15 +371,15 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
                       _buildContainer(
                         child: Column(
                           children: [
-                            _buildToggleRow('Остановить ГВС', Icons.water_drop, Colors.blue, state.stopHotWater, controller.updateStopHotWater),
+                            _buildToggleRow('Остановить ГВС', Icons.water_drop_rounded, accent, state.stopHotWater, controller.updateStopHotWater),
                             _buildDivider(),
-                            _buildToggleRow('Остановить отопление', Icons.local_fire_department, Colors.red, state.stopHeating, controller.updateStopHeating),
+                            _buildToggleRow('Остановить отопление', Icons.local_fire_department_rounded, red, state.stopHeating, controller.updateStopHeating),
                             _buildDivider(),
                             _buildRow(
                               'Затронутые дома',
                               'выбрано: ${state.affectedHouseIds.length}',
-                              icon: Icons.business,
-                              trailing: Icon(Icons.chevron_right, color: Theme.of(context).colorScheme.onSurface.withAlpha(97), size: 20),
+                              icon: Icons.apartment_rounded,
+                              trailing: Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(97), size: 20),
                               onTap: () => _showHouseSelector(context, ref, state, controller),
                             ),
                           ],
@@ -385,23 +421,45 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
                                 padding: EdgeInsets.all(16.0),
                                 child: Center(child: CircularProgressIndicator()),
                               ),
-                              error: (e, st) => Text('Ошибка: $e', style: const TextStyle(color: Colors.red)),
+                              error: (e, st) => Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Text('Ошибка: $e', style: TextStyle(color: red)),
+                              ),
                             ),
                             _buildDivider(),
-                            _buildDropdownRow<AudienceType>(
-                              'Уведомить (Пуш)',
-                              state.notificationConfig?.type ?? AudienceType.broadcast,
-                              [
-                                DropdownMenuItem(value: AudienceType.broadcast, child: Text('Всем пользователям', style: TextStyle(color: Theme.of(context).colorScheme.onSurface))),
-                                DropdownMenuItem(value: AudienceType.roleBased, child: Text('По ролям', style: TextStyle(color: Theme.of(context).colorScheme.onSurface))),
-                                DropdownMenuItem(value: AudienceType.userBased, child: Text('По пользователям', style: TextStyle(color: Theme.of(context).colorScheme.onSurface))),
-                              ],
-                              (v) {
-                                if (v != null) {
-                                  controller.updateNotificationConfig(NotificationConfig(type: v, userIds: state.notificationConfig?.userIds));
-                                }
-                              },
-                              icon: Icons.notifications_none,
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Уведомить (Пуш)',
+                                    style: TextStyle(
+                                      color: Theme.of(context).colorScheme.onSurface.withAlpha(155),
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  IosSegmentedControl<AudienceType>(
+                                    segments: const {
+                                      AudienceType.broadcast: 'Всем',
+                                      AudienceType.roleBased: 'По ролям',
+                                      AudienceType.userBased: 'Людям',
+                                    },
+                                    selected: state.notificationConfig?.type ?? AudienceType.broadcast,
+                                    onChanged: (v) {
+                                      controller.updateNotificationConfig(
+                                        NotificationConfig(
+                                          type: v,
+                                          userIds: state.notificationConfig?.userIds,
+                                          roleIds: state.notificationConfig?.roleIds,
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ],
+                              ),
                             ),
                             if (state.notificationConfig?.type == AudienceType.userBased) ...[
                               _buildDivider(),
@@ -455,7 +513,6 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
             ),
           ],
         ),
-      ),
     );
   }
 
@@ -593,13 +650,15 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
       backgroundColor: Theme.of(context).colorScheme.surface,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
       ),
       builder: (context) {
         return Consumer(
           builder: (context, modalRef, child) {
             final modalState = modalRef.watch(incidentFormControllerProvider(null));
             final selectedUserIds = Set<int>.from(modalState.notificationConfig?.userIds ?? []);
+            final allIds = users.map((u) => u.id).toList();
+            final allIncluded = allIds.isNotEmpty && allIds.every((id) => selectedUserIds.contains(id));
 
             return DraggableScrollableSheet(
               expand: false,
@@ -607,29 +666,23 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
               builder: (context, scrollController) {
                 return Column(
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.all(16.0),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'ВЫБОР ПОЛЬЗОВАТЕЛЕЙ',
-                            style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.bold),
-                          ),
-                          TextButton(
-                            onPressed: () {
-                              final allIds = users.map((u) => u.id).toList();
-                              final allIncluded = allIds.every((id) => selectedUserIds.contains(id));
-                              if (allIncluded) {
-                                controller.updateNotificationConfig(NotificationConfig(type: AudienceType.userBased, userIds: []));
-                              } else {
-                                controller.updateNotificationConfig(NotificationConfig(type: AudienceType.userBased, userIds: allIds));
-                              }
-                            },
-                            child: const Text('Выбрать всех', style: TextStyle(color: Colors.blue)),
-                          ),
-                        ],
-                      ),
+                    IosSheetHeader(
+                      title: 'Выбор пользователей',
+                      subtitle: 'Выбрано ${selectedUserIds.length} из ${users.length}',
+                      icon: Icons.group_rounded,
+                      iconColor: AppTheme.accent(context),
+                      actions: [
+                        TextButton(
+                          onPressed: () {
+                            if (allIncluded) {
+                              controller.updateNotificationConfig(NotificationConfig(type: AudienceType.userBased, userIds: []));
+                            } else {
+                              controller.updateNotificationConfig(NotificationConfig(type: AudienceType.userBased, userIds: allIds));
+                            }
+                          },
+                          child: Text(allIncluded ? 'Снять всех' : 'Выбрать всех'),
+                        ),
+                      ],
                     ),
                     Expanded(
                       child: ListView.builder(
@@ -638,12 +691,12 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
                         itemBuilder: (context, index) {
                           final user = users[index];
                           final isSelected = selectedUserIds.contains(user.id);
-                          return CheckboxListTile(
+                          return SwitchListTile.adaptive(
                             title: Text(user.formattedDisplayName.split(' • ').first, style: TextStyle(color: Theme.of(context).colorScheme.onSurface)),
                             subtitle: Text(user.role.name, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 12)),
                             value: isSelected,
                             onChanged: (v) {
-                              if (v == true) {
+                              if (v) {
                                 selectedUserIds.add(user.id);
                               } else {
                                 selectedUserIds.remove(user.id);
@@ -677,13 +730,15 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
       backgroundColor: Theme.of(context).colorScheme.surface,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
       ),
       builder: (context) {
         return Consumer(
           builder: (context, modalRef, child) {
             final modalState = modalRef.watch(incidentFormControllerProvider(null));
             final selectedRoles = Set<String>.from(modalState.notificationConfig?.roleIds ?? []);
+            final allRoles = UserRole.values.map((r) => r.serverValue).toList();
+            final allIncluded = allRoles.every((r) => selectedRoles.contains(r));
 
             return DraggableScrollableSheet(
               expand: false,
@@ -691,29 +746,23 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
               builder: (context, scrollController) {
                 return Column(
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.all(16.0),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'ВЫБОР РОЛЕЙ',
-                            style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.bold),
-                          ),
-                          TextButton(
-                            onPressed: () {
-                              final allRoles = UserRole.values.map((r) => r.serverValue).toList();
-                              final allIncluded = allRoles.every((r) => selectedRoles.contains(r));
-                              if (allIncluded) {
-                                controller.updateNotificationRoles([]);
-                              } else {
-                                controller.updateNotificationRoles(allRoles);
-                              }
-                            },
-                            child: const Text('Выбрать все', style: TextStyle(color: Colors.blue)),
-                          ),
-                        ],
-                      ),
+                    IosSheetHeader(
+                      title: 'Выбор ролей',
+                      subtitle: 'Выбрано ${selectedRoles.length} из ${UserRole.values.length}',
+                      icon: Icons.admin_panel_settings_rounded,
+                      iconColor: AppTheme.systemPurple,
+                      actions: [
+                        TextButton(
+                          onPressed: () {
+                            if (allIncluded) {
+                              controller.updateNotificationRoles([]);
+                            } else {
+                              controller.updateNotificationRoles(allRoles);
+                            }
+                          },
+                          child: Text(allIncluded ? 'Снять все' : 'Выбрать все'),
+                        ),
+                      ],
                     ),
                     Expanded(
                       child: ListView.builder(
@@ -722,11 +771,11 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
                         itemBuilder: (context, index) {
                           final role = UserRole.values[index];
                           final isSelected = selectedRoles.contains(role.serverValue);
-                          return CheckboxListTile(
+                          return SwitchListTile.adaptive(
                             title: Text(role.title, style: TextStyle(color: Theme.of(context).colorScheme.onSurface)),
                             value: isSelected,
                             onChanged: (v) {
-                              if (v == true) {
+                              if (v) {
                                 selectedRoles.add(role.serverValue);
                               } else {
                                 selectedRoles.remove(role.serverValue);
@@ -752,6 +801,7 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
   // ═══════════════════════════════════════════════════════════
 
   Widget _buildPhotosSection(IncidentFormState state, IncidentFormController controller) {
+    final accent = AppTheme.accent(context);
     return _buildContainer(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -763,24 +813,14 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               child: Row(
                 children: [
-                  Icon(Icons.add_a_photo, color: Colors.blue.withValues(alpha: 0.7), size: 20),
+                  IosSquircleIcon(icon: Icons.add_a_photo_rounded, color: accent, size: 28),
                   const SizedBox(width: 12),
-                  Text('Добавить фото', style: TextStyle(color: Colors.blue, fontSize: 15, fontWeight: FontWeight.w500)),
+                  Text('Добавить фото', style: TextStyle(color: accent, fontSize: 15, fontWeight: FontWeight.w600)),
                   const Spacer(),
                   if (state.pendingPhotoPaths.isNotEmpty)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: Colors.blue.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        '${state.pendingPhotoPaths.length}',
-                        style: const TextStyle(color: Colors.blue, fontSize: 13, fontWeight: FontWeight.w600),
-                      ),
-                    ),
+                    IosStatusPill(label: '${state.pendingPhotoPaths.length}', color: accent),
                   const SizedBox(width: 4),
-                  Icon(Icons.chevron_right, color: Theme.of(context).colorScheme.onSurface.withAlpha(97), size: 20),
+                  Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(97), size: 20),
                 ],
               ),
             ),
@@ -801,7 +841,7 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
                     child: Stack(
                       children: [
                         ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(12),
                           child: Image.file(
                             io.File(path),
                             width: 84,
@@ -812,17 +852,17 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
                                 width: 84,
                                 height: 84,
                                 decoration: BoxDecoration(
-                                  color: Colors.grey[800],
-                                  borderRadius: BorderRadius.circular(8),
+                                  color: AppTheme.subtleFill(context),
+                                  borderRadius: BorderRadius.circular(12),
                                 ),
-                                child: const Icon(Icons.broken_image, color: Colors.grey, size: 32),
+                                child: Icon(Icons.broken_image_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(110), size: 28),
                               );
                             },
                           ),
                         ),
                         Positioned(
-                          top: 2,
-                          right: 2,
+                          top: 3,
+                          right: 3,
                           child: GestureDetector(
                             onTap: () => controller.removePhoto(index),
                             child: Container(
@@ -831,7 +871,7 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
                                 color: Colors.black54,
                                 shape: BoxShape.circle,
                               ),
-                              child: const Icon(Icons.close, color: Colors.white, size: 14),
+                              child: const Icon(Icons.close_rounded, color: Colors.white, size: 14),
                             ),
                           ),
                         ),
@@ -849,24 +889,39 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
 
   Future<void> _pickPhoto(IncidentFormController controller) async {
     final picker = ImagePicker();
-    
+    final accent = AppTheme.accent(context);
+
     final source = await showModalBottomSheet<ImageSource>(
       context: context,
       backgroundColor: Theme.of(context).colorScheme.surface,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (context) => SafeArea(
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius))),
+      builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ListTile(
-              leading: const Icon(Icons.photo_library),
-              title: Text('Галерея', style: TextStyle(color: Theme.of(context).colorScheme.onSurface)),
-              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            IosSheetHeader(
+              title: 'Добавить фото',
+              icon: Icons.add_a_photo_rounded,
+              iconColor: accent,
             ),
-            ListTile(
-              leading: const Icon(Icons.camera_alt),
-              title: Text('Камера', style: TextStyle(color: Theme.of(context).colorScheme.onSurface)),
-              onTap: () => Navigator.pop(context, ImageSource.camera),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: IosGroupedSection(
+                children: [
+                  IosNavTile(
+                    icon: Icons.photo_library_rounded,
+                    iconColor: accent,
+                    title: 'Галерея',
+                    onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+                  ),
+                  IosNavTile(
+                    icon: Icons.camera_alt_rounded,
+                    iconColor: AppTheme.systemMint,
+                    title: 'Камера',
+                    onTap: () => Navigator.pop(ctx, ImageSource.camera),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -926,7 +981,7 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
                   children: List.generate(totalBoilers, (index) {
                     final boilerNumber = index + 1;
                     final isInactive = state.inactiveBoilers.contains(boilerNumber);
-                    // Чипы ВСЕГДА кликабельны
+                    final chipColor = isInactive ? AppTheme.red(context) : AppTheme.green(context);
                     return GestureDetector(
                       onTap: () => controller.toggleBoiler(boilerNumber, totalBoilers: totalBoilers),
                       child: AnimatedContainer(
@@ -934,25 +989,19 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
                         curve: Curves.easeInOut,
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                         decoration: BoxDecoration(
-                          color: isInactive
-                              ? Colors.red.shade900.withAlpha(60)
-                              : Colors.green.shade900.withAlpha(60),
-                          borderRadius: BorderRadius.circular(20),
+                          color: chipColor.withAlpha(Theme.of(context).brightness == Brightness.dark ? 45 : 26),
+                          borderRadius: BorderRadius.circular(18),
                           border: Border.all(
-                            color: isInactive
-                                ? Colors.red.shade600
-                                : Colors.green.shade600,
-                            width: 1.5,
+                            color: chipColor.withAlpha(160),
+                            width: 1.2,
                           ),
                         ),
                         child: Text(
                           'Котёл $boilerNumber',
                           style: TextStyle(
-                            color: isInactive
-                                    ? Colors.red.shade300
-                                    : Colors.green.shade400,
+                            color: chipColor,
                             fontSize: 13,
-                            fontWeight: isInactive ? FontWeight.w700 : FontWeight.w500,
+                            fontWeight: isInactive ? FontWeight.w700 : FontWeight.w600,
                           ),
                         ),
                       ),
@@ -968,28 +1017,24 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 child: Row(
                   children: [
-                    Icon(
-                      state.supplyFullyStopped
+                    IosSquircleIcon(
+                      icon: state.supplyFullyStopped
                           ? Icons.cancel_outlined
-                          : Icons.check_circle_outline,
-                      color: state.supplyFullyStopped ? Colors.red : Colors.green,
-                      size: 20,
+                          : Icons.check_circle_outline_rounded,
+                      color: state.supplyFullyStopped ? AppTheme.red(context) : AppTheme.green(context),
+                      size: 28,
                     ),
                     const SizedBox(width: 12),
                     Text(
                       'Услуги поступают',
-                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15),
+                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15, fontWeight: FontWeight.w500),
                     ),
                     const Spacer(),
-                    Switch(
+                    Switch.adaptive(
                       value: !state.supplyFullyStopped,
                       onChanged: (state.inactiveBoilers.length >= totalBoilers && totalBoilers > 0)
                           ? null
                           : (value) => controller.updateSupplyFullyStopped(!value, totalBoilers: totalBoilers),
-                      activeThumbColor: Theme.of(context).colorScheme.surface,
-                      activeTrackColor: Colors.green,
-                      inactiveThumbColor: Colors.red.shade400,
-                      inactiveTrackColor: Colors.red.shade900.withAlpha(100),
                     ),
                   ],
                 ),
@@ -1007,58 +1052,48 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
   Widget _buildBoilerStatusBanner(IncidentFormState state, int totalBoilers) {
     if (totalBoilers == 0) return const SizedBox.shrink();
 
-    final Color bgColor;
-    final Color textColor;
-    final String emoji;
+    final Color toneColor;
+    final IconData statusIcon;
     final String statusText;
     final String subText;
 
     if (state.supplyFullyStopped) {
-      bgColor = Colors.red.withAlpha(30);
-      textColor = Colors.red.shade300;
-      emoji = '🔴';
+      toneColor = AppTheme.red(context);
+      statusIcon = Icons.error_rounded;
       statusText = 'Полная остановка';
       subText = 'Подача полностью прекращена';
     } else if (state.inactiveBoilers.isEmpty) {
-      bgColor = Colors.green.withAlpha(25);
-      textColor = Colors.green.shade400;
-      emoji = '🟢';
+      toneColor = AppTheme.green(context);
+      statusIcon = Icons.check_circle_rounded;
       statusText = 'Все котлы работают';
       subText = 'Подача в штатном режиме';
     } else if (state.inactiveBoilers.length >= totalBoilers) {
-      bgColor = Colors.red.withAlpha(30);
-      textColor = Colors.red.shade300;
-      emoji = '🔴';
+      toneColor = AppTheme.red(context);
+      statusIcon = Icons.error_rounded;
       statusText = 'Полная остановка';
       subText = 'Все $totalBoilers котлов не работают';
     } else {
-      bgColor = Colors.orange.withAlpha(30);
-      textColor = Colors.orange.shade300;
-      emoji = '🟠';
+      toneColor = AppTheme.orange(context);
+      statusIcon = Icons.warning_amber_rounded;
       statusText = 'Частичная остановка';
       subText = '${state.inactiveBoilers.length} из $totalBoilers котлов не работает';
     }
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 250),
-      curve: Curves.easeInOut,
+    return IosGlassCard(
+      tintColor: toneColor,
+      borderRadius: 14,
       margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: textColor.withAlpha(80)),
-      ),
       child: Row(
         children: [
-          Text(emoji, style: const TextStyle(fontSize: 18)),
+          IosSquircleIcon(icon: statusIcon, color: toneColor, size: 28),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(statusText, style: TextStyle(color: textColor, fontWeight: FontWeight.w600, fontSize: 13)),
-                Text(subText, style: TextStyle(color: textColor.withAlpha(180), fontSize: 11)),
+                Text(statusText, style: TextStyle(color: toneColor, fontWeight: FontWeight.w700, fontSize: 13)),
+                Text(subText, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(165), fontSize: 11.5)),
               ],
             ),
           ),
@@ -1094,45 +1129,34 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
       backgroundColor: Theme.of(context).colorScheme.surface,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
       ),
       builder: (context) {
         return Consumer(
           builder: (context, modalRef, child) {
             final modalState = modalRef.watch(incidentFormControllerProvider(null));
+            final allSelected = relevantHouses.every((h) => modalState.affectedHouseIds.contains(h.id));
             return DraggableScrollableSheet(
               expand: false,
               initialChildSize: 0.7,
               builder: (context, scrollController) {
                 return Column(
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.all(16.0),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'ЗАТРОНУТЫЕ ДОМА',
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.onSurface,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: () {
-                              controller.toggleAllHouses(
-                                relevantHouses.map((h) => h.id).toList(),
-                              );
-                            },
-                            child: Text(
-                              relevantHouses.every((h) => modalState.affectedHouseIds.contains(h.id))
-                                  ? 'Снять все'
-                                  : 'Выбрать все',
-                              style: const TextStyle(color: Colors.blue),
-                            ),
-                          ),
-                        ],
-                      ),
+                    IosSheetHeader(
+                      title: 'Затронутые дома',
+                      subtitle: 'Выбрано ${modalState.affectedHouseIds.length} из ${relevantHouses.length}',
+                      icon: Icons.apartment_rounded,
+                      iconColor: AppTheme.accent(context),
+                      actions: [
+                        TextButton(
+                          onPressed: () {
+                            controller.toggleAllHouses(
+                              relevantHouses.map((h) => h.id).toList(),
+                            );
+                          },
+                          child: Text(allSelected ? 'Снять все' : 'Выбрать все'),
+                        ),
+                      ],
                     ),
                     Expanded(
                       child: ListView.builder(
@@ -1141,7 +1165,7 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
                         itemBuilder: (context, index) {
                           final house = relevantHouses[index];
                           final isSelected = modalState.affectedHouseIds.contains(house.id);
-                          return CheckboxListTile(
+                          return SwitchListTile.adaptive(
                             title: Text(
                               house.name,
                               style: TextStyle(color: Theme.of(context).colorScheme.onSurface),

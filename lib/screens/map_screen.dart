@@ -21,7 +21,6 @@ import 'incident_reports_screen.dart';
 import 'reports_screen.dart';
 import 'custom_report_screen.dart';
 import 'accounts_list_screen.dart';
-import 'payment_documents_screen.dart';
 import '../providers/offline_edit_permission.dart';
 import '../widgets/connectivity_banner.dart';
 import '../providers/map_providers.dart';
@@ -330,7 +329,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       if (!perms.hasPermission(PermissionKey.boilerHouseCreate)) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Нет прав на создание котельных'), backgroundColor: Colors.red),
+            SnackBar(content: const Text('Нет прав на создание котельных'), backgroundColor: AppTheme.red(context)),
           );
         }
         return;
@@ -353,7 +352,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       if (!perms.hasPermission(PermissionKey.savedLocationCreate)) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Нет прав на создание адресов'), backgroundColor: Colors.red),
+            SnackBar(content: const Text('Нет прав на создание адресов'), backgroundColor: AppTheme.red(context)),
           );
         }
         return;
@@ -554,7 +553,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     _buildTopButton(
                       label: 'Журнал',
                       icon: Icons.assignment_outlined,
-                      color: AppTheme.successGreen,
+                      color: AppTheme.green(context),
                       onTap: () {
                         Navigator.push(
                           context,
@@ -579,7 +578,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       Widget button = _buildTopButton(
                         label: 'Инциденты',
                         icon: Icons.chat_outlined,
-                        color: activeCount > 0 ? AppTheme.errorRed : AppTheme.successGreen,
+                        color: activeCount > 0 ? AppTheme.red(context) : AppTheme.green(context),
                         badgeCount: activeCount,
                         onTap: () {
                           Navigator.push(
@@ -742,13 +741,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
       ),
       if (perms.hasPermission(PermissionKey.accountRead))
         MapMenuEntry(
-          icon: Icons.receipt_long_outlined,
-          label: 'Платёжные документы',
-          accentColor: const Color(0xFFAF52DE),
+          icon: Icons.receipt_long_rounded,
+          label: 'Документы и оплаты',
+          accentColor: const Color(0xFF5856D6),
           onTap: () {
             Navigator.push(
               context,
-              MaterialPageRoute(builder: (_) => const PaymentDocumentsScreen()),
+              MaterialPageRoute(
+                builder: (_) => const SettingsScreen(standaloneCategoryId: 'documents'),
+              ),
             );
           },
         ),
@@ -848,7 +849,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         return Container(
           decoration: BoxDecoration(
             color: Theme.of(context).scaffoldBackgroundColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
             border: Border(
               top: BorderSide(
                 color: AppTheme.glassBorder(context),
@@ -1042,7 +1043,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         if (loc.boilerHouseId == bh.id && loc.latitude != 0 && loc.longitude != 0) {
           polylines.add(Polyline(
             points: [bhPoint, LatLng(loc.latitude, loc.longitude)],
-            color: Colors.green.withValues(alpha: 0.6),
+            color: AppTheme.green(context).withValues(alpha: 0.6),
             strokeWidth: 2.0,
           ));
         }
@@ -1056,6 +1057,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
   // --------------------------------------------------------------------------
   List<Marker> _buildUserMarkers(UsersState usersState) {
     final markers = <Marker>[];
+    final green = AppTheme.green(context);
     
     for (final user in usersState.users) {
       if (!usersState.hasLocationFor(user.id)) continue;
@@ -1075,14 +1077,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
             child: Container(
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: isOnline ? Colors.green : Colors.grey.shade600,
+                color: isOnline ? green : Colors.grey.shade600,
                 border: Border.all(
                   color: Colors.white,
                   width: 2.5,
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: (isOnline ? Colors.green : Colors.grey).withAlpha(100),
+                    color: (isOnline ? green : Colors.grey).withAlpha(100),
                     blurRadius: 8,
                     spreadRadius: 2,
                   ),
@@ -1117,120 +1119,118 @@ class _MapScreenState extends ConsumerState<MapScreen>
   void _showUserLocationPopup(dynamic user, bool isOnline, DateTime? lastSeen) {
     final theme = Theme.of(context);
     final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
+    final statusLabel = isOnline
+        ? 'Онлайн'
+        : (lastSeen != null ? 'Был(а) ${_formatLastSeen(lastSeen)}' : 'Оффлайн');
+
     showModalBottomSheet(
       context: context,
       backgroundColor: theme.colorScheme.surface,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
       ),
       builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 38,
-                height: 4,
-                margin: const EdgeInsets.only(bottom: 16),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.onSurface.withAlpha(55),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              CircleAvatar(
-                radius: 28,
-                backgroundColor: isOnline ? green : Colors.grey.shade600,
-                child: Text(
-                  _getUserInitials(user.formattedDisplayName),
-                  style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w700),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                user.formattedDisplayName,
-                style: TextStyle(
-                  color: theme.colorScheme.onSurface,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.3,
-                ),
-              ),
-              const SizedBox(height: 8),
-              IosStatusPill(
-                label: isOnline
-                    ? 'Онлайн'
-                    : (lastSeen != null ? 'Был(а) ${_formatLastSeen(lastSeen)}' : 'Оффлайн'),
-                color: isOnline ? green : Colors.grey,
-                showDot: true,
-              ),
-              const SizedBox(height: 18),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      icon: const Icon(Icons.my_location_rounded, size: 18),
-                      label: const Text('Запросить GPS'),
-                      onPressed: () async {
-                        final messenger = ScaffoldMessenger.of(context);
-                        Navigator.pop(ctx);
-                        try {
-                          final res = await ref.read(userServiceProvider).pingUserLocation(user.id as int);
-                          messenger.showSnackBar(
-                            SnackBar(
-                              content: Text('📍 ${res['message'] ?? 'Запрос GPS отправлен'}'),
-                              backgroundColor: Colors.teal,
-                            ),
-                          );
-                        } catch (e) {
-                        messenger.showSnackBar(
-                          SnackBar(content: Text('Не удалось запросить GPS: $e'), backgroundColor: Colors.orange),
-                        );
-                      }
-                    },
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton.icon(
-                    icon: const Icon(Icons.refresh, size: 18),
-                    label: const Text('Обновить'),
-                    onPressed: () async {
-                      final messenger = ScaffoldMessenger.of(context);
-                      Navigator.pop(ctx);
-                      try {
-                        final loc = await ref.read(userServiceProvider).getLatestUserLocation(user.id as int);
-                        final newLat = (loc['latitude'] as num?)?.toDouble();
-                        final newLng = (loc['longitude'] as num?)?.toDouble();
-                        if (newLat != null && newLng != null) {
-                          ref.read(usersWithPresenceProvider.notifier).updateUserLocation(
-                                user.id as int,
-                                newLat,
-                                newLng,
-                                timestamp: loc['timestamp'] != null
-                                    ? DateTime.tryParse(loc['timestamp'].toString())
-                                    : null,
-                              );
-                          messenger.showSnackBar(
-                            SnackBar(
-                              content: Text('📍 ${newLat.toStringAsFixed(5)}, ${newLng.toStringAsFixed(5)}'),
-                              backgroundColor: Colors.green,
-                            ),
-                          );
-                        }
-                      } catch (e) {
-                        messenger.showSnackBar(
-                          SnackBar(content: Text('Координаты недоступны: $e'), backgroundColor: Colors.orange),
-                        );
-                      }
-                    },
-                  ),
-                ),
-              ],
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IosSheetHeader(
+              title: user.formattedDisplayName,
+              subtitle: statusLabel,
+              icon: Icons.person_pin_circle_rounded,
+              iconColor: isOnline ? green : Colors.grey,
+              onClose: () => Navigator.pop(ctx),
             ),
-            const SizedBox(height: 8),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircleAvatar(
+                    radius: 28,
+                    backgroundColor: isOnline ? green : Colors.grey.shade600,
+                    child: Text(
+                      _getUserInitials(user.formattedDisplayName),
+                      style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  IosStatusPill(
+                    label: statusLabel,
+                    color: isOnline ? green : Colors.grey,
+                    showDot: true,
+                  ),
+                  const SizedBox(height: 18),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          icon: const Icon(Icons.my_location_rounded, size: 18),
+                          label: const Text('Запросить GPS'),
+                          onPressed: () async {
+                            final messenger = ScaffoldMessenger.of(context);
+                            Navigator.pop(ctx);
+                            try {
+                              final res = await ref.read(userServiceProvider).pingUserLocation(user.id as int);
+                              messenger.showSnackBar(
+                                SnackBar(
+                                  content: Text('📍 ${res['message'] ?? 'Запрос GPS отправлен'}'),
+                                  backgroundColor: Colors.teal,
+                                ),
+                              );
+                            } catch (e) {
+                              messenger.showSnackBar(
+                                SnackBar(content: Text('Не удалось запросить GPS: $e'), backgroundColor: orange),
+                              );
+                            }
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton.icon(
+                          icon: const Icon(Icons.refresh, size: 18),
+                          label: const Text('Обновить'),
+                          onPressed: () async {
+                            final messenger = ScaffoldMessenger.of(context);
+                            Navigator.pop(ctx);
+                            try {
+                              final loc = await ref.read(userServiceProvider).getLatestUserLocation(user.id as int);
+                              final newLat = (loc['latitude'] as num?)?.toDouble();
+                              final newLng = (loc['longitude'] as num?)?.toDouble();
+                              if (newLat != null && newLng != null) {
+                                ref.read(usersWithPresenceProvider.notifier).updateUserLocation(
+                                      user.id as int,
+                                      newLat,
+                                      newLng,
+                                      timestamp: loc['timestamp'] != null
+                                          ? DateTime.tryParse(loc['timestamp'].toString())
+                                          : null,
+                                    );
+                                messenger.showSnackBar(
+                                  SnackBar(
+                                    content: Text('📍 ${newLat.toStringAsFixed(5)}, ${newLng.toStringAsFixed(5)}'),
+                                    backgroundColor: green,
+                                  ),
+                                );
+                              }
+                            } catch (e) {
+                              messenger.showSnackBar(
+                                SnackBar(content: Text('Координаты недоступны: $e'), backgroundColor: orange),
+                              );
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ),
+            ),
           ],
-        ),
         ),
       ),
     );
@@ -1255,7 +1255,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     return switch (status) {
       'full'    => const Color(0xFFE53935), // насыщенный красный
       'partial' => const Color(0xFFFB8C00), // насыщенный оранжевый
-      _         => AppTheme.primaryBlue,    // стандартный синий (нет инцидента)
+      _         => AppTheme.accent(context), // стандартный синий (нет инцидента)
     };
   }
 
@@ -1324,7 +1324,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
               decoration: BoxDecoration(
                 // Цвет дома — идентично iOS HouseAnnotation (per-location)
                 color: locColorStatus == 'normal'
-                    ? AppTheme.successGreen
+                    ? AppTheme.green(context)
                     : _pinColorFromStatus(locColorStatus),
                 shape: BoxShape.circle,
                 border: Border.all(
@@ -1468,16 +1468,16 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       _buildCalloutRow('👥', 'Жильцов всего: $totalResidents'),
                       const SizedBox(height: 5),
                       if (!hasIncident)
-                        _buildStatusRow('✅', 'Норма', AppTheme.successGreen)
+                        _buildStatusRow('✅', 'Норма', AppTheme.green(context))
                       else ...[
-                        _buildStatusRow('⚠️', 'Есть инциденты', AppTheme.warningOrange),
+                        _buildStatusRow('⚠️', 'Есть инциденты', AppTheme.orange(context)),
                         if (residentsWithoutHeating > 0) ...[
                           const SizedBox(height: 2),
-                          _buildStatusRow('⚠️', 'Без отопл.: $residentsWithoutHeating чел.', AppTheme.errorRed),
+                          _buildStatusRow('⚠️', 'Без отопл.: $residentsWithoutHeating чел.', AppTheme.red(context)),
                         ],
                         if (residentsWithoutHotWater > 0) ...[
                           const SizedBox(height: 2),
-                          _buildStatusRow('⚠️', 'Без ГВС: $residentsWithoutHotWater чел.', AppTheme.errorRed),
+                          _buildStatusRow('⚠️', 'Без ГВС: $residentsWithoutHotWater чел.', AppTheme.red(context)),
                         ],
                       ],
                       // Кнопка 2GIS
@@ -1594,14 +1594,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           _buildCalloutRow('👥', 'Жильцов: ${loc.residentsCount ?? 0}'),
                           const SizedBox(height: 5),
                           if (servicesProvided)
-                            _buildStatusRow('✅', 'Услуги подаются', AppTheme.successGreen)
+                            _buildStatusRow('✅', 'Услуги подаются', AppTheme.green(context))
                           else ...[
                             if (hotWaterStopped) ...[
-                              _buildStatusRow('🚫', 'ГВС отключено', AppTheme.errorRed),
+                              _buildStatusRow('🚫', 'ГВС отключено', AppTheme.red(context)),
                               const SizedBox(height: 2),
                             ],
                             if (heatingStopped) ...[
-                              _buildStatusRow('🚫', 'Отопление отключено', AppTheme.errorRed),
+                              _buildStatusRow('🚫', 'Отопление отключено', AppTheme.red(context)),
                               const SizedBox(height: 2),
                             ],
                             if (residentsAffected > 0) ...[
@@ -1612,7 +1612,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                                     : hotWaterStopped
                                         ? 'Без ГВС: $residentsAffected чел.'
                                         : 'Без отопления: $residentsAffected чел.',
-                                AppTheme.warningOrange,
+                                AppTheme.orange(context),
                               ),
                               const SizedBox(height: 2),
                             ],
@@ -2138,7 +2138,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       child: Row(
         children: [
           IconButton(
-            icon: const Icon(Icons.arrow_back_ios, color: AppTheme.primaryBlue, size: 20),
+            icon: Icon(Icons.arrow_back_ios, color: AppTheme.accent(context), size: 20),
             onPressed: _clearBoilerHouseFilter,
             tooltip: 'Показать все',
           ),
@@ -2210,7 +2210,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 return Container(
                   decoration: BoxDecoration(
                     color: Theme.of(context).scaffoldBackgroundColor,
-                    borderRadius: const BorderRadius.vertical(top: Radius.circular(25)),
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
                   ),
                   child: Column(
                     children: [
@@ -2262,93 +2262,80 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   Widget _buildBottomSheetHeader(SavedLocationResponse loc) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              IconButton(
-                icon: Icon(Icons.arrow_back_ios_new, color: Theme.of(context).colorScheme.onSurface, size: 20),
-                onPressed: () => Navigator.pop(context),
-              ),
-              Row(
+    return IosSheetHeader(
+      title: loc.name,
+      icon: Icons.home_rounded,
+      iconColor: AppTheme.green(context),
+      actions: [
+        IosCirclePopupMenuButton<String>(
+          icon: Icons.more_horiz_rounded,
+          tooltip: 'Действия',
+          size: 32,
+          iconSize: 18,
+          onSelected: (value) async {
+            switch (value) {
+              case 'edit':
+                Navigator.pop(context);
+                _editLocation(loc);
+                break;
+              case 'delete':
+                Navigator.pop(context);
+                _deleteLocation(loc);
+                break;
+            }
+          },
+          itemBuilder: (ctx) => [
+            const PopupMenuItem(
+              value: 'edit',
+              child: Row(
                 children: [
-                  PopupMenuButton<String>(
-                    icon: Icon(Icons.more_horiz, color: Theme.of(context).colorScheme.onSurface, size: 24),
-                    onSelected: (value) async {
-                      switch (value) {
-                        case 'edit':
-                          Navigator.pop(context);
-                          _editLocation(loc);
-                          break;
-                        case 'delete':
-                          Navigator.pop(context);
-                          _deleteLocation(loc);
-                          break;
-                      }
-                    },
-                    itemBuilder: (context) => [
-                      const PopupMenuItem(
-                        value: 'edit',
-                        child: Row(
-                          children: [
-                            Icon(Icons.edit_outlined, size: 20),
-                            SizedBox(width: 8),
-                            Text('Редактировать'),
-                          ],
-                        ),
-                      ),
-                      const PopupMenuItem(
-                        value: 'delete',
-                        child: Row(
-                          children: [
-                            Icon(Icons.delete_outline, size: 20, color: Colors.redAccent),
-                            SizedBox(width: 8),
-                            Text('Удалить', style: TextStyle(color: Colors.redAccent)),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  IconButton(
-                    icon: Icon(Icons.warning_amber_rounded, color: Theme.of(context).colorScheme.onSurface, size: 24),
-                    onPressed: () async {
-                      final result = await showDialog<bool>(
-                        context: context,
-                        // ctx вместо context: внутренний builder затенял внешний
-                        // context, и проверка context.mounted ниже относилась к
-                        // уже закрытому диалогу, а не к экрану.
-                        builder: (ctx) => HouseIncidentFormDialog(house: loc),
-                      );
-                      if (result == true && mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Инцидент создан')),
-                        );
-                      }
-                    },
-                  ),
+                  Icon(Icons.edit_outlined, size: 20),
+                  SizedBox(width: 8),
+                  Text('Редактировать'),
                 ],
               ),
-            ],
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 100),
-            child: Text(
-              loc.name,
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.bold, fontSize: 16),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
             ),
-          ),
-        ],
-      ),
+            PopupMenuItem(
+              value: 'delete',
+              child: Row(
+                children: [
+                  Icon(Icons.delete_outline, size: 20, color: AppTheme.red(ctx)),
+                  const SizedBox(width: 8),
+                  Text('Удалить', style: TextStyle(color: AppTheme.red(ctx))),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(width: 6),
+        IosCircleIconButton(
+          icon: Icons.warning_amber_rounded,
+          tooltip: 'Создать инцидент',
+          iconColor: AppTheme.orange(context),
+          size: 32,
+          iconSize: 18,
+          onPressed: () async {
+            final result = await showDialog<bool>(
+              context: context,
+              // ctx вместо context: внутренний builder затенял внешний
+              // context, и проверка context.mounted ниже относилась к
+              // уже закрытому диалогу, а не к экрану.
+              builder: (ctx) => HouseIncidentFormDialog(house: loc),
+            );
+            if (result == true && mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Инцидент создан')),
+              );
+            }
+          },
+        ),
+      ],
     );
   }
 
   Widget _buildHouseInfoSection(SavedLocationResponse loc) {
+    final accent = AppTheme.accent(context);
+    final orange = AppTheme.orange(context);
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -2360,7 +2347,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         children: [
           Row(
             children: [
-              const Icon(Icons.apartment, color: AppTheme.primaryBlue, size: 24),
+              Icon(Icons.apartment, color: accent, size: 24),
               const SizedBox(width: 8),
               Text(
                 'Информация о доме',
@@ -2397,9 +2384,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Icon(Icons.water_drop, color: Colors.blue, size: 16),
+                              Icon(Icons.water_drop, color: accent, size: 16),
                               const SizedBox(width: 4),
-                              const Text('ГВС', style: TextStyle(color: Colors.blue, fontSize: 15, fontWeight: FontWeight.bold)),
+                              Text('ГВС', style: TextStyle(color: accent, fontSize: 15, fontWeight: FontWeight.bold)),
                             ],
                           ),
                         ],
@@ -2407,9 +2394,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Icon(Icons.local_fire_department, color: Colors.orange, size: 16),
+                              Icon(Icons.local_fire_department, color: orange, size: 16),
                               const SizedBox(width: 4),
-                              const Text('Отопление', style: TextStyle(color: Colors.orange, fontSize: 15, fontWeight: FontWeight.bold)),
+                              Text('Отопление', style: TextStyle(color: orange, fontSize: 15, fontWeight: FontWeight.bold)),
                             ],
                           ),
                         ],
@@ -2472,7 +2459,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
           _buildInfoLabel('УК/УО'),
           Row(
             children: [
-              const Icon(Icons.work, color: AppTheme.successGreen, size: 20),
+              Icon(Icons.work, color: AppTheme.green(context), size: 20),
               const SizedBox(width: 8),
               Text(
                 loc.managementCompanyName ?? 'Не указана',
@@ -2515,7 +2502,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Icon(Icons.navigation_rounded, color: Colors.red, size: 16),
+            Icon(Icons.navigation_rounded, color: AppTheme.red(context), size: 16),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
@@ -2543,7 +2530,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Icon(Icons.file_copy, color: Colors.blue, size: 16),
+            Icon(Icons.file_copy, color: AppTheme.accent(context), size: 16),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
@@ -2558,6 +2545,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   Widget _buildBoilerHouseSection(BoilerHouseResponse bh, MapDataState data) {
+    final accent = AppTheme.accent(context);
+    final green = AppTheme.green(context);
+    final red = AppTheme.red(context);
     // Check for active incidents
     final activeIncidents = data.incidents.where((inc) => 
       inc.boilerHouseId == bh.id && 
@@ -2577,8 +2567,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
         children: [
           Row(
             children: [
-              Icon(Icons.local_fire_department, color: Colors.orange, size: 24),
-              SizedBox(width: 8),
+              Icon(Icons.local_fire_department, color: AppTheme.orange(context), size: 24),
+              const SizedBox(width: 8),
               Text(
                 'Информация о котельной',
                 style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 18, fontWeight: FontWeight.bold),
@@ -2623,9 +2613,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
           const SizedBox(height: 8),
           Row(
             children: [
-              Expanded(child: _buildResourceChip('ГВС', Icons.water_drop, Colors.blue)),
+              Expanded(child: _buildResourceChip('ГВС', Icons.water_drop, accent)),
               const SizedBox(width: 8),
-              Expanded(child: _buildResourceChip('Отопление', Icons.thermostat, Colors.blue)),
+              Expanded(child: _buildResourceChip('Отопление', Icons.thermostat, accent)),
             ],
           ),
           
@@ -2637,14 +2627,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
             children: [
               Icon(
                 activeIncidents.isEmpty ? Icons.check_circle : Icons.warning_amber_rounded, 
-                color: activeIncidents.isEmpty ? AppTheme.successGreen : AppTheme.errorRed, 
+                color: activeIncidents.isEmpty ? green : red, 
                 size: 20
               ),
               const SizedBox(width: 8),
               Text(
                 activeIncidents.isEmpty ? 'Нет активных инцидентов' : 'Активных инцидентов: ${activeIncidents.length}',
                 style: TextStyle(
-                  color: activeIncidents.isEmpty ? Theme.of(context).colorScheme.onSurface.withAlpha(180) : AppTheme.errorRed,
+                  color: activeIncidents.isEmpty ? Theme.of(context).colorScheme.onSurface.withAlpha(180) : red,
                   fontSize: 14,
                   fontWeight: activeIncidents.isEmpty ? FontWeight.normal : FontWeight.bold,
                 ),
@@ -2657,6 +2647,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   Widget _buildAccountsSection(int locationId, int count) {
+    final accent = AppTheme.accent(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return GestureDetector(
       onTap: () {
         Navigator.pop(context); // close bottom sheet
@@ -2671,21 +2663,21 @@ class _MapScreenState extends ConsumerState<MapScreen>
         width: double.infinity,
         padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
         decoration: BoxDecoration(
-          color: const Color(0xFF14223A),
+          color: isDark ? const Color(0xFF14223A) : accent.withAlpha(20),
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Colors.blue.withValues(alpha: 0.3)),
+          border: Border.all(color: accent.withValues(alpha: 0.3)),
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Icon(Icons.people_outline, color: AppTheme.primaryBlue, size: 22),
+            Icon(Icons.people_outline, color: accent, size: 22),
             const SizedBox(width: 10),
             Text(
               'Лицевые счета: $count',
-              style: const TextStyle(color: AppTheme.primaryBlue, fontSize: 18, fontWeight: FontWeight.bold),
+              style: TextStyle(color: accent, fontSize: 18, fontWeight: FontWeight.bold),
             ),
             const SizedBox(width: 8),
-            const Icon(Icons.chevron_right, color: AppTheme.primaryBlue, size: 22),
+            Icon(Icons.chevron_right, color: accent, size: 22),
           ],
         ),
       ),
@@ -2764,13 +2756,13 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 });
                 if (stfCtx.mounted) {
                   ScaffoldMessenger.of(stfCtx).showSnackBar(
-                    const SnackBar(content: Text('✅ Документ загружен'), backgroundColor: Colors.green),
+                    SnackBar(content: const Text('✅ Документ загружен'), backgroundColor: AppTheme.green(stfCtx)),
                   );
                 }
               } catch (e) {
                 if (stfCtx.mounted) {
                   ScaffoldMessenger.of(stfCtx).showSnackBar(
-                    SnackBar(content: Text('❌ Ошибка загрузки: $e'), backgroundColor: Colors.red),
+                    SnackBar(content: Text('❌ Ошибка загрузки: $e'), backgroundColor: AppTheme.red(stfCtx)),
                   );
                 }
               }
@@ -2784,42 +2776,25 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 return Container(
                   decoration: BoxDecoration(
                     color: Theme.of(context).scaffoldBackgroundColor,
-                    borderRadius: const BorderRadius.vertical(top: Radius.circular(25)),
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
                   ),
                   child: Column(
                     children: [
                       // Header
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                        child: Row(
-                          children: [
-                            IconButton(
-                              icon: Icon(Icons.arrow_back_ios_new, color: Theme.of(context).colorScheme.onSurface, size: 20),
-                              onPressed: () => Navigator.pop(sheetContext),
-                            ),
-                            const SizedBox(width: 8),
-                            const Icon(Icons.folder_outlined, color: Colors.indigo, size: 24),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Документы',
-                                style: TextStyle(
-                                  color: Theme.of(context).colorScheme.onSurface,
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                            TextButton.icon(
-                              onPressed: uploadDoc,
-                              icon: const Icon(Icons.upload_file, size: 20),
-                              label: const Text('Загрузить'),
-                              style: TextButton.styleFrom(foregroundColor: Colors.indigo),
-                            ),
-                          ],
-                        ),
+                      IosSheetHeader(
+                        title: 'Документы',
+                        icon: Icons.folder_rounded,
+                        iconColor: AppTheme.systemIndigo,
+                        onClose: () => Navigator.pop(sheetContext),
+                        actions: [
+                          TextButton.icon(
+                            onPressed: uploadDoc,
+                            icon: const Icon(Icons.upload_file_rounded, size: 18),
+                            label: const Text('Загрузить'),
+                            style: TextButton.styleFrom(foregroundColor: AppTheme.systemIndigo),
+                          ),
+                        ],
                       ),
-                      Divider(color: Theme.of(context).colorScheme.onSurface.withAlpha(25)),
                       // Content
                       Expanded(
                         child: FutureBuilder<List<Map<String, dynamic>>>(
@@ -2886,16 +2861,16 @@ class _MapScreenState extends ConsumerState<MapScreen>
     Color iconColor;
     if (contentType.contains('pdf')) {
       icon = Icons.picture_as_pdf;
-      iconColor = Colors.red;
+      iconColor = AppTheme.red(context);
     } else if (contentType.contains('image')) {
       icon = Icons.image;
-      iconColor = Colors.green;
+      iconColor = AppTheme.green(context);
     } else if (contentType.contains('word') || contentType.contains('doc')) {
       icon = Icons.description;
-      iconColor = Colors.blue;
+      iconColor = AppTheme.accent(context);
     } else if (contentType.contains('excel') || contentType.contains('sheet') || contentType.contains('xls')) {
       icon = Icons.table_chart;
-      iconColor = Colors.green.shade700;
+      iconColor = AppTheme.green(context);
     } else {
       icon = Icons.insert_drive_file;
       iconColor = Colors.grey;
@@ -3000,7 +2975,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('✅ Сохранено: ${savePath.split(Platform.pathSeparator).last}'),
-            backgroundColor: Colors.green,
+            backgroundColor: AppTheme.green(context),
             action: SnackBarAction(
               label: 'Открыть',
               textColor: Colors.white,
@@ -3012,7 +2987,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('❌ Ошибка скачивания: $e'), backgroundColor: Colors.red),
+          SnackBar(content: Text('❌ Ошибка скачивания: $e'), backgroundColor: AppTheme.red(context)),
         );
       }
     }
@@ -3020,6 +2995,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
   Widget _buildHousePhotosSection(SavedLocationResponse loc) {
     final photos = loc.photos ?? [];
+    final accent = AppTheme.accent(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -3029,7 +3006,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
           children: [
             Row(
               children: [
-                const Icon(Icons.image_outlined, color: AppTheme.primaryBlue, size: 24),
+                Icon(Icons.image_outlined, color: accent, size: 24),
                 const SizedBox(width: 8),
                 Text(
                   'Фотографии дома',
@@ -3040,11 +3017,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
             TextButton(
               onPressed: () => _uploadPhotoForLocation(loc.id),
               style: TextButton.styleFrom(
-                backgroundColor: const Color(0xFF14223A),
+                backgroundColor: isDark ? const Color(0xFF14223A) : accent.withAlpha(20),
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               ),
-              child: const Text('Добавить', style: TextStyle(color: AppTheme.primaryBlue, fontWeight: FontWeight.bold)),
+              child: Text('Добавить', style: TextStyle(color: accent, fontWeight: FontWeight.bold)),
             ),
           ],
         ),
@@ -3060,9 +3037,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                   const SizedBox(height: 12),
                   GestureDetector(
                     onTap: () => _uploadPhotoForLocation(loc.id),
-                    child: const Text(
+                    child: Text(
                       'Добавить первую фотографию',
-                      style: TextStyle(color: AppTheme.primaryBlue, fontWeight: FontWeight.bold, fontSize: 15),
+                      style: TextStyle(color: accent, fontWeight: FontWeight.bold, fontSize: 15),
                     ),
                   ),
                 ],
@@ -3180,7 +3157,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
           Icon(icon, color: color, size: 16),
           const SizedBox(width: 8),
           Expanded(child: Text(label, style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 13, fontWeight: FontWeight.w500))),
-          const Icon(Icons.check_circle, color: Color(0xFF30D158), size: 16),
+          Icon(Icons.check_circle, color: AppTheme.green(context), size: 16),
         ],
       ),
     );
@@ -3204,18 +3181,16 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   Future<void> _deletePhotoForLocation(int locationId, int photoId) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Удалить фото?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Удалить')),
-        ],
-      ),
+    final confirm = await showIosConfirmDialog(
+      context,
+      title: 'Удалить фото?',
+      message: 'Фотография дома будет удалена без возможности восстановления.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
     
-    if (confirm == true) {
+    if (confirm) {
       try {
         await ref.read(locationServiceProvider).deleteLocationPhoto(locationId, photoId);
       } catch (e) {
@@ -3241,7 +3216,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
   Future<void> _deleteBoilerHouse(BoilerHouseResponse bh) async {
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(offlineNotPermittedMessage), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: const Text(offlineNotPermittedMessage), backgroundColor: AppTheme.red(context)),
+        );
+      }
       return;
     }
     // OFFLINE: удаление котельной каскадно удаляет на сервере её дома и
@@ -3251,22 +3230,16 @@ class _MapScreenState extends ConsumerState<MapScreen>
       _showOnlineOnly('Удаление котельной');
       return;
     }
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Удалить котельную?'),
-        content: Text('Вы уверены, что хотите удалить котельную ${bh.address}?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Удалить', style: TextStyle(color: Colors.redAccent)),
-          ),
-        ],
-      ),
+    final confirm = await showIosConfirmDialog(
+      context,
+      title: 'Удалить котельную?',
+      message: 'Вы уверены, что хотите удалить котельную ${bh.address}?',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
     
-    if (confirm == true) {
+    if (confirm) {
       try {
         await ref.read(boilerHouseServiceProvider).deleteBoilerHouse(bh.id);
         ref.invalidate(mapDataProvider);
@@ -3285,7 +3258,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text('$action доступно только при связи с сервером'),
-      backgroundColor: Colors.orange,
+      backgroundColor: AppTheme.orange(context),
     ));
   }
 
@@ -3347,8 +3320,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
                             : Icons.warning_amber_rounded,
                         size: 18,
                         color: inc.status == IncidentStatus.resolved || inc.status == IncidentStatus.closed
-                            ? Colors.green
-                            : Colors.orange,
+                            ? AppTheme.green(ctx)
+                            : AppTheme.orange(ctx),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
@@ -3375,12 +3348,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
               onPressed: () => Navigator.pop(ctx, 'cancel'),
               child: const Text('Отмена'),
             ),
-            TextButton(
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
               onPressed: () => Navigator.pop(ctx, 'detach_delete'),
-              child: const Text(
-                'Отсоединить и удалить',
-                style: TextStyle(color: Colors.redAccent),
-              ),
+              child: const Text('Отсоединить и удалить'),
             ),
           ],
         ),
@@ -3392,27 +3363,25 @@ class _MapScreenState extends ConsumerState<MapScreen>
       // Проверка mounted нужна и здесь: getIncidentsForLocation выше — await,
       // в ветке с инцидентами такая проверка есть, в этой её забыли.
       if (!mounted) return;
-      final confirm = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Удалить дом?'),
-          content: Text('Вы уверены, что хотите удалить дом ${loc.name}?'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Удалить', style: TextStyle(color: Colors.redAccent)),
-            ),
-          ],
-        ),
+      final confirm = await showIosConfirmDialog(
+        context,
+        title: 'Удалить дом?',
+        message: 'Вы уверены, что хотите удалить дом ${loc.name}?',
+        confirmLabel: 'Удалить',
+        isDestructive: true,
+        icon: Icons.delete_outline_rounded,
       );
-      if (confirm != true) return;
+      if (!confirm) return;
     }
 
     // 2. Выполняем удаление
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(offlineNotPermittedMessage), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: const Text(offlineNotPermittedMessage), backgroundColor: AppTheme.red(context)),
+        );
+      }
       return;
     }
     // OFFLINE: сервер может отказать (у дома счета и тарифы) и спросить
@@ -3435,29 +3404,18 @@ class _MapScreenState extends ConsumerState<MapScreen>
         final accounts = blockers?['accounts'] ?? 0;
         final tariffs = blockers?['tariffs'] ?? 0;
 
-        final forceConfirm = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('⚠️ Дом с данными'),
-            content: Text(
-              'У дома ${loc.name} привязаны:\n'
+        final forceConfirm = await showIosConfirmDialog(
+          context,
+          title: 'Дом с данными',
+          message: 'У дома ${loc.name} привязаны:\n'
               '• Лицевых счетов: $accounts\n'
               '• Тарифов: $tariffs\n\n'
               'Удаление уничтожит все связанные данные безвозвратно.',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Отмена'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Удалить всё', style: TextStyle(color: Colors.red)),
-              ),
-            ],
-          ),
+          confirmLabel: 'Удалить всё',
+          isDestructive: true,
+          icon: Icons.warning_amber_rounded,
         );
-        if (forceConfirm == true) {
+        if (forceConfirm) {
           try {
             await ref.read(locationServiceProvider).deleteSavedLocation(loc.id, force: true);
             ref.invalidate(mapDataProvider);

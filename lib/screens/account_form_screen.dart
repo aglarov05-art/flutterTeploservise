@@ -309,14 +309,23 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
               ),
             )
           else if (canSave)
-            TextButton(onPressed: _save, child: const Text('Сохранить')),
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: FilledButton(
+                onPressed: _save,
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                ),
+                child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
+              ),
+            ),
         ],
       ),
       body: Form(
         key: _formKey,
         child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
+          child: IosAdaptiveBody(
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
               children: [
@@ -1323,7 +1332,7 @@ class _AccountExtraServicesSheetState
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text('$e'),
-        backgroundColor: Colors.red.shade700,
+        backgroundColor: AppTheme.red(context),
       ));
     }
   }

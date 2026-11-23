@@ -134,7 +134,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 ),
                 if (localError != null) ...[
                   const SizedBox(height: 10),
-                  Text(localError!, style: const TextStyle(color: AppTheme.errorRed, fontSize: 12)),
+                  Text(localError!, style: TextStyle(color: AppTheme.red(ctx), fontSize: 12)),
                 ],
               ],
             ),
@@ -172,9 +172,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                         Navigator.pop(ctx);
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('✅ Пароль успешно изменён'),
-                              backgroundColor: AppTheme.successGreen,
+                            SnackBar(
+                              content: const Text('✅ Пароль успешно изменён'),
+                              backgroundColor: AppTheme.green(context),
                             ),
                           );
                         }
@@ -300,9 +300,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           _user = updatedUser;
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Аватар обновлён'),
-            backgroundColor: AppTheme.successGreen,
+          SnackBar(
+            content: const Text('Аватар обновлён'),
+            backgroundColor: AppTheme.green(context),
           ),
         );
       }
@@ -311,7 +311,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Ошибка загрузки аватара: $e'),
-            backgroundColor: AppTheme.errorRed,
+            backgroundColor: AppTheme.red(context),
           ),
         );
       }
@@ -383,8 +383,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
     return Align(
       alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 660),
+      child: IosAdaptiveBody(
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 40),
           child: Column(

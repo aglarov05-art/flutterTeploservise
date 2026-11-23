@@ -41,15 +41,6 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
     'odn_water': Icons.water_rounded,
   };
 
-  static const Map<String, Color> serviceColors = {
-    'heating': Colors.deepOrange,
-    'hot_water': AppTheme.primaryBlue,
-    'maintenance': Colors.teal,
-    'waste': Colors.brown,
-    'odn_electricity': Colors.amber,
-    'odn_water': Colors.cyan,
-  };
-
   static const Map<String, String> unitLabels = {
     'per_sqm': 'за м²',
     'per_person': 'за чел.',
@@ -61,7 +52,15 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
   IconData _iconFor(String code) =>
       serviceIcons[code] ?? Icons.add_business_rounded;
 
-  Color _colorFor(String code) => serviceColors[code] ?? AppTheme.systemIndigo;
+  Color _colorFor(BuildContext context, String code) => switch (code) {
+        'heating' => Colors.deepOrange,
+        'hot_water' => AppTheme.accent(context),
+        'maintenance' => Colors.teal,
+        'waste' => Colors.brown,
+        'odn_electricity' => Colors.amber,
+        'odn_water' => Colors.cyan,
+        _ => AppTheme.systemIndigo,
+      };
 
   @override
   void initState() {
@@ -117,7 +116,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
               _load();
             },
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           IosCircleIconButton(
             icon: Icons.add_rounded,
             tooltip: 'Новый тариф',
@@ -127,8 +126,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
         ],
       ),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
+        child: IosAdaptiveBody(
           child: Column(
             children: [
               _buildServiceFilter(context),
@@ -163,7 +161,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
     final cs = Theme.of(context).colorScheme;
     final isSelected = _selectedService == service;
     final color =
-        service != null ? _colorFor(service) : AppTheme.accent(context);
+        service != null ? _colorFor(context, service) : AppTheme.accent(context);
 
     return FilterChip(
       selected: isSelected,
@@ -243,7 +241,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
         children: grouped.entries.map((entry) {
           final svc = entry.key;
           final items = entry.value;
-          final color = _colorFor(svc);
+          final color = _colorFor(context, svc);
           final icon = _iconFor(svc);
           final label = _allServices[svc] ?? svc;
 
@@ -480,7 +478,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
                                 child: Row(
                                   children: [
                                     Icon(_iconFor(e.key),
-                                        size: 18, color: _colorFor(e.key)),
+                                        size: 18, color: _colorFor(ctx, e.key)),
                                     const SizedBox(width: 8),
                                     Flexible(
                                       child: Text(e.value,
@@ -499,7 +497,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
                       children: [
                         IosSquircleIcon(
                           icon: _iconFor(selectedService),
-                          color: _colorFor(selectedService),
+                          color: _colorFor(ctx, selectedService),
                           size: 30,
                         ),
                         const SizedBox(width: 10),
@@ -825,24 +823,16 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
   }
 
   Future<void> _delete(int id) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Удалить тариф?'),
-        content: const Text(
-            'Тариф будет удалён безвозвратно. Это не повлияет на уже сделанные начисления.'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
-            child: const Text('Удалить'),
-          ),
-        ],
-      ),
+    final ok = await showIosConfirmDialog(
+      context,
+      title: 'Удалить тариф?',
+      message:
+          'Тариф будет удалён безвозвратно. Это не повлияет на уже сделанные начисления.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
-    if (ok != true) return;
+    if (!ok) return;
 
     try {
       final dio = ref.read(dioProvider);

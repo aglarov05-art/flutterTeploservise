@@ -16,11 +16,10 @@ class ExecutiveInsightsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final insights = _buildInsights();
+    final insights = _buildInsights(context);
     if (insights.isEmpty) return const SizedBox.shrink();
 
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
+    final cs = Theme.of(context).colorScheme;
 
     return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 14),
@@ -32,7 +31,7 @@ class ExecutiveInsightsCard extends StatelessWidget {
             children: [
               const IosSquircleIcon(
                 icon: Icons.lightbulb_outline_rounded,
-                color: Colors.indigo,
+                color: AppTheme.systemIndigo,
                 size: 32,
                 iconSize: 18,
               ),
@@ -96,7 +95,7 @@ class ExecutiveInsightsCard extends StatelessWidget {
     );
   }
 
-  List<_InsightItem> _buildInsights() {
+  List<_InsightItem> _buildInsights(BuildContext context) {
     final out = <_InsightItem>[];
 
     final overview = (reportResult['collection_summary'] as Map?)?.cast<String, dynamic>() ??
@@ -121,13 +120,13 @@ class ExecutiveInsightsCard extends StatelessWidget {
         if (delta < 0) {
           out.add(_InsightItem(
             Icons.trending_down_rounded,
-            Colors.green,
+            AppTheme.green(context),
             'Портфель долга сократился на ${fmtMoney(delta.abs())}₽ — поступления превысили начисления.',
           ));
         } else {
           out.add(_InsightItem(
             Icons.trending_up_rounded,
-            Colors.red,
+            AppTheme.red(context),
             'Общий долг вырос на +${fmtMoney(delta)}₽ — текущие оплаты не покрыли начисления периода.',
           ));
         }
@@ -136,7 +135,7 @@ class ExecutiveInsightsCard extends StatelessWidget {
       if (cashflow > 102 && collCur < 95) {
         out.add(_InsightItem(
           Icons.info_outline_rounded,
-          Colors.indigo,
+          AppTheme.systemIndigo,
           'Приток к начислениям ${cashflow.toStringAsFixed(0)}%, но текущие начисления закрыты на '
           '${collCur.toStringAsFixed(1)}%: ${fmtMoney(paidOld)}₽ — погашение старых долгов'
           '${paidAdv > 0.5 ? ', ${fmtMoney(paidAdv)}₽ — авансы вперёд' : ''}.',
@@ -144,7 +143,7 @@ class ExecutiveInsightsCard extends StatelessWidget {
       } else if (collCur > 0 || uniqueAcc > 0) {
         out.add(_InsightItem(
           collCur >= 80 ? Icons.check_circle_outline : Icons.warning_amber_rounded,
-          collCur >= 80 ? Colors.green : Colors.orange,
+          collCur >= 80 ? AppTheme.green(context) : AppTheme.orange(context),
           'Текущие начисления закрыты на ${collCur.toStringAsFixed(1)}%. '
           '${uniqueAcc > 0 ? 'Оплатили $paidAcc из $uniqueAcc ЛС (${payersShare.toStringAsFixed(0)}%), без оплаты — $unpaidAcc ЛС.' : ''}',
         ));
@@ -165,14 +164,14 @@ class ExecutiveInsightsCard extends StatelessWidget {
     if (chronicCount > 0 && chronicShare >= 20) {
       out.add(_InsightItem(
         Icons.gavel_rounded,
-        Colors.red,
+        AppTheme.red(context),
         '${chronicShare.toStringAsFixed(0)}% долга (${fmtMoney(chronicSum)}₽) держат $chronicCount хронических неплательщиков (6+ мес. без оплаты) — здесь нужны претензии и суд, а не общие рассылки.',
       ));
     }
     if (top10Share >= 40) {
       out.add(_InsightItem(
         Icons.track_changes_rounded,
-        Colors.deepOrange,
+        AppTheme.orange(context),
         'Высокая концентрация долга: топ-10% самых крупных должников формируют ${top10Share.toStringAsFixed(0)}% всей задолженности — точечная работа с ними даст максимальный возврат.',
       ));
     }
@@ -183,7 +182,7 @@ class ExecutiveInsightsCard extends StatelessWidget {
         final names = anomalies.take(2).map((a) => a['label'] ?? '').join(', ');
         out.add(_InsightItem(
           Icons.sync_problem_rounded,
-          Colors.deepOrange,
+          AppTheme.orange(context),
           'Крупные перерасчёты (>10% от начислений) по услугам: $names — стоит проверить основания.',
         ));
       }
@@ -202,13 +201,12 @@ class _InsightItem {
 
 /// Памятка «Как читать финансовые отчёты» простым языком.
 Future<void> showFinanceGlossarySheet(BuildContext context) {
-  final theme = Theme.of(context);
-  final cs = theme.colorScheme;
+  final cs = Theme.of(context).colorScheme;
 
-  const items = [
+  final items = [
     (
       Icons.verified_outlined,
-      Colors.green,
+      AppTheme.green(context),
       'Текущая собираемость (0–100%)',
       'Сколько процентов от начислений ЭТОГО месяца реально закрыто жильцами. '
           'Считается отдельно по каждому лицевому счёту: переплата или погашение старого '
@@ -216,14 +214,14 @@ Future<void> showFinanceGlossarySheet(BuildContext context) {
     ),
     (
       Icons.people_outline,
-      Colors.blue,
+      AppTheme.accent(context),
       'Охват плательщиков',
       'Какая доля лицевых счетов вообще внесла деньги в периоде (например, 148 из 420 ЛС = 35%). '
           'Показывает, платят ли массово или «тянут» одни и те же квартиры.',
     ),
     (
       Icons.account_balance_wallet_outlined,
-      Colors.indigo,
+      AppTheme.systemIndigo,
       'Поступления / Начисления (может быть >100%)',
       'Все поступившие деньги делятся на начисления периода. Если показатель равен 238%, '
           'значит жильцы активно гасили старые долги или внесли авансы вперёд. '
@@ -231,7 +229,7 @@ Future<void> showFinanceGlossarySheet(BuildContext context) {
     ),
     (
       Icons.warning_amber_rounded,
-      Colors.red,
+      AppTheme.red(context),
       'Валовой долг vs Чистое сальдо',
       'Валовой долг — это реальная сумма, которую должны должники (без вычитания чужих переплат). '
           'Чистое сальдо = Валовой долг − Авансы. Чужой аванс не гасит долг неплательщика, '
@@ -248,7 +246,7 @@ Future<void> showFinanceGlossarySheet(BuildContext context) {
     ),
     (
       Icons.track_changes_rounded,
-      Colors.deepOrange,
+      AppTheme.orange(context),
       'Концентрация (правило Парето)',
       'Показывает, какую долю всего долга держат топ-10% самых крупных должников. '
           'Обычно 10% квартир держат 60–80% всей задолженности — взыскание с них даёт главный эффект.',
@@ -282,7 +280,6 @@ Future<void> showFinanceGlossarySheet(BuildContext context) {
             icon: Icons.menu_book_rounded,
             onClose: () => Navigator.pop(ctx),
           ),
-          Divider(height: 1, color: AppTheme.glassBorder(context)),
           Expanded(
             child: ListView.separated(
               padding: const EdgeInsets.all(14),

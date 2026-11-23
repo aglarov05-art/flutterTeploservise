@@ -263,8 +263,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen> {
           ),
         ),
         body: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 820),
+          child: IosAdaptiveBody(
             child: catalog.when(
               loading: () => const Center(child: CircularProgressIndicator()),
               error: (e, _) => _buildError('Не удалось получить каталог: $e'),

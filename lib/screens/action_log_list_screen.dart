@@ -143,20 +143,22 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
         actions: [
           if (_flushing)
             const Padding(
-              padding: EdgeInsets.only(right: 16),
+              padding: EdgeInsets.only(right: 8),
               child: SizedBox(
-                width: 20,
-                height: 20,
+                width: 18,
+                height: 18,
                 child: CircularProgressIndicator(strokeWidth: 2),
               ),
             ),
-          IconButton(
-            icon: const Icon(Icons.refresh),
+          IosCircleIconButton(
+            icon: Icons.refresh_rounded,
+            tooltip: 'Обновить',
             onPressed: () {
               _requestFlush();
               _resetAndLoad();
             },
           ),
+          const SizedBox(width: 12),
         ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(106),
@@ -215,7 +217,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Icon(Icons.error_outline, size: 48, color: AppTheme.errorRed),
+                Icon(Icons.error_outline, size: 48, color: AppTheme.red(context)),
                 const SizedBox(height: 12),
                 Text('Ошибка загрузки журнала:\n$err',
                     textAlign: TextAlign.center,
@@ -362,8 +364,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
       },
       child: Align(
         alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
+        child: IosAdaptiveBody(
           child: ListView.builder(
             controller: _scrollController,
             physics: const AlwaysScrollableScrollPhysics(),
@@ -568,15 +569,15 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
   Color _colorForAction(String actionType) {
     switch (actionType) {
       case 'create':
-        return AppTheme.successGreen;
+        return AppTheme.green(context);
       case 'update':
-        return AppTheme.primaryBlue;
+        return AppTheme.accent(context);
       case 'delete':
-        return AppTheme.errorRed;
+        return AppTheme.red(context);
       case 'login':
-        return AppTheme.successGreen;
+        return AppTheme.green(context);
       case 'logout':
-        return AppTheme.warningOrange;
+        return AppTheme.orange(context);
       default:
         return Theme.of(context).colorScheme.onSurface.withAlpha(140);
     }

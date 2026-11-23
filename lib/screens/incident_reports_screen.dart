@@ -64,7 +64,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
       );
       await _share(file, label);
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      if (mounted) _toast(_errorText(e), AppTheme.red(context));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -73,7 +73,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
   Future<void> _exportPeriod() async {
     final range = _range;
     if (range == null) {
-      _toast('Выберите период', AppTheme.warningOrange);
+      _toast('Выберите период', AppTheme.orange(context));
       return;
     }
     setState(() => _busy = true);
@@ -85,7 +85,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
           );
       await _share(file, 'Отчёт по инцидентам');
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      if (mounted) _toast(_errorText(e), AppTheme.red(context));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -98,7 +98,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
       mimeType: _pdfMime,
       subject: subject,
     );
-    _toast('Отчёт готов', AppTheme.successGreen);
+    if (mounted) _toast('Отчёт готов', AppTheme.green(context));
   }
 
   /// Предпросмотр: диспетчер видит цифры до выгрузки и понимает, что
@@ -119,7 +119,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
       }
       if (mounted) await _showSummary(summary, shiftDate: shiftDate);
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      if (mounted) _toast(_errorText(e), AppTheme.red(context));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -129,63 +129,71 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
+      ),
       builder: (ctx) => DraggableScrollableSheet(
         expand: false,
         initialChildSize: 0.75,
         maxChildSize: 0.95,
-        builder: (ctx, controller) => ListView(
-          controller: controller,
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+        builder: (ctx, controller) => Column(
           children: [
-            Text(s.title,
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 2),
-            Text(s.periodLabel,
-                style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(ctx).colorScheme.onSurface.withAlpha(150))),
-            const SizedBox(height: 14),
-            _stat('Всего инцидентов', s.total, AppTheme.primaryBlue),
-            if (s.inherited > 0)
-              _stat('Принято с прошлой смены', s.inherited, AppTheme.warningOrange),
-            _stat('Завершено', s.finished, AppTheme.successGreen),
-            _stat('Осталось активными', s.stillActive,
-                s.stillActive > 0 ? AppTheme.errorRed : AppTheme.successGreen),
-            _stat('Аварий на котельных', s.boilerFailures, AppTheme.errorRed),
-            if (s.plannedWorks > 0)
-              _stat('Плановых работ', s.plannedWorks, AppTheme.primaryBlue),
-            _stat('Домов затронуто', s.housesAffected, AppTheme.primaryBlue),
-            if (s.residentsAffected > 0)
-              _stat('Жителей затронуто', s.residentsAffected, AppTheme.primaryBlue),
-            if (s.incidents.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              const Text('Инциденты',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-              const SizedBox(height: 6),
-              ...s.incidents.map((i) => _incidentTile(ctx, i)),
-            ] else ...[
-              const SizedBox(height: 20),
-              Center(
-                child: Text('За период инцидентов не было',
-                    style: TextStyle(
-                        color: Theme.of(ctx).colorScheme.onSurface.withAlpha(150))),
-              ),
-            ],
-            const SizedBox(height: 18),
-            SizedBox(
-              height: 46,
-              child: FilledButton.icon(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  if (shiftDate != null || _range == null) {
-                    _exportShift(shiftDate: shiftDate, label: s.title);
-                  } else {
-                    _exportPeriod();
-                  }
-                },
-                icon: const Icon(Icons.picture_as_pdf_outlined),
-                label: const Text('Выгрузить PDF'),
+            IosSheetHeader(
+              title: s.title,
+              subtitle: s.periodLabel,
+              icon: Icons.assessment_rounded,
+              iconColor: AppTheme.accent(ctx),
+            ),
+            Expanded(
+              child: ListView(
+                controller: controller,
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+                children: [
+                  _stat('Всего инцидентов', s.total, AppTheme.accent(ctx)),
+                  if (s.inherited > 0)
+                    _stat('Принято с прошлой смены', s.inherited, AppTheme.orange(ctx)),
+                  _stat('Завершено', s.finished, AppTheme.green(ctx)),
+                  _stat('Осталось активными', s.stillActive,
+                      s.stillActive > 0 ? AppTheme.red(ctx) : AppTheme.green(ctx)),
+                  _stat('Аварий на котельных', s.boilerFailures, AppTheme.red(ctx)),
+                  if (s.plannedWorks > 0)
+                    _stat('Плановых работ', s.plannedWorks, AppTheme.accent(ctx)),
+                  _stat('Домов затронуто', s.housesAffected, AppTheme.accent(ctx)),
+                  if (s.residentsAffected > 0)
+                    _stat('Жителей затронуто', s.residentsAffected, AppTheme.accent(ctx)),
+                  if (s.incidents.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    const Text('Инциденты',
+                        style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                    const SizedBox(height: 6),
+                    ...s.incidents.map((i) => _incidentTile(ctx, i)),
+                  ] else ...[
+                    const SizedBox(height: 20),
+                    Center(
+                      child: Text('За период инцидентов не было',
+                          style: TextStyle(
+                              color: Theme.of(ctx).colorScheme.onSurface.withAlpha(150))),
+                    ),
+                  ],
+                  const SizedBox(height: 18),
+                  SizedBox(
+                    height: 46,
+                    child: FilledButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        if (shiftDate != null || _range == null) {
+                          _exportShift(shiftDate: shiftDate, label: s.title);
+                        } else {
+                          _exportPeriod();
+                        }
+                      },
+                      icon: const Icon(Icons.picture_as_pdf_outlined),
+                      label: const Text('Выгрузить PDF'),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -207,7 +215,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
             width: 7, height: 7,
             margin: const EdgeInsets.only(top: 5, right: 8),
             decoration: BoxDecoration(
-              color: active ? AppTheme.errorRed : AppTheme.successGreen,
+              color: active ? AppTheme.red(ctx) : AppTheme.green(ctx),
               shape: BoxShape.circle,
             ),
           ),
@@ -296,10 +304,12 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
       appBar: AppBar(
         title: const Text('Отчёты по инцидентам'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
+          IosCircleIconButton(
+            icon: Icons.refresh_rounded,
+            tooltip: 'Обновить',
             onPressed: _busy ? null : () => ref.invalidate(shiftsProvider),
           ),
+          const SizedBox(width: 12),
         ],
       ),
       body: shifts.when(
@@ -319,8 +329,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
           final past = list.length > 1 ? list.sublist(1) : const <ShiftInfo>[];
 
           return Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 760),
+            child: IosAdaptiveBody(
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
@@ -384,11 +393,11 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
             spacing: 14,
             runSpacing: 6,
             children: [
-              _chip('инцидентов', s.total, AppTheme.primaryBlue),
-              _chip('аварий', s.boilerFailures, AppTheme.errorRed),
-              _chip('домов', s.housesAffected, AppTheme.warningOrange),
+              _chip('инцидентов', s.total, accent),
+              _chip('аварий', s.boilerFailures, AppTheme.red(context)),
+              _chip('домов', s.housesAffected, AppTheme.orange(context)),
               _chip('не закрыто', s.stillActive,
-                  s.stillActive > 0 ? AppTheme.errorRed : AppTheme.successGreen),
+                  s.stillActive > 0 ? AppTheme.red(context) : AppTheme.green(context)),
             ],
           ),
           const SizedBox(height: 14),

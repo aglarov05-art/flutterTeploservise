@@ -21,8 +21,7 @@ class GisExecutorsScreen extends ConsumerWidget {
         label: const Text('Добавить'),
       ),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
+        child: IosAdaptiveBody(
           child: async.when(
             loading: () => const Center(child: CircularProgressIndicator()),
             error: (e, _) => IosEmptyState(

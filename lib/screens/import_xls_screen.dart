@@ -486,8 +486,7 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
         ],
       ),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
+        child: IosAdaptiveBody(
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
             child: Column(

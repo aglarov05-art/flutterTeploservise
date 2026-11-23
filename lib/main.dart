@@ -458,9 +458,9 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
 
   Widget _getHome(AuthState authState) {
     if (authState.isLoading && authState.status == AuthStatus.initial) {
-      return const Scaffold(
-        backgroundColor: AppTheme.darkBackground,
-        body: Center(
+      return Scaffold(
+        backgroundColor: AppTheme.effectiveDarkBackground,
+        body: const Center(
           child: CircularProgressIndicator(color: AppTheme.primaryBlue),
         ),
       );

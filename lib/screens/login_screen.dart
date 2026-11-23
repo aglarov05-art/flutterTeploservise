@@ -84,7 +84,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(state.errorMessage!),
-            backgroundColor: Colors.red.shade700,
+            backgroundColor: AppTheme.red(context),
             behavior: SnackBarBehavior.floating,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(10),
@@ -145,7 +145,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     // Цвета в стилистике Pulse
     const accentCyan = Color(0xFF00BCD4);
     const deepNavy = Color(0xFF0D2137);
-    const mediumNavy = Color(0xFF142D4A);
 
     return Scaffold(
       body: Stack(
@@ -215,7 +214,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                   shape: BoxShape.circle,
                   gradient: RadialGradient(
                     colors: [
-                      AppTheme.primaryBlue.withValues(alpha: isDark ? 0.06 : 0.04),
+                      AppTheme.accent(context).withValues(alpha: isDark ? 0.06 : 0.04),
                       Colors.transparent,
                     ],
                   ),
@@ -269,7 +268,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
 
                         // ── Server indicator ──
                         _buildServerIndicator(
-                          activeServer, colorScheme, isDark, accentCyan, mediumNavy,
+                          activeServer, colorScheme, accentCyan,
                         ),
                         const SizedBox(height: 24),
 
@@ -280,7 +279,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                           icon: Icons.person_outline_rounded,
                           colorScheme: colorScheme,
                           isDark: isDark,
-                          mediumNavy: mediumNavy,
                           accentCyan: accentCyan,
                           validator: (v) =>
                               v == null || v.isEmpty ? 'Введите логин' : null,
@@ -295,7 +293,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                           icon: Icons.lock_outline_rounded,
                           colorScheme: colorScheme,
                           isDark: isDark,
-                          mediumNavy: mediumNavy,
                           accentCyan: accentCyan,
                           obscureText: _obscurePassword,
                           suffixIcon: IconButton(
@@ -317,7 +314,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                         const SizedBox(height: 32),
 
                         // ── Запомнить меня ──
-                        _buildRememberMe(colorScheme, isDark, accentCyan),
+                        _buildRememberMe(colorScheme, accentCyan),
                         const SizedBox(height: 24),
 
                         // ── Login button ──
@@ -326,7 +323,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
 
                         // ── Сохранённые аккаунты ──
                         if (_savedCredentials.isNotEmpty)
-                          _buildSavedAccountsList(isDark, accentCyan, colorScheme),
+                          _buildSavedAccountsList(accentCyan, colorScheme),
                         const SizedBox(height: 40),
                       ],
                     ),
@@ -392,9 +389,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
   Widget _buildServerIndicator(
     ServerEntry? activeServer,
     ColorScheme colorScheme,
-    bool isDark,
     Color accentCyan,
-    Color mediumNavy,
   ) {
     return IosGlassCard(
       onTap: _openServerList,
@@ -452,7 +447,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     required IconData icon,
     required ColorScheme colorScheme,
     required bool isDark,
-    required Color mediumNavy,
     required Color accentCyan,
     bool obscureText = false,
     Widget? suffixIcon,
@@ -460,6 +454,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     TextInputAction? textInputAction,
     void Function(String)? onFieldSubmitted,
   }) {
+    final red = AppTheme.red(context);
     return TextFormField(
       controller: controller,
       obscureText: obscureText,
@@ -489,11 +484,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
         ),
         errorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide(color: AppTheme.errorRed.withValues(alpha: 0.6)),
+          borderSide: BorderSide(color: red.withValues(alpha: 0.6)),
         ),
         focusedErrorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(color: AppTheme.errorRed, width: 1.5),
+          borderSide: BorderSide(color: red, width: 1.5),
         ),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
       ),
@@ -503,7 +498,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     );
   }
 
-  Widget _buildRememberMe(ColorScheme colorScheme, bool isDark, Color accentCyan) {
+  Widget _buildRememberMe(ColorScheme colorScheme, Color accentCyan) {
     return InkWell(
       borderRadius: BorderRadius.circular(14),
       onTap: () => setState(() => _rememberMe = !_rememberMe),
@@ -533,7 +528,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     );
   }
 
-  Widget _buildSavedAccountsList(bool isDark, Color accentCyan, ColorScheme colorScheme) {
+  Widget _buildSavedAccountsList(Color accentCyan, ColorScheme colorScheme) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -635,7 +630,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Сервер «${cred.serverName}» удалён'),
-            backgroundColor: Colors.orange,
+            backgroundColor: AppTheme.orange(context),
           ),
         );
       }
@@ -670,35 +665,20 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     }
   }
 
-  void _confirmDeleteAll() {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        icon: const Icon(Icons.delete_forever, size: 40, color: Colors.red),
-        title: const Text('Удалить все сохранённые?'),
-        content: const Text(
-          'Все сохранённые логины и пароли будут удалены. '
+  Future<void> _confirmDeleteAll() async {
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: 'Удалить все сохранённые?',
+      message: 'Все сохранённые логины и пароли будут удалены. '
           'При следующем входе потребуется ввести их заново.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              final svc = ref.read(savedCredentialsServiceProvider);
-              await svc.deleteAll();
-              _loadSavedCredentials();
-            },
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            child: const Text('Удалить все'),
-          ),
-        ],
-      ),
+      confirmLabel: 'Удалить все',
+      isDestructive: true,
+      icon: Icons.delete_forever_rounded,
     );
+    if (!confirmed) return;
+    final svc = ref.read(savedCredentialsServiceProvider);
+    await svc.deleteAll();
+    _loadSavedCredentials();
   }
 
     Widget _buildLoginButton(dynamic authState, bool isDark, Color accentCyan) {

@@ -11,23 +11,29 @@ class DebtAgingSection extends StatelessWidget {
 
   const DebtAgingSection({super.key, required this.data});
 
-  static const _bucketColors = <String, Color>{
-    'paying_partial': Colors.blue,
-    '1_2': Color(0xFFF59E0B),
-    '3_5': Colors.deepOrange,
-    '6_11': Colors.red,
-    '12_plus': Color(0xFF7C3AED),
-    'never_paid': Color(0xFF374151),
-  };
+  Color _bucketColor(BuildContext context, String key, bool isDark) {
+    return switch (key) {
+      'paying_partial' => AppTheme.accent(context),
+      '1_2' => const Color(0xFFF59E0B),
+      '3_5' => AppTheme.orange(context),
+      '6_11' => AppTheme.red(context),
+      '12_plus' => const Color(0xFF7C3AED),
+      'never_paid' => isDark ? const Color(0xFF9CA3AF) : const Color(0xFF374151),
+      _ => isDark ? Colors.amber.shade300 : Colors.brown,
+    };
+  }
 
-  static const _segmentColors = <String, Color>{
-    'regular': Colors.green,
-    'partial': Colors.blue,
-    'short_delay': Color(0xFFF59E0B),
-    'delayed': Colors.deepOrange,
-    'chronic': Colors.red,
-    'hardcore': Color(0xFF374151),
-  };
+  Color _segmentColor(BuildContext context, String key, bool isDark) {
+    return switch (key) {
+      'regular' => AppTheme.green(context),
+      'partial' => AppTheme.accent(context),
+      'short_delay' => const Color(0xFFF59E0B),
+      'delayed' => AppTheme.orange(context),
+      'chronic' => AppTheme.red(context),
+      'hardcore' => isDark ? const Color(0xFF9CA3AF) : const Color(0xFF374151),
+      _ => Colors.grey,
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -91,7 +97,7 @@ class DebtAgingSection extends StatelessWidget {
                             style: TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w700,
-                              color: isDark ? Colors.orange.shade200 : Colors.brown.shade900,
+                              color: AppTheme.orange(context),
                             ),
                           ),
                         if (chronicCount > 0) ...[
@@ -102,7 +108,7 @@ class DebtAgingSection extends StatelessWidget {
                             style: TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,
-                              color: isDark ? Colors.red.shade200 : Colors.red.shade900,
+                              color: AppTheme.red(context),
                             ),
                           ),
                         ],
@@ -128,8 +134,7 @@ class DebtAgingSection extends StatelessWidget {
                   final shareDebt = (g['share_of_debt'] as num?)?.toDouble() ??
                       (grossDebt > 0 ? total / grossDebt * 100 : 0.0);
                   final hint = g['hint']?.toString() ?? '';
-                  final color = _bucketColors[key] ??
-                      (isDark ? Colors.amber.shade300 : Colors.brown);
+                  final color = _bucketColor(context, key, isDark);
 
                   return IosGlassCard(
                     margin: const EdgeInsets.only(bottom: 7),
@@ -213,7 +218,7 @@ class DebtAgingSection extends StatelessWidget {
                           .where((s) => ((s['count'] as num?)?.toInt() ?? 0) > 0)
                           .map((s) {
                         final cnt = (s['count'] as num?)?.toInt() ?? 0;
-                        final col = _segmentColors[s['key']?.toString() ?? ''] ?? Colors.grey;
+                        final col = _segmentColor(context, s['key']?.toString() ?? '', isDark);
                         return Expanded(
                           flex: cnt.clamp(1, 100000),
                           child: Container(height: 9, color: col),
@@ -223,7 +228,7 @@ class DebtAgingSection extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   ...segments.where((s) => ((s['count'] as num?)?.toInt() ?? 0) > 0).map((s) {
-                    final col = _segmentColors[s['key']?.toString() ?? ''] ?? Colors.grey;
+                    final col = _segmentColor(context, s['key']?.toString() ?? '', isDark);
                     final cnt = (s['count'] as num?)?.toInt() ?? 0;
                     final pctAcc = (s['share_of_accounts'] as num?)?.toDouble() ?? 0;
                     final debt = (s['debt'] as num?)?.toDouble() ?? 0;

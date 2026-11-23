@@ -40,7 +40,7 @@ class _ManagementCompanyDetailScreenState
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Ошибка обновления: $e'),
-            backgroundColor: AppTheme.errorRed,
+            backgroundColor: AppTheme.red(context),
           ),
         );
       }
@@ -61,31 +61,16 @@ class _ManagementCompanyDetailScreenState
   }
 
   Future<void> _deleteCompany() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Theme.of(context).colorScheme.surface,
-        title:
-            Text('Удалить УК', style: TextStyle(color: Theme.of(context).colorScheme.onSurface)),
-        content: Text(
-          'Удалить управляющую компанию «${_company.name}»?',
-          style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180)),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Отмена'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Удалить',
-                style: TextStyle(color: AppTheme.errorRed)),
-          ),
-        ],
-      ),
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: 'Удалить УК',
+      message: 'Удалить управляющую компанию «${_company.name}»?',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
 
-    if (confirmed == true && mounted) {
+    if (confirmed && mounted) {
       try {
         final service = ref.read(managementCompanyServiceProvider);
         await service.deleteManagementCompany(_company.id);
@@ -95,7 +80,7 @@ class _ManagementCompanyDetailScreenState
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text('«${_company.name}» удалена'),
-              backgroundColor: AppTheme.successGreen,
+              backgroundColor: AppTheme.green(context),
             ),
           );
         }
@@ -104,7 +89,7 @@ class _ManagementCompanyDetailScreenState
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text('Ошибка удаления: $e'),
-              backgroundColor: AppTheme.errorRed,
+              backgroundColor: AppTheme.red(context),
             ),
           );
         }
@@ -131,11 +116,13 @@ class _ManagementCompanyDetailScreenState
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
-          IconButton(
-            icon: Icon(Icons.edit_outlined, color: AppTheme.accent(context)),
+          IosCircleIconButton(
+            icon: Icons.edit_outlined,
+            iconColor: AppTheme.accent(context),
             onPressed: _openEditForm,
             tooltip: 'Редактировать',
           ),
+          const SizedBox(width: 12),
         ],
       ),
       body: RefreshIndicator(
@@ -144,8 +131,7 @@ class _ManagementCompanyDetailScreenState
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 740),
+            child: IosAdaptiveBody(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -189,7 +175,7 @@ class _ManagementCompanyDetailScreenState
                         _company.director!.isNotEmpty)
                       _buildInfoRow(
                         icon: Icons.person_rounded,
-                        iconColor: Colors.indigo,
+                        iconColor: AppTheme.systemIndigo,
                         label: 'Директор',
                         value: _company.director!,
                       ),

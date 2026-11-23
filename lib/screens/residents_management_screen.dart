@@ -65,7 +65,12 @@ class _ResidentsManagementScreenState extends ConsumerState<ResidentsManagementS
       appBar: AppBar(
         title: const Text('Управление жильцами'),
         actions: [
-          IconButton(icon: const Icon(Icons.refresh), onPressed: _load),
+          IosCircleIconButton(
+            icon: Icons.refresh_rounded,
+            tooltip: 'Обновить',
+            onPressed: _load,
+          ),
+          const SizedBox(width: 12),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -74,8 +79,7 @@ class _ResidentsManagementScreenState extends ConsumerState<ResidentsManagementS
         label: const Text('Добавить'),
       ),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
+        child: IosAdaptiveBody(
           child: Column(
             children: [
               // Поиск
@@ -234,14 +238,14 @@ class _ResidentsManagementScreenState extends ConsumerState<ResidentsManagementS
         ),
         trailing: PopupMenuButton<String>(
           onSelected: (v) => _onAction(v, r),
-          itemBuilder: (_) => [
+          itemBuilder: (menuCtx) => [
             const PopupMenuItem(value: 'edit', child: ListTile(dense: true, leading: Icon(Icons.edit_rounded), title: Text('Редактировать'))),
             if (!isBlocked)
-              const PopupMenuItem(value: 'block', child: ListTile(dense: true, leading: Icon(Icons.block_rounded, color: Colors.red), title: Text('Заблокировать')))
+              PopupMenuItem(value: 'block', child: ListTile(dense: true, leading: Icon(Icons.block_rounded, color: AppTheme.red(menuCtx)), title: const Text('Заблокировать')))
             else
-              const PopupMenuItem(value: 'unblock', child: ListTile(dense: true, leading: Icon(Icons.check_circle_rounded, color: Colors.green), title: Text('Разблокировать'))),
+              PopupMenuItem(value: 'unblock', child: ListTile(dense: true, leading: Icon(Icons.check_circle_rounded, color: AppTheme.green(menuCtx)), title: const Text('Разблокировать'))),
             const PopupMenuItem(value: 'password', child: ListTile(dense: true, leading: Icon(Icons.lock_reset_rounded), title: Text('Сменить пароль'))),
-            const PopupMenuItem(value: 'delete', child: ListTile(dense: true, leading: Icon(Icons.delete_rounded, color: Colors.red), title: Text('Удалить'))),
+            PopupMenuItem(value: 'delete', child: ListTile(dense: true, leading: Icon(Icons.delete_rounded, color: AppTheme.red(menuCtx)), title: Text('Удалить', style: TextStyle(color: AppTheme.red(menuCtx))))),
           ],
         ),
         onTap: () => _editResident(r),
@@ -331,10 +335,20 @@ class _ResidentsManagementScreenState extends ConsumerState<ResidentsManagementS
           ...promiseData,
         });
       }
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ Сохранено'), backgroundColor: Colors.green));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: const Text('✅ Сохранено'),
+          backgroundColor: AppTheme.green(context),
+        ));
+      }
       _load();
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('❌ Ошибка: $e'), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('❌ Ошибка: $e'),
+          backgroundColor: AppTheme.red(context),
+        ));
+      }
     }
   }
 
@@ -345,12 +359,18 @@ class _ResidentsManagementScreenState extends ConsumerState<ResidentsManagementS
       await dio.post('/residents/$id/${block ? "block" : "unblock"}');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(block ? '🚫 Заблокирован' : '✅ Разблокирован'), backgroundColor: block ? Colors.red : Colors.green,
-      ));
+          content: Text(block ? '🚫 Заблокирован' : '✅ Разблокирован'),
+          backgroundColor: block ? AppTheme.red(context) : AppTheme.green(context),
+        ));
       }
       _load();
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('❌ $e'), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('❌ $e'),
+          backgroundColor: AppTheme.red(context),
+        ));
+      }
     }
   }
 
@@ -376,29 +396,32 @@ class _ResidentsManagementScreenState extends ConsumerState<ResidentsManagementS
     try {
       final dio = ref.read(dioProvider);
       await dio.post('/residents/$id/change-password', data: {'new_password': ctrl.text});
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ Пароль изменён'), backgroundColor: Colors.green));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: const Text('✅ Пароль изменён'),
+          backgroundColor: AppTheme.green(context),
+        ));
+      }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('❌ $e'), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('❌ $e'),
+          backgroundColor: AppTheme.red(context),
+        ));
+      }
     }
   }
 
   Future<void> _deleteResident(int id, String name) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('🗑 Удалить жильца?'),
-        content: Text('Удалить «$name»? Это действие нельзя отменить.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            child: const Text('Удалить'),
-          ),
-        ],
-      ),
+    final ok = await showIosConfirmDialog(
+      context,
+      title: '🗑 Удалить жильца?',
+      message: 'Удалить «$name»? Это действие нельзя отменить.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
-    if (ok != true) return;
+    if (!ok) return;
 
     try {
       final dio = ref.read(dioProvider);
@@ -406,7 +429,12 @@ class _ResidentsManagementScreenState extends ConsumerState<ResidentsManagementS
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('🗑 Жилец удалён')));
       _load();
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('❌ $e'), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('❌ $e'),
+          backgroundColor: AppTheme.red(context),
+        ));
+      }
     }
   }
 }

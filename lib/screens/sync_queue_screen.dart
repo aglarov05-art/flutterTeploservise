@@ -43,8 +43,7 @@ class SyncQueueScreen extends ConsumerWidget {
       ),
       body: Align(
         alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 680),
+        child: IosAdaptiveBody(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
             children: [

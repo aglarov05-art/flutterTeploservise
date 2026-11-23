@@ -83,24 +83,25 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
     if (bh == null) return;
     if (ref.read(isOfflineProvider)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Загрузка фото котельной доступна только при связи с сервером'),
-          backgroundColor: Colors.orange,
+        SnackBar(
+          content: const Text('Загрузка фото котельной доступна только при связи с сервером'),
+          backgroundColor: AppTheme.orange(context),
         ),
       );
       return;
     }
 
+    final accent = AppTheme.accent(context);
     final source = await showModalBottomSheet<ImageSource>(
       context: context,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const IosSheetHeader(
+            IosSheetHeader(
               title: 'Добавить фото',
               icon: Icons.add_a_photo_rounded,
-              iconColor: Colors.blue,
+              iconColor: accent,
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
@@ -108,13 +109,13 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
                 children: [
                   IosNavTile(
                     icon: Icons.photo_library_rounded,
-                    iconColor: Colors.blue,
+                    iconColor: accent,
                     title: 'Галерея',
                     onTap: () => Navigator.pop(ctx, ImageSource.gallery),
                   ),
                   IosNavTile(
                     icon: Icons.camera_alt_rounded,
-                    iconColor: Colors.teal,
+                    iconColor: AppTheme.systemMint,
                     title: 'Камера',
                     onTap: () => Navigator.pop(ctx, ImageSource.camera),
                   ),
@@ -139,14 +140,14 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
           _uploadingPhoto = false;
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Фото котельной загружено'), backgroundColor: Colors.green),
+          SnackBar(content: const Text('Фото котельной загружено'), backgroundColor: AppTheme.green(context)),
         );
       }
     } catch (e) {
       if (mounted) {
         setState(() => _uploadingPhoto = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Ошибка загрузки фото: $e'), backgroundColor: Colors.red),
+          SnackBar(content: Text('Ошибка загрузки фото: $e'), backgroundColor: AppTheme.red(context)),
         );
       }
     }
@@ -155,22 +156,15 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
   Future<void> _deletePhoto(int photoId) async {
     final bh = widget.initialBoilerHouse;
     if (bh == null) return;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Удалить фото?'),
-        content: const Text('Фотография котельной будет удалена безвозвратно.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Удалить'),
-          ),
-        ],
-      ),
+    final ok = await showIosConfirmDialog(
+      context,
+      title: 'Удалить фото?',
+      message: 'Фотография котельной будет удалена безвозвратно.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
-    if (ok != true || !mounted) return;
+    if (!ok || !mounted) return;
 
     setState(() => _deletingPhotoIds.add(photoId));
     try {
@@ -185,7 +179,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
       if (mounted) {
         setState(() => _deletingPhotoIds.remove(photoId));
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Ошибка удаления фото: $e'), backgroundColor: Colors.red),
+          SnackBar(content: Text('Ошибка удаления фото: $e'), backgroundColor: AppTheme.red(context)),
         );
       }
     }
@@ -219,31 +213,18 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
   Future<bool> _confirmLeave() async {
     if (_snapshot() == _initialSnapshot) return true;
     final isEdit = widget.initialBoilerHouse != null;
-    final answer = await showDialog<bool>(
-      context: context,
+    return showIosConfirmDialog(
+      context,
+      title: 'Выйти без сохранения?',
+      message: isEdit
+          ? 'Изменения котельной не сохранятся.'
+          : 'Котельная не будет добавлена.',
+      cancelLabel: 'Продолжить правку',
+      confirmLabel: 'Выйти',
+      isDestructive: true,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Выйти без сохранения?'),
-        content: Text(
-          isEdit
-              ? 'Изменения котельной не сохранятся.'
-              : 'Котельная не будет добавлена.',
-          style: const TextStyle(fontSize: 13),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Продолжить правку'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Выйти'),
-          ),
-        ],
-      ),
+      icon: Icons.warning_amber_rounded,
     );
-    return answer == true;
   }
 
   @override
@@ -264,9 +245,9 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
     if (!canWrite) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Нет интернета и у вас нет прав на редактирование без сети'),
-            backgroundColor: Colors.red,
+          SnackBar(
+            content: const Text('Нет интернета и у вас нет прав на редактирование без сети'),
+            backgroundColor: AppTheme.red(context),
           ),
         );
       }
@@ -361,9 +342,9 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
 
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Сохранено локально. Синхронизация при восстановлении сети.'),
-              backgroundColor: Colors.orange,
+            SnackBar(
+              content: const Text('Сохранено локально. Синхронизация при восстановлении сети.'),
+              backgroundColor: AppTheme.orange(context),
             ),
           );
           Navigator.of(context).pop(widget.initialBoilerHouse);
@@ -397,57 +378,49 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
   }
 
   Widget _buildDialog(BuildContext context) {
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 40),
-      child: Container(
-        width: 500,
-        decoration: BoxDecoration(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          borderRadius: BorderRadius.circular(26),
-          border: Border.all(color: AppTheme.glassBorder(context), width: 0.9),
-          boxShadow: AppTheme.cardShadow(context),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _buildHeader(),
-            Flexible(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Form(
-                      key: _formKey,
-                      child: IosGlassCard(
-                        child: Column(
-                          children: [
-                            _buildRow('Название', controller: _addressController, hint: 'Напр.: Котельная №1'),
-                            _buildDivider(),
-                            _buildRow('Широта', controller: _latController, keyboardType: const TextInputType.numberWithOptions(decimal: true)),
-                            _buildDivider(),
-                            _buildRow('Долгота', controller: _lngController, keyboardType: const TextInputType.numberWithOptions(decimal: true)),
-                            _buildDivider(),
-                            _buildRow('Номер участка', controller: _siteNumberController, hint: 'Напр.: 1'),
-                            _buildDivider(),
-                            _buildBoilersCountRow(),
-                            _buildDivider(),
-                            _buildManagerDropdown(),
-                          ],
-                        ),
+    return IosDialogShell(
+      maxWidth: 620,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildHeader(),
+          Divider(height: 0.75, thickness: 0.75, color: AppTheme.glassBorder(context)),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Form(
+                    key: _formKey,
+                    child: IosGlassCard(
+                      child: Column(
+                        children: [
+                          _buildRow('Название', controller: _addressController, hint: 'Напр.: Котельная №1'),
+                          _buildDivider(),
+                          _buildRow('Широта', controller: _latController, keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+                          _buildDivider(),
+                          _buildRow('Долгота', controller: _lngController, keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+                          _buildDivider(),
+                          _buildRow('Номер участка', controller: _siteNumberController, hint: 'Напр.: 1'),
+                          _buildDivider(),
+                          _buildBoilersCountRow(),
+                          _buildDivider(),
+                          _buildManagerDropdown(),
+                        ],
                       ),
                     ),
-                    if (widget.initialBoilerHouse != null) ...[
-                      const SizedBox(height: 16),
-                      _buildPhotosSection(),
-                    ],
+                  ),
+                  if (widget.initialBoilerHouse != null) ...[
+                    const SizedBox(height: 16),
+                    _buildPhotosSection(),
                   ],
-                ),
+                ],
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

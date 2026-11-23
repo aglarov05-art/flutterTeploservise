@@ -228,8 +228,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
         final pad = isWide ? 20.0 : 14.0;
 
         return Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 820),
+          child: IosAdaptiveBody(
             child: Column(
               children: [
                 Padding(

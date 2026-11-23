@@ -80,19 +80,16 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen> {
       appBar: AppBar(
         title: const Text('Льготы'),
         actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: IosCircleIconButton(
-              icon: Icons.add_rounded,
-              tooltip: 'Добавить льготу',
-              onPressed: () => _edit(null),
-            ),
+          IosCircleIconButton(
+            icon: Icons.add_rounded,
+            tooltip: 'Добавить льготу',
+            onPressed: () => _edit(null),
           ),
+          const SizedBox(width: 12),
         ],
       ),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
+        child: IosAdaptiveBody(
           child: Column(
             children: [
               if (_categories.isNotEmpty)
@@ -655,22 +652,15 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen> {
   }
 
   Future<void> _delete(int id) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Удалить льготу?'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
-            child: const Text('Удалить'),
-          ),
-        ],
-      ),
+    final ok = await showIosConfirmDialog(
+      context,
+      title: 'Удалить льготу?',
+      message: 'Запись о льготе будет удалена безвозвратно.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
-    if (ok != true) return;
+    if (!ok) return;
     try {
       final dio = ref.read(dioProvider);
       await dio.delete('/benefits/$id');

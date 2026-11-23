@@ -1,15 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../providers/chat_providers.dart';
 import '../../models/incident_models.dart';
+import '../../models/permission_key.dart';
+import '../../providers/chat_providers.dart';
+import '../../screens/incident_chat_screen.dart';
+import '../../services/permission_service.dart';
 import '../../services/user_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/offline_write.dart';
 import '../base_card.dart';
 import '../ios_ui.dart';
 import '../user_avatar_widget.dart';
 import '../user_profile_sheet.dart';
-
-import '../../screens/incident_chat_screen.dart';
 
 class IncidentChatCard extends ConsumerStatefulWidget {
   final int incidentId;
@@ -24,147 +26,799 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
   final TextEditingController _controller = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
-  void _scrollToBottom() {
+  bool _sending = false;
+  int _lastCommentCount = -1;
+
+  @override
+  void didUpdateWidget(covariant IncidentChatCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.incidentId != widget.incidentId) {
+      _lastCommentCount = -1;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _scrollToBottom({bool animated = true}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final target = _scrollController.position.maxScrollExtent;
+      if (animated) {
         _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
+          target,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
         );
+      } else {
+        _scrollController.jumpTo(target);
       }
     });
+  }
+
+  void _openFullScreenChat() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => IncidentChatScreen(incidentId: widget.incidentId),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final chatState = ref.watch(incidentChatProvider(widget.incidentId));
+    final myId = ref.watch(currentUserIdProvider);
+    final permissions = ref.watch(permissionStateProvider);
+    final canCreate = permissions.hasPermission(PermissionKey.incidentCommentCreate);
+    final canDeleteAny = permissions.hasPermission(PermissionKey.incidentCommentDelete);
     final accent = AppTheme.accent(context);
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final count = chatState.value?.length ?? 0;
 
     return BaseCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // ── Заголовок карточки ──
           Row(
             children: [
               IosSquircleIcon(
                 icon: Icons.chat_bubble_rounded,
                 color: accent,
-                size: 30,
+                size: 32,
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  'Чат и история',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: Theme.of(context).colorScheme.onSurface,
-                  ),
-                ),
-              ),
-              GestureDetector(
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => IncidentChatScreen(incidentId: widget.incidentId),
-                    ),
-                  );
-                },
                 child: Row(
-                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      'Открыть',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: accent,
+                    Flexible(
+                      child: Text(
+                        'Чат и история',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.2,
+                          color: onSurface,
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 2),
-                    Icon(Icons.chevron_right_rounded, size: 18, color: accent),
+                    if (count > 0) ...[
+                      const SizedBox(width: 8),
+                      IosStatusPill(
+                        label: '$count',
+                        color: accent,
+                      ),
+                    ],
                   ],
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Container(
-            height: 300,
-            decoration: BoxDecoration(
-              color: AppTheme.subtleFill(context),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AppTheme.glassBorder(context), width: 0.6),
-            ),
-            child: chatState.when(
-              data: (comments) {
-                _scrollToBottom();
-                return ListView.builder(
-                  controller: _scrollController,
-                  padding: const EdgeInsets.all(10),
-                  itemCount: comments.length,
-                  itemBuilder: (context, index) {
-                    final comment = comments[index];
-                    return _buildCommentItem(comment);
-                  },
-                );
-              },
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (err, stack) => Center(child: Text('Ошибка: $err')),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _controller,
-                  style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
-                  decoration: InputDecoration(
-                    hintText: 'Написать сообщение...',
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(20),
-                      borderSide: BorderSide.none,
+              const SizedBox(width: 8),
+              Material(
+                color: accent.withAlpha(isDark ? 30 : 18),
+                borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                child: InkWell(
+                  onTap: _openFullScreenChat,
+                  borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                      border: Border.all(
+                        color: accent.withAlpha(isDark ? 68 : 48),
+                        width: 0.7,
+                      ),
                     ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(20),
-                      borderSide: BorderSide(color: AppTheme.glassBorder(context), width: 0.7),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(20),
-                      borderSide: BorderSide(color: accent, width: 1.4),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Открыть',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: accent,
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 17,
+                          color: accent,
+                        ),
+                      ],
                     ),
                   ),
-                  onSubmitted: (_) => _send(),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
-                child: IconButton(
-                  onPressed: _send,
-                  icon: const Icon(Icons.arrow_upward_rounded, color: Colors.white, size: 20),
-                  padding: EdgeInsets.zero,
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 12),
+
+          // ── Тело чата ──
+          chatState.when(
+            data: (comments) {
+              if (comments.isEmpty) {
+                _lastCommentCount = 0;
+                return _buildEmptyState(context, accent, onSurface);
+              }
+              if (comments.length != _lastCommentCount) {
+                final initial = _lastCommentCount < 0;
+                _lastCommentCount = comments.length;
+                _scrollToBottom(animated: !initial);
+              }
+              return _buildMessageList(
+                context,
+                comments: comments,
+                myId: myId,
+                canDeleteAny: canDeleteAny,
+              );
+            },
+            loading: () => _buildStatusShell(
+              context,
+              child: const SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2.4),
+              ),
+            ),
+            error: (err, _) => _buildStatusShell(
+              context,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.error_outline_rounded,
+                      size: 28,
+                      color: AppTheme.red(context),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Не удалось загрузить сообщения',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextButton.icon(
+                      onPressed: () =>
+                          ref.invalidate(incidentChatProvider(widget.incidentId)),
+                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                      label: const Text('Повторить'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          // ── Поле ввода или read-only плашка ──
+          if (canCreate)
+            _buildInputRow(context, accent, onSurface, isDark)
+          else
+            _buildReadOnlyBanner(context, onSurface),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatusShell(BuildContext context, {required Widget child}) {
+    return Container(
+      width: double.infinity,
+      height: 148,
+      decoration: BoxDecoration(
+        color: AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppTheme.glassBorder(context), width: 0.7),
+      ),
+      alignment: Alignment.center,
+      child: child,
+    );
+  }
+
+  Widget _buildEmptyState(BuildContext context, Color accent, Color onSurface) {
+    return _buildStatusShell(
+      context,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IosSquircleIcon(
+              icon: Icons.chat_bubble_outline_rounded,
+              color: accent,
+              size: 42,
+              iconSize: 21,
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Пока нет сообщений',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.2,
+                color: onSurface,
+              ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              'Напишите комментарий или обновите статус',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 12.5,
+                color: onSurface.withAlpha(135),
+                height: 1.3,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMessageList(
+    BuildContext context, {
+    required List<IncidentComment> comments,
+    required int? myId,
+    required bool canDeleteAny,
+  }) {
+    return Container(
+      width: double.infinity,
+      constraints: const BoxConstraints(maxHeight: 340),
+      decoration: BoxDecoration(
+        color: AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppTheme.glassBorder(context), width: 0.7),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ListView.builder(
+        controller: _scrollController,
+        shrinkWrap: true,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        itemCount: comments.length,
+        itemBuilder: (context, index) {
+          final comment = comments[index];
+          final showDate = index == 0 ||
+              _shouldShowDateSeparator(
+                comments[index - 1].createdAt,
+                comment.createdAt,
+              );
+
+          if (comment.isSystemMessage) {
+            return Column(
+              children: [
+                if (showDate) _buildDateSeparator(context, comment.createdAt),
+                _buildSystemMessage(context, comment),
+              ],
+            );
+          }
+
+          final isMine = myId != null &&
+              comment.userId != null &&
+              comment.userId == myId;
+
+          final prev = index > 0 ? comments[index - 1] : null;
+          final showAuthorHeader = !isMine &&
+              (prev == null ||
+                  showDate ||
+                  prev.isSystemMessage ||
+                  prev.userId != comment.userId ||
+                  prev.residentId != comment.residentId);
+
+          final canDelete = isMine || canDeleteAny;
+
+          return Column(
+            children: [
+              if (showDate) _buildDateSeparator(context, comment.createdAt),
+              _buildBubble(
+                context,
+                comment,
+                isMine: isMine,
+                showAvatar: showAuthorHeader,
+                canDelete: canDelete,
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildDateSeparator(BuildContext context, String dateStr) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final label = _formatDateLabel(dateStr);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+          decoration: BoxDecoration(
+            color: AppTheme.subtleFill(context),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppTheme.glassBorder(context), width: 0.6),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: onSurface.withAlpha(135),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSystemMessage(BuildContext context, IncidentComment comment) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final timeStr = _formatTime(comment.createdAt);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 12),
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: AppTheme.subtleFill(context),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppTheme.glassBorder(context), width: 0.65),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.info_outline_rounded,
+                size: 13,
+                color: onSurface.withAlpha(130),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  timeStr.isNotEmpty ? '${comment.text} · $timeStr' : comment.text,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.3,
+                    fontWeight: FontWeight.w500,
+                    color: onSurface.withAlpha(165),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBubble(
+    BuildContext context,
+    IncidentComment comment, {
+    required bool isMine,
+    required bool showAvatar,
+    required bool canDelete,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = AppTheme.accent(context);
+    final colorScheme = Theme.of(context).colorScheme;
+    final onSurface = colorScheme.onSurface;
+
+    final bubbleColor = isMine
+        ? accent
+        : isDark
+            ? AppTheme.subtleFill(context)
+            : colorScheme.surface;
+
+    final textColor = isMine ? Colors.white : onSurface;
+    final timeColor = isMine ? Colors.white.withAlpha(175) : onSurface.withAlpha(115);
+    final residentTextColor = isDark
+        ? AppTheme.systemMint
+        : (Color.lerp(AppTheme.systemMint, onSurface, 0.42) ?? AppTheme.systemMint);
+
+    final deleteButton = canDelete && AppTheme.isDesktopPlatform
+        ? Tooltip(
+            message: 'Удалить сообщение',
+            child: InkWell(
+              onTap: () => _confirmDelete(comment),
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(
+                  Icons.delete_outline_rounded,
+                  size: 15,
+                  color: onSurface.withAlpha(105),
+                ),
+              ),
+            ),
+          )
+        : null;
+
+    return Padding(
+      padding: EdgeInsets.only(
+        top: showAvatar ? 8 : 3,
+        bottom: 2,
+        left: isMine ? 40 : 0,
+        right: isMine ? 0 : 40,
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        mainAxisAlignment: isMine ? MainAxisAlignment.end : MainAxisAlignment.start,
+        children: [
+          if (!isMine) ...[
+            if (showAvatar)
+              UserAvatarWidget(
+                avatarUrl: comment.author?.avatarUrl ?? comment.residentAuthor?.avatarUrl,
+                displayName: comment.displayName,
+                userId: comment.userId,
+                radius: 14,
+                onTap: () => _openUserProfile(comment),
+              )
+            else
+              const SizedBox(width: 28),
+            const SizedBox(width: 6),
+          ],
+          if (isMine && deleteButton != null) ...[
+            deleteButton,
+            const SizedBox(width: 4),
+          ],
+          Flexible(
+            child: GestureDetector(
+              onLongPress: canDelete ? () => _confirmDelete(comment) : null,
+              onSecondaryTap: canDelete ? () => _confirmDelete(comment) : null,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: bubbleColor,
+                  borderRadius: BorderRadius.only(
+                    topLeft: const Radius.circular(18),
+                    topRight: const Radius.circular(18),
+                    bottomLeft: Radius.circular(isMine ? 18 : 4),
+                    bottomRight: Radius.circular(isMine ? 4 : 18),
+                  ),
+                  border: isMine
+                      ? null
+                      : Border.all(
+                          color: AppTheme.glassBorder(context),
+                          width: 0.7,
+                        ),
+                  boxShadow: !isDark && !isMine
+                      ? [
+                          BoxShadow(
+                            color: Colors.black.withAlpha(8),
+                            blurRadius: 4,
+                            offset: const Offset(0, 1),
+                          ),
+                        ]
+                      : null,
+                ),
+                child: IntrinsicWidth(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!isMine && showAvatar)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 3),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  comment.displayName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: accent,
+                                  ),
+                                ),
+                              ),
+                              if (comment.isResidentComment) ...[
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppTheme.systemMint
+                                        .withAlpha(isDark ? 45 : 30),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    'жилец',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                      color: residentTextColor,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      Text(
+                        comment.text,
+                        style: TextStyle(
+                          fontSize: 14,
+                          height: 1.32,
+                          color: textColor,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _formatTime(comment.createdAt),
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: timeColor,
+                              ),
+                            ),
+                            if (comment.id < 0) ...[
+                              const SizedBox(width: 4),
+                              Icon(
+                                Icons.schedule_rounded,
+                                size: 12,
+                                color: timeColor,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (!isMine && deleteButton != null) ...[
+            const SizedBox(width: 4),
+            deleteButton,
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInputRow(
+    BuildContext context,
+    Color accent,
+    Color onSurface,
+    bool isDark,
+  ) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Expanded(
+          child: Container(
+            constraints: const BoxConstraints(maxHeight: 104),
+            decoration: BoxDecoration(
+              color: AppTheme.subtleFill(context),
+              borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+              border: Border.all(
+                color: AppTheme.glassBorder(context),
+                width: 0.75,
+              ),
+            ),
+            child: TextField(
+              controller: _controller,
+              enabled: !_sending,
+              minLines: 1,
+              maxLines: 4,
+              keyboardType: TextInputType.text,
+              textInputAction: TextInputAction.send,
+              style: TextStyle(
+                color: onSurface,
+                fontSize: 14.5,
+              ),
+              decoration: InputDecoration(
+                filled: false,
+                isDense: true,
+                hintText: 'Написать сообщение...',
+                hintStyle: TextStyle(
+                  color: onSurface.withAlpha(105),
+                  fontSize: 14.5,
+                ),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                disabledBorder: InputBorder.none,
+              ),
+              onSubmitted: (_) => _send(),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _controller,
+          builder: (context, value, _) {
+            final hasText = value.text.trim().isNotEmpty;
+            final active = hasText && !_sending;
+
+            return AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: active
+                    ? accent
+                    : (isDark
+                        ? Colors.white.withAlpha(22)
+                        : Colors.black.withAlpha(16)),
+                shape: BoxShape.circle,
+              ),
+              child: Material(
+                color: Colors.transparent,
+                shape: const CircleBorder(),
+                child: InkWell(
+                  onTap: active ? _send : null,
+                  customBorder: const CircleBorder(),
+                  child: Center(
+                    child: _sending
+                        ? SizedBox(
+                            width: 17,
+                            height: 17,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: accent,
+                            ),
+                          )
+                        : Icon(
+                            Icons.arrow_upward_rounded,
+                            size: 20,
+                            color: active
+                                ? Colors.white
+                                : onSurface.withAlpha(90),
+                          ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildReadOnlyBanner(BuildContext context, Color onSurface) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppTheme.glassBorder(context), width: 0.7),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            Icons.lock_outline_rounded,
+            size: 15,
+            color: onSurface.withAlpha(120),
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              'Нет права на добавление комментариев — только чтение',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: onSurface.withAlpha(140),
+              ),
+            ),
           ),
         ],
       ),
     );
   }
 
-  void _send() {
+  Future<void> _send() async {
+    if (_sending) return;
     final text = _controller.text.trim();
     if (text.isEmpty) return;
-    
+
+    setState(() => _sending = true);
     _controller.clear();
-    ref.read(incidentChatProvider(widget.incidentId).notifier).sendComment(text);
+
+    try {
+      await ref
+          .read(incidentChatProvider(widget.incidentId).notifier)
+          .sendComment(text);
+    } catch (e) {
+      if (!mounted) return;
+      if (_controller.text.isEmpty) {
+        _controller.text = text;
+        _controller.selection = TextSelection.collapsed(offset: text.length);
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            e is OfflineWriteNotPermitted
+                ? offlineNotPermittedMessage
+                : 'Не удалось отправить: $e',
+          ),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _sending = false);
+      }
+    }
+  }
+
+  Future<void> _confirmDelete(IncidentComment comment) async {
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: 'Удалить сообщение?',
+      message: 'Сообщение будет удалено у всех участников.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
+    );
+    if (!confirmed || !mounted) return;
+
+    try {
+      await ref
+          .read(incidentChatProvider(widget.incidentId).notifier)
+          .deleteComment(comment.id);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Не удалось удалить: $e'),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+    }
   }
 
   void _openUserProfile(IncidentComment comment) {
@@ -180,64 +834,39 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
     }
   }
 
-  Widget _buildCommentItem(IncidentComment comment) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4.0),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          UserAvatarWidget(
-            avatarUrl: comment.author?.avatarUrl,
-            displayName: comment.displayName,
-            userId: comment.userId,
-            radius: 14,
-            onTap: () => _openUserProfile(comment),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        comment.displayName,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.blue,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      _formatTime(comment.createdAt),
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: Theme.of(context).colorScheme.onSurface.withAlpha(77),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  comment.text,
-                  style: TextStyle(fontSize: 14, color: Theme.of(context).colorScheme.onSurface),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
+  bool _shouldShowDateSeparator(String prev, String current) {
+    try {
+      final prevDt = DateTime.parse(prev).toLocal();
+      final currDt = DateTime.parse(current).toLocal();
+      return prevDt.day != currDt.day ||
+          prevDt.month != currDt.month ||
+          prevDt.year != currDt.year;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  String _formatDateLabel(String dateStr) {
+    try {
+      final dt = DateTime.parse(dateStr).toLocal();
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+      final messageDate = DateTime(dt.year, dt.month, dt.day);
+
+      if (messageDate == today) return 'Сегодня';
+      if (messageDate == today.subtract(const Duration(days: 1))) {
+        return 'Вчера';
+      }
+      return '${dt.day.toString().padLeft(2, '0')}.${dt.month.toString().padLeft(2, '0')}.${dt.year}';
+    } catch (_) {
+      return dateStr;
+    }
   }
 
   String _formatTime(String createdAt) {
     try {
-      final dt = DateTime.parse(createdAt);
-      return '${dt.hour}:${dt.minute.toString().padLeft(2, '0')}';
+      final dt = DateTime.parse(createdAt).toLocal();
+      return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
     } catch (_) {
       return '';
     }

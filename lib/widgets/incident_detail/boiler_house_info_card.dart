@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../models/incident_models.dart';
 import '../../utils/app_theme.dart';
 import '../base_card.dart';
@@ -9,64 +10,106 @@ class BoilerHouseInfoCard extends StatelessWidget {
 
   const BoilerHouseInfoCard({super.key, this.boilerHouse});
 
-  @override
-  Widget build(BuildContext context) {
-    return BaseCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              IosSquircleIcon(
-                icon: Icons.factory_rounded,
-                color: AppTheme.orange(context),
-                size: 30,
-              ),
-              const SizedBox(width: 10),
-              Text(
-                'Информация о котельной',
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  color: Theme.of(context).colorScheme.onSurface,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          _buildInfoRow(context, 'Котельная', boilerHouse?.address ?? '—'),
-          Divider(color: Theme.of(context).colorScheme.onSurface.withAlpha(20)),
-          _buildInfoRow(context, 'Номер участка', boilerHouse?.siteNumber ?? '—'),
-          Divider(color: Theme.of(context).colorScheme.onSurface.withAlpha(20)),
-          _buildInfoRow(context, 'Начальник участка', boilerHouse?.siteManager ?? '—'),
-        ],
+  void _copyAddress(BuildContext context, String address) {
+    Clipboard.setData(ClipboardData(text: address));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Адрес котельной скопирован'),
+        duration: Duration(seconds: 2),
       ),
     );
   }
 
-  Widget _buildInfoRow(BuildContext context, String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4.0),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final orange = AppTheme.orange(context);
+    final accent = AppTheme.accent(context);
+    final mutedColor = cs.onSurfaceVariant;
+
+    final address = boilerHouse?.address.trim() ?? '';
+    final hasAddress = address.isNotEmpty;
+    final siteNumber = boilerHouse?.siteNumber?.trim() ?? '';
+    final hasSiteNumber = siteNumber.isNotEmpty;
+    final siteManager = boilerHouse?.siteManager?.trim() ?? '';
+    final hasSiteManager = siteManager.isNotEmpty;
+    final totalBoilers = boilerHouse?.totalBoilersCount ?? 0;
+
+    return BaseCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 14,
-              color: Theme.of(context).colorScheme.onSurface.withAlpha(153),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+            child: Row(
+              children: [
+                IosSquircleIcon(
+                  icon: Icons.factory_rounded,
+                  color: orange,
+                  size: 32,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Котельная',
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.2,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                ),
+                if (totalBoilers > 0)
+                  IosStatusPill(
+                    label: 'Котлов: $totalBoilers',
+                    color: orange,
+                    icon: Icons.local_fire_department_rounded,
+                  ),
+              ],
             ),
           ),
-          Flexible(
-            child: Text(
-              value,
-              textAlign: TextAlign.end,
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.bold,
-                color: Theme.of(context).colorScheme.onSurface,
-              ),
-            ),
+          Divider(
+            height: 0.75,
+            thickness: 0.75,
+            color: AppTheme.glassBorder(context),
+          ),
+          IosDetailRow(
+            icon: Icons.location_on_rounded,
+            iconColor: orange,
+            label: 'Адрес',
+            value: hasAddress ? address : 'Не указан',
+            valueColor: hasAddress ? cs.onSurface : mutedColor,
+            onTap: hasAddress ? () => _copyAddress(context, address) : null,
+          ),
+          Divider(
+            height: 0.75,
+            thickness: 0.75,
+            indent: 44,
+            endIndent: 16,
+            color: AppTheme.glassBorder(context),
+          ),
+          IosDetailRow(
+            icon: Icons.tag_rounded,
+            iconColor: accent,
+            label: 'Номер участка',
+            value: hasSiteNumber ? siteNumber : 'Не указан',
+            valueColor: hasSiteNumber ? cs.onSurface : mutedColor,
+          ),
+          Divider(
+            height: 0.75,
+            thickness: 0.75,
+            indent: 44,
+            endIndent: 16,
+            color: AppTheme.glassBorder(context),
+          ),
+          IosDetailRow(
+            icon: Icons.person_rounded,
+            iconColor: AppTheme.systemIndigo,
+            label: 'Начальник участка',
+            value: hasSiteManager ? siteManager : 'Не указан',
+            valueColor: hasSiteManager ? cs.onSurface : mutedColor,
           ),
         ],
       ),

@@ -53,8 +53,20 @@ class IncidentFilter extends _$IncidentFilter {
   void setQuickFilter(IncidentQuickFilter filter) => state = state.copyWith(quickFilter: filter);
   void setPeriod(IncidentPeriod period) => state = state.copyWith(period: period);
   void updateSearchQuery(String query) => state = state.copyWith(searchQuery: query);
-  void setStoppedHotWater(bool? value) => state = state.copyWith(stoppedHotWater: value);
-  void setStoppedHeating(bool? value) => state = state.copyWith(stoppedHeating: value);
+  void setStoppedHotWater(bool? value) => state = IncidentFilterState(
+        quickFilter: state.quickFilter,
+        period: state.period,
+        searchQuery: state.searchQuery,
+        stoppedHotWater: value,
+        stoppedHeating: state.stoppedHeating,
+      );
+  void setStoppedHeating(bool? value) => state = IncidentFilterState(
+        quickFilter: state.quickFilter,
+        period: state.period,
+        searchQuery: state.searchQuery,
+        stoppedHotWater: state.stoppedHotWater,
+        stoppedHeating: value,
+      );
 }
 
 final allIncidentsProvider = StreamProvider<List<IncidentResponse>>((ref) {

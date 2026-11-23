@@ -88,11 +88,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       appBar: AppBar(
         title: const Text('Реестры и отчёты'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.help_outline_rounded),
+          IosCircleIconButton(
+            icon: Icons.help_outline_rounded,
             tooltip: 'Как читать отчёты',
             onPressed: () => showFinanceGlossarySheet(context),
           ),
+          const SizedBox(width: 12),
         ],
       ),
       body: Column(
@@ -104,12 +105,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
             Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              color: Colors.orange.shade50,
+              color: AppTheme.orange(context).withAlpha(isDark ? 36 : 24),
               child: Row(
                 children: [
-                  const Icon(Icons.warning_amber, color: Colors.orange, size: 18),
+                  Icon(Icons.warning_amber, color: AppTheme.orange(context), size: 18),
                   const SizedBox(width: 8),
-                  Expanded(child: Text(_periodsError!, style: TextStyle(fontSize: 13, color: Colors.orange.shade900))),
+                  Expanded(child: Text(_periodsError!, style: TextStyle(fontSize: 13, color: AppTheme.orange(context)))),
                   TextButton(
                     onPressed: _loadPeriods,
                     child: const Text('Повторить', style: TextStyle(fontSize: 12)),
@@ -163,12 +164,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           // Период
           Expanded(
             child: InkWell(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
               onTap: _showPeriodPicker,
               child: InputDecorator(
                 decoration: const InputDecoration(
                   labelText: 'Период',
-                  border: OutlineInputBorder(),
                   isDense: true,
                   prefixIcon: Icon(Icons.calendar_month, size: 20),
                 ),
@@ -183,12 +183,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           // Дом
           Expanded(
             child: InkWell(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
               onTap: _selectLocation,
               child: InputDecorator(
                 decoration: const InputDecoration(
                   labelText: 'Дом',
-                  border: OutlineInputBorder(),
                   isDense: true,
                   prefixIcon: Icon(Icons.home_outlined, size: 20),
                 ),
@@ -216,18 +215,18 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         _buildReportCategory(
           'Финансовые отчёты',
           Icons.account_balance_wallet,
-          Colors.green,
+          AppTheme.green(context),
           [
             _ReportItem(
               icon: Icons.table_chart_outlined,
-              color: Colors.blue,
+              color: AppTheme.accent(context),
               title: 'Оборотная ведомость',
               subtitle: 'Детализация по каждой услуге: отопление, ГВС, ТБО, ОДН и др.',
               type: 'turnover',
             ),
             _ReportItem(
               icon: Icons.warning_amber_rounded,
-              color: Colors.red,
+              color: AppTheme.red(context),
               title: 'Список неплательщиков',
               subtitle: 'Давность неоплаты, последняя оплата, фильтры хроников и Парето',
               type: 'debtors',
@@ -238,11 +237,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         _buildReportCategory(
           'Аналитика',
           Icons.analytics_outlined,
-          Colors.indigo,
+          AppTheme.systemIndigo,
           [
             _ReportItem(
               icon: Icons.home_work,
-              color: Colors.orange,
+              color: AppTheme.orange(context),
               title: 'Сводка по домам',
               subtitle: 'Текущая собираемость, охват плательщиков и хроники по домам',
               type: 'house_summary',
@@ -278,7 +277,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
             ),
             _ReportItem(
               icon: Icons.card_giftcard,
-              color: Colors.purple,
+              color: AppTheme.systemPurple,
               title: 'Статистика льгот',
               subtitle: 'Количество льготников и суммы скидок по категориям',
               type: 'benefit_stats',
@@ -293,7 +292,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           [
             _ReportItem(
               icon: Icons.table_chart,
-              color: Colors.green,
+              color: AppTheme.green(context),
               title: _isExporting ? 'Экспорт...' : 'Экспорт в Excel',
               subtitle: _isExporting ? 'Идёт выгрузка...' : 'Выгрузка всех документов за период в XLSX-файл',
               type: 'export_xlsx',
@@ -351,7 +350,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: const Text('❌ Выберите период'),
-          backgroundColor: Colors.red,
+          backgroundColor: AppTheme.red(context),
           duration: const Duration(seconds: 3),
           action: _periodsError != null
               ? SnackBarAction(label: 'Повторить', textColor: Colors.white, onPressed: _loadPeriods)
@@ -607,7 +606,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
             ),
           ),
           IconButton(
-            icon: const Icon(Icons.picture_as_pdf, color: Colors.red),
+            icon: Icon(Icons.picture_as_pdf, color: AppTheme.red(context)),
             tooltip: 'Экспорт в PDF',
             onPressed: _isExporting ? null : () => _exportReportPdf(title),
           ),
@@ -708,15 +707,15 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                   runSpacing: 4,
                   children: [
                     _miniBalance('Начало', '${tDebtStart.toStringAsFixed(0)}₽', theme.colorScheme.onSurfaceVariant),
-                    _miniBalance('Начисл.', '+${tCharged.toStringAsFixed(0)}₽', Colors.blue),
+                    _miniBalance('Начисл.', '+${tCharged.toStringAsFixed(0)}₽', AppTheme.accent(context)),
                     if (tRecalc.abs() > 0.01)
-                      _miniBalance('Перер.', '${tRecalc >= 0 ? "+" : "−"}${tRecalc.abs().toStringAsFixed(0)}₽', Colors.deepOrange),
-                    _miniBalance('Оплач.', '−${tPaid.toStringAsFixed(0)}₽', Colors.green),
-                    _miniBalance('Конец', '${tDebtEnd.toStringAsFixed(0)}₽', tDebtEnd > 0 ? Colors.red : Colors.green),
+                      _miniBalance('Перер.', '${tRecalc >= 0 ? "+" : "−"}${tRecalc.abs().toStringAsFixed(0)}₽', AppTheme.orange(context)),
+                    _miniBalance('Оплач.', '−${tPaid.toStringAsFixed(0)}₽', AppTheme.green(context)),
+                    _miniBalance('Конец', '${tDebtEnd.toStringAsFixed(0)}₽', tDebtEnd > 0 ? AppTheme.red(context) : AppTheme.green(context)),
                     _miniBalance(
                       'Δ долга',
                       '${tDelta >= 0 ? "+" : "−"}${tDelta.abs().toStringAsFixed(0)}₽',
-                      tDelta <= 0.01 ? Colors.green : Colors.red,
+                      tDelta <= 0.01 ? AppTheme.green(context) : AppTheme.red(context),
                     ),
                   ],
                 ),
@@ -726,11 +725,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                   runSpacing: 4,
                   children: [
                     if (collCurrent != null)
-                      _badge('Тек. сбор: $collCurrent%', (collCurrent as num) >= 80 ? Colors.green : (collCurrent >= 50 ? Colors.orange : Colors.red)),
+                      _badge('Тек. сбор: $collCurrent%', (collCurrent as num) >= 80 ? AppTheme.green(context) : (collCurrent >= 50 ? AppTheme.orange(context) : AppTheme.red(context))),
                     if (tUniqueAcc > 0)
-                      _badge('Платили: $tPaidAcc/$tUniqueAcc (${tPayersShare.toStringAsFixed(0)}%)', tPayersShare >= 70 ? Colors.green : Colors.orange),
+                      _badge('Платили: $tPaidAcc/$tUniqueAcc (${tPayersShare.toStringAsFixed(0)}%)', tPayersShare >= 70 ? AppTheme.green(context) : AppTheme.orange(context)),
                     if (tCashflow > 0)
-                      _badge('Поступ./Нач.: ${tCashflow.toStringAsFixed(0)}%', Colors.indigo),
+                      _badge('Поступ./Нач.: ${tCashflow.toStringAsFixed(0)}%', AppTheme.systemIndigo),
                     if (tGrossDebt > 0 && tOverpay > 0.01)
                       _badge('Долг: ${tGrossDebt.toStringAsFixed(0)}₽ · Аванс: ${tOverpay.toStringAsFixed(0)}₽', Colors.blueGrey),
                   ],
@@ -790,17 +789,17 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                             style: TextStyle(
                               fontSize: 10,
                               fontWeight: FontWeight.w700,
-                              color: svcColl >= 80 ? Colors.green : svcColl >= 50 ? Colors.orange : Colors.red,
+                              color: svcColl >= 80 ? AppTheme.green(context) : svcColl >= 50 ? AppTheme.orange(context) : AppTheme.red(context),
                             ),
                           ),
                       ],
                     ),
                     const Spacer(),
-                    Text('Нач: ${t['charged']!.toStringAsFixed(0)}₽', style: const TextStyle(fontSize: 11, color: Colors.blue)),
-                    Text('Опл: ${t['paid']!.toStringAsFixed(0)}₽', style: const TextStyle(fontSize: 11, color: Colors.green)),
+                    Text('Нач: ${t['charged']!.toStringAsFixed(0)}₽', style: TextStyle(fontSize: 11, color: AppTheme.accent(context))),
+                    Text('Опл: ${t['paid']!.toStringAsFixed(0)}₽', style: TextStyle(fontSize: 11, color: AppTheme.green(context))),
                     Text('Долг: ${t['debt']!.toStringAsFixed(0)}₽',
                       style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700,
-                        color: t['debt']! > 0 ? Colors.red : Colors.green)),
+                        color: t['debt']! > 0 ? AppTheme.red(context) : AppTheme.green(context))),
                   ],
                 ),
               );
@@ -848,7 +847,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                               : '${docEnd.toStringAsFixed(0)}₽',
                           style: TextStyle(
                             fontSize: 13, fontWeight: FontWeight.w700,
-                            color: docEnd > 0.01 ? Colors.red : Colors.green,
+                            color: docEnd > 0.01 ? AppTheme.red(context) : AppTheme.green(context),
                           ),
                         ),
                         // Раскрывающаяся детализация по услугам (с сальдо на начало)
@@ -887,9 +886,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                   Padding(padding: const EdgeInsets.all(4), child: Text(serviceLabels[svc] ?? svc, style: const TextStyle(fontSize: 10.5))),
                                   Padding(padding: const EdgeInsets.all(4), child: Text(ds.toStringAsFixed(0), style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant), textAlign: TextAlign.right)),
                                   Padding(padding: const EdgeInsets.all(4), child: Text(ch.toStringAsFixed(0), style: const TextStyle(fontSize: 10.5), textAlign: TextAlign.right)),
-                                  Padding(padding: const EdgeInsets.all(4), child: Text(pd.toStringAsFixed(0), style: const TextStyle(fontSize: 10.5, color: Colors.green), textAlign: TextAlign.right)),
+                                  Padding(padding: const EdgeInsets.all(4), child: Text(pd.toStringAsFixed(0), style: TextStyle(fontSize: 10.5, color: AppTheme.green(context)), textAlign: TextAlign.right)),
                                   Padding(padding: const EdgeInsets.all(4), child: Text(de.toStringAsFixed(0),
-                                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: de > 0.01 ? Colors.red : Colors.green), textAlign: TextAlign.right)),
+                                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: de > 0.01 ? AppTheme.red(context) : AppTheme.green(context)), textAlign: TextAlign.right)),
                                 ]);
                               }),
                               // Дополнительные услуги (если есть)
@@ -903,21 +902,21 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                   Padding(padding: const EdgeInsets.all(4), child: Text(name, style: const TextStyle(fontSize: 10.5))),
                                   Padding(padding: const EdgeInsets.all(4), child: Text(ds.toStringAsFixed(0), style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant), textAlign: TextAlign.right)),
                                   Padding(padding: const EdgeInsets.all(4), child: Text(ch.toStringAsFixed(0), style: const TextStyle(fontSize: 10.5), textAlign: TextAlign.right)),
-                                  Padding(padding: const EdgeInsets.all(4), child: Text(pd.toStringAsFixed(0), style: const TextStyle(fontSize: 10.5, color: Colors.green), textAlign: TextAlign.right)),
+                                  Padding(padding: const EdgeInsets.all(4), child: Text(pd.toStringAsFixed(0), style: TextStyle(fontSize: 10.5, color: AppTheme.green(context)), textAlign: TextAlign.right)),
                                   Padding(padding: const EdgeInsets.all(4), child: Text(de.toStringAsFixed(0),
-                                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: de > 0.01 ? Colors.red : Colors.green), textAlign: TextAlign.right)),
+                                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: de > 0.01 ? AppTheme.red(context) : AppTheme.green(context)), textAlign: TextAlign.right)),
                                 ]);
                               }),
                               if (docRecalc.abs() > 0.01)
                                 TableRow(
-                                  decoration: BoxDecoration(color: Colors.deepOrange.withAlpha(15)),
+                                  decoration: BoxDecoration(color: AppTheme.orange(context).withAlpha(15)),
                                   children: [
-                                    const Padding(padding: EdgeInsets.all(4), child: Text('Перерасчёт', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: Colors.deepOrange))),
+                                    Padding(padding: const EdgeInsets.all(4), child: Text('Перерасчёт', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: AppTheme.orange(context)))),
                                     const SizedBox.shrink(),
                                     Padding(
                                       padding: const EdgeInsets.all(4),
                                       child: Text('${docRecalc >= 0 ? "+" : "−"}${docRecalc.abs().toStringAsFixed(0)}',
-                                          style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: Colors.deepOrange),
+                                          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: AppTheme.orange(context)),
                                           textAlign: TextAlign.right),
                                     ),
                                     const SizedBox.shrink(),
@@ -954,10 +953,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   Color _debtorAgingColor(String? bucket, bool neverPaid, int streak) {
     if (neverPaid || bucket == 'never_paid') return const Color(0xFF4B5563);
     if (bucket == '12_plus' || streak >= 12) return const Color(0xFF7C3AED);
-    if (bucket == '6_11' || streak >= 6) return Colors.red;
-    if (bucket == '3_5' || streak >= 3) return Colors.deepOrange;
-    if (bucket == 'paying_partial') return Colors.blue;
-    return Colors.amber.shade700;
+    if (bucket == '6_11' || streak >= 6) return AppTheme.red(context);
+    if (bucket == '3_5' || streak >= 3) return AppTheme.orange(context);
+    if (bucket == 'paying_partial') return AppTheme.accent(context);
+    return AppTheme.orange(context);
   }
 
   Widget _buildDebtorsResult(ThemeData theme, bool isDark) {
@@ -999,8 +998,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
-                  _statChip('Валовой долг', '${grossDebt.toStringAsFixed(0)} ₽', Colors.red),
-                  _statChip('Должников', '$totalDebtors', Colors.orange),
+                  _statChip('Валовой долг', '${grossDebt.toStringAsFixed(0)} ₽', AppTheme.red(context)),
+                  _statChip('Должников', '$totalDebtors', AppTheme.orange(context)),
                   _statChip(
                     'Хроники 6+',
                     '$chronicCount (${chronicShare.toStringAsFixed(0)}%)',
@@ -1216,19 +1215,19 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
                   _statChip('Охват ЛС', '$totalPaidAccounts/$totalAccounts (${payersShare.toStringAsFixed(0)}%)',
-                      payersShare >= 70 ? Colors.green : Colors.orange),
+                      payersShare >= 70 ? AppTheme.green(context) : AppTheme.orange(context)),
                   _statChip('Тек. сбор', '${collPct.toStringAsFixed(1)}%',
-                      collPct >= 80 ? Colors.green : collPct >= 50 ? Colors.orange : Colors.red),
-                  _statChip('Поступ./Нач.', '${cashflowPct.toStringAsFixed(0)}%', Colors.indigo),
+                      collPct >= 80 ? AppTheme.green(context) : collPct >= 50 ? AppTheme.orange(context) : AppTheme.red(context)),
+                  _statChip('Поступ./Нач.', '${cashflowPct.toStringAsFixed(0)}%', AppTheme.systemIndigo),
                 ],
               ),
               const SizedBox(height: 8),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
-                  _statChip('Начислено', '${totalCharged.toStringAsFixed(0)} ₽', Colors.blue),
-                  _statChip('Поступило', '${totalPaidSum.toStringAsFixed(0)} ₽', Colors.green),
-                  _statChip('Валовой долг', '${totalDebt.toStringAsFixed(0)} ₽', totalDebt > 0 ? Colors.red : Colors.green),
+                  _statChip('Начислено', '${totalCharged.toStringAsFixed(0)} ₽', AppTheme.accent(context)),
+                  _statChip('Поступило', '${totalPaidSum.toStringAsFixed(0)} ₽', AppTheme.green(context)),
+                  _statChip('Валовой долг', '${totalDebt.toStringAsFixed(0)} ₽', totalDebt > 0 ? AppTheme.red(context) : AppTheme.green(context)),
                 ],
               ),
               if (chronicCount > 0 || totalUnpaid > 0) ...[
@@ -1309,7 +1308,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                             children: [
                               Row(
                                 children: [
-                                  const Icon(Icons.home, size: 18, color: Colors.indigo),
+                                  const Icon(Icons.home, size: 18, color: AppTheme.systemIndigo),
                                   const SizedBox(width: 8),
                                   Expanded(child: Text(name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                                       maxLines: 2, overflow: TextOverflow.ellipsis)),
@@ -1321,27 +1320,27 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                 spacing: 6,
                                 runSpacing: 4,
                                 children: [
-                                  _badge('Платили: $paidAcc/$totalAcc', Colors.green),
-                                  if (unpaidAcc > 0) _badge('Без оплаты: $unpaidAcc', Colors.red),
+                                  _badge('Платили: $paidAcc/$totalAcc', AppTheme.green(context)),
+                                  if (unpaidAcc > 0) _badge('Без оплаты: $unpaidAcc', AppTheme.red(context)),
                                   if (hChronic > 0)
                                     _badge('Хроники 6+: $hChronic (${hChronicShare.toStringAsFixed(0)}% долга)', Colors.deepPurple),
                                   if (cashflow > 100.5)
-                                    _badge('Приток: ${cashflow.toStringAsFixed(0)}%', Colors.indigo),
+                                    _badge('Приток: ${cashflow.toStringAsFixed(0)}%', AppTheme.systemIndigo),
                                 ],
                               ),
                               const SizedBox(height: 10),
                               Row(
                                 children: [
                                   Expanded(child: Column(children: [
-                                    Text('${charged.toStringAsFixed(0)}₽', style: const TextStyle(color: Colors.blue, fontWeight: FontWeight.bold, fontSize: 13)),
+                                    Text('${charged.toStringAsFixed(0)}₽', style: TextStyle(color: AppTheme.accent(context), fontWeight: FontWeight.bold, fontSize: 13)),
                                     const Text('Начислено', style: TextStyle(fontSize: 10, color: Colors.grey)),
                                   ])),
                                   Expanded(child: Column(children: [
-                                    Text('${paid.toStringAsFixed(0)}₽', style: const TextStyle(color: Colors.green, fontWeight: FontWeight.bold, fontSize: 13)),
+                                    Text('${paid.toStringAsFixed(0)}₽', style: TextStyle(color: AppTheme.green(context), fontWeight: FontWeight.bold, fontSize: 13)),
                                     const Text('Поступило', style: TextStyle(fontSize: 10, color: Colors.grey)),
                                   ])),
                                   Expanded(child: Column(children: [
-                                    Text('${debt.toStringAsFixed(0)}₽', style: TextStyle(color: debt > 0 ? Colors.red : Colors.green, fontWeight: FontWeight.bold, fontSize: 13)),
+                                    Text('${debt.toStringAsFixed(0)}₽', style: TextStyle(color: debt > 0 ? AppTheme.red(context) : AppTheme.green(context), fontWeight: FontWeight.bold, fontSize: 13)),
                                     const Text('Валовой долг', style: TextStyle(fontSize: 10, color: Colors.grey)),
                                   ])),
                                 ],
@@ -1356,7 +1355,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                       borderRadius: BorderRadius.circular(4),
                                       child: LinearProgressIndicator(
                                         value: (collection / 100).clamp(0.0, 1.0),
-                                        backgroundColor: Colors.grey.shade200,
+                                        backgroundColor: theme.colorScheme.onSurface.withAlpha(18),
                                         color: collectionColor,
                                         minHeight: 8,
                                       ),
@@ -1430,13 +1429,13 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceAround,
               children: [
                 _statChip('Ср. тек. сбор', '${avgColl.toStringAsFixed(1)}%',
-                    avgColl >= 80 ? Colors.green : avgColl >= 50 ? Colors.orange : Colors.red),
+                    avgColl >= 80 ? AppTheme.green(context) : avgColl >= 50 ? AppTheme.orange(context) : AppTheme.red(context)),
                 _statChip('Ср. охват ЛС', '${avgPayers.toStringAsFixed(0)}%',
-                    avgPayers >= 70 ? Colors.green : Colors.orange),
+                    avgPayers >= 70 ? AppTheme.green(context) : AppTheme.orange(context)),
                 _statChip(
                   'Δ долга всего',
                   '${totalDebtChange >= 0 ? "+" : "−"}${totalDebtChange.abs().toStringAsFixed(0)}₽',
-                  totalDebtChange <= 0 ? Colors.green : Colors.red,
+                  totalDebtChange <= 0 ? AppTheme.green(context) : AppTheme.red(context),
                 ),
                 _statChip('Хроники', '${latestChronicShare.toStringAsFixed(0)}%', Colors.deepPurple),
               ],
@@ -1477,10 +1476,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     final chronicShare = (p['chronic_debt_share'] as num?)?.toDouble() ?? 0;
 
                     final collColor = collCurrent >= 80
-                        ? Colors.green
+                        ? AppTheme.green(context)
                         : collCurrent >= 50
-                            ? Colors.orange
-                            : Colors.red;
+                            ? AppTheme.orange(context)
+                            : AppTheme.red(context);
                     final deltaGood = debtDelta <= 0.01;
                     final chargedWidth = (charged / maxVal).clamp(0.0, 1.0);
                     final paidWidth = (paid / maxVal).clamp(0.0, 1.0);
@@ -1506,7 +1505,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                 const Spacer(),
                                 _badge(
                                   'Долг ${debtDelta >= 0 ? "+" : "−"}${debtDelta.abs().toStringAsFixed(0)}₽',
-                                  deltaGood ? Colors.green : Colors.red,
+                                  deltaGood ? AppTheme.green(context) : AppTheme.red(context),
                                 ),
                               ],
                             ),
@@ -1521,14 +1520,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                     child: LinearProgressIndicator(
                                       value: chargedWidth,
                                       backgroundColor: Colors.grey.withAlpha(35),
-                                      color: Colors.blue,
+                                      color: AppTheme.accent(context),
                                       minHeight: 8,
                                     ),
                                   ),
                                 ),
                                 const SizedBox(width: 8),
                                 SizedBox(width: 74, child: Text('${charged.toStringAsFixed(0)}₽', textAlign: TextAlign.right,
-                                    style: const TextStyle(fontSize: 11, color: Colors.blue, fontWeight: FontWeight.w600))),
+                                    style: TextStyle(fontSize: 11, color: AppTheme.accent(context), fontWeight: FontWeight.w600))),
                               ],
                             ),
                             const SizedBox(height: 4),
@@ -1541,21 +1540,21 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                     child: LinearProgressIndicator(
                                       value: paidWidth,
                                       backgroundColor: Colors.grey.withAlpha(35),
-                                      color: Colors.green,
+                                      color: AppTheme.green(context),
                                       minHeight: 8,
                                     ),
                                   ),
                                 ),
                                 const SizedBox(width: 8),
                                 SizedBox(width: 74, child: Text('${paid.toStringAsFixed(0)}₽', textAlign: TextAlign.right,
-                                    style: const TextStyle(fontSize: 11, color: Colors.green, fontWeight: FontWeight.w600))),
+                                    style: TextStyle(fontSize: 11, color: AppTheme.green(context), fontWeight: FontWeight.w600))),
                               ],
                             ),
                             if (recalc.abs() > 0.01) ...[
                               const SizedBox(height: 3),
                               Text(
                                 'Перерасчёт: ${recalc >= 0 ? "+" : "−"}${recalc.abs().toStringAsFixed(0)}₽',
-                                style: const TextStyle(fontSize: 10.5, color: Colors.deepOrange),
+                                style: TextStyle(fontSize: 10.5, color: AppTheme.orange(context)),
                               ),
                             ],
                             const SizedBox(height: 10),
@@ -1567,11 +1566,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                 _badge('Тек. сбор: ${collCurrent.toStringAsFixed(1)}%', collColor),
                                 _badge(
                                   'Платили: $paidAcc/$count (${payersShare.toStringAsFixed(0)}%)',
-                                  payersShare >= 70 ? Colors.green : payersShare >= 40 ? Colors.orange : Colors.red,
+                                  payersShare >= 70 ? AppTheme.green(context) : payersShare >= 40 ? AppTheme.orange(context) : AppTheme.red(context),
                                 ),
                                 _badge(
                                   'Поступ./Нач.: ${cashflow.toStringAsFixed(0)}%',
-                                  cashflow > 100 ? Colors.indigo : Colors.blueGrey,
+                                  cashflow > 100 ? AppTheme.systemIndigo : Colors.blueGrey,
                                 ),
                               ],
                             ),
@@ -1585,12 +1584,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                     if (paidCur > 0.01)
                                       Expanded(
                                         flex: (paidCur / paidSum * 1000).round().clamp(1, 1000),
-                                        child: Container(height: 6, color: Colors.green),
+                                        child: Container(height: 6, color: AppTheme.green(context)),
                                       ),
                                     if (paidOld > 0.01)
                                       Expanded(
                                         flex: (paidOld / paidSum * 1000).round().clamp(1, 1000),
-                                        child: Container(height: 6, color: Colors.blue),
+                                        child: Container(height: 6, color: AppTheme.accent(context)),
                                       ),
                                     if (paidAdv > 0.01)
                                       Expanded(
@@ -1619,7 +1618,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                     style: TextStyle(
                                       fontSize: 11,
                                       fontWeight: FontWeight.w700,
-                                      color: grossDebt > 0 ? Colors.red : Colors.green,
+                                      color: grossDebt > 0 ? AppTheme.red(context) : AppTheme.green(context),
                                     ),
                                   ),
                                 ),
@@ -1637,7 +1636,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                 style: TextStyle(
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w600,
-                                  color: Colors.red.withAlpha(210),
+                                  color: AppTheme.red(context).withAlpha(210),
                                 ),
                               ),
                             ],
@@ -1740,9 +1739,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
     final chips = <(String, String, Color)>[
       ('all', 'Все ($count)', theme.colorScheme.primary),
-      ('paid', 'Оплатили ($paidCnt)', Colors.green),
-      ('partial', 'Частично ($partialCnt)', Colors.orange),
-      ('unpaid', 'Без оплаты ($unpaidCnt)', Colors.red),
+      ('paid', 'Оплатили ($paidCnt)', AppTheme.green(context)),
+      ('partial', 'Частично ($partialCnt)', AppTheme.orange(context)),
+      ('unpaid', 'Без оплаты ($unpaidCnt)', AppTheme.red(context)),
       if (overpaidCnt > 0) ('overpaid', 'Аванс ($overpaidCnt)', Colors.teal),
     ];
 
@@ -1798,11 +1797,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
               const Spacer(),
               _miniStat('Начало', totalStart, theme.colorScheme.onSurfaceVariant),
               const SizedBox(width: 10),
-              _miniStat('Начисл.', totalCharged, Colors.blue),
+              _miniStat('Начисл.', totalCharged, AppTheme.accent(context)),
               const SizedBox(width: 10),
-              _miniStat('Оплач.', totalPaid, Colors.green),
+              _miniStat('Оплач.', totalPaid, AppTheme.green(context)),
               const SizedBox(width: 10),
-              _miniStat('Конец', totalDebt, totalDebt > 0.01 ? Colors.red : Colors.green),
+              _miniStat('Конец', totalDebt, totalDebt > 0.01 ? AppTheme.red(context) : AppTheme.green(context)),
             ],
           ),
         ),
@@ -1839,12 +1838,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     final docPaid = (doc['total_paid'] as num?)?.toDouble() ?? 0;
                     final status = _receiptStatus(doc);
                     final statusColor = status == 'paid'
-                        ? Colors.green
+                        ? AppTheme.green(context)
                         : status == 'overpaid'
                             ? Colors.teal
                             : status == 'partial'
-                                ? Colors.orange
-                                : Colors.red;
+                                ? AppTheme.orange(context)
+                                : AppTheme.red(context);
 
                     return Container(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -1890,11 +1889,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                           SizedBox(width: 68, child: Text(docCharged.toStringAsFixed(0),
                               style: const TextStyle(fontSize: 11), textAlign: TextAlign.right)),
                           SizedBox(width: 68, child: Text(docPaid.toStringAsFixed(0),
-                              style: const TextStyle(fontSize: 11, color: Colors.green), textAlign: TextAlign.right)),
+                              style: TextStyle(fontSize: 11, color: AppTheme.green(context)), textAlign: TextAlign.right)),
                           SizedBox(width: 72, child: Text(
                               docDebt < -0.01 ? '−${(-docDebt).toStringAsFixed(0)}' : docDebt.toStringAsFixed(0),
                               style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
-                                color: docDebt > 0.01 ? Colors.red : Colors.green),
+                                color: docDebt > 0.01 ? AppTheme.red(context) : AppTheme.green(context)),
                               textAlign: TextAlign.right)),
                         ],
                       ),
@@ -1988,12 +1987,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                           children: [
                             Row(
                               children: [
-                                const Icon(Icons.card_giftcard, color: Colors.purple, size: 18),
+                                const Icon(Icons.card_giftcard, color: AppTheme.systemPurple, size: 18),
                                 const SizedBox(width: 8),
                                 Expanded(child: Text(catLabel, style: const TextStyle(fontWeight: FontWeight.bold))),
                                 IosStatusPill(
                                   label: '${e.value.length} чел. (${percent.toStringAsFixed(0)}%)',
-                                  color: Colors.purple,
+                                  color: AppTheme.systemPurple,
                                 ),
                               ],
                             ),
@@ -2003,7 +2002,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                               child: LinearProgressIndicator(
                                 value: totalPeople > 0 ? e.value.length / totalPeople : 0,
                                 backgroundColor: Colors.grey.withAlpha(35),
-                                color: Colors.purple.shade300,
+                                color: AppTheme.systemPurple,
                                 minHeight: 4,
                               ),
                             ),
@@ -2057,7 +2056,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       if (!hasData) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('⚠️ Нет данных для экспорта в PDF'), backgroundColor: Colors.orange),
+            SnackBar(content: const Text('⚠️ Нет данных для экспорта в PDF'), backgroundColor: AppTheme.orange(context)),
           );
         }
         setState(() => _isExporting = false);
@@ -2084,14 +2083,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         );
         if (savedPath != null && mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('✅ PDF сохранён: $savedPath'), backgroundColor: Colors.green),
+            SnackBar(content: Text('✅ PDF сохранён: $savedPath'), backgroundColor: AppTheme.green(context)),
           );
         }
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('❌ Ошибка PDF: $e'), backgroundColor: Colors.red),
+          SnackBar(content: Text('❌ Ошибка PDF: $e'), backgroundColor: AppTheme.red(context)),
         );
       }
     }
@@ -2572,7 +2571,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           );
           if (savedPath != null && mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('✅ Сохранено: $savedPath'), backgroundColor: Colors.green),
+              SnackBar(content: Text('✅ Сохранено: $savedPath'), backgroundColor: AppTheme.green(context)),
             );
           }
         }
@@ -2580,7 +2579,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('❌ Ошибка экспорта: $e'), backgroundColor: Colors.red),
+          SnackBar(content: Text('❌ Ошибка экспорта: $e'), backgroundColor: AppTheme.red(context)),
         );
       }
     }
@@ -2677,7 +2676,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                       child: ListView(
                         children: [
                           ListTile(
-                            leading: const Icon(Icons.public, color: Colors.blue),
+                            leading: Icon(Icons.public, color: AppTheme.accent(ctx)),
                             title: const Text('Все дома', style: TextStyle(fontWeight: FontWeight.w600)),
                             selected: _selectedLocationId == null,
                             onTap: () {
@@ -2854,18 +2853,18 @@ class _HouseDetailViewState extends ConsumerState<_HouseDetailView> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceAround,
                     children: [
-                      _stat('Всего ЛС', '$totalAcc', Colors.indigo),
-                      _stat('Платили', '$paidAcc', Colors.green),
-                      _stat('Без опл.', '$unpaidAcc', unpaidAcc > 0 ? Colors.red : Colors.green),
+                      _stat('Всего ЛС', '$totalAcc', AppTheme.systemIndigo),
+                      _stat('Платили', '$paidAcc', AppTheme.green(context)),
+                      _stat('Без опл.', '$unpaidAcc', unpaidAcc > 0 ? AppTheme.red(context) : AppTheme.green(context)),
                       _stat('Охват', totalAcc > 0 ? '${(paidAcc / totalAcc * 100).toStringAsFixed(0)}%' : '—',
-                          paidAcc >= totalAcc * 0.7 ? Colors.green : Colors.orange),
+                          paidAcc >= totalAcc * 0.7 ? AppTheme.green(context) : AppTheme.orange(context)),
                     ],
                   ),
                   if (chronicAcc > 0) ...[
                     const SizedBox(height: 8),
                     Text(
                       'Хронические должники (6+ мес.): $chronicAcc ЛС (${chronicShare.toStringAsFixed(0)}% долга дома)',
-                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.red),
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppTheme.red(context)),
                     ),
                   ],
                 ],
@@ -2905,13 +2904,13 @@ class _HouseDetailViewState extends ConsumerState<_HouseDetailView> {
                           Text('Платили: $mPaid/$mTotal ЛС', style: const TextStyle(fontSize: 10.5)),
                           if (mCash > 100.5)
                             Text('Приток: ${mCash.toStringAsFixed(0)}%',
-                                style: const TextStyle(fontSize: 10, color: Colors.indigo)),
+                                style: const TextStyle(fontSize: 10, color: AppTheme.systemIndigo)),
                           const SizedBox(height: 4),
                           ClipRRect(
                             borderRadius: BorderRadius.circular(3),
                             child: LinearProgressIndicator(
                               value: (mColl / 100).clamp(0.0, 1.0),
-                              backgroundColor: Colors.grey.shade200,
+                              backgroundColor: theme.colorScheme.onSurface.withAlpha(18),
                               color: collColor,
                               minHeight: 6,
                             ),
@@ -2971,13 +2970,13 @@ class _HouseDetailViewState extends ConsumerState<_HouseDetailView> {
 
             final Color statusColor;
             if (isPaid && debt <= 0.01) {
-              statusColor = Colors.green;
+              statusColor = AppTheme.green(context);
             } else if (isPaid || partial) {
-              statusColor = Colors.blue;
+              statusColor = AppTheme.accent(context);
             } else if (neverPaid || unpaidMonths >= 6) {
-              statusColor = Colors.red;
+              statusColor = AppTheme.red(context);
             } else {
-              statusColor = Colors.orange;
+              statusColor = AppTheme.orange(context);
             }
 
             return IosGlassCard(
@@ -3001,13 +3000,13 @@ class _HouseDetailViewState extends ConsumerState<_HouseDetailView> {
                             maxLines: 1, overflow: TextOverflow.ellipsis),
                       ),
                       if (a['account_number'] != null)
-                        Text(a['account_number'], style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                        Text(a['account_number'], style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant)),
                     ],
                   ),
                   if (a['address'] != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 2, left: 22),
-                      child: Text(a['address'], style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                      child: Text(a['address'], style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant)),
                     ),
                   const SizedBox(height: 6),
                   Padding(
@@ -3016,7 +3015,7 @@ class _HouseDetailViewState extends ConsumerState<_HouseDetailView> {
                       spacing: 10,
                       runSpacing: 4,
                       children: [
-                        Text('Нач: ${charged.toStringAsFixed(0)}₽', style: const TextStyle(fontSize: 11, color: Colors.blue)),
+                        Text('Нач: ${charged.toStringAsFixed(0)}₽', style: TextStyle(fontSize: 11, color: AppTheme.accent(context))),
                         Text('Опл: ${paid.toStringAsFixed(0)}₽', style: TextStyle(fontSize: 11, color: AppTheme.green(context))),
                         Text('Долг: ${debt.toStringAsFixed(0)}₽',
                             style: TextStyle(fontSize: 11, color: debt > 0 ? AppTheme.red(context) : AppTheme.green(context), fontWeight: FontWeight.w600)),

@@ -83,6 +83,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   bool _providesHeating = false;
   bool _providesHotWater = false;
   bool _isSaving = false;
+  int _activeTab = 0; // 0 = Основное, 1 = ГИС ЖКХ, 2 = Файлы и работы
   String? _selectedSiteManager;
   String? _selectedManagementCompanyId;
   String? _selectedManagementCompanyName;
@@ -186,7 +187,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
         return Theme(
           data: Theme.of(context).copyWith(
             colorScheme: Theme.of(context).colorScheme.copyWith(
-              primary: Colors.blue,
+              primary: AppTheme.accent(context),
             ),
           ),
           child: child!,
@@ -376,15 +377,35 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   }
 
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (!_formKey.currentState!.validate()) {
+      final hasGisErr = gisGuidError(_fiasHouseController.text) != null ||
+          gisGuidError(_fiasAOController.text) != null ||
+          gisOktmoError(_gisOktmoController.text) != null ||
+          gisIntError(_gisUndergroundController.text, maxDigits: 2) != null;
+      final targetTab = hasGisErr ? 1 : 0;
+      if (_activeTab != targetTab) {
+        setState(() => _activeTab = targetTab);
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            hasGisErr
+                ? 'Проверьте поля на вкладке «ГИС ЖКХ»'
+                : 'Проверьте выделенные поля на вкладке «Основное»',
+          ),
+          backgroundColor: AppTheme.orange(context),
+        ),
+      );
+      return;
+    }
 
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Нет интернета и у вас нет прав на редактирование без сети'),
-            backgroundColor: Colors.red,
+          SnackBar(
+            content: const Text('Нет интернета и у вас нет прав на редактирование без сети'),
+            backgroundColor: AppTheme.red(context),
           ),
         );
       }
@@ -398,9 +419,9 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     if (ref.read(isOfflineProvider) && !isPlainEdit) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Создание и объединение домов доступно только при связи с сервером'),
-            backgroundColor: Colors.orange,
+          SnackBar(
+            content: const Text('Создание и объединение домов доступно только при связи с сервером'),
+            backgroundColor: AppTheme.orange(context),
           ),
         );
       }
@@ -471,10 +492,9 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                '✅ Дома объединены. ЛС: $moved, '
-                'старый дом удалён.',
+                'Дома объединены. ЛС: $moved, старый дом удалён.',
               ),
-              backgroundColor: Colors.green,
+              backgroundColor: AppTheme.green(context),
               duration: const Duration(seconds: 4),
             ),
           );
@@ -524,7 +544,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
         );
         if (outcome == WriteOutcome.queued && mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text(offlineSavedMessage), backgroundColor: Colors.orange),
+            SnackBar(content: const Text(offlineSavedMessage), backgroundColor: AppTheme.orange(context)),
           );
         }
       } else if (_copySourceId != null) {
@@ -792,33 +812,18 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   Future<bool> _confirmLeave() async {
     if (!_isDirty) return true;
     final isEdit = widget.initialLocation != null;
-    final answer = await showDialog<bool>(
-      context: context,
-      // Это окно закрывать тапом по фону нельзя: оно само про
-      // случайное закрытие.
+    return showIosConfirmDialog(
+      context,
+      title: 'Выйти без сохранения?',
+      message: isEdit
+          ? 'Изменения дома не сохранятся.'
+          : 'Дом не будет добавлен.',
+      cancelLabel: 'Продолжить правку',
+      confirmLabel: 'Выйти',
+      isDestructive: true,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Выйти без сохранения?'),
-        content: Text(
-          isEdit
-              ? 'Изменения дома не сохранятся.'
-              : 'Дом не будет добавлен.',
-          style: const TextStyle(fontSize: 13),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Продолжить правку'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Выйти'),
-          ),
-        ],
-      ),
+      icon: Icons.warning_amber_rounded,
     );
-    return answer == true;
   }
 
   @override
@@ -842,442 +847,439 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   }
 
   Widget _buildDialog(BuildContext context, double screenHeight) {
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: screenHeight - 48,
-          maxWidth: 500,
-        ),
-        child: Container(
-          width: 500,
-          decoration: BoxDecoration(
-            color: Theme.of(context).scaffoldBackgroundColor,
-            borderRadius: BorderRadius.circular(26),
-            border: Border.all(color: AppTheme.glassBorder(context), width: 0.9),
-            boxShadow: AppTheme.cardShadow(context),
+    final accent = AppTheme.accent(context);
+    final orange = AppTheme.orange(context);
+    final green = AppTheme.green(context);
+    final red = AppTheme.red(context);
+    final cs = Theme.of(context).colorScheme;
+    final hasGisIssues = gisGuidError(_fiasHouseController.text) != null ||
+        gisGuidError(_fiasAOController.text) != null ||
+        gisOktmoError(_gisOktmoController.text) != null ||
+        gisIntError(_gisUndergroundController.text, maxDigits: 2) != null;
+
+    return IosDialogShell(
+      maxWidth: 740,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      child: Column(
+        children: [
+          _buildHeader(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: IosSegmentedControl<int>(
+              segments: {
+                0: 'Основное',
+                1: hasGisIssues
+                    ? 'ГИС · ошибка'
+                    : 'ГИС ($_gisFilledCount/$_gisTotalCount)',
+                2: _documents.isNotEmpty
+                    ? 'Файлы (${_documents.length})'
+                    : 'Файлы и работы',
+              },
+              selected: _activeTab,
+              onChanged: (tab) => setState(() => _activeTab = tab),
+            ),
           ),
-        child: Column(
-          children: [
-            _buildHeader(),
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 60),
-                child: Form(
-                  key: _formKey,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _SectionHeader('Источник'),
-                      _buildSection([
-                        _buildActionRow(
-                          Icons.copy, 
-                          Colors.blue, 
-                          'Копировать из...', 
-                          'Выбрать',
-                          onTap: _selectFromDatabase,
-                        ),
-                      ]),
-
-                      _SectionHeader('Документы'),
-                      _buildSection([
-                        _buildActionRow(
-                          Icons.upload_file,
-                          Colors.indigo,
-                          'Загрузить документ',
-                          _isUploadingDoc ? 'Загрузка...' : 'Выбрать файл',
-                          onTap: _isUploadingDoc ? null : _uploadDocument,
-                        ),
-                        if (_documents.isNotEmpty) ...[
-                          _buildDivider(),
-                          ..._documents.map((doc) => Column(
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      _getDocIcon(doc['content_type'] ?? ''),
-                                      size: 20,
-                                      color: Colors.blue,
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            doc['title'] ?? doc['filename'] ?? 'Документ',
-                                            style: TextStyle(
-                                              color: Theme.of(context).colorScheme.onSurface,
-                                              fontSize: 14,
-                                            ),
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                          Text(
-                                            '${doc['document_type_label'] ?? ''} • ${_formatFileSize(doc['file_size'])}',
-                                            style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    IconButton(
-                                      icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
-                                      onPressed: () => _deleteDocument(doc['id']),
-                                      padding: EdgeInsets.zero,
-                                      constraints: const BoxConstraints(),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              if (doc != _documents.last) _buildDivider(),
-                            ],
-                          )),
-                        ],
-                        if (widget.initialLocation == null) ...[
-                          _buildDivider(),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                            child: Text(
-                              'Документы можно загрузить после сохранения дома',
-                              style: TextStyle(fontSize: 12, color: Colors.grey.shade500, fontStyle: FontStyle.italic),
-                            ),
-                          ),
-                        ],
-                      ]),
-                      
-                      _SectionHeader('Основная информация'),
-                      _buildSection([
-                        _buildInputRow(Icons.apartment, Colors.blue, 'Название', _nameController, hint: 'Дом №1'),
-                      ]),
-                      
-                      _SectionHeader('Характеристики'),
-                      _buildSection([
-                        _buildInputRow(Icons.square_foot, Colors.blue, 'Площадь, м²', _areaController,
-                            hint: '150.0',
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            inputFormatters: const [GisDecimalFormatter()],
-                            validator: gisDecimalError),
-                        if (_computed != null &&
-                            (_computed!['living_area'] as num? ?? 0) > 0)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(60, 0, 16, 8),
-                            child: Text(
-                              'Площадь помещений по счетам: жилых '
-                              '${_computed!['living_area']} м², нежилых '
-                              '${_computed!['nonliving_area']} м². Общая '
-                              'площадь ЗДАНИЯ больше — в неё входит общее '
-                              'имущество.',
-                              style: TextStyle(
-                                  fontSize: 11,
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurface
-                                      .withAlpha(150)),
-                            ),
-                          ),
-                        _buildDivider(),
-                        // «Кол-во этажей» — числовое поле, 1-3 цифры.
-                        _buildInputRow(Icons.layers, Colors.grey, 'Этажей', _floorsController,
-                            hint: '5', keyboardType: TextInputType.number,
-                            inputFormatters: gisIntFormatters(3),
-                            validator: (v) => gisIntError(v, maxDigits: 3)),
-                        _buildDivider(),
-                        // Год ввода в эксплуатацию: портал принимает 1600-2215.
-                        _buildInputRow(Icons.calendar_month, Colors.teal, 'Год постройки', _yearController,
-                            hint: '2020', keyboardType: TextInputType.number,
-                            inputFormatters: gisIntFormatters(4),
-                            validator: gisYearError),
-                        _buildDivider(),
-                        // «Квартир», а не «Помещений»: в портал это поле
-                        // уходит параметром «Количество жилых помещений
-                        // (квартир)», и нежилые в него не входят — для
-                        // них отдельные поля ниже.
-                        _buildInputRow(Icons.door_front_door, Colors.orange, 'Квартир', _roomsController,
-                            hint: '10', keyboardType: TextInputType.number,
-                            inputFormatters: gisIntFormatters(gisMaxIntDigits),
-                            validator: gisIntError),
-                        _computedHint('living_count', _roomsController),
-                        _buildDivider(),
-                        _buildInputRow(Icons.storefront, Colors.brown, 'Нежилых помещений', _nonlivingCountController,
-                            hint: '3', keyboardType: TextInputType.number,
-                            inputFormatters: gisIntFormatters(gisMaxIntDigits),
-                            validator: gisIntError),
-                        _computedHint('nonliving_count',
-                            _nonlivingCountController),
-                        _buildDivider(),
-                        _buildInputRow(Icons.square_foot, Colors.brown, 'Площадь нежилых, м²', _nonlivingAreaController,
-                            hint: '240.5',
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            inputFormatters: const [GisDecimalFormatter()],
-                            validator: gisDecimalError),
-                        _computedHint('nonliving_area',
-                            _nonlivingAreaController, unit: ' м²'),
-                        _buildDivider(),
-                        _buildInputRow(Icons.people, Colors.orange, 'Жильцов', _residentsController,
-                            hint: '4', keyboardType: TextInputType.number,
-                            inputFormatters: gisIntFormatters(gisMaxIntDigits),
-                            validator: gisIntError),
-                      ]),
-                      
-                      // Эти поля раньше лежали в секции «ФИАС и кадастр»,
-                      // хотя к идентификаторам не относятся.
-                      _SectionHeader('Дом'),
-                      _buildSection([
-                        _buildActionRow(
-                          Icons.event_available,
-                          Colors.green,
-                          'Ввод в эксплуатацию',
-                          _commissioningDateController.text.isNotEmpty
-                              ? _formatIsoDate(_commissioningDateController.text)
-                              : 'Не указан',
-                          isEmpty: _commissioningDateController.text.isEmpty,
-                          onTap: _pickCommissioningDate,
-                        ),
-                        _buildDivider(),
-                        _buildInputRow(Icons.door_front_door, Colors.indigo,
-                            'Подъездов', _entrancesController,
-                            hint: '4', keyboardType: TextInputType.number,
-                            inputFormatters: gisIntFormatters(3),
-                            validator: (v) => gisIntError(v, maxDigits: 3)),
-                        // Число берётся из заведённых подъездов: именно
-                        // они уходят на лист «Подъезды», и расхождение
-                        // портал видит сразу.
-                        _computedHint('entrances', _entrancesController),
-                        _buildDivider(),
-                        _buildActionRow(
-                          Icons.local_fire_department,
-                          Colors.orange,
-                          'Тип плит',
-                          _stoveLabel(_stoveType) ?? 'Не указан',
-                          isEmpty: _stoveLabel(_stoveType) == null,
-                          onTap: () async {
-                            final result = await _pickOne(
-                              title: 'Тип плит',
-                              current: _stoveType ?? '',
-                              emptyLabel: 'Не указан',
-                              options: const [
-                                _Option('gas', 'Газовые'),
-                                _Option('electric', 'Электрические'),
-                                _Option('mixed', 'Смешанные'),
-                              ],
-                            );
-                            if (result != null) {
-                              setState(() =>
-                                  _stoveType = result.isEmpty ? null : result);
-                            }
-                          },
-                        ),
-                        _buildDivider(),
-                        _buildActionRow(
-                          Icons.home,
-                          Colors.deepPurple,
-                          'Тип жилья',
-                          _housingLabel(_housingType) ?? 'Не указан',
-                          isEmpty: _housingLabel(_housingType) == null,
-                          onTap: () async {
-                            final result = await _pickOne(
-                              title: 'Тип жилья',
-                              current: _housingType ?? '',
-                              emptyLabel: 'Не указан',
-                              options: const [
-                                _Option('privatized', 'Приватизированное'),
-                                _Option('municipal', 'Муниципальное'),
-                                _Option('departmental', 'Ведомственное'),
-                              ],
-                            );
-                            if (result != null) {
-                              setState(() =>
-                                  _housingType = result.isEmpty ? null : result);
-                            }
-                          },
-                        ),
-                      ]),
-
-                      _SectionHeader('Координаты'),
-                      _buildSection([
-                        _buildInputRow(Icons.navigation, Colors.red, 'Широта', _latController, keyboardType: const TextInputType.numberWithOptions(decimal: true)),
-                        _buildDivider(),
-                        _buildInputRow(Icons.navigation, Colors.red, 'Долгота', _lngController, keyboardType: const TextInputType.numberWithOptions(decimal: true)),
-                      ]),
-                      
-                      _SectionHeader('ФИАС и кадастр'),
-                      _buildSection([
-                        // ФИАС дома — 36 символов. По нему портал находит адрес:
-                        // обрезанный код не найдёт ничего.
-                        _buildInputRow(Icons.description, Colors.purple, 'ФИАС дом', _fiasHouseController,
-                            hint: '0a1b2c3d-4e5f-...', validator: gisGuidError),
-                        _buildDivider(),
-                        _buildInputRow(Icons.description, Colors.blue, 'ФИАС адр. объект', _fiasAOController,
-                            hint: '0a1b2c3d-4e5f-...', validator: gisGuidError),
-                        _buildDivider(),
-                        _buildInputRow(Icons.pin, Colors.teal, 'Кадастровый номер', _cadastralController,
-                            hint: '05:40:... или «отсутствует»'),
-                        _buildDivider(),
-                      ]),
-
-                      // Поля шаблона ГИС, которых нет в обычной карточке дома.
-                      // ФИАС и кадастровый номер — выше, в своей секции.
-                      _SectionHeader('ГИС ЖКХ',
-                          filled: _gisFilledCount, total: _gisTotalCount),
-                      _buildSection([
-                        // ОКТМО нижнего уровня: 8 или 11 цифр. Excel съедает
-                        // ведущий ноль — тогда их 7 или 10, и портал
-                        // отвечает ошибкой формата.
-                        _buildInputRow(Icons.tag, Colors.teal, 'ОКТМО',
-                            _gisOktmoController, hint: '82701000',
-                            keyboardType: TextInputType.number,
-                            inputFormatters: gisIntFormatters(11),
-                            validator: gisOktmoError),
-                        _buildDivider(),
-                        // Справочные поля — выпадающими списками: портал
-                        // сверяет текст дословно, и опечатка в «Исправный»
-                        // приводит к отказу при загрузке файла.
-                        _buildGisPicker(
-                          Icons.health_and_safety, Colors.green, 'Состояние',
-                          _gisStateController.text,
-                          gisStates,
-                          (v) => setState(() => _gisStateController.text = v ?? ''),
-                        ),
-                        _buildDivider(),
-                        _buildGisPicker(
-                          Icons.timeline, Colors.blue, 'Стадия жизненного цикла',
-                          _gisLifecycleController.text,
-                          gisLifecycleStages,
-                          (v) => setState(() => _gisLifecycleController.text = v ?? ''),
-                        ),
-                        _buildDivider(),
-                        // «Кол-во подземных этажей» — 1 или 2 цифры.
-                        _buildInputRow(Icons.stairs, Colors.brown,
-                            'Подземных этажей', _gisUndergroundController,
-                            hint: '0', keyboardType: TextInputType.number,
-                            inputFormatters: gisIntFormatters(2),
-                            validator: (v) => gisIntError(v, maxDigits: 2)),
-                        _buildDivider(),
-                        _buildTimezonePicker(),
-                        _buildDivider(),
-                        _buildTristateRow(Icons.account_balance, Colors.amber,
-                            'Культурное наследие', _gisCulturalHeritage,
-                            (v) => setState(() => _gisCulturalHeritage = v)),
-                        _buildDivider(),
-                        _buildTristateRow(Icons.flag, Colors.indigo,
-                            'Собственность субъекта РФ', _gisFederalProperty,
-                            (v) => setState(() => _gisFederalProperty = v)),
-                        _buildDivider(),
-                        _buildTristateRow(Icons.location_city, Colors.cyan,
-                            'Муниципальная собственность', _gisMunicipalProperty,
-                            (v) => setState(() => _gisMunicipalProperty = v)),
-                        _buildDivider(),
-                        _buildGisPicker(
-                          Icons.apartment, Colors.orange, 'Тип общежития',
-                          _gisHostelTypeController.text,
-                          gisHostelTypes,
-                          (v) => setState(() => _gisHostelTypeController.text = v ?? ''),
-                          emptyLabel: 'не общежитие',
-                        ),
-                        if (_gisStatus != null && _gisStatus!.isNotEmpty) ...[
-                          _buildDivider(),
-                          // Статус приходит от портала после загрузки файла,
-                          // поэтому только для чтения (onTap не задан).
-                          _buildActionRow(Icons.cloud_done, Colors.blueGrey,
-                              'Статус в ГИС', _gisStatus!),
-                        ],
-                      ]),
-
-                      // Отдельные листы шаблона — на своих экранах:
-                      // расширенных параметров 112, в карточку они не
-                      // поместились бы. Своей секцией, а не вперемешку с
-                      // полями: это переходы, а не ввод значений.
-                      _SectionHeader('Сведения для ГИС ЖКХ'),
-                      if (widget.initialLocation?.id == null)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                          child: Row(
-                            children: [
-                              Icon(Icons.info_outline,
-                                  size: 15,
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurface
-                                      .withAlpha(130)),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  'Доступно после сохранения дома',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurface
-                                        .withAlpha(130),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      _buildGisDetailsSection(),
-                      // Перечень работ и услуг — для выгрузки в портал.
-                      if (widget.initialLocation?.id != null)
+          Divider(height: 0.75, thickness: 0.75, color: AppTheme.glassBorder(context)),
+          Expanded(
+            child: Form(
+              key: _formKey,
+              child: IndexedStack(
+                index: _activeTab,
+                children: [
+                  // ═══ ВКЛАДКА 0: ОСНОВНОЕ ═══
+                  SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 36),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _SectionHeader('Основная информация'),
                         _buildSection([
-                          _buildLinkRow(
-                            Icons.checklist,
-                            Colors.deepPurple,
-                            'Перечень работ и услуг',
-                            'для выгрузки в ГИС ЖКХ',
-                            _openWorks,
-                          ),
+                          _buildInputRow(Icons.apartment_rounded, accent, 'Название / адрес', _nameController, hint: 'ул. Ленина, д. 1'),
                           _buildDivider(),
-                          _buildLinkRow(
-                            Icons.calendar_month,
-                            Colors.indigo,
-                            'Планирование работ и услуг',
-                            'план работ для выгрузки в ГИС ЖКХ',
-                            _openWorkPlans,
-                          ),
-                          _buildDivider(),
-                          _buildLinkRow(
-                            Icons.assignment_turned_in,
-                            Colors.teal,
-                            'Фиксация работ и услуг',
-                            'фактические данные для выгрузки в ГИС ЖКХ',
-                            _openWorkReports,
+                          _buildActionRow(
+                            Icons.copy_rounded,
+                            AppTheme.systemIndigo,
+                            'Копировать из базы',
+                            _copySourceId != null ? 'Выбран источник' : 'Выбрать дом',
+                            isEmpty: _copySourceId == null,
+                            onTap: _selectFromDatabase,
                           ),
                         ]),
 
+                        _SectionHeader('Услуги и управление'),
+                        _buildSection([
+                          _buildSwitchRow(Icons.water_drop_rounded, accent, 'Поставляется ГВС', _providesHotWater, (v) => setState(() => _providesHotWater = v)),
+                          _buildDivider(),
+                          _buildSwitchRow(Icons.local_fire_department_rounded, orange, 'Поставляется отопление', _providesHeating, (v) => setState(() => _providesHeating = v)),
+                          _buildDivider(),
+                          _buildActionRow(
+                            Icons.business_center_rounded,
+                            green,
+                            'УК / УО',
+                            _selectedManagementCompanyName ?? 'Не выбрано',
+                            isEmpty: _selectedManagementCompanyName == null,
+                            onTap: _selectManagementCompany,
+                          ),
+                          _buildDivider(),
+                          _buildManagerDropdown(),
+                        ]),
 
-                       _SectionHeader('Управление и связи'),
-                      _buildSection([
-                        _buildActionRow(
-                          Icons.business_center, 
-                          Colors.green, 
-                          'УК / УО', 
-                          _selectedManagementCompanyName ?? 'Не выбрано',
-                          onTap: _selectManagementCompany,
-                        ),
-                        _buildDivider(),
-                        _buildActionRow(Icons.numbers, Colors.grey, 'Номер участка', ''),
-                        _buildDivider(),
-                        _buildManagerDropdown(),
-                        _buildDivider(),
-                        _buildActionRow(Icons.group_work, Colors.blue, 'Лицевые счета', ''),
-                      ]),
-                      
-                      _SectionHeader('Услуги'),
-                      _buildSection([
-                        _buildSwitchRow(Icons.water_drop, Colors.red, 'Поставляется ГВС', _providesHotWater, (v) => setState(() => _providesHotWater = v)),
-                        _buildDivider(),
-                        _buildSwitchRow(Icons.thermostat, Colors.orange, 'Поставляется отопление', _providesHeating, (v) => setState(() => _providesHeating = v)),
-                      ]),
-                    ],
+                        _SectionHeader('Характеристики'),
+                        _buildSection([
+                          _buildInputRow(Icons.square_foot_rounded, accent, 'Площадь, м²', _areaController,
+                              hint: '150.0',
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              inputFormatters: const [GisDecimalFormatter()],
+                              validator: gisDecimalError),
+                          if (_computed != null &&
+                              (_computed!['living_area'] as num? ?? 0) > 0)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(56, 0, 16, 8),
+                              child: Text(
+                                'Площадь помещений по счетам: жилых '
+                                '${_computed!['living_area']} м², нежилых '
+                                '${_computed!['nonliving_area']} м². Общая '
+                                'площадь ЗДАНИЯ больше — в неё входит общее '
+                                'имущество.',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    color: cs.onSurface.withAlpha(150)),
+                              ),
+                            ),
+                          _buildDivider(),
+                          _buildInputRow(Icons.layers_rounded, Colors.blueGrey, 'Этажей', _floorsController,
+                              hint: '5', keyboardType: TextInputType.number,
+                              inputFormatters: gisIntFormatters(3),
+                              validator: (v) => gisIntError(v, maxDigits: 3)),
+                          _buildDivider(),
+                          _buildInputRow(Icons.calendar_month_rounded, AppTheme.systemMint, 'Год постройки', _yearController,
+                              hint: '2020', keyboardType: TextInputType.number,
+                              inputFormatters: gisIntFormatters(4),
+                              validator: gisYearError),
+                          _buildDivider(),
+                          _buildInputRow(Icons.door_front_door_rounded, orange, 'Квартир', _roomsController,
+                              hint: '10', keyboardType: TextInputType.number,
+                              inputFormatters: gisIntFormatters(gisMaxIntDigits),
+                              validator: gisIntError),
+                          _computedHint('living_count', _roomsController),
+                          _buildDivider(),
+                          _buildInputRow(Icons.storefront_rounded, Colors.brown, 'Нежилых помещений', _nonlivingCountController,
+                              hint: '3', keyboardType: TextInputType.number,
+                              inputFormatters: gisIntFormatters(gisMaxIntDigits),
+                              validator: gisIntError),
+                          _computedHint('nonliving_count', _nonlivingCountController),
+                          _buildDivider(),
+                          _buildInputRow(Icons.square_foot_rounded, Colors.brown, 'Площадь нежилых, м²', _nonlivingAreaController,
+                              hint: '240.5',
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              inputFormatters: const [GisDecimalFormatter()],
+                              validator: gisDecimalError),
+                          _computedHint('nonliving_area', _nonlivingAreaController, unit: ' м²'),
+                          _buildDivider(),
+                          _buildInputRow(Icons.people_rounded, orange, 'Жильцов', _residentsController,
+                              hint: '4', keyboardType: TextInputType.number,
+                              inputFormatters: gisIntFormatters(gisMaxIntDigits),
+                              validator: gisIntError),
+                        ]),
+
+                        _SectionHeader('Дом'),
+                        _buildSection([
+                          _buildActionRow(
+                            Icons.event_available_rounded,
+                            green,
+                            'Ввод в эксплуатацию',
+                            _commissioningDateController.text.isNotEmpty
+                                ? _formatIsoDate(_commissioningDateController.text)
+                                : 'Не указан',
+                            isEmpty: _commissioningDateController.text.isEmpty,
+                            onTap: _pickCommissioningDate,
+                          ),
+                          _buildDivider(),
+                          _buildInputRow(Icons.meeting_room_rounded, AppTheme.systemIndigo,
+                              'Подъездов', _entrancesController,
+                              hint: '4', keyboardType: TextInputType.number,
+                              inputFormatters: gisIntFormatters(3),
+                              validator: (v) => gisIntError(v, maxDigits: 3)),
+                          _computedHint('entrances', _entrancesController),
+                          _buildDivider(),
+                          _buildActionRow(
+                            Icons.local_fire_department_rounded,
+                            orange,
+                            'Тип плит',
+                            _stoveLabel(_stoveType) ?? 'Не указан',
+                            isEmpty: _stoveLabel(_stoveType) == null,
+                            onTap: () async {
+                              final result = await _pickOne(
+                                title: 'Тип плит',
+                                current: _stoveType ?? '',
+                                emptyLabel: 'Не указан',
+                                options: const [
+                                  _Option('gas', 'Газовые'),
+                                  _Option('electric', 'Электрические'),
+                                  _Option('mixed', 'Смешанные'),
+                                ],
+                              );
+                              if (result != null) {
+                                setState(() =>
+                                    _stoveType = result.isEmpty ? null : result);
+                              }
+                            },
+                          ),
+                          _buildDivider(),
+                          _buildActionRow(
+                            Icons.home_rounded,
+                            AppTheme.systemPurple,
+                            'Тип жилья',
+                            _housingLabel(_housingType) ?? 'Не указан',
+                            isEmpty: _housingLabel(_housingType) == null,
+                            onTap: () async {
+                              final result = await _pickOne(
+                                title: 'Тип жилья',
+                                current: _housingType ?? '',
+                                emptyLabel: 'Не указан',
+                                options: const [
+                                  _Option('privatized', 'Приватизированное'),
+                                  _Option('municipal', 'Муниципальное'),
+                                  _Option('departmental', 'Ведомственное'),
+                                ],
+                              );
+                              if (result != null) {
+                                setState(() =>
+                                    _housingType = result.isEmpty ? null : result);
+                              }
+                            },
+                          ),
+                        ]),
+
+                        _SectionHeader('Координаты'),
+                        _buildSection([
+                          _buildInputRow(Icons.navigation_rounded, red, 'Широта', _latController, keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+                          _buildDivider(),
+                          _buildInputRow(Icons.navigation_rounded, red, 'Долгота', _lngController, keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+                        ]),
+                      ],
+                    ),
                   ),
-                ),
+
+                  // ═══ ВКЛАДКА 1: ГИС ЖКХ ═══
+                  SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 36),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _SectionHeader('ФИАС и кадастр'),
+                        _buildSection([
+                          _buildInputRow(Icons.description_rounded, AppTheme.systemPurple, 'ФИАС дом', _fiasHouseController,
+                              hint: '0a1b2c3d-4e5f-...', validator: gisGuidError),
+                          _buildDivider(),
+                          _buildInputRow(Icons.description_rounded, accent, 'ФИАС адр. объект', _fiasAOController,
+                              hint: '0a1b2c3d-4e5f-...', validator: gisGuidError),
+                          _buildDivider(),
+                          _buildInputRow(Icons.pin_rounded, AppTheme.systemMint, 'Кадастровый номер', _cadastralController,
+                              hint: '05:40:... или «отсутствует»'),
+                        ]),
+
+                        _SectionHeader('Характеристики МКД для ГИС ЖКХ',
+                            filled: _gisFilledCount, total: _gisTotalCount),
+                        _buildSection([
+                          _buildInputRow(Icons.tag_rounded, AppTheme.systemMint, 'ОКТМО',
+                              _gisOktmoController, hint: '82701000',
+                              keyboardType: TextInputType.number,
+                              inputFormatters: gisIntFormatters(11),
+                              validator: gisOktmoError),
+                          _buildDivider(),
+                          _buildGisPicker(
+                            Icons.health_and_safety_rounded, green, 'Состояние',
+                            _gisStateController.text,
+                            gisStates,
+                            (v) => setState(() => _gisStateController.text = v ?? ''),
+                          ),
+                          _buildDivider(),
+                          _buildGisPicker(
+                            Icons.timeline_rounded, accent, 'Стадия жизненного цикла',
+                            _gisLifecycleController.text,
+                            gisLifecycleStages,
+                            (v) => setState(() => _gisLifecycleController.text = v ?? ''),
+                          ),
+                          _buildDivider(),
+                          _buildInputRow(Icons.stairs_rounded, Colors.brown,
+                              'Подземных этажей', _gisUndergroundController,
+                              hint: '0', keyboardType: TextInputType.number,
+                              inputFormatters: gisIntFormatters(2),
+                              validator: (v) => gisIntError(v, maxDigits: 2)),
+                          _buildDivider(),
+                          _buildTimezonePicker(),
+                          _buildDivider(),
+                          _buildTristateRow(Icons.account_balance_rounded, orange,
+                              'Культурное наследие', _gisCulturalHeritage,
+                              (v) => setState(() => _gisCulturalHeritage = v)),
+                          _buildDivider(),
+                          _buildTristateRow(Icons.flag_rounded, AppTheme.systemIndigo,
+                              'Собственность субъекта РФ', _gisFederalProperty,
+                              (v) => setState(() => _gisFederalProperty = v)),
+                          _buildDivider(),
+                          _buildTristateRow(Icons.location_city_rounded, AppTheme.systemTeal,
+                              'Муниципальная собственность', _gisMunicipalProperty,
+                              (v) => setState(() => _gisMunicipalProperty = v)),
+                          _buildDivider(),
+                          _buildGisPicker(
+                            Icons.apartment_rounded, orange, 'Тип общежития',
+                            _gisHostelTypeController.text,
+                            gisHostelTypes,
+                            (v) => setState(() => _gisHostelTypeController.text = v ?? ''),
+                            emptyLabel: 'не общежитие',
+                          ),
+                          if (_gisStatus != null && _gisStatus!.isNotEmpty) ...[
+                            _buildDivider(),
+                            _buildActionRow(Icons.cloud_done_rounded, Colors.blueGrey,
+                                'Статус в ГИС', _gisStatus!),
+                          ],
+                        ]),
+
+                        _SectionHeader('Сведения для ГИС ЖКХ'),
+                        if (widget.initialLocation?.id == null)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                            child: Row(
+                              children: [
+                                Icon(Icons.info_outline_rounded,
+                                    size: 15,
+                                    color: cs.onSurface.withAlpha(130)),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    'Доступно после сохранения дома',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: cs.onSurface.withAlpha(130),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        _buildGisDetailsSection(),
+                      ],
+                    ),
+                  ),
+
+                  // ═══ ВКЛАДКА 2: ДОКУМЕНТЫ И РАБОТЫ ═══
+                  SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 36),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _SectionHeader('Документы дома'),
+                        _buildSection([
+                          _buildActionRow(
+                            Icons.upload_file_rounded,
+                            AppTheme.systemIndigo,
+                            'Загрузить документ',
+                            _isUploadingDoc ? 'Загрузка...' : 'Выбрать файл',
+                            onTap: _isUploadingDoc || widget.initialLocation == null
+                                ? null
+                                : _uploadDocument,
+                          ),
+                          if (_documents.isNotEmpty) ...[
+                            _buildDivider(),
+                            ..._documents.map((doc) => Column(
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                  child: Row(
+                                    children: [
+                                      IosSquircleIcon(
+                                        icon: _getDocIcon(doc['content_type'] ?? ''),
+                                        color: accent,
+                                        size: 30,
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              doc['title'] ?? doc['filename'] ?? 'Документ',
+                                              style: TextStyle(
+                                                color: cs.onSurface,
+                                                fontSize: 14.5,
+                                                fontWeight: FontWeight.w500,
+                                              ),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                            Text(
+                                              '${doc['document_type_label'] ?? ''} • ${_formatFileSize(doc['file_size'])}',
+                                              style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(130)),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      IosCircleIconButton(
+                                        icon: Icons.delete_outline_rounded,
+                                        iconColor: red,
+                                        size: 30,
+                                        iconSize: 16,
+                                        tooltip: 'Удалить документ',
+                                        onPressed: () => _deleteDocument(doc['id']),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (doc != _documents.last) _buildDivider(),
+                              ],
+                            )),
+                          ],
+                          if (widget.initialLocation == null) ...[
+                            _buildDivider(),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                              child: Text(
+                                'Документы и работы по дому можно добавить сразу после сохранения дома.',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: cs.onSurface.withAlpha(135),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ]),
+
+                        if (widget.initialLocation?.id != null) ...[
+                          _SectionHeader('Работы и услуги (ГИС ЖКХ)'),
+                          _buildSection([
+                            _buildLinkRow(
+                              Icons.checklist_rounded,
+                              AppTheme.systemPurple,
+                              'Перечень работ и услуг',
+                              'для выгрузки в ГИС ЖКХ',
+                              _openWorks,
+                            ),
+                            _buildDivider(),
+                            _buildLinkRow(
+                              Icons.calendar_month_rounded,
+                              AppTheme.systemIndigo,
+                              'Планирование работ и услуг',
+                              'план работ для выгрузки в ГИС ЖКХ',
+                              _openWorkPlans,
+                            ),
+                            _buildDivider(),
+                            _buildLinkRow(
+                              Icons.assignment_turned_in_rounded,
+                              AppTheme.systemMint,
+                              'Фиксация работ и услуг',
+                              'фактические данные для выгрузки в ГИС ЖКХ',
+                              _openWorkReports,
+                            ),
+                          ]),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1552,81 +1554,75 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     String emptyLabel = 'Не указано',
     bool allowCustom = false,
   }) {
-    final scheme = Theme.of(context).colorScheme;
-    // Значение, которого в справочнике нет (его мог записать импорт из
-    // портала), показываем отдельным пунктом: иначе оператор не увидел
-    // бы, что именно сейчас выбрано, и легко затёр бы его.
+    final accent = AppTheme.accent(context);
     final unknown = current.isNotEmpty &&
         !options.any((o) => o.value == current);
     return showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
-      showDragHandle: true,
+      showDragHandle: false,
       builder: (ctx) => DraggableScrollableSheet(
         expand: false,
-        initialChildSize: options.length > 6 ? 0.7 : 0.45,
+        initialChildSize: options.length > 6 ? 0.72 : 0.48,
         maxChildSize: 0.9,
         builder: (_, controller) => Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  title,
-                  style: const TextStyle(
-                      fontSize: 17, fontWeight: FontWeight.w600),
-                ),
-              ),
+            IosSheetHeader(
+              title: title,
+              onClose: () => Navigator.pop(ctx),
             ),
-            const Divider(height: 1),
             Expanded(
               child: ListView(
                 controller: controller,
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
                 children: [
-                  ListTile(
-                    leading: Icon(
-                      current.isEmpty
-                          ? Icons.radio_button_checked
-                          : Icons.radio_button_unchecked,
-                      color: current.isEmpty ? scheme.primary : null,
-                    ),
-                    title: Text(emptyLabel,
-                        style: const TextStyle(fontStyle: FontStyle.italic)),
-                    onTap: () => Navigator.pop(ctx, ''),
+                  IosGroupedSection(
+                    dividerIndent: 16,
+                    children: [
+                      ListTile(
+                        title: Text(emptyLabel,
+                            style: const TextStyle(fontStyle: FontStyle.italic)),
+                        trailing: current.isEmpty
+                            ? Icon(Icons.check_rounded, color: accent)
+                            : null,
+                        onTap: () => Navigator.pop(ctx, ''),
+                      ),
+                      if (unknown)
+                        ListTile(
+                          title: Text(current, style: const TextStyle(fontWeight: FontWeight.w600)),
+                          subtitle: const Text(
+                            'значение вне справочника шаблона',
+                            style: TextStyle(fontSize: 11.5),
+                          ),
+                          trailing: Icon(Icons.check_rounded, color: accent),
+                          onTap: () => Navigator.pop(ctx, current),
+                        ),
+                      for (final option in options)
+                        ListTile(
+                          title: Text(
+                            option.label,
+                            style: TextStyle(
+                              fontWeight: option.value == current
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
+                            ),
+                          ),
+                          subtitle: option.hint == null ? null : Text(option.hint!),
+                          trailing: option.value == current
+                              ? Icon(Icons.check_rounded, color: accent)
+                              : null,
+                          onTap: () => Navigator.pop(ctx, option.value),
+                        ),
+                      if (allowCustom)
+                        ListTile(
+                          leading: IosSquircleIcon(icon: Icons.edit_rounded, color: accent, size: 28),
+                          title: const Text('Свой вариант (ввести вручную)…'),
+                          trailing: Icon(Icons.chevron_right_rounded,
+                              size: 18, color: Theme.of(ctx).colorScheme.onSurface.withAlpha(90)),
+                          onTap: () => Navigator.pop(ctx, _customSentinel),
+                        ),
+                    ],
                   ),
-                  const Divider(height: 1),
-                  if (unknown)
-                    ListTile(
-                      leading:
-                          Icon(Icons.radio_button_checked, color: scheme.primary),
-                      title: Text(current),
-                      subtitle: const Text(
-                        'значение вне справочника шаблона',
-                        style: TextStyle(fontSize: 11),
-                      ),
-                      onTap: () => Navigator.pop(ctx, current),
-                    ),
-                  for (final option in options)
-                    ListTile(
-                      leading: Icon(
-                        option.value == current
-                            ? Icons.radio_button_checked
-                            : Icons.radio_button_unchecked,
-                        color: option.value == current ? scheme.primary : null,
-                      ),
-                      title: Text(option.label),
-                      subtitle: option.hint == null ? null : Text(option.hint!),
-                      onTap: () => Navigator.pop(ctx, option.value),
-                    ),
-                  if (allowCustom) ...[
-                    const Divider(height: 1),
-                    ListTile(
-                      leading: const Icon(Icons.edit),
-                      title: const Text('Свой вариант (ввести вручную)…'),
-                      onTap: () => Navigator.pop(ctx, _customSentinel),
-                    ),
-                  ],
                 ],
               ),
             ),
@@ -2174,33 +2170,10 @@ class _SectionHeader extends StatelessWidget {
             ),
           ),
           if (showCounter)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              decoration: BoxDecoration(
-                color: complete
-                    ? Colors.green.withValues(alpha: 0.15)
-                    : scheme.onSurface.withAlpha(18),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
-                children: [
-                  if (complete)
-                    const Padding(
-                      padding: EdgeInsets.only(right: 3),
-                      child: Icon(Icons.check, size: 11, color: Colors.green),
-                    ),
-                  Text(
-                    'заполнено $filled из $total',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                      color: complete
-                          ? Colors.green.shade700
-                          : scheme.onSurface.withAlpha(150),
-                    ),
-                  ),
-                ],
-              ),
+            IosStatusPill(
+              label: 'заполнено $filled из $total',
+              color: complete ? AppTheme.green(context) : scheme.onSurface.withAlpha(140),
+              icon: complete ? Icons.check_rounded : null,
             ),
         ],
       ),

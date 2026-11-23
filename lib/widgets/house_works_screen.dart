@@ -208,11 +208,11 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
         _saving = false;
         _dirty = false;
       });
-      _toast('Перечень сохранён', AppTheme.successGreen);
+      _toast('Перечень сохранён', AppTheme.green(context));
     } catch (e) {
       if (!mounted) return;
       setState(() => _saving = false);
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), AppTheme.red(context));
     }
   }
 
@@ -255,7 +255,7 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Icon(Icons.warning_amber, size: 16, color: Colors.orange),
+                          Icon(Icons.warning_amber, size: 16, color: AppTheme.orange(ctx)),
                           const SizedBox(width: 6),
                           Expanded(child: Text(w, style: const TextStyle(fontSize: 12))),
                         ],
@@ -290,7 +290,7 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _autoFilling = false);
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), AppTheme.red(context));
     }
   }
 
@@ -325,23 +325,26 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
         actions: [
           if (_autoFilling)
             const Padding(
-              padding: EdgeInsets.all(12),
+              padding: EdgeInsets.symmetric(horizontal: 6),
               child: SizedBox(
-                width: 24, height: 24,
+                width: 20,
+                height: 20,
                 child: CircularProgressIndicator(strokeWidth: 2),
               ),
             )
           else
-            IconButton(
-              icon: const Icon(Icons.auto_fix_high),
+            IosCircleIconButton(
+              icon: Icons.auto_fix_high,
               tooltip: 'Автозаполнение',
               onPressed: _loading ? null : _autoFill,
             ),
-          IconButton(
-            icon: const Icon(Icons.add),
+          const SizedBox(width: 6),
+          IosCircleIconButton(
+            icon: Icons.add,
             tooltip: 'Добавить работу',
             onPressed: _loading ? null : () => _showCatalogPicker(),
           ),
+          const SizedBox(width: 12),
         ],
       ),
       body: _loading
@@ -430,8 +433,7 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
 
   Widget _buildList() {
     return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760),
+      child: IosAdaptiveBody(
         child: ListView.separated(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 80),
           itemCount: _items.length,
@@ -460,7 +462,9 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
       isScrollControlled: true,
       useSafeArea: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
       ),
       builder: (ctx) => _CatalogPicker(
         roots: _catalogRoots,
@@ -794,7 +798,7 @@ class _CatalogPickerState extends State<_CatalogPicker> {
                   Icon(
                     selected ? Icons.check_box : Icons.check_box_outline_blank,
                     size: 20,
-                    color: selected ? AppTheme.primaryBlue : cs.onSurface.withAlpha(80),
+                    color: selected ? AppTheme.accent(context) : cs.onSurface.withAlpha(80),
                   ),
                 const SizedBox(width: 8),
                 Expanded(

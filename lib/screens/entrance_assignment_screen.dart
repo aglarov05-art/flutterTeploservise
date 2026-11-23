@@ -287,8 +287,7 @@ class _EntranceAssignmentScreenState
         ),
       ),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 720),
+        child: IosAdaptiveBody(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
             children: [
@@ -557,7 +556,7 @@ class _EntranceAssignmentScreenState
             Text(
               'У $blocked помещений подъезд уже заполнен другим значением, '
               'а перезапись выключена.',
-              style: const TextStyle(fontSize: 12, color: Colors.orange),
+              style: TextStyle(fontSize: 12, color: AppTheme.orange(context)),
             ),
             Align(
               alignment: Alignment.centerLeft,

@@ -43,10 +43,9 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
             note: note.isEmpty ? null : note,
           );
       ref.invalidate(backupsProvider(_orgId));
-      _toast('Копия создана: ${info.totalRows} записей, ${info.sizeLabel}',
-          AppTheme.successGreen);
+      _toastSuccess('Копия создана: ${info.totalRows} записей, ${info.sizeLabel}');
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toastError(_errorText(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -117,7 +116,7 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: AppTheme.successGreen.withAlpha(28),
+                color: AppTheme.green(ctx).withAlpha(28),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: const Text(
@@ -136,7 +135,7 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
               onPressed: () => Navigator.pop(ctx, false),
               child: const Text('Отмена')),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppTheme.errorRed),
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Откатить'),
           ),
@@ -155,7 +154,7 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text('Откат выполнен: восстановлено '
               '${result.totalInserted} записей'),
-          backgroundColor: AppTheme.successGreen,
+          backgroundColor: AppTheme.green(context),
           duration: const Duration(seconds: 6),
           action: result.safetyBackupId == null
               ? null
@@ -167,7 +166,7 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
         ));
       }
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toastError(_errorText(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -181,45 +180,46 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
           await ref.read(backupServiceProvider).restore(_orgId, safetyId);
       ref.invalidate(backupsProvider(_orgId));
       setState(() => _lastSafetyId = result.safetyBackupId);
-      _toast('Возвращено состояние до откката: '
-          '${result.totalInserted} записей', AppTheme.successGreen);
+      _toastSuccess('Возвращено состояние до откката: '
+          '${result.totalInserted} записей');
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toastError(_errorText(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _delete(BackupInfo backup) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Удалить копию?'),
-        content: Text('Копия от ${backup.dateLabel} будет удалена навсегда.'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Отмена')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Удалить',
-                style: TextStyle(color: AppTheme.errorRed)),
-          ),
-        ],
-      ),
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: 'Удалить копию?',
+      message: 'Копия от ${backup.dateLabel} будет удалена навсегда.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
-    if (confirmed != true) return;
+    if (!confirmed) return;
 
     setState(() => _busy = true);
     try {
       await ref.read(backupServiceProvider).delete(_orgId, backup.backupId);
       ref.invalidate(backupsProvider(_orgId));
-      _toast('Копия удалена', AppTheme.successGreen);
+      _toastSuccess('Копия удалена');
     } catch (e) {
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toastError(_errorText(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  void _toastSuccess(String text) {
+    if (!mounted) return;
+    _toast(text, AppTheme.green(context));
+  }
+
+  void _toastError(String text) {
+    if (!mounted) return;
+    _toast(text, AppTheme.red(context));
   }
 
   void _toast(String text, Color color) {
@@ -257,10 +257,12 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
       appBar: AppBar(
         title: const Text('Резервные копии'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
+          IosCircleIconButton(
+            icon: Icons.refresh_rounded,
+            tooltip: 'Обновить',
             onPressed: _busy ? null : () => ref.invalidate(backupsProvider(_orgId)),
           ),
+          const SizedBox(width: 12),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -280,7 +282,7 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Icon(Icons.error_outline, size: 42, color: AppTheme.errorRed),
+                Icon(Icons.error_outline, size: 42, color: AppTheme.red(context)),
                 const SizedBox(height: 12),
                 Text(_errorText(e), textAlign: TextAlign.center),
                 const SizedBox(height: 14),
@@ -294,8 +296,7 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
         ),
         data: (list) => Align(
           alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 680),
+          child: IosAdaptiveBody(
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
               children: [

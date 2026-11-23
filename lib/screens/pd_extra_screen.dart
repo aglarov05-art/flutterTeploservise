@@ -182,8 +182,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen> {
               : RefreshIndicator(
                   onRefresh: _load,
                   child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 820),
+                    child: IosAdaptiveBody(
                       child: ListView(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
                         children: [

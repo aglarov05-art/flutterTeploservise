@@ -1,26 +1,30 @@
 import 'dart:io';
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
+
 import '../../models/incident_models.dart';
-import '../../services/incident_service.dart';
-import '../../providers/offline_edit_permission.dart';
+import '../../models/permission_key.dart';
 import '../../providers/connectivity_provider.dart';
+import '../../providers/offline_edit_permission.dart';
 import '../../repositories/sync_repository.dart';
+import '../../services/incident_service.dart';
+import '../../services/permission_service.dart';
+import '../../utils/app_theme.dart';
 import '../../utils/offline_files.dart';
 import '../../utils/offline_write.dart';
-import '../../utils/app_theme.dart';
-import '../base_card.dart';
-import '../ios_ui.dart';
 import '../fullscreen_image_viewer.dart';
+import '../ios_ui.dart';
 
 class IncidentPhotosCard extends ConsumerStatefulWidget {
   final int incidentId;
   final List<PhotoInfo> photos;
 
   const IncidentPhotosCard({
-    super.key, 
-    required this.incidentId, 
+    super.key,
+    required this.incidentId,
     required this.photos,
   });
 
@@ -35,17 +39,24 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
   Future<void> _pickAndUpload() async {
     debugPrint('[Photos] Starting _pickAndUpload');
     final picker = ImagePicker();
-    
+
     final source = await showModalBottomSheet<ImageSource>(
       context: context,
-      builder: (context) => SafeArea(
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
+      ),
+      builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             const IosSheetHeader(
               title: 'Добавить фото',
+              subtitle: 'Выберите источник изображения',
               icon: Icons.add_a_photo_rounded,
-              iconColor: Colors.blue,
+              iconColor: AppTheme.systemPink,
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
@@ -53,15 +64,17 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
                 children: [
                   IosNavTile(
                     icon: Icons.photo_library_rounded,
-                    iconColor: Colors.blue,
+                    iconColor: AppTheme.accent(ctx),
                     title: 'Галерея',
-                    onTap: () => Navigator.pop(context, ImageSource.gallery),
+                    subtitle: 'Выбрать фото с устройства',
+                    onTap: () => Navigator.pop(ctx, ImageSource.gallery),
                   ),
                   IosNavTile(
                     icon: Icons.camera_alt_rounded,
-                    iconColor: Colors.teal,
+                    iconColor: AppTheme.systemMint,
                     title: 'Камера',
-                    onTap: () => Navigator.pop(context, ImageSource.camera),
+                    subtitle: 'Сделать снимок сейчас',
+                    onTap: () => Navigator.pop(ctx, ImageSource.camera),
                   ),
                 ],
               ),
@@ -87,7 +100,10 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
         debugPrint('[Photos] User cancelled picker');
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Выбор фото отменен'), duration: Duration(seconds: 1)),
+            const SnackBar(
+              content: Text('Выбор фото отменен'),
+              duration: Duration(seconds: 1),
+            ),
           );
         }
         return;
@@ -95,7 +111,7 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
 
       debugPrint('[Photos] Image picked: ${image.path}');
       setState(() => _isUploading = true);
-      
+
       final service = ref.read(incidentServiceProvider);
       // OFFLINE: без сети (и для инцидента, созданного без сети) фото
       // сохраняется на устройстве и загружается при появлении связи.
@@ -110,22 +126,30 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
             ),
       );
       debugPrint('[Photos] Upload outcome: $outcome');
-      
+
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           outcome == WriteOutcome.queued
-              ? const SnackBar(
-                  content: Text('Фото сохранено. Загрузится при подключении.'),
-                  backgroundColor: Colors.orange,
+              ? SnackBar(
+                  content: const Text(
+                    'Фото сохранено. Загрузится при подключении.',
+                  ),
+                  backgroundColor: AppTheme.orange(context),
                 )
-              : const SnackBar(content: Text('Фото успешно загружено')),
+              : SnackBar(
+                  content: const Text('Фото успешно загружено'),
+                  backgroundColor: AppTheme.green(context),
+                ),
         );
       }
     } catch (e, stack) {
       debugPrint('[Photos] Error: $e\n$stack');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Ошибка загрузки фото: $e')),
+          SnackBar(
+            content: Text('Ошибка загрузки фото: $e'),
+            backgroundColor: AppTheme.red(context),
+          ),
         );
       }
     } finally {
@@ -134,40 +158,76 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
   }
 
   Future<void> _deletePhoto(int photoId) async {
+    // Удаление с сервера требует связи: отменить его потом будет нельзя,
+    // а очередь удалений фото не ведём.
+    if (photoId >= 0) {
+      if (ref.read(isOfflineProvider)) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text(
+                'Удаление фото доступно только при связи с сервером',
+              ),
+              backgroundColor: AppTheme.orange(context),
+            ),
+          );
+        }
+        return;
+      }
+      final canWrite = ref.read(writeAccessProvider);
+      if (!canWrite) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text(
+                'Нет интернета и нет прав на редактирование без сети',
+              ),
+              backgroundColor: AppTheme.red(context),
+            ),
+          );
+        }
+        return;
+      }
+    }
+
+    final ok = await showIosConfirmDialog(
+      context,
+      title: photoId < 0 ? 'Удалить офлайн-фото?' : 'Удалить фотографию?',
+      message: photoId < 0
+          ? 'Фотография будет удалена из очереди загрузки на сервер.'
+          : 'Фотография будет безвозвратно удалена из инцидента.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
+    );
+    if (!ok || !mounted) return;
+
     // Фото ещё не загружено — просто отменяем его загрузку.
     if (photoId < 0) {
       await ref.read(syncRepositoryProvider).discardOfflinePhoto(photoId);
       return;
     }
-    // Удаление с сервера требует связи: отменить его потом будет нельзя,
-    // а очередь удалений фото не ведём.
-    if (ref.read(isOfflineProvider)) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Удаление фото доступно только при связи с сервером'),
-          backgroundColor: Colors.orange,
-        ));
-      }
-      return;
-    }
-    final canWrite = ref.read(writeAccessProvider);
-    if (!canWrite) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет интернета и нет прав на редактирование без сети'), backgroundColor: Colors.red));
-      return;
-    }
+
     setState(() => _deletingPhotoIds.add(photoId));
     try {
       final service = ref.read(incidentServiceProvider);
       await service.deleteIncidentPhoto(widget.incidentId, photoId);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Фото удалено'), duration: Duration(seconds: 1)),
+          SnackBar(
+            content: const Text('Фото удалено'),
+            backgroundColor: AppTheme.green(context),
+            duration: const Duration(seconds: 1),
+          ),
         );
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Ошибка удаления фото: $e')),
+          SnackBar(
+            content: Text('Ошибка удаления фото: $e'),
+            backgroundColor: AppTheme.red(context),
+          ),
         );
       }
     } finally {
@@ -178,194 +238,404 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
   void _openFullscreen(BuildContext context, int index) {
     Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (context) => FullscreenImageViewer(
+      PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 220),
+        reverseTransitionDuration: const Duration(milliseconds: 180),
+        pageBuilder: (_, _, _) => FullscreenImageViewer(
           photos: widget.photos,
           initialIndex: index,
           title: 'Фото инцидента',
         ),
+        transitionsBuilder: (_, animation, _, child) {
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+          );
+          return FadeTransition(
+            opacity: curved,
+            child: ScaleTransition(
+              scale: Tween<double>(begin: 0.96, end: 1.0).animate(curved),
+              child: child,
+            ),
+          );
+        },
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    return BaseCard(
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final onSurface = theme.colorScheme.onSurface;
+    final perms = ref.watch(permissionStateProvider);
+    final canUpload =
+        !perms.isLoaded || perms.hasPermission(PermissionKey.photoCreate);
+    final canDelete =
+        !perms.isLoaded || perms.hasPermission(PermissionKey.photoDelete);
+
+    return IosGlassCard(
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              IosSquircleIcon(
+              const IosSquircleIcon(
                 icon: Icons.photo_library_rounded,
-                color: AppTheme.accent(context),
-                size: 30,
+                color: AppTheme.systemPink,
+                size: 32,
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  'Фотографии инцидента',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: Theme.of(context).colorScheme.onSurface,
-                  ),
-                ),
-              ),
-              if (_isUploading)
-                const SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              else
-                IosCircleIconButton(
-                  icon: Icons.add_rounded,
-                  iconColor: AppTheme.accent(context),
-                  tooltip: 'Добавить фото',
-                  size: 34,
-                  onPressed: _pickAndUpload,
-                ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          if (widget.photos.isEmpty)
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 24.0),
-                child: Column(
+                child: Row(
                   children: [
-                    const Text(
-                      'Нет фотографий',
-                      style: TextStyle(color: Colors.grey, fontSize: 14),
-                    ),
-                    const SizedBox(height: 8),
-                    InkWell(
-                      onTap: _pickAndUpload,
-                      child: const Text(
-                        'Добавить фото',
-                        style: TextStyle(color: Colors.blue, fontSize: 14, fontWeight: FontWeight.bold),
+                    Flexible(
+                      child: Text(
+                        'Фотографии',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
+                    if (widget.photos.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      IosStatusPill(
+                        label: '${widget.photos.length}',
+                        color: AppTheme.systemPink,
+                      ),
+                    ],
                   ],
                 ),
               ),
-            )
+              if (canUpload) ...[
+                const SizedBox(width: 8),
+                if (_isUploading)
+                  const SizedBox(
+                    width: 34,
+                    height: 34,
+                    child: Center(
+                      child: SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppTheme.systemPink,
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  IosCircleIconButton(
+                    icon: Icons.add_a_photo_rounded,
+                    iconColor: AppTheme.systemPink,
+                    tooltip: 'Добавить фото',
+                    size: 34,
+                    iconSize: 18,
+                    onPressed: _pickAndUpload,
+                  ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (widget.photos.isEmpty)
+            _buildEmptyState(context, isDark, onSurface, canUpload)
           else
-            SizedBox(
-              height: 120,
-              child: ListView.builder(
-                scrollDirection: Axis.horizontal,
-                itemCount: widget.photos.length,
-                itemBuilder: (context, index) {
-                  final photo = widget.photos[index];
-                  final isDeleting = _deletingPhotoIds.contains(photo.id);
-                  
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 12.0),
-                    child: Stack(
-                      children: [
-                        InkWell(
-                          onTap: () => _openFullscreen(context, index),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(8),
-                            child: photo.url.startsWith('file:')
-                                // OFFLINE: снято без сети, лежит на устройстве.
-                                ? Image.file(
-                                    File.fromUri(Uri.parse(photo.url)),
-                                    width: 120,
-                                    height: 120,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (context, error, stackTrace) => Container(
-                                      width: 120,
-                                      height: 120,
-                                      color: Colors.grey[900],
-                                      child: const Icon(Icons.broken_image, color: Colors.grey),
-                                    ),
-                                  )
-                                : Image.network(
-                              (photo.thumbnailUrl != null && photo.thumbnailUrl!.isNotEmpty) ? photo.thumbnailUrl! : photo.url,
-                              width: 120,
-                              height: 120,
-                              fit: BoxFit.cover,
-                              loadingBuilder: (context, child, loadingProgress) {
-                                if (loadingProgress == null) return child;
-                                return Center(
-                                  child: CircularProgressIndicator(
-                                    value: loadingProgress.expectedTotalBytes != null
-                                        ? loadingProgress.cumulativeBytesLoaded / loadingProgress.expectedTotalBytes!
-                                        : null,
-                                  ),
-                                );
-                              },
-                              errorBuilder: (context, error, stackTrace) {
-                                debugPrint('[Photos] Error loading image: $error, URL: ${photo.thumbnailUrl ?? photo.url}');
-                                return Container(
-                                  width: 120,
-                                  height: 120,
-                                  color: Colors.grey[900],
-                                  child: const Icon(Icons.broken_image, color: Colors.grey),
-                                );
-                              },
+            _buildPhotoGrid(context, canDelete: canDelete),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyState(
+    BuildContext context,
+    bool isDark,
+    Color onSurface,
+    bool canUpload,
+  ) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+      decoration: BoxDecoration(
+        color: AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: AppTheme.cardBorderWidth,
+        ),
+      ),
+      child: Column(
+        children: [
+          const IosSquircleIcon(
+            icon: Icons.add_photo_alternate_rounded,
+            color: AppTheme.systemPink,
+            size: 42,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Нет фотографий',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w600,
+              color: onSurface,
+              letterSpacing: -0.15,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Сделайте снимок или выберите изображения из галереи',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.35,
+              color: onSurface.withAlpha(135),
+            ),
+          ),
+          if (canUpload) ...[
+            const SizedBox(height: 14),
+            FilledButton.tonalIcon(
+              onPressed: _isUploading ? null : _pickAndUpload,
+              style: FilledButton.styleFrom(
+                backgroundColor: AppTheme.systemPink.withAlpha(isDark ? 42 : 26),
+                foregroundColor: AppTheme.systemPink,
+                elevation: 0,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                visualDensity: VisualDensity.compact,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                textStyle: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              icon: const Icon(Icons.add_a_photo_rounded, size: 17),
+              label: const Text('Добавить фото'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPhotoGrid(BuildContext context, {required bool canDelete}) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final crossAxisCount = width >= 620
+            ? 5
+            : width >= 440
+                ? 4
+                : width >= 260
+                    ? 3
+                    : 2;
+
+        return GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: widget.photos.length,
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: crossAxisCount,
+            crossAxisSpacing: 10,
+            mainAxisSpacing: 10,
+            childAspectRatio: 1.0,
+          ),
+          itemBuilder: (context, index) {
+            return _buildPhotoTile(
+              context,
+              photo: widget.photos[index],
+              index: index,
+              canDelete: canDelete,
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildPhotoTile(
+    BuildContext context, {
+    required PhotoInfo photo,
+    required int index,
+    required bool canDelete,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final isDeleting = _deletingPhotoIds.contains(photo.id);
+    final showDelete = !isDeleting && (photo.id < 0 || canDelete);
+    final imageUrl =
+        (photo.thumbnailUrl != null && photo.thumbnailUrl!.isNotEmpty)
+            ? photo.thumbnailUrl!
+            : photo.url;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: AppTheme.cardBorderWidth,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: isDeleting ? null : () => _openFullscreen(context, index),
+              child: photo.url.startsWith('file:')
+                  // OFFLINE: снято без сети, лежит на устройстве.
+                  ? Image.file(
+                      File.fromUri(Uri.parse(photo.url)),
+                      fit: BoxFit.cover,
+                      errorBuilder: (ctx, _, _) => _brokenImagePlaceholder(ctx),
+                    )
+                  : Image.network(
+                      imageUrl,
+                      fit: BoxFit.cover,
+                      loadingBuilder: (ctx, child, loadingProgress) {
+                        if (loadingProgress == null) return child;
+                        return Center(
+                          child: SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppTheme.systemPink,
+                              value: loadingProgress.expectedTotalBytes != null
+                                  ? loadingProgress.cumulativeBytesLoaded /
+                                      loadingProgress.expectedTotalBytes!
+                                  : null,
                             ),
+                          ),
+                        );
+                      },
+                      errorBuilder: (ctx, error, _) {
+                        debugPrint(
+                          '[Photos] Error loading image: $error, URL: $imageUrl',
+                        );
+                        return _brokenImagePlaceholder(ctx);
+                      },
+                    ),
+            ),
+          ),
+          if (photo.id < 0)
+            Positioned(
+              left: 6,
+              bottom: 6,
+              child: Tooltip(
+                message: 'Ожидает загрузки на сервер',
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colorScheme.scrim.withAlpha(155),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: AppTheme.orange(context).withAlpha(180),
+                          width: 0.75,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.schedule_rounded,
+                            size: 12,
+                            color: AppTheme.orange(context),
+                          ),
+                          const SizedBox(width: 4),
+                          const Text(
+                            'Офлайн',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              height: 1.1,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (isDeleting)
+            Positioned.fill(
+              child: Container(
+                color: colorScheme.scrim.withAlpha(135),
+                alignment: Alignment.center,
+                child: const SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            )
+          else if (showDelete)
+            Positioned(
+              top: 6,
+              right: 6,
+              child: Tooltip(
+                message: 'Удалить фото',
+                child: ClipOval(
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+                    child: Material(
+                      color: colorScheme.scrim.withAlpha(125),
+                      shape: CircleBorder(
+                        side: BorderSide(
+                          color: Colors.white.withAlpha(65),
+                          width: 0.7,
+                        ),
+                      ),
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: () => _deletePhoto(photo.id),
+                        child: const SizedBox(
+                          width: 26,
+                          height: 26,
+                          child: Icon(
+                            Icons.close_rounded,
+                            color: Colors.white,
+                            size: 15,
                           ),
                         ),
-                        if (photo.id < 0)
-                          const Positioned(
-                            left: 4,
-                            bottom: 4,
-                            child: Tooltip(
-                              message: 'Ожидает загрузки',
-                              child: CircleAvatar(
-                                radius: 11,
-                                backgroundColor: Colors.orange,
-                                child: Icon(Icons.cloud_upload, size: 13, color: Colors.white),
-                              ),
-                            ),
-                          ),
-                        if (isDeleting)
-                          Positioned.fill(
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: Colors.black45,
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: const Center(
-                                child: SizedBox(
-                                  width: 24,
-                                  height: 24,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
-                                ),
-                              ),
-                            ),
-                          )
-                        else
-                          Positioned(
-                            top: 4,
-                            right: 4,
-                            child: Material(
-                              color: Colors.transparent,
-                              child: InkWell(
-                                onTap: () => _deletePhoto(photo.id),
-                                borderRadius: BorderRadius.circular(12),
-                                child: Container(
-                                  padding: const EdgeInsets.all(4),
-                                  decoration: const BoxDecoration(
-                                    color: Colors.black54,
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: const Icon(Icons.close_rounded, color: Colors.white, size: 15),
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
+                      ),
                     ),
-                  );
-                },
+                  ),
+                ),
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  Widget _brokenImagePlaceholder(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Container(
+      color: colorScheme.surfaceContainerHighest,
+      alignment: Alignment.center,
+      child: Icon(
+        Icons.broken_image_rounded,
+        color: colorScheme.onSurface.withAlpha(110),
+        size: 28,
       ),
     );
   }

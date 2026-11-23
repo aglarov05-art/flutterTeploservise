@@ -176,9 +176,9 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('✅ Права обновлены'),
-            backgroundColor: Colors.green,
+          SnackBar(
+            content: const Text('✅ Права обновлены'),
+            backgroundColor: AppTheme.green(context),
           ),
         );
         Navigator.of(context).pop();
@@ -189,7 +189,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('❌ Ошибка: ${_serverError(e)}'),
-            backgroundColor: Colors.red,
+            backgroundColor: AppTheme.red(context),
           ),
         );
       }
@@ -208,7 +208,10 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       setState(() => _isSaving = false);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Ошибка сброса: ${_serverError(e)}'), backgroundColor: Colors.red),
+          SnackBar(
+            content: Text('Ошибка сброса: ${_serverError(e)}'),
+            backgroundColor: AppTheme.red(context),
+          ),
         );
       }
     }
@@ -222,7 +225,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
       ),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
@@ -290,11 +293,12 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                               ? createdRaw.substring(0, 16).replaceFirst('T', ' ')
                               : createdRaw;
                           final transition = '${oldVal == null ? "—" : (oldVal ? "Вкл" : "Выкл")} → ${newVal ? "Вкл" : "Выкл"}';
+                          final stateColor = newVal ? AppTheme.green(ctx) : AppTheme.red(ctx);
                           return ListTile(
                             dense: true,
                             leading: Icon(
                               newVal ? Icons.check_circle_outline : Icons.block,
-                              color: newVal ? Colors.green : Colors.red,
+                              color: stateColor,
                               size: 20,
                             ),
                             title: Text(
@@ -308,7 +312,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                             trailing: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                               decoration: BoxDecoration(
-                                color: (newVal ? Colors.green : Colors.red).withAlpha(25),
+                                color: stateColor.withAlpha(25),
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Text(
@@ -316,7 +320,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                                 style: TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.w600,
-                                  color: newVal ? Colors.green : Colors.red,
+                                  color: stateColor,
                                 ),
                               ),
                             ),
@@ -341,7 +345,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
       ),
       builder: (ctx) => SizedBox(
         height: MediaQuery.of(ctx).size.height * 0.7,
@@ -382,8 +386,8 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                                   final desc = p['description']?.toString() ?? '';
                                   return ListTile(
                                     leading: CircleAvatar(
-                                      backgroundColor: Colors.indigo.withAlpha(25),
-                                      child: const Icon(Icons.shield_outlined, color: Colors.indigo, size: 20),
+                                      backgroundColor: AppTheme.systemIndigo.withAlpha(25),
+                                      child: const Icon(Icons.shield_outlined, color: AppTheme.systemIndigo, size: 20),
                                     ),
                                     title: Text(displayName, style: const TextStyle(fontWeight: FontWeight.w600)),
                                     subtitle: Text(
@@ -403,7 +407,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                                       ScaffoldMessenger.of(context).showSnackBar(
                                         SnackBar(
                                           content: Text('Применён пресет «$displayName». Нажмите «Сохранить».'),
-                                          backgroundColor: Colors.indigo,
+                                          backgroundColor: AppTheme.systemIndigo,
                                         ),
                                       );
                                     },
@@ -430,26 +434,39 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       appBar: AppBar(
         title: Text('Права: ${widget.userName}'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.layers_outlined),
+          IosCircleIconButton(
+            icon: Icons.layers_outlined,
             tooltip: 'Пресеты ролей',
             onPressed: _isSaving ? null : _showPresetsSheet,
           ),
-          IconButton(
-            icon: const Icon(Icons.history),
+          const SizedBox(width: 6),
+          IosCircleIconButton(
+            icon: Icons.history_rounded,
             tooltip: 'Журнал изменений прав',
             onPressed: _showAuditLog,
           ),
-          if (_hasChanges)
+          if (_hasChanges) ...[
+            const SizedBox(width: 6),
             _isSaving
                 ? const Padding(
-                    padding: EdgeInsets.all(16),
+                    padding: EdgeInsets.only(right: 16, left: 6),
                     child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
                   )
-                : TextButton(
-                    onPressed: _save,
-                    child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.bold)),
+                : Padding(
+                    padding: const EdgeInsets.only(right: 12),
+                    child: FilledButton(
+                      onPressed: _save,
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                      ),
+                      child: const Text('Сохранить'),
+                    ),
                   ),
+          ] else
+            const SizedBox(width: 12),
         ],
       ),
       body: _isLoading
@@ -476,8 +493,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
     return Align(
       alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 680),
+      child: IosAdaptiveBody(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
           children: [

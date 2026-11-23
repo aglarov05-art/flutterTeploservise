@@ -182,27 +182,18 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     final doc = _details ?? const {};
     final accNum = doc['account_number']?.toString() ?? '';
     final period = doc['period_date']?.toString() ?? '';
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Удалить платёжный документ?'),
-        content: Text(
-          'Документ №${widget.docId}'
+    final ok = await showIosConfirmDialog(
+      context,
+      title: 'Удалить платёжный документ?',
+      message: 'Документ №${widget.docId}'
           '${accNum.isNotEmpty ? ' (Л/С $accNum' : ''}'
           '${period.isNotEmpty ? ', период $period)' : (accNum.isNotEmpty ? ')' : '')} '
           'будет удалён безвозвратно.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(context)),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Удалить'),
-          ),
-        ],
-      ),
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
-    if (ok != true || !mounted) return;
+    if (!ok || !mounted) return;
 
     try {
       await ref.read(dioProvider).delete('/payment-documents/${widget.docId}');
@@ -258,8 +249,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
           child: SingleChildScrollView(
             padding: EdgeInsets.all(padding),
             child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 1080),
+              child: IosAdaptiveBody(
                 child: Column(children: [
                   headerCard,
                   residentCard,
@@ -292,8 +282,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         return RefreshIndicator(
           onRefresh: _loadDetails,
           child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 820),
+            child: IosAdaptiveBody(
               child: ListView(
                 padding: EdgeInsets.all(padding),
                 children: [
@@ -2292,33 +2281,32 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       builder: (ctx) {
         final cs = Theme.of(ctx).colorScheme;
         return Container(
-          padding: EdgeInsets.fromLTRB(20, 12, 20, MediaQuery.of(ctx).viewInsets.bottom + 20),
           decoration: BoxDecoration(
             color: Theme.of(ctx).scaffoldBackgroundColor,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
           ),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Center(child: Container(width: 38, height: 4, decoration: BoxDecoration(color: cs.onSurface.withAlpha(55), borderRadius: BorderRadius.circular(2)))),
-            const SizedBox(height: 18),
-            IosSquircleIcon(icon: icon, color: color, size: 54),
-            const SizedBox(height: 14),
-            Text(title, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: cs.onSurface), textAlign: TextAlign.center),
-            const SizedBox(height: 8),
-            Text(description, style: TextStyle(fontSize: 14, color: cs.onSurface.withAlpha(155), height: 1.45), textAlign: TextAlign.center),
-            const SizedBox(height: 20),
-            Row(children: [
-              Expanded(child: OutlinedButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Нет'),
-              )),
-              const SizedBox(width: 10),
-              Expanded(flex: 2, child: FilledButton.icon(
-                onPressed: () { Navigator.pop(ctx); onAction(); },
-                icon: Icon(icon, size: 18),
-                label: Text(actionLabel),
-                style: FilledButton.styleFrom(backgroundColor: color),
-              )),
-            ]),
+            IosSheetHeader(title: title, icon: icon, iconColor: color),
+            Padding(
+              padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + 20),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Text(description, style: TextStyle(fontSize: 14, color: cs.onSurface.withAlpha(155), height: 1.45), textAlign: TextAlign.center),
+                const SizedBox(height: 20),
+                Row(children: [
+                  Expanded(child: OutlinedButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Нет'),
+                  )),
+                  const SizedBox(width: 10),
+                  Expanded(flex: 2, child: FilledButton.icon(
+                    onPressed: () { Navigator.pop(ctx); onAction(); },
+                    icon: Icon(icon, size: 18),
+                    label: Text(actionLabel),
+                    style: FilledButton.styleFrom(backgroundColor: color),
+                  )),
+                ]),
+              ]),
+            ),
           ]),
         );
       },
@@ -2536,7 +2524,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text('ИТОГО ОПЛАЧЕНО:', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.black87)),
-                        Text('${_fmt(totalPaid)} ₽', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.green)),
+                        Text('${_fmt(totalPaid)} ₽', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.green(ctx))),
                       ],
                     ),
 
@@ -2548,10 +2536,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text('Остаток долга:', style: TextStyle(fontSize: 12, color: Colors.red.shade700)),
+                          Text('Остаток долга:', style: TextStyle(fontSize: 12, color: AppTheme.red(ctx))),
                           Text(
                             '${_fmt(effectiveDebt)} ₽',
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.red.shade700),
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.red(ctx)),
                           ),
                         ],
                       ),
@@ -2565,7 +2553,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                             padding: const EdgeInsets.only(top: 2),
                             child: Text(
                               'за $debtPeriodLabel',
-                              style: TextStyle(fontSize: 10.5, color: Colors.red.shade400),
+                              style: TextStyle(fontSize: 10.5, color: AppTheme.red(ctx).withAlpha(190)),
                             ),
                           ),
                         ),
@@ -2574,16 +2562,16 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text('Переплата:', style: TextStyle(fontSize: 12, color: Colors.green.shade700)),
-                        Text('${_fmt(overpayment)} ₽', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.green.shade700)),
+                        Text('Переплата:', style: TextStyle(fontSize: 12, color: AppTheme.green(ctx))),
+                        Text('${_fmt(overpayment)} ₽', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.green(ctx))),
                       ],
                     )
                   else
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text('Задолженности нет', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.green.shade700)),
-                        Text('0.00 ₽', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.green.shade700)),
+                        Text('Задолженности нет', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.green(ctx))),
+                        Text('0.00 ₽', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.green(ctx))),
                       ],
                     ),
 
@@ -2615,7 +2603,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                         padding: const EdgeInsets.only(top: 4),
                         child: Text(
                           qrError ?? 'QR-код недоступен',
-                          style: TextStyle(fontSize: 10.5, color: Colors.orange.shade900),
+                          style: TextStyle(fontSize: 10.5, color: AppTheme.orange(ctx)),
                           textAlign: TextAlign.center,
                         ),
                       ),

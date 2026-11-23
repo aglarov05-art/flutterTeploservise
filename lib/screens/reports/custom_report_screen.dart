@@ -130,21 +130,39 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
               )
             : null,
         actions: [
-          IconButton(
-            icon: const Icon(Icons.help_outline_rounded),
+          IosCircleIconButton(
+            icon: Icons.help_outline_rounded,
             tooltip: 'Как читать отчёты',
             onPressed: () => showFinanceGlossarySheet(context),
           ),
           if (_showResult && !_isExporting) ...[
-            IconButton(icon: const Icon(Icons.picture_as_pdf), tooltip: 'Экспорт PDF', onPressed: _exportPdf),
-            IconButton(icon: const Icon(Icons.table_chart_outlined), tooltip: 'Экспорт CSV', onPressed: _exportCsv),
-            IconButton(icon: const Icon(Icons.refresh), tooltip: 'Пересоздать', onPressed: _generateReport),
+            const SizedBox(width: 6),
+            IosCircleIconButton(
+              icon: Icons.picture_as_pdf,
+              tooltip: 'Экспорт PDF',
+              onPressed: _exportPdf,
+            ),
+            const SizedBox(width: 6),
+            IosCircleIconButton(
+              icon: Icons.table_chart_outlined,
+              tooltip: 'Экспорт CSV',
+              onPressed: _exportCsv,
+            ),
+            const SizedBox(width: 6),
+            IosCircleIconButton(
+              icon: Icons.refresh,
+              tooltip: 'Пересоздать',
+              onPressed: _generateReport,
+            ),
           ],
-          if (_isExporting)
+          if (_isExporting) ...[
+            const SizedBox(width: 6),
             const Padding(
-              padding: EdgeInsets.all(14),
+              padding: EdgeInsets.all(8),
               child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
             ),
+          ],
+          const SizedBox(width: 12),
         ],
       ),
       body: _isGenerating
@@ -544,10 +562,9 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
           controller: controller,
           keyboardType: TextInputType.number,
           autofocus: true,
-          decoration: InputDecoration(
+          decoration: const InputDecoration(
             hintText: 'Например: 100',
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius)),
-            prefixIcon: const Icon(Icons.format_list_numbered),
+            prefixIcon: Icon(Icons.format_list_numbered),
           ),
           onSubmitted: (v) {
             final n = int.tryParse(v);
@@ -570,12 +587,11 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
 
   Widget _periodSelector(ThemeData theme, bool isDark, String label, String? value, void Function(String) onChanged) {
     return InkWell(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
       onTap: () => _showPeriodPicker(value, onChanged),
       child: InputDecorator(
         decoration: InputDecoration(
           labelText: label,
-          border: const OutlineInputBorder(),
           isDense: true,
           prefixIcon: const Icon(Icons.calendar_month, size: 18),
         ),
@@ -613,7 +629,6 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
               icon: Icons.calendar_month,
               onClose: () => Navigator.pop(ctx),
             ),
-            Divider(height: 1, color: AppTheme.glassBorder(context)),
             Expanded(
               child: ListView.builder(
                 itemCount: _allPeriods.length,
@@ -934,11 +949,11 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
     return Wrap(
       spacing: 6, runSpacing: 6,
       children: [
-        _filterChipWidget(Icons.calendar_month, '${formatPeriod(_periodFrom)} — ${formatPeriod(_periodTo)}', Colors.blue),
-        _filterChipWidget(Icons.home, _selectedLocationName, Colors.orange),
-        _filterChipWidget(Icons.format_list_numbered, 'Топ-$_topN', Colors.purple),
+        _filterChipWidget(Icons.calendar_month, '${formatPeriod(_periodFrom)} — ${formatPeriod(_periodTo)}', AppTheme.accent(context)),
+        _filterChipWidget(Icons.home, _selectedLocationName, AppTheme.orange(context)),
+        _filterChipWidget(Icons.format_list_numbered, 'Топ-$_topN', AppTheme.systemPurple),
         if (_debtThreshold > 0)
-          _filterChipWidget(Icons.filter_alt, 'Порог: ${_debtThreshold.toStringAsFixed(0)}₽', Colors.red),
+          _filterChipWidget(Icons.filter_alt, 'Порог: ${_debtThreshold.toStringAsFixed(0)}₽', AppTheme.red(context)),
       ],
     );
   }
@@ -977,14 +992,14 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
         );
         if (savedPath != null && mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('✅ Сохранено: $savedPath'), backgroundColor: Colors.green),
+            SnackBar(content: Text('✅ Сохранено: $savedPath'), backgroundColor: AppTheme.green(context)),
           );
         }
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('❌ Ошибка PDF: $e'), backgroundColor: Colors.red),
+          SnackBar(content: Text('❌ Ошибка PDF: $e'), backgroundColor: AppTheme.red(context)),
         );
       }
     }
@@ -1009,14 +1024,14 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
         );
         if (savedPath != null && mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('✅ Сохранено: $savedPath'), backgroundColor: Colors.green),
+            SnackBar(content: Text('✅ Сохранено: $savedPath'), backgroundColor: AppTheme.green(context)),
           );
         }
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('❌ Ошибка CSV: $e'), backgroundColor: Colors.red),
+          SnackBar(content: Text('❌ Ошибка CSV: $e'), backgroundColor: AppTheme.red(context)),
         );
       }
     }
@@ -1104,23 +1119,23 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
                 _detailMetric(
                   totalRecalc >= 0 ? 'Перерасчёт (+)' : 'Перерасчёт (−)',
                   totalRecalc,
-                  Colors.deepOrange,
+                  AppTheme.orange(ctx),
                   isDark,
                 ),
               ]),
               const SizedBox(height: 8),
             ],
             Row(children: [
-              _detailMetric('Начислено', totalCharged, Colors.blue, isDark),
+              _detailMetric('Начислено', totalCharged, AppTheme.accent(ctx), isDark),
               const SizedBox(width: 8),
-              _detailMetric('Оплачено', totalPaid, Colors.green, isDark),
+              _detailMetric('Оплачено', totalPaid, AppTheme.green(ctx), isDark),
             ]),
             const SizedBox(height: 8),
             Row(children: [
               _detailMetric(
                 totalDebt < -0.01 ? 'Аванс (переплата)' : 'Долг на конец',
                 totalDebt < -0.01 ? totalDebt.abs() : totalDebt,
-                totalDebt > 0.01 ? Colors.red : (totalDebt < -0.01 ? Colors.teal : Colors.green),
+                totalDebt > 0.01 ? AppTheme.red(ctx) : (totalDebt < -0.01 ? Colors.teal : AppTheme.green(ctx)),
                 isDark,
               ),
             ]),
@@ -1144,12 +1159,12 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
                       Expanded(flex: 3, child: Text(serviceLabels[svc] ?? svc,
                           style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
                       Expanded(flex: 2, child: Text('${ch.toStringAsFixed(0)}₽',
-                          style: const TextStyle(fontSize: 11, color: Colors.blue), textAlign: TextAlign.right)),
+                          style: TextStyle(fontSize: 11, color: AppTheme.accent(ctx)), textAlign: TextAlign.right)),
                       Expanded(flex: 2, child: Text('${pd.toStringAsFixed(0)}₽',
-                          style: const TextStyle(fontSize: 11, color: Colors.green), textAlign: TextAlign.right)),
+                          style: TextStyle(fontSize: 11, color: AppTheme.green(ctx)), textAlign: TextAlign.right)),
                       Expanded(flex: 2, child: Text('${de.toStringAsFixed(0)}₽',
                           style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600,
-                              color: de > 0 ? Colors.red : Colors.green), textAlign: TextAlign.right)),
+                              color: de > 0 ? AppTheme.red(ctx) : AppTheme.green(ctx)), textAlign: TextAlign.right)),
                     ],
                   ),
                 );

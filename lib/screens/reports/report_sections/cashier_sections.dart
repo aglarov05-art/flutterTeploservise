@@ -363,10 +363,11 @@ class PaymentStructureSection extends StatelessWidget {
 
   const PaymentStructureSection({super.key, required this.data});
 
-  static const _colors = {
-    'current': Colors.green,
-    'debt': Colors.orange,
-    'advance': Colors.blue,
+  Color _bucketColor(BuildContext context, Object? key) => switch (key) {
+    'current' => AppTheme.green(context),
+    'debt' => AppTheme.orange(context),
+    'advance' => AppTheme.accent(context),
+    _ => Colors.grey,
   };
 
   @override
@@ -399,7 +400,7 @@ class PaymentStructureSection extends StatelessWidget {
                         flex: (share * 10).round().clamp(1, 1000),
                         child: Container(
                           height: 10,
-                          color: _colors[b['key']] ?? Colors.grey,
+                          color: _bucketColor(context, b['key']),
                         ),
                       );
                     }).toList(),
@@ -407,7 +408,7 @@ class PaymentStructureSection extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
                 ...buckets.map((b) {
-                  final color = _colors[b['key']] ?? Colors.grey;
+                  final color = _bucketColor(context, b['key']);
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 7),
                     child: Row(
@@ -583,7 +584,7 @@ class CollectionSummarySection extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
-                        color: isDark ? Colors.red.shade200 : AppTheme.red(context),
+                        color: AppTheme.red(context),
                       ),
                     ),
                   if (top10Share > 0) ...[

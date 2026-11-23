@@ -68,8 +68,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen> {
               : RefreshIndicator(
                   onRefresh: _load,
                   child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 820),
+                    child: IosAdaptiveBody(
                       child: ListView.separated(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
                         itemCount: _items.length,

@@ -128,15 +128,13 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen> {
             tooltip: 'Массовое назначение по дому',
             onPressed: _showMassAssignDialog,
           ),
-          const SizedBox(width: 8),
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: IosCircleIconButton(
-              icon: Icons.refresh_rounded,
-              tooltip: 'Обновить',
-              onPressed: _load,
-            ),
+          const SizedBox(width: 6),
+          IosCircleIconButton(
+            icon: Icons.refresh_rounded,
+            tooltip: 'Обновить',
+            onPressed: _load,
           ),
+          const SizedBox(width: 12),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -145,8 +143,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen> {
         label: const Text('Новая'),
       ),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
+        child: IosAdaptiveBody(
           child: Column(
             children: [
               if (_stats.isNotEmpty && !_isLoading) _buildStatsBar(context),
@@ -655,7 +652,15 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen> {
                 icon: Icons.monetization_on_rounded,
                 iconColor: AppTheme.systemIndigo,
                 actions: [
-                  TextButton(
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 6),
+                      minimumSize: const Size(0, 32),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                    ),
                     onPressed: () async {
                       final accountId = int.tryParse(accountIdCtrl.text);
                       if (accountId == null) {
@@ -862,24 +867,16 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen> {
                     size: 32,
                     iconSize: 18,
                     onPressed: () async {
-                      final confirm = await showDialog<bool>(
-                        context: ctx,
-                        builder: (c) => AlertDialog(
-                          title: const Text('Удалить субсидию?'),
-                          actions: [
-                            TextButton(
-                                onPressed: () => Navigator.pop(c, false),
-                                child: const Text('Нет')),
-                            FilledButton(
-                              style: FilledButton.styleFrom(
-                                  backgroundColor: AppTheme.red(c)),
-                              onPressed: () => Navigator.pop(c, true),
-                              child: const Text('Удалить'),
-                            ),
-                          ],
-                        ),
+                      final confirm = await showIosConfirmDialog(
+                        ctx,
+                        title: 'Удалить субсидию?',
+                        message: 'Субсидия будет удалена безвозвратно.',
+                        cancelLabel: 'Нет',
+                        confirmLabel: 'Удалить',
+                        isDestructive: true,
+                        icon: Icons.delete_outline_rounded,
                       );
-                      if (confirm == true) {
+                      if (confirm) {
                         try {
                           final dio = ref.read(dioProvider);
                           await dio.delete('/subsidies/${item['id']}');
@@ -969,8 +966,12 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen> {
                             );
                           } catch (e) {
                             if (!mounted) return;
-                            ScaffoldMessenger.of(context)
-                                .showSnackBar(SnackBar(content: Text('$e')));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('$e'),
+                                backgroundColor: AppTheme.red(context),
+                              ),
+                            );
                           }
                         },
                         icon: const Icon(Icons.save_rounded),

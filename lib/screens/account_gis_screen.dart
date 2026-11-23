@@ -378,8 +378,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
       body: Form(
         key: _formKey,
         child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
+          child: IosAdaptiveBody(
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [

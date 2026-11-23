@@ -1,5 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import '../utils/app_theme.dart';
+import 'ios_ui.dart';
 
 /// Локальный fallback справочника типов документов (совпадает с backend DOCUMENT_TYPES).
 const List<Map<String, String>> kDefaultHouseDocumentTypes = [
@@ -47,69 +49,92 @@ Future<Map<String, String>?> showHouseDocumentUploadDialog(
   final result = await showDialog<Map<String, String>>(
     context: context,
     builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setDlgState) => AlertDialog(
-        title: const Text('Параметры документа'),
-        content: SizedBox(
-          width: 400,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DropdownButtonFormField<String>(
-                  initialValue: selectedType,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Тип документа',
-                    isDense: true,
-                  ),
-                  items: types
-                      .map((t) => DropdownMenuItem<String>(
-                            value: t['code'],
-                            child: Text(t['label'] ?? t['code'] ?? ''),
-                          ))
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) setDlgState(() => selectedType = v);
-                  },
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: titleCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Название документа',
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: descCtrl,
-                  maxLines: 2,
-                  decoration: const InputDecoration(
-                    labelText: 'Описание (необязательно)',
-                    isDense: true,
-                  ),
-                ),
-              ],
+      builder: (ctx, setDlgState) => IosDialogShell(
+        maxWidth: 520,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IosSheetHeader(
+              title: 'Параметры документа',
+              subtitle: 'Укажите тип и название файла',
+              icon: Icons.upload_file_rounded,
+              iconColor: AppTheme.systemIndigo,
+              showHandle: false,
+              onClose: () => Navigator.pop(ctx),
             ),
-          ),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    DropdownButtonFormField<String>(
+                      initialValue: selectedType,
+                      isExpanded: true,
+                      dropdownColor: Theme.of(ctx).colorScheme.surface,
+                      decoration: const InputDecoration(
+                        labelText: 'Тип документа',
+                        isDense: true,
+                      ),
+                      items: types
+                          .map((t) => DropdownMenuItem<String>(
+                                value: t['code'],
+                                child: Text(t['label'] ?? t['code'] ?? ''),
+                              ))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setDlgState(() => selectedType = v);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: titleCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Название документа',
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: descCtrl,
+                      maxLines: 3,
+                      decoration: const InputDecoration(
+                        labelText: 'Описание (необязательно)',
+                        isDense: true,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Отмена'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    onPressed: () {
+                      final title = titleCtrl.text.trim();
+                      Navigator.pop(ctx, {
+                        'document_type': selectedType,
+                        'title': title.isNotEmpty ? title : initialTitle,
+                        'description': descCtrl.text.trim(),
+                      });
+                    },
+                    icon: const Icon(Icons.upload_rounded, size: 18),
+                    label: const Text('Загрузить'),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final title = titleCtrl.text.trim();
-              Navigator.pop(ctx, {
-                'document_type': selectedType,
-                'title': title.isNotEmpty ? title : initialTitle,
-                'description': descCtrl.text.trim(),
-              });
-            },
-            child: const Text('Загрузить'),
-          ),
-        ],
       ),
     ),
   );

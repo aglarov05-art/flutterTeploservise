@@ -414,7 +414,7 @@ class IosSearchBar extends StatelessWidget {
     return Container(
       height: 44,
       decoration: BoxDecoration(
-        color: isDark ? AppTheme.secondaryDarkBackground : Colors.white,
+        color: isDark ? Theme.of(context).colorScheme.surface : Colors.white,
         borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
         border: Border.all(
           color: AppTheme.glassBorder(context),
@@ -837,5 +837,201 @@ class IosDetailRow extends StatelessWidget {
       return InkWell(onTap: onTap, child: content);
     }
     return content;
+  }
+}
+
+/// Круглая стеклянная кнопка для PopupMenuButton в стиле iOS 27.2.1 —
+/// визуально идентична [IosCircleIconButton], чтобы все кнопки AppBar были едиными.
+class IosCirclePopupMenuButton<T> extends StatelessWidget {
+  final IconData icon;
+  final String? tooltip;
+  final bool enabled;
+  final bool isLoading;
+  final PopupMenuItemSelected<T>? onSelected;
+  final PopupMenuItemBuilder<T> itemBuilder;
+  final Color? iconColor;
+  final double size;
+  final double iconSize;
+
+  const IosCirclePopupMenuButton({
+    super.key,
+    required this.icon,
+    required this.itemBuilder,
+    this.tooltip,
+    this.enabled = true,
+    this.isLoading = false,
+    this.onSelected,
+    this.iconColor,
+    this.size = 36,
+    this.iconSize = 19,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+
+    return PopupMenuButton<T>(
+      enabled: enabled && !isLoading,
+      tooltip: tooltip ?? '',
+      onSelected: onSelected,
+      itemBuilder: itemBuilder,
+      offset: const Offset(0, 42),
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          color: isDark ? Colors.white.withAlpha(18) : Colors.black.withAlpha(12),
+          shape: BoxShape.circle,
+        ),
+        alignment: Alignment.center,
+        child: isLoading
+            ? SizedBox(
+                width: iconSize - 2,
+                height: iconSize - 2,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: iconColor ?? onSurface.withAlpha(205),
+                ),
+              )
+            : Icon(
+                icon,
+                color: iconColor ?? onSurface.withAlpha(205),
+                size: iconSize,
+              ),
+      ),
+    );
+  }
+}
+
+/// Единая стеклянная оболочка модального диалога (создание/редактирование
+/// дома, котельной, инцидента, выбор объектов) в стиле iOS 27.2.1.
+class IosDialogShell extends StatelessWidget {
+  final Widget child;
+  final double maxWidth;
+  final EdgeInsets insetPadding;
+
+  const IosDialogShell({
+    super.key,
+    required this.child,
+    this.maxWidth = 640,
+    this.insetPadding = const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final screenSize = MediaQuery.sizeOf(context);
+    final width = AppTheme.dialogWidth(context, maxWidth: maxWidth);
+    final maxHeight = (screenSize.height - insetPadding.vertical).clamp(320.0, 960.0);
+
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: insetPadding,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: width, maxHeight: maxHeight),
+        child: Container(
+          width: width,
+          decoration: BoxDecoration(
+            color: Theme.of(context).scaffoldBackgroundColor,
+            borderRadius: BorderRadius.circular(AppTheme.sheetCornerRadius),
+            border: Border.all(color: AppTheme.glassBorder(context), width: 0.9),
+            boxShadow: AppTheme.cardShadow(context),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+/// Единый диалог подтверждения в стиле iOS 27.2.1.
+Future<bool> showIosConfirmDialog(
+  BuildContext context, {
+  required String title,
+  required String message,
+  String cancelLabel = 'Отмена',
+  String confirmLabel = 'Подтвердить',
+  bool isDestructive = false,
+  bool barrierDismissible = true,
+  IconData? icon,
+}) async {
+  final color = isDestructive ? AppTheme.red(context) : AppTheme.accent(context);
+  final answer = await showDialog<bool>(
+    context: context,
+    barrierDismissible: barrierDismissible,
+    builder: (ctx) => AlertDialog(
+      title: Row(
+        children: [
+          if (icon != null) ...[
+            IosSquircleIcon(icon: icon, color: color, size: 32),
+            const SizedBox(width: 12),
+          ],
+          Expanded(child: Text(title)),
+        ],
+      ),
+      content: Text(message),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: Text(cancelLabel),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: color),
+          onPressed: () => Navigator.pop(ctx, true),
+          child: Text(confirmLabel),
+        ),
+      ],
+    ),
+  );
+  return answer == true;
+}
+
+/// Адаптивный контейнер для контента экранов.
+///
+/// На мобильных и на десктопах (Windows / macOS) заполняет всю ширину окна
+/// без пустых чёрных полос по бокам, добавляя лишь мягкие адаптивные поля
+/// на широких мониторах.
+class IosAdaptiveBody extends StatelessWidget {
+  final Widget child;
+  final double? maxWidth;
+  final bool addDesktopPadding;
+
+  const IosAdaptiveBody({
+    super.key,
+    required this.child,
+    this.maxWidth,
+    this.addDesktopPadding = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    final extraHPad = !addDesktopPadding
+        ? 0.0
+        : width >= 1500
+            ? 20.0
+            : width >= 1000
+                ? 10.0
+                : 0.0;
+
+    Widget content = extraHPad > 0
+        ? Padding(
+            padding: EdgeInsets.symmetric(horizontal: extraHPad),
+            child: child,
+          )
+        : child;
+
+    if (maxWidth != null) {
+      content = Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth!),
+          child: content,
+        ),
+      );
+    }
+
+    return SizedBox(width: double.infinity, child: content);
   }
 }

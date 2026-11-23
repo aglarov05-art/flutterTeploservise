@@ -243,11 +243,11 @@ class _HouseWorkReportsScreenState
         _saving = false;
         _dirty = false;
       });
-      _toast('Фиксация сохранена', AppTheme.successGreen);
+      _toast('Фиксация сохранена', AppTheme.green(context));
     } catch (e) {
       if (!mounted) return;
       setState(() => _saving = false);
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), AppTheme.red(context));
     }
   }
 
@@ -277,10 +277,13 @@ class _HouseWorkReportsScreenState
               children: [
                 Text('${proposed.length} работ за ${_monthNames[_month]} $_year'),
                 const SizedBox(height: 8),
-                const Text(
+                Text(
                   'Плановые данные будут заполнены из перечня работ и плана дома. '
                   'Фактические данные нужно будет ввести вручную.',
-                  style: TextStyle(fontSize: 13, color: Colors.grey),
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: Theme.of(ctx).colorScheme.onSurface.withAlpha(145),
+                  ),
                 ),
               ],
             ),
@@ -301,10 +304,10 @@ class _HouseWorkReportsScreenState
           _items = proposed;
           _dirty = true;
         });
-        _toast('Заполнено ${proposed.length} работ', AppTheme.successGreen);
+        _toast('Заполнено ${proposed.length} работ', AppTheme.green(context));
       }
     } catch (e) {
-      if (mounted) _toast(_errorText(e), AppTheme.errorRed);
+      if (mounted) _toast(_errorText(e), AppTheme.red(context));
     } finally {
       if (mounted) setState(() => _autoFilling = false);
     }
@@ -338,15 +341,28 @@ class _HouseWorkReportsScreenState
             style: const TextStyle(fontSize: 16)),
         actions: [
           if (_dirty)
-            IconButton(
-              icon: _saving
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.save),
-              onPressed: _saving ? null : _save,
-              tooltip: 'Сохранить',
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: FilledButton(
+                onPressed: _saving ? null : _save,
+                style: FilledButton.styleFrom(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                ),
+                child: _saving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Text('Сохранить'),
+              ),
             ),
         ],
       ),
@@ -365,8 +381,7 @@ class _HouseWorkReportsScreenState
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
       child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
+        child: IosAdaptiveBody(
           child: IosGlassCard(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             child: Row(
@@ -487,8 +502,7 @@ class _HouseWorkReportsScreenState
   Widget _actionBar() {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760),
+      child: IosAdaptiveBody(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
           child: Row(
@@ -556,8 +570,7 @@ class _HouseWorkReportsScreenState
       );
     }
     return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760),
+      child: IosAdaptiveBody(
         child: ListView.builder(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 80),
           itemCount: _items.length,
@@ -775,6 +788,12 @@ class _CatalogPickerSheetState extends State<_CatalogPickerSheet> {
   String _query = '';
   final _queryCtrl = TextEditingController();
   final _expanded = <String>{};
+
+  @override
+  void dispose() {
+    _queryCtrl.dispose();
+    super.dispose();
+  }
 
   List<_CatalogNode> get _filtered {
     if (_query.isEmpty) return widget.roots;

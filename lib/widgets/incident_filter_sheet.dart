@@ -62,9 +62,9 @@ class IncidentFilterSheet extends ConsumerWidget {
                     dividerIndent: 56,
                     children: [
                       SwitchListTile.adaptive(
-                        secondary: const IosSquircleIcon(
+                        secondary: IosSquircleIcon(
                           icon: Icons.water_drop_rounded,
-                          color: Colors.blue,
+                          color: AppTheme.accent(context),
                           size: 30,
                         ),
                         title: const Text('Горячая вода (ГВС)', style: TextStyle(fontSize: 15)),
@@ -73,9 +73,9 @@ class IncidentFilterSheet extends ConsumerWidget {
                             filterNotifier.setStoppedHotWater(value ? true : null),
                       ),
                       SwitchListTile.adaptive(
-                        secondary: const IosSquircleIcon(
+                        secondary: IosSquircleIcon(
                           icon: Icons.local_fire_department_rounded,
-                          color: Colors.red,
+                          color: AppTheme.red(context),
                           size: 30,
                         ),
                         title: const Text('Отопление', style: TextStyle(fontSize: 15)),

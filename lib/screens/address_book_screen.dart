@@ -136,7 +136,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
       _loadLocations();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('🗑️ ${loc.name} удалён'), backgroundColor: AppTheme.successGreen),
+          SnackBar(content: Text('🗑️ ${loc.name} удалён'), backgroundColor: AppTheme.green(context)),
         );
       }
     } on DioException catch (e) {
@@ -152,39 +152,17 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
 
   Future<void> _confirmForceDelete(SavedLocationResponse loc) async {
     final detail = _buildBlockerText(loc);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Theme.of(ctx).colorScheme.surface,
-        title: Row(children: [
-          const Icon(Icons.warning_amber, color: Colors.red, size: 28),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'Удалить «${loc.name}»?',
-              style: TextStyle(color: Theme.of(ctx).colorScheme.onSurface, fontSize: 18),
-            ),
-          ),
-        ]),
-        content: Text(
-          '$detail\n\n'
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: 'Удалить «${loc.name}»?',
+      message: '$detail\n\n'
           'Лицевые счета, начисления и оплаты будут удалены БЕЗВОЗВРАТНО. '
           'Если дом действительно лишний — перенесите счета в нужный дом или подтвердите удаление.',
-          style: TextStyle(color: Theme.of(ctx).colorScheme.onSurface.withAlpha(180)),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Отмена'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('ВСЁ РАВНО УДАЛИТЬ', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
-          ),
-        ],
-      ),
+      confirmLabel: 'ВСЁ РАВНО УДАЛИТЬ',
+      isDestructive: true,
+      icon: Icons.warning_amber_rounded,
     );
-    if (confirmed != true || !mounted) return;
+    if (!confirmed || !mounted) return;
 
     try {
       final svc = ref.read(locationServiceProvider);
@@ -192,7 +170,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
       _loadLocations();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('🗑️ ${loc.name} удалён (force)'), backgroundColor: Colors.orange),
+          SnackBar(content: Text('🗑️ ${loc.name} удалён (force)'), backgroundColor: AppTheme.orange(context)),
         );
       }
     } catch (e) {
@@ -227,7 +205,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text('Не удалось посчитать: $e'),
-        backgroundColor: Colors.red.shade700,
+        backgroundColor: AppTheme.red(context),
       ));
       return;
     }
@@ -244,45 +222,23 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
       return;
     }
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Удалить адреса без котельной?'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Не привязано к котельным: $total'),
-            Text('Будет удалено: $willDelete'),
-            if (withData > 0) ...[
-              const SizedBox(height: 8),
-              Text(
-                'Останется $withData — на них есть лицевые счета, тарифы, '
-                'инциденты или документы.',
-                style: const TextStyle(fontSize: 12.5),
-              ),
-            ],
-            const SizedBox(height: 8),
-            const Text(
-              'Действие безвозвратно.',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Отмена'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Удалить $willDelete',
-                style: const TextStyle(color: Colors.red)),
-          ),
-        ],
-      ),
+    final lines = <String>[
+      'Не привязано к котельным: $total',
+      'Будет удалено: $willDelete',
+      if (withData > 0)
+        '\nОстанется $withData — на них есть лицевые счета, тарифы, '
+            'инциденты или документы.',
+      '\nДействие безвозвратно.',
+    ];
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: 'Удалить адреса без котельной?',
+      message: lines.join('\n'),
+      confirmLabel: 'Удалить $willDelete',
+      isDestructive: true,
+      icon: Icons.cleaning_services_rounded,
     );
-    if (confirmed != true || !mounted) return;
+    if (!confirmed || !mounted) return;
 
     setState(() => _isLoading = true);
     try {
@@ -295,7 +251,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
           'Удалено адресов: $deleted'
           '${skipped > 0 ? ', оставлено с данными: $skipped' : ''}',
         ),
-        backgroundColor: Colors.green.shade700,
+        backgroundColor: AppTheme.green(context),
       ));
       await _loadLocations();
     } catch (e) {
@@ -303,7 +259,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
       setState(() => _isLoading = false);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text('Удаление не прошло: $e'),
-        backgroundColor: Colors.red.shade700,
+        backgroundColor: AppTheme.red(context),
       ));
     }
   }
@@ -330,31 +286,20 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
         final skippedIds = skippedList
             .map((e) => (e as Map)['id'] as int)
             .toList();
-        final forceConfirm = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('⚠️ Дома с данными'),
-            content: Text(
-              'Удалено: $deleted\n'
+        final forceConfirm = await showIosConfirmDialog(
+          context,
+          title: '⚠️ Дома с данными',
+          message: 'Удалено: $deleted\n'
               'Пропущено: ${skippedList.length} (есть ЛС/тарифы)\n\n'
               'Удалить пропущенные вместе со всеми данными? '
               'Это безвозвратно.',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Оставить'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Удалить всё',
-                    style: TextStyle(color: Colors.red)),
-              ),
-            ],
-          ),
+          cancelLabel: 'Оставить',
+          confirmLabel: 'Удалить всё',
+          isDestructive: true,
+          icon: Icons.warning_amber_rounded,
         );
 
-        if (forceConfirm == true && mounted) {
+        if (forceConfirm && mounted) {
           final forceResult = await svc.bulkDeleteLocations(
             skippedIds, force: true,
           );
@@ -371,7 +316,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
               content: Text(
                 '🗑️ Удалено: ${deleted + forceDeleted}',
               ),
-              backgroundColor: AppTheme.successGreen,
+              backgroundColor: AppTheme.green(context),
               duration: const Duration(seconds: 4),
             ));
           }
@@ -389,7 +334,9 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text('🗑️ Удалено: $deleted, пропущено: ${skippedList.length}'),
-          backgroundColor: skippedList.isNotEmpty ? Colors.orange : AppTheme.successGreen,
+          backgroundColor: skippedList.isNotEmpty
+              ? AppTheme.orange(context)
+              : AppTheme.green(context),
           duration: const Duration(seconds: 4),
         ));
       }
@@ -427,20 +374,13 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
   // ── Helpers ──
 
   Future<bool?> _showSimpleConfirm(String title, String content) {
-    return showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Theme.of(ctx).colorScheme.surface,
-        title: Text(title, style: TextStyle(color: Theme.of(ctx).colorScheme.onSurface)),
-        content: Text(content, style: TextStyle(color: Theme.of(ctx).colorScheme.onSurface.withAlpha(180))),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Удалить', style: TextStyle(color: Colors.red)),
-          ),
-        ],
-      ),
+    return showIosConfirmDialog(
+      context,
+      title: title,
+      message: content,
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
   }
 
@@ -457,7 +397,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text('❌ ${_dioMessage(e)}'),
-      backgroundColor: Colors.red,
+      backgroundColor: AppTheme.red(context),
     ));
   }
 
@@ -539,14 +479,17 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
       backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         leading: _selectionMode
-            ? IconButton(
-                icon: const Icon(Icons.close_rounded),
-                onPressed: () {
-                  setState(() {
-                    _selectionMode = false;
-                    _selectedIds.clear();
-                  });
-                },
+            ? Center(
+                child: IosCircleIconButton(
+                  icon: Icons.close_rounded,
+                  tooltip: 'Отмена',
+                  onPressed: () {
+                    setState(() {
+                      _selectionMode = false;
+                      _selectedIds.clear();
+                    });
+                  },
+                ),
               )
             : null,
         title: Text(
@@ -559,37 +502,41 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
             // Массовая правка сведений ГИС: состояние, стадия, часовая
             // зона и признаки собственности у домов одной организации
             // совпадают, а заполнялись по карточке на дом.
-            IconButton(
-              icon: const Icon(Icons.edit_note_rounded),
+            IosCircleIconButton(
+              icon: Icons.edit_note_rounded,
               tooltip: 'Заполнить поля',
               onPressed: _bulkFill,
             ),
-            IconButton(
-              icon: Icon(Icons.delete_outline_rounded, color: AppTheme.red(context)),
+            const SizedBox(width: 6),
+            IosCircleIconButton(
+              icon: Icons.delete_outline_rounded,
+              iconColor: AppTheme.red(context),
               tooltip: 'Удалить выбранные',
               onPressed: _bulkDelete,
             ),
+            const SizedBox(width: 12),
           ],
           if (!_selectionMode) ...[
             // Чистка справочника: адреса без котельной организация не
             // обслуживает, а копятся они сотнями — импортом и поиском
             // по карте.
-            IconButton(
-              icon: const Icon(Icons.cleaning_services_outlined),
+            IosCircleIconButton(
+              icon: Icons.cleaning_services_outlined,
               tooltip: 'Удалить все адреса без котельной',
               onPressed: _deleteUnlinked,
             ),
-            IconButton(
-              icon: const Icon(Icons.add_rounded),
+            const SizedBox(width: 6),
+            IosCircleIconButton(
+              icon: Icons.add_rounded,
               tooltip: 'Добавить адрес',
               onPressed: _openAddDialog,
             ),
+            const SizedBox(width: 12),
           ],
         ],
       ),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
+        child: IosAdaptiveBody(
           child: Column(
             children: [
               // Поиск

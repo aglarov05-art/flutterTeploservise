@@ -139,9 +139,10 @@ class _OrganizationFormScreenState
       }
 
       if (mounted) {
+        final green = AppTheme.green(context);
         Navigator.pop(context, true);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(message), backgroundColor: AppTheme.successGreen),
+          SnackBar(content: Text(message), backgroundColor: green),
         );
       }
     } catch (e) {
@@ -149,7 +150,7 @@ class _OrganizationFormScreenState
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(_errorText(e)),
-            backgroundColor: AppTheme.errorRed,
+            backgroundColor: AppTheme.red(context),
             duration: const Duration(seconds: 5),
           ),
         );
@@ -167,27 +168,35 @@ class _OrganizationFormScreenState
       appBar: AppBar(
         title: Text(_isEditing ? 'Редактировать организацию' : 'Новая организация'),
         actions: [
-          if (_isSaving)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 20),
-              child: Center(
-                child: SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: FilledButton(
+              onPressed: _isSaving ? null : _save,
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
                 ),
               ),
-            )
-          else
-            TextButton(onPressed: _save, child: const Text('Сохранить')),
+              child: _isSaving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('Сохранить'),
+            ),
+          ),
         ],
       ),
       body: Form(
         key: _formKey,
         child: Align(
           alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 640),
+          child: IosAdaptiveBody(
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
               children: [

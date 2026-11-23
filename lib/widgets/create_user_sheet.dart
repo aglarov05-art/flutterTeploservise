@@ -152,14 +152,14 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
     };
   }
 
-  static Color _roleColor(UserRole role) {
+  static Color _roleColor(BuildContext context, UserRole role) {
     return switch (role) {
-      UserRole.admin => Colors.redAccent,
-      UserRole.manager => Colors.deepOrange,
+      UserRole.admin => AppTheme.red(context),
+      UserRole.manager => AppTheme.orange(context),
       UserRole.dispatcher => Colors.purpleAccent,
       UserRole.officeWorker => Colors.indigoAccent,
       UserRole.operatorUser => Colors.teal,
-      UserRole.viewer => AppTheme.primaryBlue,
+      UserRole.viewer => AppTheme.accent(context),
       UserRole.guest => Colors.blueGrey,
     };
   }
@@ -198,7 +198,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
                 itemBuilder: (_, i) {
                   final role = UserRole.values[i];
                   final selected = role == _selectedRole;
-                  final color = _roleColor(role);
+                  final color = _roleColor(ctx, role);
                   return ListTile(
                     leading: IosSquircleIcon(
                       icon: _roleIcon(role),
@@ -295,13 +295,15 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    final roleColor = _roleColor(_selectedRole);
+    final roleColor = _roleColor(context, _selectedRole);
+    final accent = AppTheme.accent(context);
+    final red = AppTheme.red(context);
 
     return Align(
       alignment: Alignment.bottomCenter,
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxWidth: 560,
+          maxWidth: 640,
           maxHeight: MediaQuery.of(context).size.height * 0.92,
         ),
         child: Container(
@@ -321,7 +323,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
                 title: 'Новый пользователь',
                 subtitle: 'Сотрудник текущей организации',
                 icon: Icons.person_add_alt_1_rounded,
-                iconColor: AppTheme.accent(context),
+                iconColor: accent,
                 onClose: _isSaving ? null : () => Navigator.pop(context),
               ),
 
@@ -344,19 +346,19 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
                             padding: const EdgeInsets.all(12),
                             margin: const EdgeInsets.only(bottom: 14),
                             decoration: BoxDecoration(
-                              color: AppTheme.errorRed.withAlpha(24),
+                              color: red.withAlpha(24),
                               borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: AppTheme.errorRed.withAlpha(80)),
+                              border: Border.all(color: red.withAlpha(80)),
                             ),
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Icon(Icons.error_outline, color: AppTheme.errorRed, size: 20),
+                                Icon(Icons.error_outline, color: red, size: 20),
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: Text(
                                     _errorMessage!,
-                                    style: const TextStyle(color: AppTheme.errorRed, fontSize: 13),
+                                    style: TextStyle(color: red, fontSize: 13),
                                   ),
                                 ),
                               ],
@@ -409,7 +411,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
                         // Section 2: Credentials
                         _sectionLabel('УЧЁТНЫЕ ДАННЫЕ'),
                         const SizedBox(height: 6),
-                        _groupCard(cs, [
+                        _groupCard([
                           _buildInput(
                             controller: _usernameCtrl,
                             label: 'Логин *',
@@ -499,20 +501,20 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                                     decoration: BoxDecoration(
-                                      color: AppTheme.primaryBlue.withAlpha(25),
+                                      color: accent.withAlpha(25),
                                       borderRadius: BorderRadius.circular(8),
                                     ),
-                                    child: const Row(
+                                    child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Icon(Icons.auto_fix_high, size: 13, color: AppTheme.primaryBlue),
-                                        SizedBox(width: 4),
+                                        Icon(Icons.auto_fix_high, size: 13, color: accent),
+                                        const SizedBox(width: 4),
                                         Text(
                                           'Сгенерировать',
                                           style: TextStyle(
                                             fontSize: 11.5,
                                             fontWeight: FontWeight.w600,
-                                            color: AppTheme.primaryBlue,
+                                            color: accent,
                                           ),
                                         ),
                                       ],
@@ -540,7 +542,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
                           ],
                         ),
                         const SizedBox(height: 6),
-                        _groupCard(cs, [
+                        _groupCard([
                           IntrinsicHeight(
                             child: Row(
                               children: [
@@ -629,7 +631,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
                     child: FilledButton.icon(
                       onPressed: _isSaving ? null : _submit,
                       style: FilledButton.styleFrom(
-                        backgroundColor: AppTheme.primaryBlue,
+                        backgroundColor: accent,
                         foregroundColor: Colors.white,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                       ),
@@ -662,7 +664,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
     );
   }
 
-  Widget _groupCard(ColorScheme cs, List<Widget> children) {
+  Widget _groupCard(List<Widget> children) {
     return IosGlassCard(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -676,7 +678,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
   }
 
   Widget _reqChip(String label, bool ok) {
-    final color = ok ? AppTheme.successGreen : Theme.of(context).colorScheme.onSurface.withAlpha(110);
+    final color = ok ? AppTheme.green(context) : Theme.of(context).colorScheme.onSurface.withAlpha(110);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [

@@ -18,8 +18,7 @@ class CashierHelpScreen extends StatelessWidget {
         title: const Text('Инструкция кассира'),
       ),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
+        child: IosAdaptiveBody(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
             children: [

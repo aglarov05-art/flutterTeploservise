@@ -1,14 +1,34 @@
+import 'dart:io' show Platform;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 /// Единая дизайн-система приложения в стиле **iOS 27.2.1**
 /// (Liquid Glass surfaces, Inset Grouped карточки, Squircle-иконки,
 /// капсульные элементы, плавные Cupertino-переходы).
 class AppTheme {
-  // ── Dark mode colors (iOS system palette) ──
+  /// true на десктопах (Windows / macOS / Linux): используется нативная
+  /// графитовая палитра (macOS Tahoe / Liquid Glass) без «чёрных дыр» на LCD.
+  static bool get isDesktopPlatform =>
+      !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+
+  // ── Dark mode colors (iOS system palette + macOS/Windows desktop graphite) ──
   static const Color darkBackground = Color(0xFF000000);
   static const Color secondaryDarkBackground = Color(0xFF1C1C1E); // secondarySystemBackground
   static const Color tertiaryDarkBackground = Color(0xFF2C2C2E); // tertiarySystemBackground
   static const Color quaternaryDarkBackground = Color(0xFF3A3A3C);
+
+  static const Color desktopDarkBackground = Color(0xFF111115);
+  static const Color desktopSecondaryDarkBackground = Color(0xFF1C1C22);
+  static const Color desktopTertiaryDarkBackground = Color(0xFF282830);
+
+  static Color get effectiveDarkBackground =>
+      isDesktopPlatform ? desktopDarkBackground : darkBackground;
+
+  static Color get effectiveDarkSurface =>
+      isDesktopPlatform ? desktopSecondaryDarkBackground : secondaryDarkBackground;
+
+  static Color get effectiveDarkFieldFill =>
+      isDesktopPlatform ? desktopTertiaryDarkBackground : tertiaryDarkBackground;
 
   // ── Light mode colors (iOS grouped palette) ──
   static const Color lightBackground = Color(0xFFF2F2F7); // systemGroupedBackground
@@ -63,13 +83,27 @@ class AppTheme {
 
   static Color glassBorder(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark
-          ? Colors.white.withAlpha(22)
+          ? Colors.white.withAlpha(isDesktopPlatform ? 28 : 22)
           : Colors.black.withAlpha(16);
 
   static Color subtleFill(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark
           ? Colors.white.withAlpha(14)
           : Colors.black.withAlpha(10);
+
+  /// Адаптивный горизонтальный отступ экрана — на десктопе заполняем окно
+  /// естественно, без чёрных пустых полос по бокам.
+  static double pageHorizontalPadding(double width) {
+    if (width >= 1440) return 28;
+    if (width >= 900) return 20;
+    return 14;
+  }
+
+  /// Адаптивная ширина модальных диалогов создания/редактирования.
+  static double dialogWidth(BuildContext context, {double maxWidth = 640}) {
+    final screenW = MediaQuery.sizeOf(context).width;
+    return (screenW - 32).clamp(280.0, maxWidth);
+  }
 
   static List<BoxShadow>? cardShadow(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark
@@ -109,43 +143,44 @@ class AppTheme {
   // DARK THEME (iOS 27.2.1)
   // ═════════════════════════════════════════════════════════════════════════
   static ThemeData get darkTheme {
-    const surface = secondaryDarkBackground;
-    const fieldFill = tertiaryDarkBackground;
-    final border = Colors.white.withAlpha(22);
+    final scaffoldBg = effectiveDarkBackground;
+    final surface = effectiveDarkSurface;
+    final fieldFill = effectiveDarkFieldFill;
+    final border = Colors.white.withAlpha(isDesktopPlatform ? 28 : 22);
 
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
       primaryColor: primaryBlue,
-      scaffoldBackgroundColor: darkBackground,
+      scaffoldBackgroundColor: scaffoldBg,
       pageTransitionsTheme: _iosPageTransitions,
       actionIconTheme: _iosActionIcons,
-      colorScheme: const ColorScheme.dark(
+      colorScheme: ColorScheme.dark(
         primary: primaryBlue,
         secondary: systemIndigo,
         surface: surface,
         surfaceContainerHighest: fieldFill,
-        surfaceContainerHigh: Color(0xFF242426),
+        surfaceContainerHigh: const Color(0xFF242429),
         error: errorRed,
         onSurface: Colors.white,
-        onSurfaceVariant: Color(0xFFAEAEB2),
-        outline: Color(0xFF3A3A3C),
-        outlineVariant: Color(0xFF2C2C2E),
+        onSurfaceVariant: const Color(0xFFAEAEB2),
+        outline: const Color(0xFF3A3A3C),
+        outlineVariant: const Color(0xFF2C2C2E),
       ),
-      appBarTheme: const AppBarTheme(
-        backgroundColor: darkBackground,
+      appBarTheme: AppBarTheme(
+        backgroundColor: scaffoldBg,
         foregroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
         scrolledUnderElevation: 0,
         elevation: 0,
         centerTitle: true,
-        titleTextStyle: TextStyle(
+        titleTextStyle: const TextStyle(
           color: Colors.white,
           fontSize: 17,
           fontWeight: FontWeight.w600,
           letterSpacing: -0.25,
         ),
-        iconTheme: IconThemeData(color: Colors.white, size: 22),
+        iconTheme: const IconThemeData(color: Colors.white, size: 22),
       ),
       cardTheme: CardThemeData(
         color: surface,
@@ -181,6 +216,7 @@ class AppTheme {
         backgroundColor: surface,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
+        constraints: const BoxConstraints(maxWidth: 760),
         dragHandleColor: Colors.white.withAlpha(65),
         dragHandleSize: const Size(38, 4),
         shape: const RoundedRectangleBorder(
@@ -427,6 +463,7 @@ class AppTheme {
         backgroundColor: surfaceColor,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
+        constraints: const BoxConstraints(maxWidth: 760),
         dragHandleColor: Colors.black.withAlpha(45),
         dragHandleSize: const Size(38, 4),
         shape: const RoundedRectangleBorder(

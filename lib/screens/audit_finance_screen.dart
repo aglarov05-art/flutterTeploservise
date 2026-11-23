@@ -158,8 +158,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
         ],
       ),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
+        child: IosAdaptiveBody(
           child: Column(
             children: [
               Padding(

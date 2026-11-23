@@ -23,11 +23,12 @@ class OrganizationsScreen extends ConsumerWidget {
       appBar: AppBar(
         title: const Text('Организации'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh_rounded),
+          IosCircleIconButton(
+            icon: Icons.refresh_rounded,
             tooltip: 'Обновить',
             onPressed: () => ref.invalidate(organizationsProvider),
           ),
+          const SizedBox(width: 12),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -64,8 +65,7 @@ class OrganizationsScreen extends ConsumerWidget {
             onRefresh: () async => ref.invalidate(organizationsProvider),
             child: Align(
               alignment: Alignment.topCenter,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 680),
+              child: IosAdaptiveBody(
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
                   children: [

@@ -55,61 +55,48 @@ class _ManagementCompanySelectionDialogState extends ConsumerState<ManagementCom
       return name.contains(_query.toLowerCase());
     }).toList();
 
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 40),
-      child: Container(
-        width: 500,
-        decoration: BoxDecoration(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          borderRadius: BorderRadius.circular(AppTheme.sheetCornerRadius),
-          border: Border.all(
-            color: AppTheme.glassBorder(context),
-            width: AppTheme.cardBorderWidth,
+    return IosDialogShell(
+      maxWidth: 600,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 32),
+      child: Column(
+        children: [
+          IosSheetHeader(
+            title: 'Выбрать УК / УО',
+            icon: Icons.business_rounded,
+            iconColor: AppTheme.accent(context),
+            showHandle: false,
+            onClose: () => Navigator.pop(context),
           ),
-          boxShadow: AppTheme.cardShadow(context),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          children: [
-            IosSheetHeader(
-              title: 'Выбрать УК / УО',
-              icon: Icons.business_rounded,
-              iconColor: AppTheme.accent(context),
-              showHandle: false,
-              onClose: () => Navigator.pop(context),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            child: IosSearchBar(
+              controller: _searchController,
+              hintText: 'Поиск УК...',
+              onChanged: (value) => setState(() => _query = value),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              child: IosSearchBar(
-                controller: _searchController,
-                hintText: 'Поиск УК...',
-                onChanged: (value) => setState(() => _query = value),
-              ),
-            ),
-            Expanded(
-              child: _isLoading
-                  ? const Center(child: CircularProgressIndicator())
-                  : filtered.isEmpty
-                      ? IosEmptyState(
-                          icon: Icons.business_rounded,
-                          iconColor: AppTheme.accent(context),
-                          title: 'УК не найдены',
-                          subtitle: _query.isNotEmpty
-                              ? 'Попробуйте изменить поисковый запрос'
-                              : null,
-                        )
-                      : ListView.builder(
-                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                          itemCount: filtered.length,
-                          itemBuilder: (context, index) {
-                            final company = filtered[index];
-                            return _buildCompanyCard(company);
-                          },
-                        ),
-            ),
-          ],
-        ),
+          ),
+          Expanded(
+            child: _isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : filtered.isEmpty
+                    ? IosEmptyState(
+                        icon: Icons.business_rounded,
+                        iconColor: AppTheme.accent(context),
+                        title: 'УК не найдены',
+                        subtitle: _query.isNotEmpty
+                            ? 'Попробуйте изменить поисковый запрос'
+                            : null,
+                      )
+                    : ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                        itemCount: filtered.length,
+                        itemBuilder: (context, index) {
+                          final company = filtered[index];
+                          return _buildCompanyCard(company);
+                        },
+                      ),
+          ),
+        ],
       ),
     );
   }

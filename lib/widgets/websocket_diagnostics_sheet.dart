@@ -232,8 +232,7 @@ class _WebSocketDiagnosticsSheetState
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final sheetBg = isDark ? AppTheme.darkBackground : AppTheme.lightBackground;
+    final sheetBg = Theme.of(context).scaffoldBackgroundColor;
     final cardBg = theme.colorScheme.surface;
     final borderColor = AppTheme.glassBorder(context);
     final subtleText = theme.colorScheme.onSurface.withAlpha(145);
@@ -429,11 +428,10 @@ class _WebSocketDiagnosticsSheetState
 
     return RefreshIndicator(
       onRefresh: _refresh,
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
+      child: IosAdaptiveBody(
+        addDesktopPadding: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
             children: [
               // ── 2×2 KPI карточки (без переносов слов) ──
               Row(
@@ -578,8 +576,7 @@ class _WebSocketDiagnosticsSheetState
             ],
           ),
         ),
-      ),
-    );
+      );
   }
 
   /// Разбирает как новый расширенный ответ сервера, так и legacy-формат.

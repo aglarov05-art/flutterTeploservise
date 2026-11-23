@@ -26,7 +26,7 @@ class IncidentTypePicker extends StatefulWidget {
       isScrollControlled: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
       ),
       builder: (_) => IncidentTypePicker(selected: selected),
     );
@@ -179,19 +179,20 @@ class _IncidentTypePickerState extends State<IncidentTypePicker>
   Widget _typeTile(String type) {
     final selected = widget.selected == type;
     final severity = IncidentTypeCatalog.suggestedSeverity(type);
+    final accent = AppTheme.accent(context);
     return ListTile(
       dense: true,
       leading: Icon(
         selected ? Icons.radio_button_checked : Icons.radio_button_off,
         size: 20,
-        color: selected ? AppTheme.primaryBlue : Colors.grey.shade400,
+        color: selected ? accent : Colors.grey.shade400,
       ),
       title: Text(type,
           style: TextStyle(
             fontSize: 14,
             fontWeight: selected ? FontWeight.bold : FontWeight.normal,
             color: selected
-                ? AppTheme.primaryBlue
+                ? accent
                 : Theme.of(context).colorScheme.onSurface,
           )),
       // Метка серьёзности: показывает, что форма подставит сама.
@@ -202,10 +203,10 @@ class _IncidentTypePickerState extends State<IncidentTypePicker>
 
   Widget _severityChip(String severity) {
     final (label, color) = switch (severity) {
-      'critical' => ('критичный', Colors.red),
-      'high' => ('высокий', Colors.orange),
-      'low' => ('низкий', Colors.green),
-      _ => ('средний', Colors.blue),
+      'critical' => ('критичный', AppTheme.red(context)),
+      'high' => ('высокий', AppTheme.orange(context)),
+      'low' => ('низкий', AppTheme.green(context)),
+      _ => ('средний', AppTheme.accent(context)),
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),

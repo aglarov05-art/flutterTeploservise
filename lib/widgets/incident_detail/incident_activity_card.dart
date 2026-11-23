@@ -1,24 +1,39 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
-import '../../providers/activity_providers.dart';
+
 import '../../models/activity_models.dart';
+import '../../providers/activity_providers.dart';
 import '../../services/user_service.dart';
+import '../../utils/app_theme.dart';
 import '../base_card.dart';
 import '../ios_ui.dart';
 import '../user_avatar_widget.dart';
 
-class IncidentActivityCard extends ConsumerWidget {
+class IncidentActivityCard extends ConsumerStatefulWidget {
   final int incidentId;
 
   const IncidentActivityCard({super.key, required this.incidentId});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final activityState = ref.watch(incidentActivityFeedProvider(incidentId));
+  ConsumerState<IncidentActivityCard> createState() =>
+      _IncidentActivityCardState();
+}
+
+class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
+  static const int _collapsedLimit = 5;
+  bool _showAll = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final activityState =
+        ref.watch(incidentActivityFeedProvider(widget.incidentId));
     final usersMap = ref.watch(usersMapProvider).value ?? {};
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final totalCount = activityState.value?.length ?? 0;
 
     return BaseCard(
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -26,96 +41,293 @@ class IncidentActivityCard extends ConsumerWidget {
             children: [
               const IosSquircleIcon(
                 icon: Icons.history_rounded,
-                color: Colors.indigo,
-                size: 30,
+                color: AppTheme.systemIndigo,
+                size: 32,
               ),
               const SizedBox(width: 10),
-              Text(
-                'Лента активности',
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  color: Theme.of(context).colorScheme.onSurface,
+              Expanded(
+                child: Text(
+                  'История изменений',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.25,
+                    color: onSurface,
+                  ),
                 ),
               ),
+              if (totalCount > 0)
+                IosStatusPill(
+                  label: '$totalCount',
+                  color: AppTheme.systemIndigo,
+                ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           activityState.when(
             data: (activities) {
               if (activities.isEmpty) {
-                return const Center(
-                  child: Padding(
-                    padding: EdgeInsets.all(16.0),
-                    child: Text(
-                      'Нет активности',
-                      style: TextStyle(color: Colors.grey),
-                    ),
-                  ),
-                );
+                return _buildEmptyState(context);
               }
+
+              final hasMore = activities.length > _collapsedLimit;
+              final visibleActivities = (_showAll || !hasMore)
+                  ? activities
+                  : activities.take(_collapsedLimit).toList();
+
               return Column(
-                children: activities.map((activity) => _buildActivityItem(context, activity, usersMap)).toList(),
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (int i = 0; i < visibleActivities.length; i++)
+                    _buildTimelineItem(
+                      context,
+                      visibleActivities[i],
+                      usersMap,
+                      isLast: i == visibleActivities.length - 1,
+                    ),
+                  if (hasMore) ...[
+                    const SizedBox(height: 8),
+                    _buildExpandToggle(context, activities.length),
+                  ],
+                ],
               );
             },
-            loading: () => const Center(child: CircularProgressIndicator()),
-            error: (err, stack) => Center(child: Text('Ошибка: $err', style: const TextStyle(color: Colors.red))),
+            loading: () => const Padding(
+              padding: EdgeInsets.symmetric(vertical: 20),
+              child: Center(
+                child: SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2.5),
+                ),
+              ),
+            ),
+            error: (err, _) => IosGlassCard(
+              tintColor: AppTheme.red(context),
+              borderRadius: 14,
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  IosSquircleIcon(
+                    icon: Icons.error_outline_rounded,
+                    color: AppTheme.red(context),
+                    size: 28,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Не удалось загрузить историю: $err',
+                      style: TextStyle(
+                        color: AppTheme.red(context),
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ],
       ),
     );
   }
-  Widget _buildActivityItem(BuildContext context, IncidentActivity activity, Map<int, dynamic> usersMap) {
-    // Получаем avatarUrl из usersMap по userId
+
+  Widget _buildEmptyState(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+      decoration: BoxDecoration(
+        color: AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: AppTheme.cardBorderWidth,
+        ),
+      ),
+      child: Row(
+        children: [
+          const IosSquircleIcon(
+            icon: Icons.history_rounded,
+            color: AppTheme.systemIndigo,
+            size: 34,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              'История изменений пока пуста',
+              style: TextStyle(
+                color: onSurface.withAlpha(155),
+                fontSize: 13.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExpandToggle(BuildContext context, int totalCount) {
+    final accent = AppTheme.accent(context);
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: () => setState(() => _showAll = !_showAll),
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            color: AppTheme.subtleFill(context),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: AppTheme.glassBorder(context),
+              width: AppTheme.cardBorderWidth,
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                _showAll ? 'Свернуть' : 'Показать всю историю ($totalCount)',
+                style: TextStyle(
+                  color: accent,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(
+                _showAll
+                    ? Icons.keyboard_arrow_up_rounded
+                    : Icons.keyboard_arrow_down_rounded,
+                size: 18,
+                color: accent,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTimelineItem(
+    BuildContext context,
+    IncidentActivity activity,
+    Map<int, dynamic> usersMap, {
+    required bool isLast,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final meta = _resolveActionMeta(context, activity);
     final activityUserId = activity.userId;
+
     String? avatarUrl;
     if (usersMap.containsKey(activityUserId)) {
       avatarUrl = usersMap[activityUserId]?.avatarUrl;
     }
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10.0),
+
+    final displayName = _resolveAuthorName(activity, usersMap);
+    final formattedTime = _formatTime(activity.timestamp);
+    final changeChips = _buildChangeChips(context, activity, usersMap);
+
+    return IntrinsicHeight(
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          UserAvatarWidget(
-            avatarUrl: avatarUrl,
-            displayName: activity.userName,
-            userId: activityUserId,
-            radius: 14,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
+          SizedBox(
+            width: 28,
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        activity.userName ?? 'Неизвестный пользователь',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: Theme.of(context).colorScheme.onSurface,
-                          fontSize: 15,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                Container(
+                  width: 26,
+                  height: 26,
+                  decoration: BoxDecoration(
+                    color: meta.color.withAlpha(isDark ? 42 : 26),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: meta.color.withAlpha(isDark ? 125 : 95),
+                      width: 1.2,
                     ),
-                    Text(
-                      _formatTime(activity.timestamp),
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.onSurface.withAlpha(128),
-                        fontSize: 12,
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(meta.icon, size: 14, color: meta.color),
+                ),
+                if (!isLast)
+                  Expanded(
+                    child: Container(
+                      width: 1.5,
+                      margin: const EdgeInsets.symmetric(vertical: 4),
+                      color: AppTheme.glassBorder(context),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.only(bottom: isLast ? 2 : 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      UserAvatarWidget(
+                        avatarUrl: avatarUrl,
+                        displayName: displayName,
+                        userId: activityUserId,
+                        radius: 11,
                       ),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          displayName,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: onSurface,
+                            fontSize: 13.5,
+                            letterSpacing: -0.1,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (formattedTime.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          formattedTime,
+                          style: TextStyle(
+                            color: onSurface.withAlpha(125),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    meta.label,
+                    style: TextStyle(
+                      color: onSurface.withAlpha(205),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      height: 1.3,
+                    ),
+                  ),
+                  if (changeChips.isNotEmpty) ...[
+                    const SizedBox(height: 7),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: changeChips,
                     ),
                   ],
-                ),
-                const SizedBox(height: 6),
-                _buildActionRow(context, activity),
-                const SizedBox(height: 4),
-                ..._buildCustomChangeWidgets(context, activity, usersMap),
-              ],
+                ],
+              ),
             ),
           ),
         ],
@@ -123,106 +335,509 @@ class IncidentActivityCard extends ConsumerWidget {
     );
   }
 
-  Widget _buildActionRow(BuildContext context, IncidentActivity activity) {
-    Color iconColor = Colors.blue;
-    IconData iconData = Icons.info;
-    String actionSuffix = '';
-
-    switch (activity.actionType) {
-      case 'create':
-        iconColor = Colors.green;
-        iconData = Icons.add_circle;
-        actionSuffix = 'создал инцидент';
-        break;
-      case 'update':
-        iconColor = Colors.orange;
-        iconData = Icons.edit_note;
-        actionSuffix = 'изменил инцидент';
-        break;
-      case 'delete':
-        iconColor = Colors.red;
-        iconData = Icons.delete_forever;
-        actionSuffix = 'удалил инцидент';
-        break;
-      case 'comment':
-        iconColor = Colors.blue;
-        iconData = Icons.comment;
-        actionSuffix = 'оставил комментарий';
-        break;
-      default:
-        actionSuffix = activity.message ?? 'выполнил действие';
+  String _resolveAuthorName(
+    IncidentActivity activity,
+    Map<int, dynamic> usersMap,
+  ) {
+    final raw = activity.userName?.trim();
+    if (raw != null && raw.isNotEmpty) return raw;
+    if (usersMap.containsKey(activity.userId)) {
+      final user = usersMap[activity.userId];
+      if (user != null) {
+        if (user.lastName != null && user.firstName != null) {
+          return '${user.lastName} ${user.firstName}';
+        }
+        final fallback = (user.fullName ?? user.username)?.toString().trim();
+        if (fallback != null && fallback.isNotEmpty) return fallback;
+      }
     }
-
-    return Row(
-      children: [
-        Icon(iconData, size: 18, color: iconColor),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            '${activity.userName ?? "Пользователь"} $actionSuffix',
-            style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 14, fontWeight: FontWeight.w500),
-          ),
-        ),
-      ],
-    );
+    return 'Пользователь';
   }
 
-  List<Widget> _buildCustomChangeWidgets(BuildContext context, IncidentActivity activity, Map<int, dynamic> usersMap) {
-    final widgets = <Widget>[];
+  _ActivityMeta _resolveActionMeta(
+    BuildContext context,
+    IncidentActivity activity,
+  ) {
+    final type = activity.actionType.toLowerCase();
     final changes = activity.parsedChanges;
 
-    // Check for specific fields to show icons
+    switch (type) {
+      case 'create':
+        return _ActivityMeta(
+          icon: Icons.add_rounded,
+          color: AppTheme.green(context),
+          label: 'Создал инцидент',
+        );
+      case 'delete':
+        return _ActivityMeta(
+          icon: Icons.delete_outline_rounded,
+          color: AppTheme.red(context),
+          label: 'Удалил инцидент',
+        );
+      case 'comment':
+        return _ActivityMeta(
+          icon: Icons.chat_bubble_outline_rounded,
+          color: AppTheme.accent(context),
+          label: 'Оставил комментарий',
+        );
+      case 'close':
+        return _ActivityMeta(
+          icon: Icons.check_rounded,
+          color: AppTheme.green(context),
+          label: 'Закрыл инцидент',
+        );
+      case 'resolve':
+        return _ActivityMeta(
+          icon: Icons.check_rounded,
+          color: AppTheme.green(context),
+          label: 'Отметил инцидент решённым',
+        );
+      case 'assign':
+        return _ActivityMeta(
+          icon: Icons.person_outline_rounded,
+          color: AppTheme.accent(context),
+          label: 'Изменил ответственного',
+        );
+      case 'status':
+      case 'status_change':
+        final statusChange = _findChange(changes, 'status');
+        return _resolveStatusMeta(context, statusChange?.newValue);
+      case 'update':
+        final statusChange = _findChange(changes, 'status');
+        if (statusChange != null) {
+          final statusStr = statusChange.newValue?.toString().toLowerCase();
+          if (statusStr == 'closed' || statusStr == 'resolved') {
+            return _ActivityMeta(
+              icon: Icons.check_rounded,
+              color: AppTheme.green(context),
+              label: changes.length == 1
+                  ? (statusStr == 'closed'
+                      ? 'Закрыл инцидент'
+                      : 'Отметил инцидент решённым')
+                  : 'Обновил и закрыл инцидент',
+            );
+          }
+          if (changes.length == 1) {
+            return _resolveStatusMeta(context, statusChange.newValue);
+          }
+        }
+        if (changes.length == 1 && changes.first.field == 'assigned_to') {
+          return _ActivityMeta(
+            icon: Icons.person_outline_rounded,
+            color: AppTheme.accent(context),
+            label: 'Изменил ответственного',
+          );
+        }
+        return const _ActivityMeta(
+          icon: Icons.edit_rounded,
+          color: AppTheme.systemPurple,
+          label: 'Изменил параметры инцидента',
+        );
+      default:
+        final cleanedMsg = _cleanMessage(activity.message, activity.userName);
+        return _ActivityMeta(
+          icon: Icons.history_rounded,
+          color: AppTheme.systemIndigo,
+          label: cleanedMsg ?? 'Выполнил действие',
+        );
+    }
+  }
+
+  _ActivityMeta _resolveStatusMeta(BuildContext context, dynamic newStatus) {
+    final normalized = newStatus?.toString().toLowerCase();
+    switch (normalized) {
+      case 'closed':
+        return _ActivityMeta(
+          icon: Icons.check_rounded,
+          color: AppTheme.green(context),
+          label: 'Закрыл инцидент',
+        );
+      case 'resolved':
+        return _ActivityMeta(
+          icon: Icons.check_rounded,
+          color: AppTheme.green(context),
+          label: 'Отметил инцидент решённым',
+        );
+      case 'in_progress':
+        return _ActivityMeta(
+          icon: Icons.sync_rounded,
+          color: AppTheme.orange(context),
+          label: 'Перевёл в работу',
+        );
+      case 'open':
+        return _ActivityMeta(
+          icon: Icons.flag_outlined,
+          color: AppTheme.accent(context),
+          label: 'Открыл инцидент',
+        );
+      default:
+        return _ActivityMeta(
+          icon: Icons.swap_horiz_rounded,
+          color: AppTheme.orange(context),
+          label: 'Изменил статус',
+        );
+    }
+  }
+
+  ActivityChange? _findChange(List<ActivityChange> changes, String field) {
+    for (final change in changes) {
+      if (change.field == field) return change;
+    }
+    return null;
+  }
+
+  String? _cleanMessage(String? message, String? userName) {
+    final text = message?.trim();
+    if (text == null || text.isEmpty) return null;
+    final name = userName?.trim();
+    if (name != null && name.isNotEmpty && text.startsWith(name)) {
+      final stripped = text.substring(name.length).trim();
+      if (stripped.isNotEmpty) {
+        return stripped[0].toUpperCase() + stripped.substring(1);
+      }
+    }
+    return text;
+  }
+
+  List<Widget> _buildChangeChips(
+    BuildContext context,
+    IncidentActivity activity,
+    Map<int, dynamic> usersMap,
+  ) {
+    final chips = <Widget>[];
+    final changes = activity.parsedChanges;
+    final isCreate = activity.actionType.toLowerCase() == 'create';
+
     for (final change in changes) {
       final field = change.field;
+      final oldVal = change.oldValue;
       final newVal = change.newValue;
 
       if (field == 'affected_house_ids') {
-        if (newVal is List) {
-          widgets.add(_buildPrettyRow(context, Icons.business, 'Затронуто домов: ${newVal.length}', Colors.blueAccent));
-          widgets.add(_buildPrettyRow(context, null, 'Затронутые дома:...', Theme.of(context).colorScheme.onSurface.withAlpha(140), isSub: true));
-        }
-      } else if (field == 'resource_hot_water_stopped' && _isTruthy(newVal)) {
-        widgets.add(_buildPrettyRow(context, Icons.warning_amber_rounded, 'ГВС остановлено', Colors.orange));
-      } else if (field == 'resource_heating_stopped' && _isTruthy(newVal)) {
-        widgets.add(_buildPrettyRow(context, Icons.local_fire_department, 'Отопление остановлено', Colors.orange));
-      } else if (field == 'assigned_to') {
-        widgets.add(_buildPrettyRow(context, Icons.person_outline, 'Ответственный: ${_formatValue(change.oldValue, usersMap: usersMap)} → ${_formatValue(change.newValue, usersMap: usersMap)}', Colors.blue));
-      } else if (['status', 'title', 'severity'].contains(field)) {
-        // Generic fields with translation
-        widgets.add(
-          Padding(
-            padding: const EdgeInsets.only(left: 26, top: 2),
-            child: Text(
-              '${_translateField(field)}: ${_formatValue(change.oldValue, usersMap: usersMap)} → ${_formatValue(change.newValue, usersMap: usersMap)}',
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(153), fontSize: 12),
+        final houseLabel = _formatAffectedHouses(oldVal, newVal);
+        if (houseLabel != null) {
+          chips.add(
+            _buildBadgeChip(
+              context,
+              icon: Icons.home_work_outlined,
+              text: houseLabel,
+              color: AppTheme.accent(context),
             ),
+          );
+        }
+      } else if (field == 'resource_hot_water_stopped') {
+        if (_isTruthy(newVal)) {
+          chips.add(
+            _buildBadgeChip(
+              context,
+              icon: Icons.warning_amber_rounded,
+              text: 'ГВС остановлено',
+              color: AppTheme.orange(context),
+            ),
+          );
+        } else if (oldVal != null && _isTruthy(oldVal)) {
+          chips.add(
+            _buildBadgeChip(
+              context,
+              icon: Icons.check_circle_outline_rounded,
+              text: 'ГВС восстановлено',
+              color: AppTheme.green(context),
+            ),
+          );
+        }
+      } else if (field == 'resource_heating_stopped') {
+        if (_isTruthy(newVal)) {
+          chips.add(
+            _buildBadgeChip(
+              context,
+              icon: Icons.local_fire_department_rounded,
+              text: 'Отопление остановлено',
+              color: AppTheme.orange(context),
+            ),
+          );
+        } else if (oldVal != null && _isTruthy(oldVal)) {
+          chips.add(
+            _buildBadgeChip(
+              context,
+              icon: Icons.check_circle_outline_rounded,
+              text: 'Отопление восстановлено',
+              color: AppTheme.green(context),
+            ),
+          );
+        }
+      } else if (field == 'supply_fully_stopped') {
+        if (_isTruthy(newVal)) {
+          chips.add(
+            _buildBadgeChip(
+              context,
+              icon: Icons.power_off_rounded,
+              text: 'Подача остановлена полностью',
+              color: AppTheme.red(context),
+            ),
+          );
+        } else if (oldVal != null && _isTruthy(oldVal)) {
+          chips.add(
+            _buildBadgeChip(
+              context,
+              icon: Icons.power_rounded,
+              text: 'Подача восстановлена',
+              color: AppTheme.green(context),
+            ),
+          );
+        }
+      } else if (field == 'assigned_to') {
+        final newText = _formatUserValue(newVal, usersMap);
+        final oldText = isCreate && oldVal == null
+            ? null
+            : _formatUserValue(oldVal, usersMap);
+        chips.add(
+          _buildTransitionChip(
+            context,
+            icon: Icons.person_outline_rounded,
+            label: 'Ответственный',
+            oldText: oldText,
+            newText: newText,
+            accentColor: AppTheme.accent(context),
+          ),
+        );
+      } else if (field == 'status') {
+        final newText = _formatFieldValue(field, newVal);
+        final oldText =
+            isCreate && oldVal == null ? null : _formatFieldValue(field, oldVal);
+        chips.add(
+          _buildTransitionChip(
+            context,
+            icon: Icons.flag_outlined,
+            label: 'Статус',
+            oldText: oldText,
+            newText: newText,
+            accentColor: _statusColor(context, newVal),
+          ),
+        );
+      } else if (field == 'severity' || field == 'priority') {
+        final newText = _formatFieldValue(field, newVal);
+        final oldText =
+            isCreate && oldVal == null ? null : _formatFieldValue(field, oldVal);
+        chips.add(
+          _buildTransitionChip(
+            context,
+            icon: Icons.priority_high_rounded,
+            label: _translateField(field),
+            oldText: oldText,
+            newText: newText,
+            accentColor: _severityColor(context, newVal),
+          ),
+        );
+      } else if (field == 'title' || field == 'description') {
+        final newText = _truncate(_formatFieldValue(field, newVal), 44);
+        final oldText = isCreate && oldVal == null
+            ? null
+            : _truncate(_formatFieldValue(field, oldVal), 44);
+        chips.add(
+          _buildTransitionChip(
+            context,
+            icon: Icons.short_text_rounded,
+            label: _translateField(field),
+            oldText: oldText,
+            newText: newText,
+            accentColor: AppTheme.systemPurple,
+          ),
+        );
+      } else if (field == 'started_at' ||
+          field == 'finished_at' ||
+          field == 'resolved_at') {
+        final newText = _formatDateValue(newVal);
+        final oldText =
+            isCreate && oldVal == null ? null : _formatDateValue(oldVal);
+        chips.add(
+          _buildTransitionChip(
+            context,
+            icon: Icons.schedule_rounded,
+            label: _translateField(field),
+            oldText: oldText,
+            newText: newText,
+            accentColor: AppTheme.systemIndigo,
           ),
         );
       }
     }
-    return widgets;
+
+    return chips;
   }
 
-  Widget _buildPrettyRow(BuildContext context, IconData? icon, String text, Color color, {bool isSub = false}) {
-    return Padding(
-      padding: EdgeInsets.only(left: isSub ? 44.0 : 26.0, top: 4.0),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icon != null) ...[
-            Icon(icon, size: 16, color: color),
-            const SizedBox(width: 8),
-          ],
-          Text(
-            text,
-            style: TextStyle(
-              color: isSub ? Theme.of(context).colorScheme.onSurface.withAlpha(100) : Theme.of(context).colorScheme.onSurface.withAlpha(230),
-              fontSize: 13,
-            ),
+  String? _formatAffectedHouses(dynamic oldVal, dynamic newVal) {
+    if (newVal is List) {
+      if (oldVal is List) {
+        final oldSet = oldVal.map((e) => e.toString()).toSet();
+        final newSet = newVal.map((e) => e.toString()).toSet();
+        final added = newSet.difference(oldSet).length;
+        final removed = oldSet.difference(newSet).length;
+
+        final deltas = <String>[
+          if (added > 0) '+$added',
+          if (removed > 0) '−$removed',
+        ];
+        final deltaText = deltas.isNotEmpty ? ' (${deltas.join(', ')})' : '';
+        return 'Затронуто домов: ${oldVal.length} → ${newVal.length}$deltaText';
+      }
+
+      if (newVal.isEmpty) {
+        return 'Список затронутых домов очищен';
+      }
+
+      final named = newVal
+          .whereType<String>()
+          .where((s) => int.tryParse(s.trim()) == null && s.trim().isNotEmpty)
+          .toList();
+      if (named.isNotEmpty) {
+        final preview = named.take(2).join(', ');
+        final rest = named.length > 2 ? ' и ещё ${named.length - 2}' : '';
+        return 'Затронуто домов (${newVal.length}): $preview$rest';
+      }
+
+      return 'Затронуто домов: ${newVal.length}';
+    }
+
+    if (newVal != null) {
+      return 'Затронуто домов: $newVal';
+    }
+    return null;
+  }
+
+  Widget _buildTransitionChip(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    required String? oldText,
+    required String newText,
+    required Color accentColor,
+  }) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: AppTheme.cardBorderWidth,
+        ),
+      ),
+      child: Text.rich(
+        TextSpan(
+          style: TextStyle(
+            fontSize: 12,
+            height: 1.3,
+            color: onSurface.withAlpha(220),
           ),
-        ],
+          children: [
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Padding(
+                padding: const EdgeInsets.only(right: 5),
+                child: Icon(icon, size: 13.5, color: accentColor),
+              ),
+            ),
+            TextSpan(
+              text: '$label: ',
+              style: TextStyle(
+                color: onSurface.withAlpha(140),
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            if (oldText != null) ...[
+              TextSpan(
+                text: oldText,
+                style: TextStyle(
+                  color: onSurface.withAlpha(145),
+                ),
+              ),
+              TextSpan(
+                text: ' → ',
+                style: TextStyle(
+                  color: accentColor,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+            TextSpan(
+              text: newText,
+              style: TextStyle(
+                color: onSurface,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
       ),
     );
+  }
+
+  Widget _buildBadgeChip(
+    BuildContext context, {
+    required IconData icon,
+    required String text,
+    required Color color,
+  }) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: AppTheme.cardBorderWidth,
+        ),
+      ),
+      child: Text.rich(
+        TextSpan(
+          style: TextStyle(
+            fontSize: 12,
+            height: 1.3,
+            color: onSurface.withAlpha(225),
+            fontWeight: FontWeight.w500,
+          ),
+          children: [
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Padding(
+                padding: const EdgeInsets.only(right: 5),
+                child: Icon(icon, size: 13.5, color: color),
+              ),
+            ),
+            TextSpan(text: text),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Color _statusColor(BuildContext context, dynamic value) {
+    switch (value?.toString().toLowerCase()) {
+      case 'resolved':
+      case 'closed':
+        return AppTheme.green(context);
+      case 'in_progress':
+        return AppTheme.orange(context);
+      case 'open':
+      default:
+        return AppTheme.accent(context);
+    }
+  }
+
+  Color _severityColor(BuildContext context, dynamic value) {
+    switch (value?.toString().toLowerCase()) {
+      case 'critical':
+      case 'high':
+        return AppTheme.red(context);
+      case 'medium':
+        return AppTheme.orange(context);
+      case 'low':
+        return AppTheme.green(context);
+      default:
+        return AppTheme.systemPurple;
+    }
   }
 
   bool _isTruthy(dynamic value) {
@@ -235,55 +850,106 @@ class IncidentActivityCard extends ConsumerWidget {
 
   String _translateField(String field) {
     switch (field) {
-      case 'status': return 'Статус';
-      case 'assigned_to': return 'Ответственный';
-      case 'title': return 'Название';
-      case 'description': return 'Описание';
-      case 'severity': return 'Серьезность';
-      default: return field;
+      case 'status':
+        return 'Статус';
+      case 'assigned_to':
+        return 'Ответственный';
+      case 'title':
+        return 'Название';
+      case 'description':
+        return 'Описание';
+      case 'severity':
+        return 'Серьёзность';
+      case 'priority':
+        return 'Приоритет';
+      case 'started_at':
+        return 'Начало';
+      case 'finished_at':
+        return 'План завершения';
+      case 'resolved_at':
+        return 'Решён';
+      default:
+        return field;
     }
   }
 
-  String _formatValue(dynamic value, {Map<int, dynamic>? usersMap}) {
-    if (value == null) return 'Пусто';
-    
+  String _formatUserValue(dynamic value, Map<int, dynamic> usersMap) {
+    if (value == null || value.toString().trim().isEmpty) return 'Не назначен';
+
     int? intVal;
     if (value is int) {
       intVal = value;
     } else if (value is String) {
       intVal = int.tryParse(value);
     }
-    
-    if (intVal != null && usersMap != null && usersMap.containsKey(intVal)) {
+
+    if (intVal != null && usersMap.containsKey(intVal)) {
       final user = usersMap[intVal];
       if (user != null) {
         final fio = (user.lastName != null && user.firstName != null)
             ? '${user.lastName} ${user.firstName}'
             : (user.fullName ?? user.username ?? 'ID $intVal');
-        
+
         if (user.position != null && user.position!.isNotEmpty) {
           return '$fio (${user.position})';
         }
-        return fio;
+        return fio.toString();
       }
     }
-    
-    if (value is String) {
-      switch (value.toLowerCase()) {
-        case 'open': return 'Открыт';
-        case 'in_progress': return 'В работе';
-        case 'resolved': return 'Решён';
-        case 'closed': return 'Закрыт';
-      }
-    }
+
     return value.toString();
+  }
+
+  String _formatFieldValue(String field, dynamic value) {
+    if (value == null || value.toString().trim().isEmpty) return 'Пусто';
+
+    if (value is String) {
+      final lower = value.toLowerCase();
+      if (field == 'status') {
+        switch (lower) {
+          case 'open':
+            return 'Открыт';
+          case 'in_progress':
+            return 'В работе';
+          case 'resolved':
+            return 'Решён';
+          case 'closed':
+            return 'Закрыт';
+        }
+      } else if (field == 'severity' || field == 'priority') {
+        switch (lower) {
+          case 'low':
+            return 'Низкая';
+          case 'medium':
+            return 'Средняя';
+          case 'high':
+            return 'Высокая';
+          case 'critical':
+            return 'Критическая';
+        }
+      }
+    }
+
+    return value.toString();
+  }
+
+  String _formatDateValue(dynamic value) {
+    if (value == null || value.toString().trim().isEmpty) return 'Не указано';
+    final parsed = DateTime.tryParse(value.toString());
+    if (parsed == null) return value.toString();
+    return DateFormat('dd.MM.yyyy, HH:mm').format(parsed.toLocal());
+  }
+
+  String _truncate(String value, int maxLen) {
+    if (value.length <= maxLen) return value;
+    return '${value.substring(0, maxLen - 1)}…';
   }
 
   String _formatTime(String createdAt) {
     try {
       final dt = DateTime.parse(createdAt).toLocal();
       final now = DateTime.now();
-      
+
       if (dt.year == now.year && dt.month == now.month && dt.day == now.day) {
         return DateFormat('HH:mm').format(dt);
       }
@@ -292,4 +958,16 @@ class IncidentActivityCard extends ConsumerWidget {
       return '';
     }
   }
+}
+
+class _ActivityMeta {
+  final IconData icon;
+  final Color color;
+  final String label;
+
+  const _ActivityMeta({
+    required this.icon,
+    required this.color,
+    required this.label,
+  });
 }

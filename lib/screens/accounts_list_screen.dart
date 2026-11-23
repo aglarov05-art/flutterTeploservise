@@ -344,16 +344,21 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
               ),
               title: Text('Выбрано: ${_selected.length}'),
               actions: [
-                IconButton(
-                  icon: const Icon(Icons.select_all),
+                IosCircleIconButton(
+                  icon: Icons.select_all,
                   tooltip: 'Выбрать всё найденное',
                   onPressed: _selectAllFiltered,
                 ),
-                IconButton(
-                  icon: const Icon(Icons.edit_note),
+                const SizedBox(width: 6),
+                IosCircleIconButton(
+                  icon: Icons.edit_note,
                   tooltip: 'Заполнить поля',
+                  iconColor: _selected.isEmpty
+                      ? Theme.of(context).colorScheme.onSurface.withAlpha(80)
+                      : null,
                   onPressed: _selected.isEmpty ? null : _bulkFill,
                 ),
+                const SizedBox(width: 12),
               ],
             )
           : AppBar(
@@ -362,14 +367,20 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
               actions: [
                 if (ref
                     .watch(permissionStateProvider)
-                    .hasPermission(PermissionKey.accountUpdate))
-                  IconButton(
-                    icon: const Icon(Icons.checklist),
+                    .hasPermission(PermissionKey.accountUpdate)) ...[
+                  IosCircleIconButton(
+                    icon: Icons.checklist,
                     tooltip: 'Выбрать несколько',
                     onPressed: () => setState(() => _selectMode = true),
                   ),
-                IconButton(
-                    icon: const Icon(Icons.refresh), onPressed: _loadAccounts),
+                  const SizedBox(width: 6),
+                ],
+                IosCircleIconButton(
+                  icon: Icons.refresh_rounded,
+                  tooltip: 'Обновить',
+                  onPressed: _loadAccounts,
+                ),
+                const SizedBox(width: 12),
               ],
             ),
       floatingActionButton: _selectMode
@@ -398,8 +409,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
                 )
               : null,
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 840),
+        child: IosAdaptiveBody(
           child: Column(
             children: [
               // Поиск
@@ -553,13 +563,13 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
           ? DismissDirection.horizontal
           : (canEdit ? DismissDirection.startToEnd : DismissDirection.endToStart),
       background: _swipeBg(
-        color: Colors.blue,
+        color: AppTheme.accent(context),
         icon: Icons.edit,
         label: 'Редактировать',
         alignment: Alignment.centerLeft,
       ),
       secondaryBackground: _swipeBg(
-        color: Colors.red,
+        color: AppTheme.red(context),
         icon: Icons.delete,
         label: 'Удалить',
         alignment: Alignment.centerRight,
@@ -815,7 +825,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
       );
       if (changed == true) await _loadAccounts();
     } catch (e) {
-      _toast('Не удалось открыть счёт: $e', Colors.red);
+      if (mounted) _toast('Не удалось открыть счёт: $e', AppTheme.red(context));
     }
   }
 
@@ -854,35 +864,17 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
     final number = account['account_number'] ?? '—';
     final fio = account['fio'] ?? 'без имени';
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Удалить лицевой счёт?'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('$number · $fio'),
-            const SizedBox(height: 10),
-            const Text(
-              'Вместе со счётом удалятся его начисления и история операций '
-              'кассира. Отменить это из приложения нельзя.',
-              style: TextStyle(fontSize: 12),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Отмена')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Удалить', style: TextStyle(color: Colors.red)),
-          ),
-        ],
-      ),
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: 'Удалить лицевой счёт?',
+      message: '$number · $fio\n\n'
+          'Вместе со счётом удалятся его начисления и история операций '
+          'кассира. Отменить это из приложения нельзя.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
-    if (confirmed != true) return false;
+    if (!confirmed) return false;
 
     final id = account['id'] as int?;
     if (id == null) return false;
@@ -897,18 +889,22 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
               online: () => ref.read(locationServiceProvider).deleteAccount(id),
               offline: () => ref.read(offlineAccountsProvider).delete(id),
             );
-      _toast(
-        outcome == WriteOutcome.queued
-            ? 'Лицевой счёт удалён. $offlineSavedMessage'
-            : 'Лицевой счёт удалён',
-        outcome == WriteOutcome.queued ? Colors.orange : Colors.green,
-      );
+      if (mounted) {
+        _toast(
+          outcome == WriteOutcome.queued
+              ? 'Лицевой счёт удалён. $offlineSavedMessage'
+              : 'Лицевой счёт удалён',
+          outcome == WriteOutcome.queued
+              ? AppTheme.orange(context)
+              : AppTheme.green(context),
+        );
+      }
       await _loadAccounts();
       // false: список уже перезагружен, Dismissible не должен сам убирать
       // карточку — иначе индексы разъедутся с новыми данными.
       return false;
     } catch (e) {
-      _toast(_deleteErrorText(e), Colors.red);
+      if (mounted) _toast(_deleteErrorText(e), AppTheme.red(context));
       return false;
     }
   }
@@ -949,7 +945,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Не удалось открыть данные ГИС: $e'),
-          backgroundColor: Colors.red,
+          backgroundColor: AppTheme.red(context),
         ),
       );
     }

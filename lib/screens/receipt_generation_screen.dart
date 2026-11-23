@@ -421,8 +421,7 @@ class _ReceiptGenerationScreenState
     return Scaffold(
       appBar: AppBar(title: const Text('Квитанции')),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
+        child: IosAdaptiveBody(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
             children: [

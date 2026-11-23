@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../utils/app_theme.dart';
 import 'settings_catalog.dart';
 import 'settings_ios_widgets.dart';
+import '../../widgets/ios_ui.dart';
 
 /// Экран выбранной категории настроек (для мобильного push-перехода).
 ///
@@ -116,14 +117,13 @@ class _SettingsCategoryBodyState extends State<SettingsCategoryBody> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final accent = isDark ? AppTheme.primaryBlue : AppTheme.primaryBlueLight;
+    final accent = AppTheme.accent(context);
     final visibleSubgroups =
         widget.category.subgroups.where((g) => g.isNotEmpty).toList();
 
     return Align(
       alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 720),
+      child: IosAdaptiveBody(
         child: ListView(
           padding: widget.padding,
           children: [

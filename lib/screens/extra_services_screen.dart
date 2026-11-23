@@ -108,8 +108,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen> {
               : RefreshIndicator(
                   onRefresh: _load,
                   child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 820),
+                    child: IosAdaptiveBody(
                       child: _services.isEmpty
                           ? ListView(
                               padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
@@ -252,10 +251,13 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen> {
                   _deleteService(service);
               }
             },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'subscribers', child: Text('Кому подключена')),
-              PopupMenuItem(value: 'edit', child: Text('Изменить')),
-              PopupMenuItem(value: 'delete', child: Text('Удалить')),
+            itemBuilder: (menuCtx) => [
+              const PopupMenuItem(value: 'subscribers', child: Text('Кому подключена')),
+              const PopupMenuItem(value: 'edit', child: Text('Изменить')),
+              PopupMenuItem(
+                value: 'delete',
+                child: Text('Удалить', style: TextStyle(color: AppTheme.red(menuCtx))),
+              ),
             ],
           ),
         ],
@@ -438,28 +440,16 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen> {
   }
 
   Future<void> _deleteService(Map<String, dynamic> service) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Удалить «${service['name']}»?'),
-        content: const Text(
-          'Подписки лицевых счетов тоже будут удалены. Если по услуге уже '
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: 'Удалить «${service['name']}»?',
+      message: 'Подписки лицевых счетов тоже будут удалены. Если по услуге уже '
           'есть начисления, удалить её нельзя — только отключить.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Удалить'),
-          ),
-        ],
-      ),
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
-    if (confirmed != true) return;
+    if (!confirmed) return;
     try {
       await ref.read(dioProvider).delete('/extra-services/${service['id']}');
       _toast('Услуга удалена');

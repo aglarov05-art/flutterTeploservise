@@ -1136,12 +1136,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             const SizedBox(width: 6),
           ],
           // Экспорт
-          PopupMenuButton<String>(
-            icon: _isExporting
-                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.upload_rounded),
+          IosCirclePopupMenuButton<String>(
+            icon: Icons.upload_rounded,
             tooltip: 'Экспорт',
             enabled: !_isExporting,
+            isLoading: _isExporting,
             onSelected: _exportFile,
             itemBuilder: (context) => [
               PopupMenuItem(value: 'excel', child: ListTile(leading: IosSquircleIcon(icon: Icons.table_chart_rounded, color: AppTheme.green(context), size: 28), title: const Text('Excel (.xlsx)'))),
@@ -1173,12 +1172,12 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       ),
       body: LayoutBuilder(builder: (context, constraints) {
         final isWide = constraints.maxWidth > 900;
-        final horizontalPad = isWide ? 24.0 : 14.0;
+        final horizontalPad = AppTheme.pageHorizontalPadding(constraints.maxWidth);
 
-        return Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1080),
-            child: Column(
+        return SizedBox(
+          width: double.infinity,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 // ═══ Поиск ═══
                 Padding(
@@ -1245,7 +1244,6 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                 ),
               ],
             ),
-          ),
         );
       }),
     );
@@ -1964,7 +1962,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                           setDlg(() => saving = false);
                           if (ctx.mounted) {
                             ScaffoldMessenger.of(ctx).showSnackBar(
-                              SnackBar(content: Text('Ошибка создания: $e'), backgroundColor: AppTheme.red(context)),
+                              SnackBar(content: Text('Ошибка создания: $e'), backgroundColor: AppTheme.red(ctx)),
                             );
                           }
                         }

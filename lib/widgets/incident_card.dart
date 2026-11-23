@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../utils/app_theme.dart';
+import 'ios_ui.dart';
 
 class IncidentCard extends StatefulWidget {
   final String title;
@@ -8,7 +9,7 @@ class IncidentCard extends StatefulWidget {
   final String timestamp;
   final String statusText;
   final bool isStatusActive;
-  final Color? statusColor;  // Optional override for badge/accent color
+  final Color? statusColor; // Optional override for badge/accent color
   /// colorStatus от сервера: "normal" | "partial" | "full"
   /// Используется для цвета левой полоски и бейджа: partial=оранжевый, full=красный
   final String? colorStatus;
@@ -30,11 +31,14 @@ class IncidentCard extends StatefulWidget {
   final String? lastChatMessageText;
   final String? lastChatMessageAuthor;
   final String? lastChatMessageTime;
+
   /// Какие поля показывать — ключи из `kIncidentCardFields`.
   /// Отсутствующий ключ = показывать: скрыто только то, что пользователь
   /// скрыл осознанно.
   final Map<String, bool> fieldVisibility;
   final VoidCallback? onTap;
+  final EdgeInsetsGeometry? margin;
+  final Widget? trailingMenu;
 
   const IncidentCard({
     super.key,
@@ -65,6 +69,8 @@ class IncidentCard extends StatefulWidget {
     this.lastChatMessageTime,
     this.fieldVisibility = const {},
     this.onTap,
+    this.margin,
+    this.trailingMenu,
   });
 
   @override
@@ -74,12 +80,12 @@ class IncidentCard extends StatefulWidget {
 class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMixin {
   late AnimationController _pulseController;
   late Animation<double> _pulseAnimation;
-  
+
   // Shake animation for overdue
   late AnimationController _shakeController;
   late Animation<double> _shakeAnimation;
   Timer? _shakeTimer;
-  
+
   // Shake animation for unread chat badge
   late AnimationController _unreadShakeController;
   late Animation<double> _unreadShakeAnimation;
@@ -95,8 +101,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     _pulseAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
       CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
     );
-    
-    // Shake: быстрое подёргивание (~360ms)
+
     _shakeController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 360),
@@ -109,8 +114,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
       TweenSequenceItem(tween: Tween(begin: 3, end: -1.5), weight: 1),
       TweenSequenceItem(tween: Tween(begin: -1.5, end: 0), weight: 1),
     ]).animate(CurvedAnimation(parent: _shakeController, curve: Curves.easeInOut));
-    
-    // Unread shake controller
+
     _unreadShakeController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 400),
@@ -122,12 +126,12 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
       TweenSequenceItem(tween: Tween(begin: -2, end: 2), weight: 1),
       TweenSequenceItem(tween: Tween(begin: 2, end: 0), weight: 1),
     ]).animate(CurvedAnimation(parent: _unreadShakeController, curve: Curves.easeInOut));
-    
+
     if (widget.isOverdue) {
       _pulseController.repeat(reverse: true);
       _startShakeLoop();
     }
-    
+
     if (widget.unreadChatCount > 0) {
       _startUnreadShakeLoop();
     }
@@ -148,7 +152,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     _shakeTimer = null;
     _shakeController.reset();
   }
-  
+
   void _startUnreadShakeLoop() {
     _unreadShakeController.forward(from: 0);
     _unreadShakeTimer?.cancel();
@@ -158,7 +162,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
       }
     });
   }
-  
+
   void _stopUnreadShakeLoop() {
     _unreadShakeTimer?.cancel();
     _unreadShakeTimer = null;
@@ -176,8 +180,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
       _pulseController.reset();
       _stopShakeLoop();
     }
-    
-    // Unread shake
+
     if (widget.unreadChatCount > 0 && oldWidget.unreadChatCount == 0) {
       _startUnreadShakeLoop();
     } else if (widget.unreadChatCount == 0 && oldWidget.unreadChatCount > 0) {
@@ -195,12 +198,20 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     super.dispose();
   }
 
+  String _cleanLocation(String raw) =>
+      raw.replaceFirst(RegExp(r'^📍\s*'), '').trim();
+
   @override
   Widget build(BuildContext context) {
-    Widget cardWidget = Container(
-      margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+    final cs = Theme.of(context).colorScheme;
+    final accent = _resolvedAccentColor(context);
+    final rawLocation = widget.boilerHouseDetail ?? widget.location;
+    final cleanLoc = _cleanLocation(rawLocation);
+
+    final Widget cardWidget = Container(
+      margin: widget.margin ?? const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
+        color: cs.surface,
         borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius),
         border: Border.all(
           color: AppTheme.glassBorder(context),
@@ -215,168 +226,185 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
           onTap: widget.onTap,
           borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius),
           child: IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Container(
-                width: 4,
-                color: _resolvedAccentColor(),
-              ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.all(16.0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Flexible(
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                _buildStatusBadge(),
-                                if (widget.isOverdue) ...[
-                                  const SizedBox(width: 6),
-                                  _buildOverdueBadge(),
-                                ],
-                                if (widget.isUnsynced) ...[
-                                  const SizedBox(width: 8),
-                                  const Icon(Icons.cloud_upload_outlined, size: 16, color: AppTheme.warningOrange),
-                                ],
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          // Бейдж непрочитанных сообщений с shake-анимацией
-                          if (widget.unreadChatCount > 0) ...[
-                            AnimatedBuilder(
-                              animation: _unreadShakeAnimation,
-                              builder: (context, child) {
-                                return Transform.translate(
-                                  offset: Offset(_unreadShakeAnimation.value, 0),
-                                  child: child,
-                                );
-                              },
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                                decoration: BoxDecoration(
-                                  color: Colors.blue,
-                                  borderRadius: BorderRadius.circular(12),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.blue.withAlpha(80),
-                                      blurRadius: 6,
-                                      spreadRadius: 1,
-                                    ),
-                                  ],
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(Icons.chat_bubble, size: 10, color: Colors.white),
-                                    const SizedBox(width: 3),
-                                    Text(
-                                      '${widget.unreadChatCount}',
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.bold,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  width: 4,
+                  color: accent,
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 13, 14, 13),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // ── Верхняя строка: статус + номер + индикаторы + дата + меню ──
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 5,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  _buildStatusBadge(context),
+                                  if (widget.incidentId > 0)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: AppTheme.subtleFill(context),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        '№${widget.incidentId}',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                          fontFeatures: const [FontFeature.tabularFigures()],
+                                          color: cs.onSurface.withAlpha(155),
+                                        ),
                                       ),
                                     ),
-                                  ],
+                                  if (widget.isOverdue) _buildOverdueBadge(context),
+                                  if (widget.isUnsynced)
+                                    Tooltip(
+                                      message: 'Ожидает отправки на сервер',
+                                      child: Icon(
+                                        Icons.cloud_upload_outlined,
+                                        size: 16,
+                                        color: AppTheme.orange(context),
+                                      ),
+                                    ),
+                                  if (widget.unreadChatCount > 0)
+                                    _buildUnreadBadge(context),
+                                ],
+                              ),
+                            ),
+                            if (widget.trailingMenu != null) ...[
+                              const SizedBox(width: 6),
+                              widget.trailingMenu!,
+                            ],
+                          ],
+                        ),
+
+                        // ── Дата (если включена) ──
+                        if (_shows('timestamp') && widget.timestamp.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.schedule_rounded,
+                                size: 13,
+                                color: cs.onSurface.withAlpha(120),
+                              ),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text(
+                                  widget.timestamp,
+                                  style: TextStyle(
+                                    color: cs.onSurface.withAlpha(135),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ),
-                            ),
-                            const SizedBox(width: 4),
-                          ],
-                          if (_shows('timestamp'))
-                            Flexible(
-                              child: Text(
-                                widget.timestamp,
-                                style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180), fontSize: 12, fontWeight: FontWeight.w600),
-                                textAlign: TextAlign.right,
-                                maxLines: 2,
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.baseline,
-                        textBaseline: TextBaseline.alphabetic,
-                        children: [
-                          if (widget.incidentId > 0) ...[
-                            Text(
-                              '№${widget.incidentId}',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.bold,
-                                fontFamily: 'monospace',
-                                color: Theme.of(context).colorScheme.onSurface.withAlpha(120),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                          ],
-                          Expanded(
-                            child: Text(
-                              widget.title,
-                              style: TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                                color: Theme.of(context).colorScheme.onSurface,
-                              ),
-                            ),
+                            ],
                           ),
                         ],
-                      ),
-                      if (_shows('location')) ...[
-                        const SizedBox(height: 4),
+
+                        const SizedBox(height: 8),
+
+                        // ── Заголовок ──
                         Text(
-                          widget.boilerHouseDetail ?? widget.location,
+                          widget.title,
                           style: TextStyle(
-                            color: Theme.of(context).colorScheme.onSurface.withAlpha(180),
-                            fontSize: 14,
+                            fontSize: 16.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.25,
+                            height: 1.25,
+                            color: cs.onSurface,
                           ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                      ],
-                      if (_shows('affectedHouses') && widget.affectedHousesText != null) ...[
-                        const SizedBox(height: 4),
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Icon(Icons.home_outlined, size: 14, color: Theme.of(context).colorScheme.onSurface.withAlpha(120)),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Text(
-                                widget.affectedHousesText!,
-                                style: TextStyle(
-                                  color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-                                  fontSize: 12,
+
+                        // ── Локация и затронутые дома ──
+                        if (_shows('location') && cleanLoc.isNotEmpty) ...[
+                          const SizedBox(height: 5),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(top: 1.5),
+                                child: Icon(
+                                  Icons.location_on_outlined,
+                                  size: 14.5,
+                                  color: cs.onSurface.withAlpha(135),
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text(
+                                  cleanLoc,
+                                  style: TextStyle(
+                                    color: cs.onSurface.withAlpha(170),
+                                    fontSize: 13,
+                                    height: 1.3,
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                        if (_shows('affectedHouses') && widget.affectedHousesText != null) ...[
+                          const SizedBox(height: 4),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(top: 1.5),
+                                child: Icon(
+                                  Icons.home_outlined,
+                                  size: 14,
+                                  color: cs.onSurface.withAlpha(125),
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text(
+                                  widget.affectedHousesText!,
+                                  style: TextStyle(
+                                    color: cs.onSurface.withAlpha(145),
+                                    fontSize: 12.5,
+                                    height: 1.3,
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+
+                        // ── Нижние секции (описание, пилюли, котлы, ответственный, чат) ──
+                        ..._buildSections(context),
                       ],
-                      // Нижние секции собираются списком: разделители
-                      // вставляются МЕЖДУ видимыми блоками. Раньше каждый
-                      // Divider стоял безусловно перед своим блоком, и при
-                      // скрытии блока осталась бы двойная линия (а при
-                      // скрытии всех — линия в пустоту).
-                      ..._buildSections(context),
-                    ],
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
-      ),
     );
 
-    // Пульсирующий оранжевый glow + подёргивание для просроченных инцидентов
     if (widget.isOverdue) {
       return AnimatedBuilder(
         animation: _shakeAnimation,
@@ -390,12 +418,12 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
           animation: _pulseAnimation,
           builder: (context, child) {
             return Container(
-              margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+              margin: const EdgeInsets.symmetric(horizontal: 1, vertical: 1),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius + 2),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.orange.withAlpha((80 * _pulseAnimation.value).toInt()),
+                    color: AppTheme.orange(context).withAlpha((72 * _pulseAnimation.value).toInt()),
                     blurRadius: 8 + (4 * _pulseAnimation.value),
                     spreadRadius: 1 * _pulseAnimation.value,
                   ),
@@ -412,9 +440,48 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     return cardWidget;
   }
 
-  /// Показывать ли поле. Отсутствующий ключ = показывать: карточка с
-  /// настройками по умолчанию (и любой вызов без `fieldVisibility`) выглядит
-  /// как до появления настроек.
+  Widget _buildUnreadBadge(BuildContext context) {
+    final accent = AppTheme.accent(context);
+    return AnimatedBuilder(
+      animation: _unreadShakeAnimation,
+      builder: (context, child) {
+        return Transform.translate(
+          offset: Offset(_unreadShakeAnimation.value, 0),
+          child: child,
+        );
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        decoration: BoxDecoration(
+          color: accent,
+          borderRadius: BorderRadius.circular(12),
+          boxShadow: [
+            BoxShadow(
+              color: accent.withAlpha(75),
+              blurRadius: 6,
+              spreadRadius: 0.5,
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.chat_bubble_rounded, size: 10.5, color: Colors.white),
+            const SizedBox(width: 3),
+            Text(
+              '${widget.unreadChatCount}',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   bool _shows(String key) => widget.fieldVisibility[key] ?? true;
 
   bool get _hasBoilerInfo =>
@@ -422,67 +489,112 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
       widget.supplyFullyStopped ||
       widget.inactiveBoilerNumbers.isNotEmpty;
 
-  /// Видимые нижние секции карточки, разделённые линиями.
   List<Widget> _buildSections(BuildContext context) {
-    final sections = <Widget>[];
+    final cs = Theme.of(context).colorScheme;
+    final out = <Widget>[];
 
+    // 1. Описание — мягкая iOS-вставка
     if (_shows('description') &&
         widget.description != null &&
         widget.description!.trim().isNotEmpty) {
-      sections.add(_buildDescriptionSection(context));
+      out.add(const SizedBox(height: 10));
+      out.add(_buildDescriptionSection(context));
     }
-    if (_shows('assignee')) {
-      sections.add(_buildActionRow(
-        context,
-        icon: Icons.account_circle,
-        text: widget.assigneeName ?? 'Не назначен',
-        rightText: 'Assigned',
-      ));
-    }
-    if (_shows('broadcast') && widget.broadcastText != null) {
-      sections.add(_buildActionRow(
-        context,
-        icon: Icons.campaign,
-        text: widget.broadcastText!,
-      ));
-    }
+
+    // 2. Компактные цветные пилюли: остановленные услуги + пострадавшие жильцы + оповещение
+    final pills = <Widget>[];
     if (_shows('stoppedServices') && widget.stoppedServicesText != null) {
-      sections.add(_buildActionRow(
-        context,
-        icon: Icons.warning_rounded,
-        iconColor: AppTheme.warningOrange,
-        text: 'Остановлено: ${widget.stoppedServicesText}',
-      ));
-    }
-    if (_shows('boilerChips') && _hasBoilerInfo) {
-      sections.add(_buildBoilerChipsRow(context));
+      pills.add(
+        IosStatusPill(
+          label: 'Остановлено: ${widget.stoppedServicesText}',
+          color: AppTheme.red(context),
+          icon: Icons.warning_amber_rounded,
+        ),
+      );
     }
     if (_shows('population') && widget.affectedPopulationCount > 0) {
-      sections.add(_buildActionRow(
-        context,
-        icon: Icons.people,
-        text: 'Без услуг: ${widget.affectedPopulationCount} чел.',
-      ));
+      pills.add(
+        IosStatusPill(
+          label: 'Без услуг: ${widget.affectedPopulationCount} чел.',
+          color: AppTheme.orange(context),
+          icon: Icons.people_rounded,
+        ),
+      );
     }
+    if (_shows('broadcast') && widget.broadcastText != null) {
+      pills.add(
+        IosStatusPill(
+          label: widget.broadcastText!,
+          color: AppTheme.systemPurple,
+          icon: Icons.campaign_rounded,
+        ),
+      );
+    }
+    if (pills.isNotEmpty) {
+      out.add(const SizedBox(height: 10));
+      out.add(Wrap(spacing: 6, runSpacing: 6, children: pills));
+    }
+
+    // 3. Состояние котлов
+    if (_shows('boilerChips') && _hasBoilerInfo) {
+      out.add(const SizedBox(height: 10));
+      out.add(Divider(height: 0.75, thickness: 0.75, color: AppTheme.glassBorder(context)));
+      out.add(_buildBoilerChipsRow(context));
+    }
+
+    // 4. Последнее сообщение чата
     if (_shows('lastChatMessage') &&
         widget.lastChatMessageText != null &&
         widget.lastChatMessageText!.trim().isNotEmpty) {
-      sections.add(_buildLastChatMessageSection(context));
+      out.add(const SizedBox(height: 10));
+      out.add(_buildLastChatMessageSection(context));
     }
 
-    if (sections.isEmpty) return const [];
-
-    final divider = Divider(
-      height: 1,
-      color: Theme.of(context).colorScheme.onSurface.withAlpha(25),
-    );
-
-    // Отступ перед первой линией был частью верхнего блока — оставляем его
-    // только когда внизу реально что-то есть.
-    final out = <Widget>[const SizedBox(height: 16)];
-    for (final section in sections) {
-      out..add(divider)..add(section);
+    // 5. Футер с ответственным (без английского «Assigned»!)
+    if (_shows('assignee')) {
+      final hasAssignee = widget.assigneeName != null &&
+          widget.assigneeName!.trim().isNotEmpty &&
+          widget.assigneeName != 'Не назначен';
+      out.add(const SizedBox(height: 10));
+      out.add(Divider(height: 0.75, thickness: 0.75, color: AppTheme.glassBorder(context)));
+      out.add(
+        Padding(
+          padding: const EdgeInsets.only(top: 9),
+          child: Row(
+            children: [
+              IosSquircleIcon(
+                icon: Icons.person_rounded,
+                color: hasAssignee ? AppTheme.accent(context) : Colors.blueGrey,
+                size: 24,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  hasAssignee ? widget.assigneeName! : 'Не назначен',
+                  style: TextStyle(
+                    color: hasAssignee ? cs.onSurface : cs.onSurface.withAlpha(135),
+                    fontSize: 13,
+                    fontWeight: hasAssignee ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'Ответственный',
+                style: TextStyle(
+                  color: cs.onSurface.withAlpha(105),
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
     }
+
     return out;
   }
 
@@ -490,164 +602,149 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
   ///   full    → красный (errorRed)
   ///   partial → оранжевый (warningOrange)
   ///   normal  → зелёный (successGreen) / цвет по статусу
-  Color _resolvedAccentColor() {
+  Color _resolvedAccentColor(BuildContext context) {
     if (widget.statusColor != null) return widget.statusColor!;
     if (widget.isStatusActive) {
       return switch (widget.colorStatus) {
-        'full'    => AppTheme.errorRed,
-        'partial' => AppTheme.warningOrange,
-        _         => AppTheme.errorRed, // нет данных → красный (прежнее поведение)
+        'full' => AppTheme.red(context),
+        'partial' => AppTheme.orange(context),
+        _ => AppTheme.red(context),
       };
     }
-    return AppTheme.successGreen;
+    return AppTheme.green(context);
   }
 
-  Widget _buildStatusBadge() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: _resolvedAccentColor(),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Text(
-        widget.statusText,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 10,
-          fontWeight: FontWeight.bold,
-        ),
-      ),
+  Widget _buildStatusBadge(BuildContext context) {
+    return IosStatusPill(
+      label: widget.statusText,
+      color: _resolvedAccentColor(context),
+      showDot: true,
     );
   }
 
-  Widget _buildOverdueBadge() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: Colors.orange,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.schedule, size: 10, color: Colors.white),
-          SizedBox(width: 3),
-          Text(
-            'ПРОСРОЧЕН',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 9,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-        ],
-      ),
+  Widget _buildOverdueBadge(BuildContext context) {
+    return IosStatusPill(
+      label: 'ПРОСРОЧЕН',
+      color: AppTheme.orange(context),
+      icon: Icons.schedule_rounded,
     );
   }
 
-  /// Блок состояния котлов. Разделитель сверху НЕ рисует: его вставляет
-  /// `_buildSections`, иначе при скрытии соседних блоков линии сдваивались.
   Widget _buildBoilerChipsRow(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cs = Theme.of(context).colorScheme;
     final total = widget.totalBoilersCount;
     final inactive = widget.inactiveBoilerNumbers;
     final servicesOk = !widget.supplyFullyStopped;
 
     String? bannerTitle;
     String? bannerSubtitle;
-    Color bannerColor = AppTheme.warningOrange;
+    Color bannerColor = AppTheme.orange(context);
 
     if (widget.supplyFullyStopped) {
       bannerTitle = 'Полная остановка';
       bannerSubtitle = 'Подача полностью прекращена';
-      bannerColor = AppTheme.errorRed;
+      bannerColor = AppTheme.red(context);
     } else if (inactive.isNotEmpty) {
       bannerTitle = 'Частичная остановка';
-      // Было: 'С${inactive.length} из $total котл${_boilerWord(...)} не работает'
-      // — лишняя «С» в начале и неверные склонения: «С1 из 3 котла не
-      // работает», «С2 из 3 котла не работает». Склонение считалось по
-      // числу неработающих, а слово стоит после «из $total», плюс для
-      // count==1 суффикс был пустым и получалось «котл».
       bannerSubtitle = _inactiveBoilersPhrase(inactive.length, total);
-      bannerColor = AppTheme.warningOrange;
+      bannerColor = AppTheme.orange(context);
     }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SizedBox(height: 12),
-        Text(
-          'Состояние котлов',
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-            color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-          ),
-        ),
         const SizedBox(height: 10),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: total > 0
-              ? List.generate(total, (i) => _boilerChip(context, i + 1, inactive: widget.supplyFullyStopped || inactive.contains(i + 1)))
-              : inactive.map((n) => _boilerChip(context, n, inactive: true)).toList(),
-        ),
-        const SizedBox(height: 12),
         Row(
           children: [
-            Icon(
-              servicesOk ? Icons.check_circle : Icons.cancel,
-              size: 20,
-              color: servicesOk ? Colors.green.shade400 : AppTheme.errorRed,
+            Text(
+              'Состояние котлов',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: cs.onSurface.withAlpha(135),
+              ),
             ),
-            const SizedBox(width: 10),
+            const Spacer(),
+            Icon(
+              servicesOk ? Icons.check_circle_rounded : Icons.cancel_rounded,
+              size: 15,
+              color: servicesOk ? AppTheme.green(context) : AppTheme.red(context),
+            ),
+            const SizedBox(width: 4),
             Text(
               servicesOk ? 'Услуги поступают' : 'Услуги прекращены',
               style: TextStyle(
-                fontSize: 14,
+                fontSize: 12,
                 fontWeight: FontWeight.w600,
-                color: servicesOk ? Theme.of(context).colorScheme.onSurface : AppTheme.errorRed,
+                color: servicesOk ? cs.onSurface.withAlpha(180) : AppTheme.red(context),
               ),
             ),
           ],
         ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: total > 0
+              ? List.generate(
+                  total,
+                  (i) => _boilerChip(
+                    context,
+                    i + 1,
+                    inactive: widget.supplyFullyStopped || inactive.contains(i + 1),
+                  ),
+                )
+              : inactive.map((n) => _boilerChip(context, n, inactive: true)).toList(),
+        ),
         if (bannerTitle != null) ...[
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             decoration: BoxDecoration(
-              color: isDark ? bannerColor.withAlpha(40) : bannerColor.withAlpha(20),
-              borderRadius: BorderRadius.circular(10),
+              color: isDark ? bannerColor.withAlpha(32) : bannerColor.withAlpha(18),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: bannerColor.withAlpha(70), width: 0.7),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(children: [
-                  Icon(Icons.circle, size: 10, color: bannerColor),
-                  const SizedBox(width: 8),
-                  Text(bannerTitle, style: TextStyle(color: bannerColor, fontSize: 14, fontWeight: FontWeight.w700)),
-                ]),
+                Row(
+                  children: [
+                    Icon(Icons.circle, size: 8, color: bannerColor),
+                    const SizedBox(width: 7),
+                    Text(
+                      bannerTitle,
+                      style: TextStyle(
+                        color: bannerColor,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
                 if (bannerSubtitle != null) ...[
                   const SizedBox(height: 2),
                   Padding(
-                    padding: const EdgeInsets.only(left: 18),
-                    child: Text(bannerSubtitle, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180), fontSize: 12)),
+                    padding: const EdgeInsets.only(left: 15),
+                    child: Text(
+                      bannerSubtitle,
+                      style: TextStyle(
+                        color: cs.onSurface.withAlpha(170),
+                        fontSize: 11.5,
+                      ),
+                    ),
                   ),
                 ],
               ],
             ),
           ),
         ],
-        const SizedBox(height: 12),
       ],
     );
   }
 
-  /// «1 котёл не работает» / «2 из 3 котлов не работают».
-  ///
-  /// Слово и глагол согласуются с ЧИСЛОМ НЕРАБОТАЮЩИХ, а после «из N» всегда
-  /// идёт родительный падеж множественного числа («из 3 котлов»).
   static String _inactiveBoilersPhrase(int inactive, int total) {
     final verb = _boilerVerb(inactive);
     if (total > 0) {
@@ -656,7 +753,6 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     return '$inactive ${_boilerNoun(inactive)} $verb';
   }
 
-  /// «котёл» / «котла» / «котлов» — с чередованием ё→о в основе.
   static String _boilerNoun(int count) {
     final mod10 = count % 10;
     final mod100 = count % 100;
@@ -666,7 +762,6 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     return 'котлов';
   }
 
-  /// «не работает» для 1, 21, 101…; «не работают» для остальных.
   static String _boilerVerb(int count) {
     final mod10 = count % 10;
     final mod100 = count % 100;
@@ -675,48 +770,53 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
   }
 
   Widget _boilerChip(BuildContext context, int number, {required bool inactive}) {
-    final bgColor = inactive ? AppTheme.errorRed.withAlpha(30) : Colors.green.shade900.withAlpha(50);
-    final borderColor = inactive ? AppTheme.errorRed.withAlpha(200) : Colors.green.shade700;
-    final textColor = inactive ? AppTheme.errorRed : Colors.green.shade400;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final red = AppTheme.red(context);
+    final green = AppTheme.green(context);
+    final tone = inactive ? red : green;
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
       decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: borderColor, width: 1.5),
+        color: tone.withAlpha(isDark ? 34 : 22),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: tone.withAlpha(isDark ? 150 : 120), width: 1),
       ),
       child: Text(
         'Котёл $number',
-        style: TextStyle(color: textColor, fontSize: 13, fontWeight: FontWeight.w600),
+        style: TextStyle(color: tone, fontSize: 12, fontWeight: FontWeight.w600),
       ),
     );
   }
 
-
   Widget _buildDescriptionSection(BuildContext context) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12.0),
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+      decoration: BoxDecoration(
+        color: AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(12),
+      ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.only(top: 1.0),
+            padding: const EdgeInsets.only(top: 1.5),
             child: Icon(
-              Icons.description_outlined,
-              size: 18,
-              color: onSurface.withAlpha(140),
+              Icons.notes_rounded,
+              size: 16,
+              color: onSurface.withAlpha(130),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 8),
           Expanded(
             child: Text(
               widget.description!.trim(),
               style: TextStyle(
-                color: onSurface.withAlpha(210),
+                color: onSurface.withAlpha(215),
                 fontSize: 13.5,
-                height: 1.35,
+                height: 1.38,
               ),
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
@@ -730,126 +830,89 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
   Widget _buildLastChatMessageSection(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final accent = AppTheme.accent(context);
     final hasUnread = widget.unreadChatCount > 0;
-    final accentColor = hasUnread ? AppTheme.primaryBlue : onSurface.withAlpha(140);
+    final accentColor = hasUnread ? accent : onSurface.withAlpha(140);
     final hasAuthor = widget.lastChatMessageAuthor != null &&
         widget.lastChatMessageAuthor!.isNotEmpty;
     final hasTime = widget.lastChatMessageTime != null &&
         widget.lastChatMessageTime!.isNotEmpty;
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10.0),
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-          color: hasUnread
-              ? AppTheme.primaryBlue.withAlpha(isDark ? 35 : 18)
-              : onSurface.withAlpha(isDark ? 15 : 10),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 2.0),
-              child: Icon(
-                Icons.chat_bubble_outline,
-                size: 16,
-                color: accentColor,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (hasAuthor || hasTime) ...[
-                    Row(
-                      children: [
-                        if (hasAuthor)
-                          Expanded(
-                            child: Text(
-                              widget.lastChatMessageAuthor!,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                                color: hasUnread
-                                    ? AppTheme.primaryBlue
-                                    : onSurface.withAlpha(160),
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          )
-                        else
-                          const Spacer(),
-                        if (hasTime) ...[
-                          const SizedBox(width: 8),
-                          Text(
-                            widget.lastChatMessageTime!,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: onSurface.withAlpha(110),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                  ],
-                  Text(
-                    widget.lastChatMessageText!.trim(),
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: onSurface.withAlpha(220),
-                      height: 1.3,
-                    ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+      decoration: BoxDecoration(
+        color: hasUnread
+            ? accent.withAlpha(isDark ? 34 : 18)
+            : AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(12),
+        border: hasUnread
+            ? Border.all(color: accent.withAlpha(75), width: 0.7)
+            : null,
       ),
-    );
-  }
-
-  Widget _buildActionRow(
-    BuildContext context, {
-    required IconData icon,
-    required String text,
-    String? rightText,
-    Color? iconColor,
-  }) {
-    final defaultIconColor = Theme.of(context).colorScheme.onSurface.withAlpha(140);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12.0),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 20, color: iconColor ?? defaultIconColor),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              text,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurface,
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-              ),
+          Padding(
+            padding: const EdgeInsets.only(top: 2.0),
+            child: Icon(
+              Icons.chat_bubble_outline_rounded,
+              size: 15,
+              color: accentColor,
             ),
           ),
-          if (rightText != null)
-            Text(
-              rightText,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (hasAuthor || hasTime) ...[
+                  Row(
+                    children: [
+                      if (hasAuthor)
+                        Expanded(
+                          child: Text(
+                            widget.lastChatMessageAuthor!,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: hasUnread
+                                  ? accent
+                                  : onSurface.withAlpha(160),
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        )
+                      else
+                        const Spacer(),
+                      if (hasTime) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          widget.lastChatMessageTime!,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: onSurface.withAlpha(115),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                ],
+                Text(
+                  widget.lastChatMessageText!.trim(),
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: onSurface.withAlpha(220),
+                    height: 1.32,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
             ),
+          ),
         ],
       ),
     );

@@ -178,6 +178,7 @@ void main() {
     Widget buildSettingsApp({
       PermissionSnapshot? perms,
       PendingCounts counts = const PendingCounts(),
+      String? standaloneCategoryId,
     }) {
       return ProviderScope(
         overrides: [
@@ -190,7 +191,7 @@ void main() {
         ],
         child: MaterialApp(
           theme: AppTheme.darkTheme,
-          home: const SettingsScreen(),
+          home: SettingsScreen(standaloneCategoryId: standaloneCategoryId),
         ),
       );
     }
@@ -308,6 +309,25 @@ void main() {
       expect(find.text('ВНЕШНИЙ ВИД'), findsOneWidget);
       expect(find.text('Тема приложения'), findsOneWidget);
       expect(find.text('Показать трубы'), findsOneWidget);
+    });
+
+    testWidgets('standaloneCategoryId=documents открывает категорию Документы и оплаты целиком',
+        (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(buildSettingsApp(standaloneCategoryId: 'documents'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Документы и оплаты'), findsWidgets);
+      expect(find.text('Платёжные документы'), findsOneWidget);
+      expect(find.text('Монитор активности'), findsOneWidget);
+      expect(find.text('Аудит операций'), findsOneWidget);
+      expect(find.text('Импорт XLS'), findsOneWidget);
+      // Других категорий на этом экране нет.
+      expect(find.text('Биллинг и начисления'), findsNothing);
     });
   });
 }

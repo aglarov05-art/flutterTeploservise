@@ -13,7 +13,6 @@ class SummarySection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final cs = theme.colorScheme;
 
     final uniqueAccounts = (data['unique_accounts'] as num?)?.toInt() ??
@@ -49,15 +48,15 @@ class SummarySection extends StatelessWidget {
 
     final deltaDown = debtDelta <= 0.01;
     final collColor = collCurrent >= 80
-        ? Colors.green
+        ? AppTheme.green(context)
         : collCurrent >= 50
-            ? Colors.orange
-            : Colors.red;
+            ? AppTheme.orange(context)
+            : AppTheme.red(context);
 
     return ReportSectionCard(
       icon: Icons.pie_chart,
       title: 'Общая сводка',
-      color: Colors.blue,
+      color: AppTheme.accent(context),
       subtitle: '$uniqueAccounts лицевых счетов · баланс и реальная собираемость',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -128,7 +127,11 @@ class SummarySection extends StatelessWidget {
                 'Охват плательщиков',
                 '${payersShare.toStringAsFixed(1)}%',
                 '$paidAccounts из $uniqueAccounts ЛС платили',
-                payersShare >= 70 ? Colors.green : payersShare >= 40 ? Colors.orange : Colors.red,
+                payersShare >= 70
+                    ? AppTheme.green(context)
+                    : payersShare >= 40
+                        ? AppTheme.orange(context)
+                        : AppTheme.red(context),
                 Icons.people_outline,
               ),
             ],
@@ -141,7 +144,7 @@ class SummarySection extends StatelessWidget {
                 'Валовой долг',
                 '${fmtMoney(grossDebt)}₽',
                 totalOverpay > 0 ? 'авансы: ${fmtMoney(totalOverpay)}₽' : '$debtorsCount должников',
-                Colors.red,
+                AppTheme.red(context),
                 Icons.warning_amber_rounded,
               ),
               const SizedBox(width: 8),
@@ -152,7 +155,7 @@ class SummarySection extends StatelessWidget {
                 cashflowRatio > 100
                     ? 'вкл. старые долги и авансы'
                     : 'всего денег к начисленному',
-                Colors.indigo,
+                AppTheme.systemIndigo,
                 Icons.account_balance_wallet_outlined,
               ),
             ],
@@ -170,15 +173,15 @@ class SummarySection extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 6),
-            _paymentStackedBar(paidCurrent, paidOldDebt, paidAdvance),
+            _paymentStackedBar(context, paidCurrent, paidOldDebt, paidAdvance),
             const SizedBox(height: 6),
             Wrap(
               spacing: 12,
               runSpacing: 4,
               children: [
-                _legendDot('Текущие', '${fmtMoney(paidCurrent)}₽', Colors.green),
+                _legendDot('Текущие', '${fmtMoney(paidCurrent)}₽', AppTheme.green(context)),
                 if (paidOldDebt > 0.01)
-                  _legendDot('Старые долги', '${fmtMoney(paidOldDebt)}₽', Colors.blue),
+                  _legendDot('Старые долги', '${fmtMoney(paidOldDebt)}₽', AppTheme.accent(context)),
                 if (paidAdvance > 0.01)
                   _legendDot('Аванс', '${fmtMoney(paidAdvance)}₽', Colors.teal),
               ],
@@ -202,7 +205,7 @@ class SummarySection extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
-                        color: isDark ? Colors.red.shade200 : Colors.red.shade900,
+                        color: AppTheme.red(context),
                       ),
                     ),
                   ),
@@ -215,9 +218,9 @@ class SummarySection extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              _miniCounter('Платили', paidAccounts, Colors.green),
-              _miniCounter('Без оплаты', unpaidAccounts, Colors.orange),
-              _miniCounter('Должники', debtorsCount, Colors.red),
+              _miniCounter('Платили', paidAccounts, AppTheme.green(context)),
+              _miniCounter('Без оплаты', unpaidAccounts, AppTheme.orange(context)),
+              _miniCounter('Должники', debtorsCount, AppTheme.red(context)),
               _miniCounter('Аванс', overpaidCount, Colors.teal),
             ],
           ),
@@ -237,7 +240,7 @@ class SummarySection extends StatelessWidget {
     );
   }
 
-  Widget _paymentStackedBar(double cur, double oldDebt, double adv) {
+  Widget _paymentStackedBar(BuildContext context, double cur, double oldDebt, double adv) {
     final sum = cur + oldDebt + adv;
     if (sum <= 0.01) return const SizedBox.shrink();
     return ClipRRect(
@@ -247,12 +250,12 @@ class SummarySection extends StatelessWidget {
           if (cur > 0.01)
             Expanded(
               flex: (cur / sum * 1000).round().clamp(1, 1000),
-              child: Container(height: 8, color: Colors.green),
+              child: Container(height: 8, color: AppTheme.green(context)),
             ),
           if (oldDebt > 0.01)
             Expanded(
               flex: (oldDebt / sum * 1000).round().clamp(1, 1000),
-              child: Container(height: 8, color: Colors.blue),
+              child: Container(height: 8, color: AppTheme.accent(context)),
             ),
           if (adv > 0.01)
             Expanded(

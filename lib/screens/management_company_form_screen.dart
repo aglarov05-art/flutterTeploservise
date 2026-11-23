@@ -66,9 +66,9 @@ class _ManagementCompanyFormScreenState
     if (!canWrite) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Нет интернета и у вас нет прав на редактирование без сети'),
-            backgroundColor: Colors.red,
+          SnackBar(
+            content: const Text('Нет интернета и у вас нет прав на редактирование без сети'),
+            backgroundColor: AppTheme.red(context),
           ),
         );
       }
@@ -108,11 +108,12 @@ class _ManagementCompanyFormScreenState
           }
 
           if (mounted) {
+            final green = AppTheme.green(context);
             Navigator.pop(context, true);
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 content: Text(_isEditing ? 'УК обновлена' : 'УК создана'),
-                backgroundColor: AppTheme.successGreen,
+                backgroundColor: green,
               ),
             );
           }
@@ -142,11 +143,12 @@ class _ManagementCompanyFormScreenState
         );
 
         if (mounted) {
+          final orange = AppTheme.orange(context);
           Navigator.pop(context, true);
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Сохранено локально. Синхронизация при восстановлении сети.'),
-              backgroundColor: Colors.orange,
+            SnackBar(
+              content: const Text('Сохранено локально. Синхронизация при восстановлении сети.'),
+              backgroundColor: orange,
             ),
           );
         }
@@ -156,7 +158,7 @@ class _ManagementCompanyFormScreenState
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Ошибка: $e'),
-            backgroundColor: AppTheme.errorRed,
+            backgroundColor: AppTheme.red(context),
           ),
         );
       }
@@ -173,18 +175,27 @@ class _ManagementCompanyFormScreenState
       appBar: AppBar(
         title: Text(_isEditing ? 'Редактировать УК' : 'Новая УК'),
         actions: [
-          TextButton(
-            onPressed: _isSaving ? null : _save,
-            child: _isSaving
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Text(
-                    'Сохранить',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                  ),
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: FilledButton(
+              onPressed: _isSaving ? null : _save,
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+              ),
+              child: _isSaving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('Сохранить'),
+            ),
           ),
         ],
       ),
@@ -193,8 +204,7 @@ class _ManagementCompanyFormScreenState
         child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 740),
+            child: IosAdaptiveBody(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [

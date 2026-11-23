@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../widgets/ios_ui.dart';
+import '../../../utils/app_theme.dart';
 import '../report_utils.dart';
 import 'section_card.dart';
 
@@ -16,7 +17,7 @@ class BestPayersSection extends StatelessWidget {
     return ReportSectionCard(
       icon: Icons.star,
       title: 'Лучшие плательщики',
-      color: Colors.purple,
+      color: AppTheme.systemPurple,
       subtitle: '${items.length} абонентов · без долга, по регулярности оплат',
       child: items.isEmpty
           ? const Center(child: Text('Нет данных', style: TextStyle(fontSize: 13)))
@@ -92,7 +93,7 @@ class BestPayersSection extends StatelessWidget {
                         children: [
                           IosStatusPill(
                             label: '${regularity.toStringAsFixed(0)}%',
-                            color: Colors.purple,
+                            color: AppTheme.systemPurple,
                           ),
                           if (totalMonths > 0)
                             Padding(

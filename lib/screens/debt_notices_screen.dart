@@ -155,8 +155,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
     return Scaffold(
       appBar: _selectionMode ? _buildSelectionAppBar(theme) : _buildNormalAppBar(theme),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
+        child: IosAdaptiveBody(
           child: Column(
             children: [
               // Фильтры
@@ -191,23 +190,20 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
           tooltip: 'Массовое формирование',
           onPressed: _massCreate,
         ),
-        const SizedBox(width: 8),
-        Padding(
-          padding: const EdgeInsets.only(right: 8),
-          child: IosCircleIconButton(
-            icon: Icons.add_rounded,
-            tooltip: 'Создать',
-            onPressed: () => _edit(null),
-          ),
+        const SizedBox(width: 6),
+        IosCircleIconButton(
+          icon: Icons.add_rounded,
+          tooltip: 'Создать',
+          onPressed: () => _edit(null),
         ),
+        const SizedBox(width: 12),
       ],
     );
   }
 
   PreferredSizeWidget _buildSelectionAppBar(ThemeData theme) {
     return AppBar(
-      leading: Padding(
-        padding: const EdgeInsets.only(left: 8),
+      leading: Center(
         child: IosCircleIconButton(
           icon: Icons.close_rounded,
           tooltip: 'Отмена',
@@ -225,51 +221,50 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
               : 'Выбрать все',
           onPressed: _selectAll,
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 6),
         IosCircleIconButton(
           icon: Icons.picture_as_pdf_rounded,
           iconColor: AppTheme.red(context),
           tooltip: 'Экспорт PDF',
           onPressed: _selectedIds.isEmpty ? null : () => _exportSelectedPdf(),
         ),
-        const SizedBox(width: 8),
-        Padding(
-          padding: const EdgeInsets.only(right: 8),
-          child: PopupMenuButton<String>(
-            icon: const Icon(Icons.more_horiz_rounded),
-            onSelected: (v) {
-              if (v == 'whatsapp') _shareSelectedWhatsApp();
-              if (v == 'share') _shareSelectedPdf();
-              if (v == 'delete') _massDelete();
-            },
-            itemBuilder: (_) => [
-              PopupMenuItem(
-                value: 'whatsapp',
-                child: ListTile(
-                  leading: Icon(Icons.chat_rounded,
-                      color: AppTheme.green(context), size: 20),
-                  title: const Text('Отправить в WhatsApp'),
-                ),
+        const SizedBox(width: 6),
+        IosCirclePopupMenuButton<String>(
+          icon: Icons.more_horiz_rounded,
+          tooltip: 'Ещё',
+          onSelected: (v) {
+            if (v == 'whatsapp') _shareSelectedWhatsApp();
+            if (v == 'share') _shareSelectedPdf();
+            if (v == 'delete') _massDelete();
+          },
+          itemBuilder: (_) => [
+            PopupMenuItem(
+              value: 'whatsapp',
+              child: ListTile(
+                leading: Icon(Icons.chat_rounded,
+                    color: AppTheme.green(context), size: 20),
+                title: const Text('Отправить в WhatsApp'),
               ),
-              PopupMenuItem(
-                value: 'share',
-                child: ListTile(
-                  leading: Icon(Icons.share_rounded,
-                      color: AppTheme.accent(context), size: 20),
-                  title: const Text('Поделиться'),
-                ),
+            ),
+            PopupMenuItem(
+              value: 'share',
+              child: ListTile(
+                leading: Icon(Icons.share_rounded,
+                    color: AppTheme.accent(context), size: 20),
+                title: const Text('Поделиться'),
               ),
-              PopupMenuItem(
-                value: 'delete',
-                child: ListTile(
-                  leading: Icon(Icons.delete_sweep_rounded,
-                      color: AppTheme.red(context), size: 20),
-                  title: const Text('Удалить выбранные'),
-                ),
+            ),
+            PopupMenuItem(
+              value: 'delete',
+              child: ListTile(
+                leading: Icon(Icons.delete_sweep_rounded,
+                    color: AppTheme.red(context), size: 20),
+                title: const Text('Удалить выбранные'),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
+        const SizedBox(width: 12),
       ],
     );
   }
@@ -1062,20 +1057,15 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
   Future<void> _massDelete() async {
     if (_selectedIds.isEmpty) return;
     final count = _selectedIds.length;
-    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
-      icon: Icon(Icons.delete_sweep_rounded, size: 48, color: AppTheme.red(ctx)),
-      title: Text('Удалить $count уведомлений?'),
-      content: Text('Это действие нельзя отменить. Будет удалено $count уведомлений.'),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-        FilledButton(
-          onPressed: () => Navigator.pop(ctx, true),
-          style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
-          child: const Text('Удалить'),
-        ),
-      ],
-    ));
-    if (ok != true) return;
+    final ok = await showIosConfirmDialog(
+      context,
+      title: 'Удалить $count уведомлений?',
+      message: 'Это действие нельзя отменить. Будет удалено $count уведомлений.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_sweep_rounded,
+    );
+    if (!ok) return;
 
     try {
       final dio = ref.read(dioProvider);
@@ -1292,14 +1282,15 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
   }
 
   Future<void> _delete(int id) async {
-    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
-      title: const Text('Удалить уведомление?'),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-        FilledButton(onPressed: () => Navigator.pop(ctx, true), style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)), child: const Text('Удалить')),
-      ],
-    ));
-    if (ok != true) return;
+    final ok = await showIosConfirmDialog(
+      context,
+      title: 'Удалить уведомление?',
+      message: 'Уведомление о задолженности будет удалено безвозвратно.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
+    );
+    if (!ok) return;
     try {
       final dio = ref.read(dioProvider);
       await dio.delete('/debt-notices/$id');

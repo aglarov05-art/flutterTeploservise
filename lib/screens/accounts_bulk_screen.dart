@@ -204,7 +204,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
                 child: const Text('Отмена')),
             FilledButton(
                 style: replace
-                    ? FilledButton.styleFrom(backgroundColor: AppTheme.warningOrange)
+                    ? FilledButton.styleFrom(backgroundColor: AppTheme.orange(ctx))
                     : null,
                 onPressed: () => Navigator.pop(ctx, true),
                 child: Text(replace ? 'Заменить' : 'Создать')),
@@ -326,8 +326,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Создать счета по квартирам')),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
+        child: IosAdaptiveBody(
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
@@ -546,7 +545,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
 
           if (_busy) const LinearProgressIndicator(),
 
-          if (_result != null) _resultBlock(cs),
+          if (_result != null) _resultBlock(),
 
           const SizedBox(height: 10),
           Row(
@@ -651,7 +650,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: AppTheme.warningOrange.withValues(alpha: 0.10),
+              color: AppTheme.orange(context).withValues(alpha: 0.10),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Text(
@@ -659,7 +658,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
               'не из чего. Назовите её «Номер квартиры» (или «№ кв.») и '
               'выберите файл заново.',
               style: TextStyle(
-                  fontSize: 11.5, color: AppTheme.warningOrange),
+                  fontSize: 11.5, color: AppTheme.orange(context)),
             ),
           ),
         ],
@@ -668,7 +667,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
           CopyableReasons(
             title: 'Замечания разбора',
             items: _fileWarnings,
-            accent: AppTheme.warningOrange,
+            accent: AppTheme.orange(context),
           ),
         ],
         if (_fileColumns.isNotEmpty) ...[
@@ -777,7 +776,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
     }
   }
 
-  Widget _resultBlock(ColorScheme cs) {
+  Widget _resultBlock() {
     final r = _result!;
     final dry = r['dry_run'] == true;
     int n(String key) => (r[key] as num?)?.toInt() ?? 0;
@@ -809,15 +808,15 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
           if (dry)
             line('Предварительный расчёт — ничего не изменено', bold: true),
           line(dry ? 'Будет создано: $created' : 'Создано: $created',
-              color: AppTheme.successGreen, bold: !dry),
+              color: AppTheme.green(context), bold: !dry),
           if (replaced && deleted > 0)
             line(dry ? 'Будет удалено: $deleted' : 'Удалено: $deleted',
-                color: AppTheme.warningOrange),
+                color: AppTheme.orange(context)),
           if (updated > 0)
             line(dry ? 'Будет обновлено: $updated' : 'Обновлено: $updated'),
           if (unchanged > 0) line('Без изменений: $unchanged'),
           if (skipped > 0)
-            line('Пропущено: $skipped', color: AppTheme.warningOrange),
+            line('Пропущено: $skipped', color: AppTheme.orange(context)),
           if (accounts.isNotEmpty) ...[
             const SizedBox(height: 6),
             CopyableReasons(

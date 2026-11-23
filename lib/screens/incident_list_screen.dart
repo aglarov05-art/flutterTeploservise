@@ -1,26 +1,27 @@
 import 'package:flutter/material.dart';
-import '../services/incident_schedule_manager.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../providers/incident_providers.dart';
-import '../widgets/incident_card.dart';
-import '../utils/app_theme.dart';
+import 'package:flutter_slidable/flutter_slidable.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
+import '../providers/connectivity_provider.dart';
+import '../providers/incident_card_settings.dart';
+import '../providers/incident_providers.dart';
+import '../providers/offline_edit_permission.dart';
+import '../repositories/sync_repository.dart';
+import '../services/chat_read_service.dart';
+import '../services/incident_schedule_manager.dart';
 import '../services/incident_service.dart';
 import '../services/permission_service.dart';
+import '../services/user_service.dart';
+import '../utils/app_theme.dart';
+import '../utils/offline_write.dart';
+import '../widgets/incident_card.dart';
+import '../widgets/incident_card_settings_sheet.dart';
+import '../widgets/incident_filter_sheet.dart';
+import '../widgets/incident_type_picker.dart';
+import '../widgets/ios_ui.dart';
 import 'incident_detail_screen.dart';
 import 'incident_form_screen.dart';
-import '../widgets/incident_type_picker.dart';
-import 'package:flutter_slidable/flutter_slidable.dart';
-import '../widgets/incident_filter_sheet.dart';
-import '../widgets/incident_card_settings_sheet.dart';
-import '../widgets/ios_ui.dart';
-import '../providers/incident_card_settings.dart';
-import '../providers/offline_edit_permission.dart';
-import '../providers/connectivity_provider.dart';
-import '../repositories/sync_repository.dart';
-import '../utils/offline_write.dart';
-import '../services/chat_read_service.dart';
 
 class IncidentListScreen extends ConsumerStatefulWidget {
   const IncidentListScreen({super.key});
@@ -31,11 +32,11 @@ class IncidentListScreen extends ConsumerStatefulWidget {
 
 class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
   final TextEditingController _searchController = TextEditingController();
+  bool _isRefreshing = false;
 
   @override
   void initState() {
     super.initState();
-    // Загружаем счётчики непрочитанных при открытии экрана
     Future.microtask(() {
       ref.read(unreadCountsProvider.notifier).fetchAll();
     });
@@ -47,164 +48,359 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     super.dispose();
   }
 
+  Future<void> _refresh() async {
+    if (_isRefreshing) return;
+    setState(() => _isRefreshing = true);
+    try {
+      if (!ref.read(isOfflineProvider)) {
+        try {
+          await ref.read(incidentServiceProvider).getAllIncidents();
+        } catch (_) {}
+        await ref.read(unreadCountsProvider.notifier).fetchAll();
+      }
+      ref.invalidate(allIncidentsProvider);
+    } finally {
+      if (mounted) setState(() => _isRefreshing = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    // 0. Initialize schedule manager for auto-refresh on start/finish times
     ref.watch(incidentScheduleManagerProvider);
 
-    // 1. Listen for global refresh events from WebSocket (safely now that we're on AsyncValue)
     ref.listen(globalRefreshEventProvider, (_, _) {
       ref.invalidate(allIncidentsProvider);
     });
 
-    // 2. Watch the ViewModels stream with native Riverpod caching and lifecycle handling
     final viewModelsAsync = ref.watch(incidentViewModelsProvider);
+    final allRaw = ref.watch(allIncidentsProvider).asData?.value ?? const <IncidentResponse>[];
+    final currentUserId = ref.watch(currentUserProvider).asData?.value.id;
+    final filterState = ref.watch(incidentFilterProvider);
+    final perms = ref.watch(permissionStateProvider);
+    final canCreate = perms.hasPermission(PermissionKey.incidentCreate);
 
-    // 3. Настройки полей карточки — watch, чтобы список перерисовался сразу
-    // после переключения тумблера в открытом листе настроек.
     final hiddenFieldsCount = ref
         .watch(incidentCardSettingsProvider)
         .values
         .where((v) => v == false)
         .length;
 
+    final activeFiltersCount = (filterState.period != IncidentPeriod.allTime ? 1 : 0) +
+        (filterState.stoppedHotWater == true ? 1 : 0) +
+        (filterState.stoppedHeating == true ? 1 : 0);
+
+    // Счётчики по сегментам
+    int activeCount = 0;
+    int myCount = 0;
+    int completedCount = 0;
+    for (final inc in allRaw) {
+      final isDone = inc.status == IncidentStatus.resolved || inc.status == IncidentStatus.closed;
+      if (isDone) {
+        completedCount++;
+      } else {
+        activeCount++;
+      }
+      if (currentUserId != null && inc.assignedTo == currentUserId && !isDone) {
+        myCount++;
+      }
+    }
+
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isWideScreen = screenWidth >= 880;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Журнал инцидентов'),
         actions: [
-          // Настройки полей карточки. Бейджем показываем, что часть полей
-          // скрыта: иначе «пропавший» адрес выглядит как потеря данных.
-          IconButton(
-            icon: Badge(
-              isLabelVisible: hiddenFieldsCount > 0,
-              label: Text('$hiddenFieldsCount'),
-              child: const Icon(Icons.tune),
+          if (canCreate && isWideScreen) ...[
+            FilledButton.icon(
+              onPressed: _createIncident,
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text('Инцидент'),
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+              ),
             ),
-            tooltip: 'Поля карточки',
-            onPressed: () {
-              showModalBottomSheet(
-                context: context,
-                isScrollControlled: true,
-                backgroundColor: Colors.transparent,
-                builder: (_) => const IncidentCardSettingsSheet(),
-              );
-            },
+            const SizedBox(width: 8),
+          ],
+          Badge(
+            isLabelVisible: hiddenFieldsCount > 0,
+            offset: const Offset(2, -2),
+            label: Text('$hiddenFieldsCount'),
+            child: IosCircleIconButton(
+              icon: Icons.tune_rounded,
+              tooltip: 'Поля карточки',
+              onPressed: () {
+                showModalBottomSheet(
+                  context: context,
+                  isScrollControlled: true,
+                  backgroundColor: Colors.transparent,
+                  builder: (_) => const IncidentCardSettingsSheet(),
+                );
+              },
+            ),
           ),
-          IconButton(
-            icon: const Icon(Icons.filter_list),
-            tooltip: 'Фильтры',
-            onPressed: () {
-              showModalBottomSheet(
-                context: context,
-                isScrollControlled: true,
-                backgroundColor: Colors.transparent,
-                builder: (_) => const IncidentFilterSheet(),
-              );
-            },
+          const SizedBox(width: 8),
+          Badge(
+            isLabelVisible: activeFiltersCount > 0,
+            offset: const Offset(2, -2),
+            backgroundColor: AppTheme.accent(context),
+            label: Text('$activeFiltersCount'),
+            child: IosCircleIconButton(
+              icon: Icons.filter_list_rounded,
+              tooltip: 'Фильтры',
+              iconColor: activeFiltersCount > 0 ? AppTheme.accent(context) : null,
+              onPressed: () {
+                showModalBottomSheet(
+                  context: context,
+                  isScrollControlled: true,
+                  backgroundColor: Colors.transparent,
+                  builder: (_) => const IncidentFilterSheet(),
+                );
+              },
+            ),
           ),
+          const SizedBox(width: 8),
+          IosCircleIconButton(
+            icon: Icons.refresh_rounded,
+            tooltip: 'Обновить',
+            onPressed: _isRefreshing ? null : _refresh,
+          ),
+          const SizedBox(width: 12),
         ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(110),
-          child: Column(
+      ),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final hPad = AppTheme.pageHorizontalPadding(width);
+          final isDesktopRow = width >= 960;
+
+          final segments = <IncidentQuickFilter, String>{
+            IncidentQuickFilter.active: allRaw.isNotEmpty ? 'Активные ($activeCount)' : 'Активные',
+            IncidentQuickFilter.assignedToMe: myCount > 0 ? 'Мои ($myCount)' : 'Мои',
+            IncidentQuickFilter.completed: allRaw.isNotEmpty ? 'Заверш. ($completedCount)' : 'Заверш.',
+            IncidentQuickFilter.all: allRaw.isNotEmpty ? 'Все (${allRaw.length})' : 'Все',
+          };
+
+          final searchWidget = IosSearchBar(
+            controller: _searchController,
+            hintText: 'Поиск по типу, дому, описанию...',
+            onChanged: (value) {
+              setState(() {});
+              ref.read(incidentFilterProvider.notifier).updateSearchQuery(value);
+            },
+            onClear: () {
+              setState(() {});
+              ref.read(incidentFilterProvider.notifier).updateSearchQuery('');
+            },
+          );
+
+          final segmentWidget = IosSegmentedControl<IncidentQuickFilter>(
+            segments: segments,
+            selected: filterState.quickFilter,
+            onChanged: (v) => ref.read(incidentFilterProvider.notifier).setQuickFilter(v),
+          );
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildSearchBar(),
-              _buildQuickFilters(),
+              // ═══ Адаптивная панель: поиск + сегменты ═══
+              Padding(
+                padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 8),
+                child: isDesktopRow
+                    ? Row(
+                        children: [
+                          Expanded(flex: 5, child: searchWidget),
+                          const SizedBox(width: 12),
+                          Expanded(flex: 6, child: segmentWidget),
+                        ],
+                      )
+                    : Column(
+                        children: [
+                          searchWidget,
+                          const SizedBox(height: 8),
+                          segmentWidget,
+                        ],
+                      ),
+              ),
+
+              // ═══ Полоска сводки и активных фильтров ═══
+              _buildSummaryAndFiltersBar(
+                context,
+                hPad: hPad,
+                viewModels: viewModelsAsync.asData?.value ?? const [],
+                filterState: filterState,
+                activeFiltersCount: activeFiltersCount,
+              ),
+
+              // ═══ Основной список / сетка карточек ═══
+              Expanded(
+                child: RefreshIndicator(
+                  onRefresh: _refresh,
+                  child: viewModelsAsync.when(
+                    skipLoadingOnReload: true,
+                    data: (viewModels) => _buildContent(viewModels, width, hPad),
+                    loading: () => const Center(child: CircularProgressIndicator()),
+                    error: (err, stack) => IosEmptyState(
+                      icon: Icons.error_outline_rounded,
+                      iconColor: AppTheme.red(context),
+                      title: 'Ошибка загрузки',
+                      subtitle: '$err',
+                      action: FilledButton.icon(
+                        onPressed: () => ref.invalidate(allIncidentsProvider),
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        label: const Text('Повторить'),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ],
-          ),
-        ),
-      ),
-      body: RefreshIndicator(
-        onRefresh: () async {
-          if (!ref.read(isOfflineProvider)) {
-            try {
-              await ref.read(incidentServiceProvider).getAllIncidents();
-            } catch (_) {}
-            await ref.read(unreadCountsProvider.notifier).fetchAll();
-          }
-          ref.invalidate(allIncidentsProvider);
+          );
         },
-        child: viewModelsAsync.when(
-          // Key improvement: skipLoadingOnReload ensures UI does not blank out or show a spinner when the stream emits a new value
-          skipLoadingOnReload: true,
-          data: (viewModels) => _buildList(viewModels),
-          loading: () => const Center(child: CircularProgressIndicator()),
-          error: (err, stack) => IosEmptyState(
-            icon: Icons.error_outline_rounded,
-            iconColor: AppTheme.red(context),
-            title: 'Ошибка загрузки',
-            subtitle: '$err',
-            action: FilledButton(
-              onPressed: () => ref.invalidate(allIncidentsProvider),
-              child: const Text('Повторить'),
-            ),
-          ),
-        ),
       ),
-      // Подпись у кнопки, а не просто «+»: на экране есть и фильтры, и
-      // поиск, и свайпы по строкам — безымянная круглая кнопка в этом
-      // наборе читается как ещё один фильтр.
-      floatingActionButton: ref.watch(permissionStateProvider).hasPermission(PermissionKey.incidentCreate)
+      floatingActionButton: canCreate && !isWideScreen
           ? FloatingActionButton.extended(
               onPressed: _createIncident,
               icon: const Icon(Icons.add_rounded, color: Colors.white),
-              label: const Text('Инцидент',
-                  style: TextStyle(
-                      color: Colors.white, fontWeight: FontWeight.w600)),
+              label: const Text(
+                'Инцидент',
+                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+              ),
             )
           : null,
     );
   }
 
-  Widget _buildSearchBar() {
+  Widget _buildSummaryAndFiltersBar(
+    BuildContext context, {
+    required double hPad,
+    required List<IncidentViewModel> viewModels,
+    required IncidentFilterState filterState,
+    required int activeFiltersCount,
+  }) {
+    final unreadCounts = ref.watch(unreadCountsProvider);
+    final overdueCount = viewModels.where((v) => v.raw.isOverdue).length;
+    final unreadIncidents = viewModels.where((v) => (unreadCounts[v.raw.id] ?? 0) > 0).length;
+    final notifier = ref.read(incidentFilterProvider.notifier);
+
+    final chips = <Widget>[
+      IosStatusPill(
+        label: 'Показано: ${viewModels.length}',
+        color: AppTheme.accent(context),
+      ),
+      if (overdueCount > 0)
+        IosStatusPill(
+          label: 'Просрочено: $overdueCount',
+          color: AppTheme.orange(context),
+          icon: Icons.schedule_rounded,
+        ),
+      if (unreadIncidents > 0)
+        IosStatusPill(
+          label: 'Новые чаты: $unreadIncidents',
+          color: AppTheme.green(context),
+          icon: Icons.chat_bubble_rounded,
+        ),
+      if (filterState.period != IncidentPeriod.allTime)
+        _removableFilterChip(
+          context,
+          label: filterState.period == IncidentPeriod.today ? 'Сегодня' : 'За неделю',
+          color: AppTheme.accent(context),
+          onRemove: () => notifier.setPeriod(IncidentPeriod.allTime),
+        ),
+      if (filterState.stoppedHotWater == true)
+        _removableFilterChip(
+          context,
+          label: 'ГВС остановлено',
+          color: AppTheme.accent(context),
+          onRemove: () => notifier.setStoppedHotWater(null),
+        ),
+      if (filterState.stoppedHeating == true)
+        _removableFilterChip(
+          context,
+          label: 'Отопление остановлено',
+          color: AppTheme.red(context),
+          onRemove: () => notifier.setStoppedHeating(null),
+        ),
+      if (activeFiltersCount > 0)
+        TextButton.icon(
+          onPressed: () {
+            notifier.setPeriod(IncidentPeriod.allTime);
+            notifier.setStoppedHotWater(null);
+            notifier.setStoppedHeating(null);
+          },
+          icon: const Icon(Icons.close_rounded, size: 15),
+          label: const Text('Сбросить фильтры', style: TextStyle(fontSize: 12.5)),
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            minimumSize: const Size(0, 28),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+        ),
+    ];
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-      child: IosSearchBar(
-        controller: _searchController,
-        hintText: 'Поиск по типу или деталям...',
-        onChanged: (value) {
-          setState(() {});
-          ref.read(incidentFilterProvider.notifier).updateSearchQuery(value);
-        },
-        onClear: () => setState(() {}),
+      padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 6),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: chips,
       ),
     );
   }
 
-  Widget _buildQuickFilters() {
-    final current = ref.watch(incidentFilterProvider).quickFilter;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-      child: IosSegmentedControl<IncidentQuickFilter>(
-        segments: const {
-          IncidentQuickFilter.active: 'Активные',
-          IncidentQuickFilter.assignedToMe: 'Мои',
-          IncidentQuickFilter.completed: 'Заверш.',
-          IncidentQuickFilter.all: 'Все',
-        },
-        selected: current,
-        onChanged: (v) => ref.read(incidentFilterProvider.notifier).setQuickFilter(v),
+  Widget _removableFilterChip(
+    BuildContext context, {
+    required String label,
+    required Color color,
+    required VoidCallback onRemove,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return GestureDetector(
+      onTap: onRemove,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: color.withAlpha(isDark ? 40 : 24),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: color.withAlpha(isDark ? 95 : 70), width: 0.8),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(width: 4),
+            Icon(Icons.close_rounded, size: 13, color: color),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildList(List<IncidentViewModel> viewModels) {
+  Widget _buildContent(List<IncidentViewModel> viewModels, double width, double hPad) {
     if (viewModels.isEmpty) {
       return ListView(
-        children: const [
-          SizedBox(height: 60),
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          const SizedBox(height: 60),
           IosEmptyState(
             icon: Icons.search_off_rounded,
-            iconColor: Colors.grey,
+            iconColor: AppTheme.accent(context),
             title: 'Инцидентов не найдено',
-            subtitle: 'Попробуйте изменить фильтры или строку поиска',
+            subtitle: 'Попробуйте изменить фильтры, вкладку или строку поиска',
           ),
         ],
       );
     }
 
     final unreadCounts = ref.watch(unreadCountsProvider);
-    
-    // Сортируем: непрочитанные наверх (stable sort сохраняет порядок внутри групп)
+
+    // Сортируем: непрочитанные чаты наверх (stable sort)
     final sorted = List<IncidentViewModel>.from(viewModels);
     sorted.sort((a, b) {
       final aUnread = (unreadCounts[a.raw.id] ?? 0) > 0 ? 0 : 1;
@@ -212,96 +408,237 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       return aUnread.compareTo(bUnread);
     });
 
-    return ListView.builder(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      itemCount: sorted.length,
-      itemBuilder: (context, index) {
-        final sortedVm = sorted[index];
-        final sortedInc = sortedVm.raw;
+    final columns = width >= 1540 ? 3 : (width >= 980 ? 2 : 1);
 
-        return Slidable(
-          key: ValueKey(sortedInc.id),
-          endActionPane: ActionPane(
-            motion: const ScrollMotion(),
-            extentRatio: 0.65, // Adjust based on 3 buttons width
+    if (columns == 1) {
+      return ListView.builder(
+        padding: const EdgeInsets.fromLTRB(0, 4, 0, 88),
+        itemCount: sorted.length,
+        itemBuilder: (context, index) => _buildSlidableItem(sorted[index], unreadCounts),
+      );
+    }
+
+    // Десктопная адаптивная сетка (2 или 3 колонки): парные/тройные ряды с выравниванием по верху,
+    // чтобы карточки разной высоты не обрезались и не оставляли пустых «кирпичей».
+    final rowCount = (sorted.length / columns).ceil();
+    return ListView.builder(
+      padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 32),
+      itemCount: rowCount,
+      itemBuilder: (context, rowIdx) {
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentUpdate)) ...[
-                if (sortedInc.status == IncidentStatus.resolved || sortedInc.status == IncidentStatus.closed)
-                  _buildCustomSlidableAction(
-                    label: 'Возобновить',
-                    icon: Icons.refresh,
-                    color: Colors.orange,
-                    onPressed: (_) => _resumeIncident(sortedInc.id),
-                  )
-                else
-                  _buildCustomSlidableAction(
-                    label: 'Завершить',
-                    icon: Icons.check_circle_outline,
-                    color: Colors.green,
-                    onPressed: (_) => _completeIncident(sortedInc.id),
-                  ),
+              for (int col = 0; col < columns; col++) ...[
+                if (col > 0) const SizedBox(width: 12),
+                Expanded(
+                  child: (rowIdx * columns + col) < sorted.length
+                      ? _buildIncidentCardWidget(
+                          sorted[rowIdx * columns + col],
+                          unreadCounts,
+                          margin: EdgeInsets.zero,
+                          showPopupActions: true,
+                        )
+                      : const SizedBox.shrink(),
+                ),
               ],
-              if (ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentDelete))
-                _buildCustomSlidableAction(
-                  label: 'Удалить',
-                  icon: Icons.delete_outline,
-                  color: Colors.redAccent,
-                  onPressed: (_) => _deleteIncident(sortedInc.id, sortedInc.title),
-                ),
-              if (ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentUpdate))
-                _buildCustomSlidableAction(
-                  label: 'Редакт.',
-                  icon: Icons.edit,
-                  color: Colors.orange,
-                  onPressed: (_) => _editIncident(sortedInc),
-                ),
             ],
           ),
-          child: IncidentCard(
-            // Перерисовка списка при переключении тумблера обеспечена
-            // ref.watch в build() — здесь достаточно read.
-            fieldVisibility: ref.read(incidentCardSettingsProvider),
-            title: sortedInc.title ?? 'Инцидент №${sortedInc.id}',
-            location: sortedInc.boilerHouse?.address != null
-                ? '📍 Котельная: ${sortedInc.boilerHouse!.address}'
-                : 'Неизвестная локация',
-            timestamp: sortedVm.formattedTimestamp,
-            statusText: sortedInc.isScheduledLocal
-                ? 'ЗАПЛАНИРОВАН'
-                : sortedInc.isOverdue
-                    ? 'ПРОСРОЧЕН'
-                    : (sortedInc.status == IncidentStatus.resolved || sortedInc.status == IncidentStatus.closed)
-                        ? 'ЗАВЕРШЁН'
-                        : 'АКТИВЕН',
-            isStatusActive: !sortedInc.isScheduledLocal && !sortedInc.isOverdue && sortedInc.status != IncidentStatus.resolved && sortedInc.status != IncidentStatus.closed,
-            statusColor: sortedInc.isScheduledLocal ? Colors.grey : sortedInc.isOverdue ? Colors.orange : null,
-            colorStatus: sortedVm.resolvedColorStatus,
-            assigneeName: sortedVm.assigneeName,
-            affectedPopulationCount: sortedVm.totalResidents,
-            stoppedServicesText: sortedVm.stoppedServicesText,
-            broadcastText: sortedVm.broadcastText,
-            boilersInfoText: sortedVm.boilersInfoText,
-            inactiveBoilerNumbers: sortedVm.inactiveBoilerNumbers,
-            totalBoilersCount: sortedVm.totalBoilersCount,
-            supplyFullyStopped: sortedVm.supplyFullyStopped,
-            isUnsynced: sortedInc.localPendingAck == true,
-            isOverdue: sortedInc.isOverdue,
-            boilerHouseDetail: sortedVm.boilerHouseDetail,
-            affectedHousesText: sortedVm.affectedHousesText,
-            description: sortedVm.descriptionText,
-            lastChatMessageText: sortedVm.lastChatMessageText,
-            lastChatMessageAuthor: sortedVm.lastChatMessageAuthor,
-            lastChatMessageTime: sortedVm.lastChatMessageTime,
-            unreadChatCount: unreadCounts[sortedInc.id] ?? 0,
-            incidentId: sortedInc.id,
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => IncidentDetailScreen(incidentId: sortedInc.id),
+        );
+      },
+    );
+  }
+
+  Widget _buildSlidableItem(IncidentViewModel vm, Map<int, int> unreadCounts) {
+    final inc = vm.raw;
+    final perms = ref.read(permissionStateProvider);
+    final canUpdate = perms.hasPermission(PermissionKey.incidentUpdate);
+    final canDelete = perms.hasPermission(PermissionKey.incidentDelete);
+    final isDone = inc.status == IncidentStatus.resolved || inc.status == IncidentStatus.closed;
+
+    return Slidable(
+      key: ValueKey(inc.id),
+      endActionPane: ActionPane(
+        motion: const ScrollMotion(),
+        extentRatio: 0.65,
+        children: [
+          if (canUpdate) ...[
+            if (isDone)
+              _buildCustomSlidableAction(
+                label: 'Возобновить',
+                icon: Icons.refresh_rounded,
+                color: AppTheme.orange(context),
+                onPressed: (_) => _resumeIncident(inc.id),
+              )
+            else
+              _buildCustomSlidableAction(
+                label: 'Завершить',
+                icon: Icons.check_circle_outline_rounded,
+                color: AppTheme.green(context),
+                onPressed: (_) => _completeIncident(inc.id),
+              ),
+          ],
+          if (canDelete)
+            _buildCustomSlidableAction(
+              label: 'Удалить',
+              icon: Icons.delete_outline_rounded,
+              color: AppTheme.red(context),
+              onPressed: (_) => _deleteIncident(inc.id, inc.title),
+            ),
+          if (canUpdate)
+            _buildCustomSlidableAction(
+              label: 'Редакт.',
+              icon: Icons.edit_rounded,
+              color: AppTheme.accent(context),
+              onPressed: (_) => _editIncident(inc),
+            ),
+        ],
+      ),
+      child: _buildIncidentCardWidget(vm, unreadCounts, showPopupActions: false),
+    );
+  }
+
+  Widget _buildIncidentCardWidget(
+    IncidentViewModel vm,
+    Map<int, int> unreadCounts, {
+    EdgeInsetsGeometry? margin,
+    required bool showPopupActions,
+  }) {
+    final inc = vm.raw;
+    final isDone = inc.status == IncidentStatus.resolved || inc.status == IncidentStatus.closed;
+    final perms = ref.read(permissionStateProvider);
+    final canUpdate = perms.hasPermission(PermissionKey.incidentUpdate);
+    final canDelete = perms.hasPermission(PermissionKey.incidentDelete);
+
+    Widget? popupMenu;
+    if (showPopupActions && (canUpdate || canDelete)) {
+      popupMenu = IosCirclePopupMenuButton<String>(
+        icon: Icons.more_horiz_rounded,
+        tooltip: 'Действия',
+        size: 30,
+        iconSize: 17,
+        onSelected: (action) {
+          switch (action) {
+            case 'edit':
+              _editIncident(inc);
+            case 'complete':
+              _completeIncident(inc.id);
+            case 'resume':
+              _resumeIncident(inc.id);
+            case 'delete':
+              _deleteIncident(inc.id, inc.title);
+          }
+        },
+        itemBuilder: (ctx) => [
+          if (canUpdate)
+            PopupMenuItem(
+              value: 'edit',
+              child: ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: IosSquircleIcon(
+                  icon: Icons.edit_rounded,
+                  color: AppTheme.accent(ctx),
+                  size: 28,
                 ),
-              );
-            },
+                title: const Text('Редактировать'),
+              ),
+            ),
+          if (canUpdate && !isDone)
+            PopupMenuItem(
+              value: 'complete',
+              child: ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: IosSquircleIcon(
+                  icon: Icons.check_circle_outline_rounded,
+                  color: AppTheme.green(ctx),
+                  size: 28,
+                ),
+                title: const Text('Завершить'),
+              ),
+            ),
+          if (canUpdate && isDone)
+            PopupMenuItem(
+              value: 'resume',
+              child: ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: IosSquircleIcon(
+                  icon: Icons.replay_rounded,
+                  color: AppTheme.orange(ctx),
+                  size: 28,
+                ),
+                title: const Text('Возобновить'),
+              ),
+            ),
+          if (canDelete) ...[
+            if (canUpdate) const PopupMenuDivider(),
+            PopupMenuItem(
+              value: 'delete',
+              child: ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: IosSquircleIcon(
+                  icon: Icons.delete_outline_rounded,
+                  color: AppTheme.red(ctx),
+                  size: 28,
+                ),
+                title: Text('Удалить', style: TextStyle(color: AppTheme.red(ctx))),
+              ),
+            ),
+          ],
+        ],
+      );
+    }
+
+    return IncidentCard(
+      margin: margin,
+      trailingMenu: popupMenu,
+      fieldVisibility: ref.read(incidentCardSettingsProvider),
+      title: inc.title ?? 'Инцидент №${inc.id}',
+      location: inc.boilerHouse?.address != null
+          ? 'Котельная: ${inc.boilerHouse!.address}'
+          : 'Неизвестная локация',
+      timestamp: vm.formattedTimestamp,
+      statusText: inc.isScheduledLocal
+          ? 'Запланирован'
+          : inc.isOverdue
+              ? 'Просрочен'
+              : isDone
+                  ? 'Завершён'
+                  : 'Активен',
+      isStatusActive: !inc.isScheduledLocal && !inc.isOverdue && !isDone,
+      statusColor: inc.isScheduledLocal
+          ? Colors.blueGrey
+          : inc.isOverdue
+              ? AppTheme.orange(context)
+              : null,
+      colorStatus: vm.resolvedColorStatus,
+      assigneeName: vm.assigneeName,
+      affectedPopulationCount: vm.totalResidents,
+      stoppedServicesText: vm.stoppedServicesText,
+      broadcastText: vm.broadcastText,
+      boilersInfoText: vm.boilersInfoText,
+      inactiveBoilerNumbers: vm.inactiveBoilerNumbers,
+      totalBoilersCount: vm.totalBoilersCount,
+      supplyFullyStopped: vm.supplyFullyStopped,
+      isUnsynced: inc.localPendingAck == true,
+      isOverdue: inc.isOverdue,
+      boilerHouseDetail: vm.boilerHouseDetail,
+      affectedHousesText: vm.affectedHousesText,
+      description: vm.descriptionText,
+      lastChatMessageText: vm.lastChatMessageText,
+      lastChatMessageAuthor: vm.lastChatMessageAuthor,
+      lastChatMessageTime: vm.lastChatMessageTime,
+      unreadChatCount: unreadCounts[inc.id] ?? 0,
+      incidentId: inc.id,
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (context) => IncidentDetailScreen(incidentId: inc.id),
           ),
         );
       },
@@ -327,12 +664,16 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               color: color,
               borderRadius: BorderRadius.circular(24),
             ),
-            child: Icon(icon, color: Colors.white, size: 24),
+            child: Icon(icon, color: Colors.white, size: 22),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Text(
             label,
-            style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180), fontSize: 12),
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurface.withAlpha(180),
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+            ),
           ),
         ],
       ),
@@ -341,12 +682,26 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
 
   Future<void> _completeIncident(int id) async {
     if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentUpdate)) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет прав на редактирование инцидентов'), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Нет прав на редактирование инцидентов'),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
       return;
     }
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(offlineNotPermittedMessage), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text(offlineNotPermittedMessage),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
       return;
     }
     try {
@@ -355,11 +710,13 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         isOffline: ref.read(isOfflineProvider),
         canEditOffline: ref.read(canEditOfflineProvider),
         online: () => service.updateIncident(id, IncidentUpdate(status: IncidentStatus.resolved)),
-        offline: () => ref.read(syncRepositoryProvider).updateIncidentOffline(IncidentUpdate(
-              id: id,
-              status: IncidentStatus.resolved,
-              resolvedAt: DateTime.now().toUtc().toIso8601String(),
-            )),
+        offline: () => ref.read(syncRepositoryProvider).updateIncidentOffline(
+              IncidentUpdate(
+                id: id,
+                status: IncidentStatus.resolved,
+                resolvedAt: DateTime.now().toUtc().toIso8601String(),
+              ),
+            ),
       );
       ref.invalidate(allIncidentsProvider);
       if (mounted) {
@@ -367,7 +724,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           content: Text(outcome == WriteOutcome.queued
               ? 'Инцидент завершен. $offlineSavedMessage'
               : 'Инцидент завершен'),
-          backgroundColor: outcome == WriteOutcome.queued ? Colors.orange : null,
+          backgroundColor: outcome == WriteOutcome.queued ? AppTheme.orange(context) : null,
         ));
       }
     } catch (e) {
@@ -379,19 +736,30 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
 
   Future<void> _resumeIncident(int id) async {
     if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentUpdate)) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет прав на редактирование инцидентов'), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Нет прав на редактирование инцидентов'),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
       return;
     }
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(offlineNotPermittedMessage), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text(offlineNotPermittedMessage),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
       return;
     }
     try {
       final service = ref.read(incidentServiceProvider);
-      // КРИТИЧНО: Используем resumeIncident вместо updateIncident,
-      // чтобы отправить finishedAt=null и autoResolveOnFinish=false.
-      // Иначе сервер сохранит старый finishedAt и инцидент снова закроется.
       final outcome = await offlineAwareWrite(
         isOffline: ref.read(isOfflineProvider),
         canEditOffline: ref.read(canEditOfflineProvider),
@@ -407,7 +775,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           content: Text(outcome == WriteOutcome.queued
               ? 'Инцидент возобновлен. $offlineSavedMessage'
               : 'Инцидент возобновлен'),
-          backgroundColor: outcome == WriteOutcome.queued ? Colors.orange : null,
+          backgroundColor: outcome == WriteOutcome.queued ? AppTheme.orange(context) : null,
         ));
       }
     } catch (e) {
@@ -419,44 +787,41 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
 
   Future<void> _deleteIncident(int id, String? title) async {
     if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentDelete)) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет прав на удаление инцидентов'), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Нет прав на удаление инцидентов'),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
       return;
     }
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(offlineNotPermittedMessage), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text(offlineNotPermittedMessage),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
       return;
     }
-    final bool? confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          backgroundColor: Theme.of(context).colorScheme.surface,
-          title: Text('Удаление инцидента', style: TextStyle(color: Theme.of(context).colorScheme.onSurface)),
-          content: Text(
-            'Вы уверены, что хотите удалить ${title ?? "№$id"}?',
-            style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180)),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text('Отмена', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180))),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Удалить', style: TextStyle(color: Colors.redAccent)),
-            ),
-          ],
-        );
-      },
+    final confirm = await showIosConfirmDialog(
+      context,
+      title: 'Удаление инцидента',
+      message: 'Вы уверены, что хотите удалить ${title ?? "№$id"}?',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
 
-    if (confirm == true) {
+    if (confirm) {
       try {
         final service = ref.read(incidentServiceProvider);
         final syncRepo = ref.read(syncRepositoryProvider);
-        // Созданный без сети и не отправленный инцидент удаляется только
-        // локально — на сервере его нет.
         final outcome = id < 0
             ? await syncRepo.deleteIncidentOffline(id).then((_) => WriteOutcome.sent)
             : await offlineAwareWrite(
@@ -471,7 +836,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             content: Text(outcome == WriteOutcome.queued
                 ? 'Инцидент удален. $offlineSavedMessage'
                 : 'Инцидент удален'),
-            backgroundColor: outcome == WriteOutcome.queued ? Colors.orange : null,
+            backgroundColor: outcome == WriteOutcome.queued ? AppTheme.orange(context) : null,
           ));
         }
       } catch (e) {
@@ -482,12 +847,6 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     }
   }
 
-  /// Создание инцидента: сначала тип, потом форма.
-  ///
-  /// Тип спрашиваем ПЕРВЫМ, до открытия формы: он определяет и
-  /// серьёзность, и остановленные ресурсы, а в форме это три отдельных
-  /// поля, которые диспетчер заполнял вручную по памяти. Кто закрыл
-  /// селектор — форму не увидит: отменить на первом шаге дешевле.
   Future<void> _createIncident() async {
     final type = await IncidentTypePicker.show(context);
     if (type == null || !mounted) return;
@@ -502,7 +861,14 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
 
   void _editIncident(IncidentResponse incident) {
     if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentUpdate)) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет прав на редактирование инцидентов'), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Нет прав на редактирование инцидентов'),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
       return;
     }
     Navigator.push(

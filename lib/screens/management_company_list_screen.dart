@@ -33,36 +33,24 @@ class _ManagementCompanyListScreenState
     if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.managementCompanyDelete)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Нет прав на удаление управляющих компаний'), backgroundColor: Colors.red),
+          SnackBar(
+            content: const Text('Нет прав на удаление управляющих компаний'),
+            backgroundColor: AppTheme.red(context),
+          ),
         );
       }
       return;
     }
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Theme.of(context).colorScheme.surface,
-        title:
-            Text('Удалить УК', style: TextStyle(color: Theme.of(context).colorScheme.onSurface)),
-        content: Text(
-          'Удалить управляющую компанию «${company.name}»?',
-          style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180)),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Отмена'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Удалить',
-                style: TextStyle(color: AppTheme.errorRed)),
-          ),
-        ],
-      ),
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: 'Удалить УК',
+      message: 'Удалить управляющую компанию «${company.name}»?',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
 
-    if (confirmed == true && mounted) {
+    if (confirmed && mounted) {
       try {
         final service = ref.read(managementCompanyServiceProvider);
         await service.deleteManagementCompany(company.id);
@@ -71,7 +59,7 @@ class _ManagementCompanyListScreenState
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text('«${company.name}» удалена'),
-              backgroundColor: AppTheme.successGreen,
+              backgroundColor: AppTheme.green(context),
             ),
           );
         }
@@ -80,7 +68,7 @@ class _ManagementCompanyListScreenState
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text('Ошибка удаления: $e'),
-              backgroundColor: AppTheme.errorRed,
+              backgroundColor: AppTheme.red(context),
             ),
           );
         }
@@ -117,17 +105,19 @@ class _ManagementCompanyListScreenState
       appBar: AppBar(
         title: const Text('Управляющие компании'),
         actions: [
-          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.managementCompanyCreate))
-            IconButton(
-              icon: Icon(Icons.add_rounded, color: AppTheme.accent(context)),
+          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.managementCompanyCreate)) ...[
+            IosCircleIconButton(
+              icon: Icons.add_rounded,
+              iconColor: AppTheme.accent(context),
               onPressed: _openCreateForm,
               tooltip: 'Добавить УК',
             ),
+            const SizedBox(width: 12),
+          ],
         ],
       ),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 800),
+        child: IosAdaptiveBody(
           child: Column(
             children: [
               // Search bar
@@ -277,29 +267,29 @@ class _ManagementCompanyListScreenState
                 _deleteCompany(company);
               }
             },
-            itemBuilder: (_) => [
+            itemBuilder: (ctx) => [
               if (ref.read(permissionStateProvider).hasPermission(PermissionKey.managementCompanyUpdate))
-                const PopupMenuItem(
+                PopupMenuItem(
                   value: 'edit',
                   child: Row(
                     children: [
                       Icon(Icons.edit_outlined,
-                          color: AppTheme.warningOrange, size: 18),
-                      SizedBox(width: 10),
-                      Text('Редактировать'),
+                          color: AppTheme.orange(ctx), size: 18),
+                      const SizedBox(width: 10),
+                      const Text('Редактировать'),
                     ],
                   ),
                 ),
               if (ref.read(permissionStateProvider).hasPermission(PermissionKey.managementCompanyDelete))
-                const PopupMenuItem(
+                PopupMenuItem(
                   value: 'delete',
                   child: Row(
                     children: [
                       Icon(Icons.delete_outline,
-                          color: AppTheme.errorRed, size: 18),
-                      SizedBox(width: 10),
+                          color: AppTheme.red(ctx), size: 18),
+                      const SizedBox(width: 10),
                       Text('Удалить',
-                          style: TextStyle(color: AppTheme.errorRed)),
+                          style: TextStyle(color: AppTheme.red(ctx))),
                     ],
                   ),
                 ),

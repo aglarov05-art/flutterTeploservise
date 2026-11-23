@@ -1,27 +1,36 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../providers/incident_providers.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
+import '../providers/connectivity_provider.dart';
+import '../providers/incident_providers.dart';
+import '../providers/offline_edit_permission.dart';
+import '../repositories/sync_repository.dart';
+import '../services/chat_read_service.dart';
 import '../services/incident_service.dart';
 import '../services/permission_service.dart';
-import '../repositories/sync_repository.dart';
-import '../widgets/incident_detail/incident_header_card.dart';
-import '../widgets/incident_detail/boiler_house_info_card.dart';
+import '../utils/app_theme.dart';
+import '../utils/offline_write.dart';
 import '../widgets/incident_detail/affected_houses_card.dart';
-import '../widgets/incident_detail/incident_description_card.dart';
+import '../widgets/incident_detail/boiler_house_info_card.dart';
 import '../widgets/incident_detail/gis_appeal_card.dart';
+import '../widgets/incident_detail/incident_activity_card.dart';
 import '../widgets/incident_detail/incident_attachments_card.dart';
 import '../widgets/incident_detail/incident_chat_card.dart';
-import '../widgets/incident_detail/incident_activity_card.dart';
+import '../widgets/incident_detail/incident_description_card.dart';
+import '../widgets/incident_detail/incident_header_card.dart';
 import '../widgets/incident_detail/incident_photos_card.dart';
-import '../providers/offline_edit_permission.dart';
-import '../providers/connectivity_provider.dart';
-import '../utils/offline_write.dart';
-import '../services/chat_read_service.dart';
-import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
+import 'incident_chat_screen.dart';
 import 'incident_form_screen.dart';
+
+class _SheetHouseItem {
+  final String name;
+  final int? residentsCount;
+
+  const _SheetHouseItem({required this.name, this.residentsCount});
+}
 
 class IncidentDetailScreen extends ConsumerStatefulWidget {
   final int incidentId;
@@ -33,6 +42,9 @@ class IncidentDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
+  bool _refreshing = false;
+  bool _togglingStatus = false;
+
   @override
   void initState() {
     super.initState();
@@ -42,160 +54,602 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
     });
   }
 
+  Future<void> _refresh() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    try {
+      final service = ref.read(incidentServiceProvider);
+      await service.getIncident(widget.incidentId);
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
+  void _openEdit(IncidentResponse incident) {
+    if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentUpdate)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Нет прав на редактирование инцидентов'),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+      return;
+    }
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => IncidentFormScreen(initialIncident: incident),
+      ),
+    );
+  }
+
+  void _openFullScreenChat() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => IncidentChatScreen(incidentId: widget.incidentId),
+      ),
+    );
+  }
+
+  void _copyIncidentSummary(IncidentResponse? incident) {
+    final title = incident?.title?.trim();
+    final text = (title != null && title.isNotEmpty)
+        ? 'Инцидент #${widget.incidentId}: $title'
+        : 'Инцидент #${widget.incidentId}';
+    Clipboard.setData(ClipboardData(text: text));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Номер и заголовок скопированы'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _toggleStatus(IncidentResponse incident) async {
+    if (_togglingStatus) return;
+    if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentUpdate)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Нет прав на редактирование инцидентов'),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
+      return;
+    }
+    final canWrite = ref.read(writeAccessProvider);
+    if (!canWrite) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text(offlineNotPermittedMessage),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
+      return;
+    }
+    final service = ref.read(incidentServiceProvider);
+    final syncRepo = ref.read(syncRepositoryProvider);
+    final isClosed = incident.status == IncidentStatus.resolved ||
+        incident.status == IncidentStatus.closed;
+    final newStatus = isClosed ? IncidentStatus.open : IncidentStatus.resolved;
+
+    setState(() => _togglingStatus = true);
+    try {
+      final outcome = await offlineAwareWrite(
+        isOffline: ref.read(isOfflineProvider),
+        canEditOffline: ref.read(canEditOfflineProvider),
+        online: () async {
+          if (isClosed) {
+            // КРИТИЧНО: При возобновлении используем resumeIncident,
+            // чтобы отправить finishedAt=null и autoResolveOnFinish=false.
+            await service.resumeIncident(widget.incidentId);
+          } else {
+            await service.updateIncident(
+              widget.incidentId,
+              IncidentUpdate(id: widget.incidentId, status: newStatus),
+            );
+          }
+        },
+        offline: () => syncRepo.updateIncidentOffline(
+          IncidentUpdate(
+            id: widget.incidentId,
+            status: newStatus,
+            resolvedAt: newStatus == IncidentStatus.resolved
+                ? DateTime.now().toUtc().toIso8601String()
+                : null,
+          ),
+          resume: isClosed,
+        ),
+      );
+      if (outcome == WriteOutcome.queued && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text(offlineSavedMessage),
+            backgroundColor: AppTheme.orange(context),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Ошибка обновления статуса: $e'),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _togglingStatus = false);
+    }
+  }
+
+  void _showAllAffectedHouses(IncidentResponse incident) {
+    final items = <_SheetHouseItem>[
+      if (incident.affectedHouseDetails != null &&
+          incident.affectedHouseDetails!.isNotEmpty)
+        ...incident.affectedHouseDetails!.map(
+          (d) => _SheetHouseItem(
+            name: d.savedLocation?.name ?? 'Дом ID ${d.savedLocationId}',
+            residentsCount: d.residentsCount ?? d.savedLocation?.residentsCount,
+          ),
+        )
+      else if (incident.affectedHouseIds != null)
+        ...incident.affectedHouseIds!
+            .map((id) => _SheetHouseItem(name: 'Дом ID $id')),
+    ];
+    if (items.isEmpty) return;
+
+    final searchCtrl = TextEditingController();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          final q = searchCtrl.text.trim().toLowerCase();
+          final filtered = q.isEmpty
+              ? items
+              : items.where((item) => item.name.toLowerCase().contains(q)).toList();
+          final accent = AppTheme.accent(ctx);
+          final cs = Theme.of(ctx).colorScheme;
+
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.72,
+            maxChildSize: 0.92,
+            builder: (_, scrollController) => Column(
+              children: [
+                IosSheetHeader(
+                  title: 'Затронутые дома',
+                  subtitle: 'Всего: ${items.length}',
+                  icon: Icons.apartment_rounded,
+                  iconColor: accent,
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: IosSearchBar(
+                    controller: searchCtrl,
+                    hintText: 'Поиск по адресу дома...',
+                    onChanged: (_) => setSheet(() {}),
+                  ),
+                ),
+                Expanded(
+                  child: filtered.isEmpty
+                      ? const IosEmptyState(
+                          icon: Icons.search_off_rounded,
+                          title: 'Ничего не найдено',
+                        )
+                      : ListView.separated(
+                          controller: scrollController,
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 8),
+                          itemBuilder: (_, idx) {
+                            final item = filtered[idx];
+                            final residents = item.residentsCount;
+                            return IosGlassCard(
+                              borderRadius: 16,
+                              onTap: () {
+                                Clipboard.setData(ClipboardData(text: item.name));
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text('Адрес скопирован: ${item.name}'),
+                                    duration: const Duration(seconds: 2),
+                                  ),
+                                );
+                              },
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 12,
+                              ),
+                              child: Row(
+                                children: [
+                                  IosSquircleIcon(
+                                    icon: Icons.home_rounded,
+                                    color: accent,
+                                    size: 30,
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          item.name,
+                                          style: TextStyle(
+                                            fontSize: 14.5,
+                                            fontWeight: FontWeight.w500,
+                                            color: cs.onSurface,
+                                          ),
+                                        ),
+                                        if (residents != null && residents > 0) ...[
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            'Жильцов: $residents',
+                                            style: TextStyle(
+                                              fontSize: 12.5,
+                                              color: cs.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Icon(
+                                    Icons.copy_rounded,
+                                    size: 16,
+                                    color: cs.onSurface.withAlpha(95),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    ).whenComplete(searchCtrl.dispose);
+  }
+
+  (String, Color) _statusBadgeFor(BuildContext context, IncidentResponse incident) {
+    if (incident.isScheduledLocal) {
+      return ('Запланирован', AppTheme.systemIndigo);
+    }
+    final isClosed = incident.status == IncidentStatus.resolved ||
+        incident.status == IncidentStatus.closed;
+    if (isClosed) {
+      return (
+        incident.status == IncidentStatus.closed ? 'Закрыт' : 'Решён',
+        AppTheme.green(context),
+      );
+    }
+    if (incident.isOverdue) {
+      return ('Просрочен', AppTheme.orange(context));
+    }
+    if (incident.status == IncidentStatus.inProgress) {
+      return ('В работе', AppTheme.red(context));
+    }
+    return ('Активен', AppTheme.red(context));
+  }
+
+  Widget _buildRefreshAction(BuildContext context) {
+    if (!_refreshing) {
+      return IosCircleIconButton(
+        icon: Icons.refresh_rounded,
+        tooltip: 'Обновить',
+        onPressed: _refresh,
+      );
+    }
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return Tooltip(
+      message: 'Обновление...',
+      child: Container(
+        width: 36,
+        height: 36,
+        decoration: BoxDecoration(
+          color: isDark ? Colors.white.withAlpha(18) : Colors.black.withAlpha(12),
+          shape: BoxShape.circle,
+        ),
+        alignment: Alignment.center,
+        child: SizedBox(
+          width: 16,
+          height: 16,
+          child: CircularProgressIndicator(
+            strokeWidth: 2,
+            color: onSurface.withAlpha(205),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAddAffectedHousesCard(
+    BuildContext context,
+    IncidentResponse incident,
+  ) {
+    final accent = AppTheme.accent(context);
+    final cs = Theme.of(context).colorScheme;
+    return IosGlassCard(
+      onTap: () => _openEdit(incident),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Row(
+        children: [
+          IosSquircleIcon(
+            icon: Icons.apartment_rounded,
+            color: accent,
+            size: 30,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Затронутые дома',
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurface,
+                  ),
+                ),
+                Text(
+                  'Нажмите, чтобы указать дома по котельной',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Icon(Icons.add_circle_outline_rounded, size: 20, color: accent),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final incidentAsync = ref.watch(singleIncidentProvider(widget.incidentId));
+    final currentIncident = incidentAsync.asData?.value;
+    final canEdit = ref
+        .watch(permissionStateProvider)
+        .hasPermission(PermissionKey.incidentUpdate);
+    final statusBadge = currentIncident != null
+        ? _statusBadgeFor(context, currentIncident)
+        : null;
+    final isOfflineTemp = widget.incidentId < 0;
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        title: const Text('Инцидент'),
+        titleSpacing: 8,
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                'Инцидент #${widget.incidentId}',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (statusBadge != null) ...[
+              const SizedBox(width: 8),
+              IosStatusPill(
+                label: statusBadge.$1,
+                color: statusBadge.$2,
+                showDot: true,
+              ),
+            ],
+            if (isOfflineTemp) ...[
+              const SizedBox(width: 6),
+              IosStatusPill(
+                label: 'Офлайн',
+                color: AppTheme.orange(context),
+                icon: Icons.cloud_upload_outlined,
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          if (currentIncident != null && canEdit) ...[
+            IosCircleIconButton(
+              icon: Icons.edit_rounded,
+              tooltip: 'Редактировать инцидент',
+              iconColor: AppTheme.accent(context),
+              onPressed: () => _openEdit(currentIncident),
+            ),
+            const SizedBox(width: 6),
+          ],
+          _buildRefreshAction(context),
+          const SizedBox(width: 6),
+          IosCirclePopupMenuButton<String>(
+            icon: Icons.more_horiz_rounded,
+            tooltip: 'Ещё',
+            onSelected: (action) {
+              switch (action) {
+                case 'copy':
+                  _copyIncidentSummary(currentIncident);
+                case 'chat':
+                  _openFullScreenChat();
+                case 'refresh':
+                  _refresh();
+              }
+            },
+            itemBuilder: (ctx) {
+              final onSurface = Theme.of(ctx).colorScheme.onSurface;
+              return [
+                PopupMenuItem<String>(
+                  value: 'copy',
+                  child: Row(
+                    children: [
+                      Icon(Icons.copy_rounded, size: 18, color: onSurface),
+                      const SizedBox(width: 10),
+                      const Text('Копировать номер и заголовок'),
+                    ],
+                  ),
+                ),
+                PopupMenuItem<String>(
+                  value: 'chat',
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.forum_outlined,
+                        size: 18,
+                        color: AppTheme.accent(ctx),
+                      ),
+                      const SizedBox(width: 10),
+                      const Text('Открыть чат на весь экран'),
+                    ],
+                  ),
+                ),
+                PopupMenuItem<String>(
+                  value: 'refresh',
+                  enabled: !_refreshing,
+                  child: Row(
+                    children: [
+                      Icon(Icons.refresh_rounded, size: 18, color: onSurface),
+                      const SizedBox(width: 10),
+                      const Text('Обновить'),
+                    ],
+                  ),
+                ),
+              ];
+            },
+          ),
+          const SizedBox(width: 12),
+        ],
       ),
       body: incidentAsync.when(
         data: (incident) => RefreshIndicator(
-          onRefresh: () async {
-            // Перезагрузить данные инцидента с сервера
-            try {
-              final service = ref.read(incidentServiceProvider);
-              await service.getIncident(widget.incidentId);
-            } catch (_) {}
-          },
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(16.0),
-            physics: const AlwaysScrollableScrollPhysics(),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 760),
-                child: incident == null
-                    ? const IosEmptyState(
-                        icon: Icons.warning_amber_rounded,
-                        iconColor: Colors.orange,
-                        title: 'Инцидент не найден',
-                      )
-                    : Column(
-              children: [
-                IncidentHeaderCard(
-                  incident: incident,
-                  onStatusToggle: () async {
-                    if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentUpdate)) {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Нет прав на редактирование инцидентов'), backgroundColor: Colors.red),
-                        );
-                      }
-                      return;
-                    }
-                    final canWrite = ref.read(writeAccessProvider);
-                    if (!canWrite) {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text(offlineNotPermittedMessage), backgroundColor: Colors.red),
-                        );
-                      }
-                      return;
-                    }
-                    final service = ref.read(incidentServiceProvider);
-                    final syncRepo = ref.read(syncRepositoryProvider);
-                    final isClosed = incident.status == IncidentStatus.resolved || incident.status == IncidentStatus.closed;
-                    final newStatus = isClosed ? IncidentStatus.open : IncidentStatus.resolved;
+          onRefresh: _refresh,
+          child: incident == null
+              ? IosEmptyState(
+                  icon: Icons.warning_amber_rounded,
+                  iconColor: AppTheme.orange(context),
+                  title: 'Инцидент не найден',
+                  subtitle: 'Возможно, он был удалён или ещё не синхронизирован.',
+                )
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isWide = constraints.maxWidth >= 1020;
+                    final hPad =
+                        AppTheme.pageHorizontalPadding(constraints.maxWidth);
 
-                    try {
-                      final outcome = await offlineAwareWrite(
-                        isOffline: ref.read(isOfflineProvider),
-                        canEditOffline: ref.read(canEditOfflineProvider),
-                        online: () async {
-                          if (isClosed) {
-                            // КРИТИЧНО: При возобновлении используем resumeIncident,
-                            // чтобы отправить finishedAt=null и autoResolveOnFinish=false.
-                            await service.resumeIncident(widget.incidentId);
-                          } else {
-                            await service.updateIncident(widget.incidentId, IncidentUpdate(id: widget.incidentId, status: newStatus));
-                          }
-                        },
-                        // Нет сети — сохраняем оффлайн для синхронизации позже.
-                        // Отправляется только смена статуса: остальные поля
-                        // инцидента не трогаем, чтобы не затереть чужие правки.
-                        offline: () => syncRepo.updateIncidentOffline(
-                          IncidentUpdate(
-                            id: widget.incidentId,
-                            status: newStatus,
-                            resolvedAt: newStatus == IncidentStatus.resolved
-                                ? DateTime.now().toUtc().toIso8601String() : null,
-                          ),
-                          resume: isClosed,
+                    final hasAffectedHouses =
+                        (incident.affectedHouseDetails != null &&
+                            incident.affectedHouseDetails!.isNotEmpty) ||
+                        (incident.affectedHouseIds != null &&
+                            incident.affectedHouseIds!.isNotEmpty);
+
+                    final headerCard = IncidentHeaderCard(
+                      incident: incident,
+                      onStatusToggle:
+                          canEdit ? () => _toggleStatus(incident) : null,
+                      onEdit: canEdit ? () => _openEdit(incident) : null,
+                      isTogglingStatus: _togglingStatus,
+                    );
+
+                    final leftCards = <Widget>[
+                      headerCard,
+                      if (incident.description != null &&
+                          incident.description!.trim().isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        IncidentDescriptionCard(
+                          description: incident.description!,
                         ),
-                      );
-                      if (outcome == WriteOutcome.queued && context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text(offlineSavedMessage),
-                            backgroundColor: Colors.orange,
-                          ),
-                        );
-                      }
-                    } catch (e) {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка обновления статуса: $e')));
-                      }
-                    }
-                  },
-                  onEdit: () {
-                    if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentUpdate)) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Нет прав на редактирование инцидентов'), backgroundColor: Colors.red),
-                      );
-                      return;
-                    }
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => IncidentFormScreen(initialIncident: incident),
+                      ],
+                      if (incident.boilerHouse != null) ...[
+                        const SizedBox(height: 14),
+                        BoilerHouseInfoCard(boilerHouse: incident.boilerHouse!),
+                      ],
+                      if (hasAffectedHouses) ...[
+                        const SizedBox(height: 14),
+                        AffectedHousesCard(
+                          houseIds: incident.affectedHouseIds,
+                          houseDetails: incident.affectedHouseDetails,
+                          onEdit: canEdit ? () => _openEdit(incident) : null,
+                          onShowAll: () => _showAllAffectedHouses(incident),
+                        ),
+                      ] else if (canEdit &&
+                          (incident.boilerHouseId != null ||
+                              incident.boilerHouse != null)) ...[
+                        const SizedBox(height: 14),
+                        _buildAddAffectedHousesCard(context, incident),
+                      ],
+                      if (incident.isGisAppeal) ...[
+                        const SizedBox(height: 14),
+                        GisAppealCard(incident: incident),
+                      ],
+                      const SizedBox(height: 14),
+                      IncidentAttachmentsCard(incidentId: widget.incidentId),
+                      const SizedBox(height: 14),
+                      IncidentPhotosCard(
+                        incidentId: widget.incidentId,
+                        photos: incident.photos ?? [],
                       ),
+                    ];
+
+                    final rightCards = <Widget>[
+                      IncidentChatCard(incidentId: widget.incidentId),
+                      const SizedBox(height: 14),
+                      IncidentActivityCard(incidentId: widget.incidentId),
+                    ];
+
+                    return SingleChildScrollView(
+                      padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 32),
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      child: isWide
+                          ? Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  flex: 6,
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: leftCards,
+                                  ),
+                                ),
+                                const SizedBox(width: 18),
+                                Expanded(
+                                  flex: 5,
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: rightCards,
+                                  ),
+                                ),
+                              ],
+                            )
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                ...leftCards,
+                                const SizedBox(height: 14),
+                                ...rightCards,
+                              ],
+                            ),
                     );
                   },
                 ),
-                const SizedBox(height: 16),
-                if (incident.boilerHouse != null) ...[
-                  BoilerHouseInfoCard(boilerHouse: incident.boilerHouse!),
-                  const SizedBox(height: 16),
-                ],
-                if (incident.affectedHouseIds != null) ...[
-                  AffectedHousesCard(
-                    houseIds: incident.affectedHouseIds!,
-                    houseDetails: incident.affectedHouseDetails,
-                    onShowAll: () {
-                      // TODO: Show list of affected houses
-                    },
-                  ),
-                  const SizedBox(height: 16),
-                ],
-                if (incident.description != null) ...[
-                  IncidentDescriptionCard(description: incident.description!),
-                  const SizedBox(height: 16),
-                ],
-                // Обращение ГИС ЖКХ — только у загруженных из портала.
-                if (incident.isGisAppeal) ...[
-                  GisAppealCard(incident: incident),
-                  const SizedBox(height: 16),
-                ],
-                IncidentChatCard(incidentId: widget.incidentId),
-                const SizedBox(height: 16),
-                // Документы инцидента — рядом с фото: для оператора это
-                // один раздел вложений. Уезжают в ZIP ответа ГИС.
-                IncidentAttachmentsCard(incidentId: widget.incidentId),
-                const SizedBox(height: 16),
-                IncidentPhotosCard(
-                  incidentId: widget.incidentId,
-                  photos: incident.photos ?? [],
-                ),
-                const SizedBox(height: 16),
-                IncidentActivityCard(incidentId: widget.incidentId),
-                const SizedBox(height: 32), // Bottom padding
-              ],
-            ),
-              ),
-            ),
-          ),
         ),
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (err, stack) => IosEmptyState(
@@ -203,9 +657,11 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
           iconColor: AppTheme.red(context),
           title: 'Ошибка загрузки',
           subtitle: '$err',
-          action: FilledButton(
-            onPressed: () => ref.refresh(singleIncidentProvider(widget.incidentId)),
-            child: const Text('Повторить'),
+          action: FilledButton.icon(
+            onPressed: () =>
+                ref.refresh(singleIncidentProvider(widget.incidentId)),
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+            label: const Text('Повторить'),
           ),
         ),
       ),

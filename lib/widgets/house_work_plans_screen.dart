@@ -211,11 +211,11 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
         _saving = false;
         _dirty = false;
       });
-      _toast('План сохранён', AppTheme.successGreen);
+      _toast('План сохранён', AppTheme.green(context));
     } catch (e) {
       if (!mounted) return;
       setState(() => _saving = false);
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), AppTheme.red(context));
     }
   }
 
@@ -255,8 +255,8 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Icon(Icons.warning_amber,
-                              size: 16, color: Colors.orange),
+                          Icon(Icons.warning_amber,
+                              size: 16, color: AppTheme.orange(ctx)),
                           const SizedBox(width: 6),
                           Expanded(
                               child: Text(w,
@@ -295,7 +295,7 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _autoFilling = false);
-      _toast(_errorText(e), AppTheme.errorRed);
+      _toast(_errorText(e), AppTheme.red(context));
     }
   }
 
@@ -335,36 +335,40 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
         title: Text('План работ $_year',
             style: const TextStyle(fontSize: 17)),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.chevron_left),
+          IosCircleIconButton(
+            icon: Icons.chevron_left,
             tooltip: 'Предыдущий год',
             onPressed: _loading ? null : () => _changeYear(-1),
           ),
-          IconButton(
-            icon: const Icon(Icons.chevron_right),
+          const SizedBox(width: 6),
+          IosCircleIconButton(
+            icon: Icons.chevron_right,
             tooltip: 'Следующий год',
             onPressed: _loading ? null : () => _changeYear(1),
           ),
+          const SizedBox(width: 6),
           if (_autoFilling)
             const Padding(
-              padding: EdgeInsets.all(12),
+              padding: EdgeInsets.symmetric(horizontal: 6),
               child: SizedBox(
-                width: 24,
-                height: 24,
+                width: 20,
+                height: 20,
                 child: CircularProgressIndicator(strokeWidth: 2),
               ),
             )
           else
-            IconButton(
-              icon: const Icon(Icons.auto_fix_high),
+            IosCircleIconButton(
+              icon: Icons.auto_fix_high,
               tooltip: 'Автозаполнение',
               onPressed: _loading ? null : _autoFill,
             ),
-          IconButton(
-            icon: const Icon(Icons.add),
+          const SizedBox(width: 6),
+          IosCircleIconButton(
+            icon: Icons.add,
             tooltip: 'Добавить работу',
             onPressed: _loading ? null : () => _showCatalogPicker(),
           ),
+          const SizedBox(width: 12),
         ],
       ),
       body: _loading
@@ -456,8 +460,7 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
 
   Widget _buildList() {
     return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760),
+      child: IosAdaptiveBody(
         child: ListView.separated(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 80),
           itemCount: _items.length,
@@ -487,7 +490,9 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
       isScrollControlled: true,
       useSafeArea: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
       ),
       builder: (ctx) => _CatalogPicker(
         roots: _catalogRoots,
@@ -822,7 +827,7 @@ class _CatalogPickerState extends State<_CatalogPicker> {
                         : Icons.check_box_outline_blank,
                     size: 20,
                     color: selected
-                        ? AppTheme.primaryBlue
+                        ? AppTheme.accent(context)
                         : cs.onSurface.withAlpha(80),
                   ),
                 const SizedBox(width: 8),

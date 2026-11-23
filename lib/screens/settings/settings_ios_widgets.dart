@@ -85,7 +85,7 @@ class SettingsGlassGroup extends StatelessWidget {
         color: surface,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: isDark ? Colors.white.withAlpha(20) : Colors.black.withAlpha(14),
+          color: AppTheme.glassBorder(context),
           width: 0.75,
         ),
         boxShadow: isDark
@@ -186,7 +186,7 @@ class SettingsCategoryIntroCard extends StatelessWidget {
         color: surface,
         borderRadius: BorderRadius.circular(22),
         border: Border.all(
-          color: isDark ? Colors.white.withAlpha(20) : Colors.black.withAlpha(14),
+          color: AppTheme.glassBorder(context),
           width: 0.75,
         ),
         gradient: LinearGradient(
@@ -395,15 +395,13 @@ class SettingsSearchBar extends StatelessWidget {
             height: 44,
             decoration: BoxDecoration(
               color: isDark
-                  ? const Color(0xFF1C1C1E)
+                  ? Theme.of(context).colorScheme.surface
                   : Colors.white,
               borderRadius: BorderRadius.circular(22),
               border: Border.all(
                 color: isSearching
                     ? accent.withAlpha(180)
-                    : (isDark
-                        ? Colors.white.withAlpha(24)
-                        : Colors.black.withAlpha(18)),
+                    : AppTheme.glassBorder(context),
                 width: isSearching ? 1.3 : 0.8,
               ),
               boxShadow: isDark

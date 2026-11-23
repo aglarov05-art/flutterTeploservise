@@ -1,12 +1,13 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/incident_models.dart';
 import '../../models/permission_key.dart';
+import '../../screens/gis_executors_screen.dart';
 import '../../services/gis_executor_service.dart';
 import '../../services/incident_service.dart';
-import '../../screens/gis_executors_screen.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
 import '../ios_ui.dart';
@@ -43,9 +44,11 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     super.initState();
     _answer = TextEditingController(text: widget.incident.gisAnswerText ?? '');
     _execName = TextEditingController(
-        text: widget.incident.gisAnswerExecutorName ?? '');
+      text: widget.incident.gisAnswerExecutorName ?? '',
+    );
     _execGuid = TextEditingController(
-        text: widget.incident.gisAnswerExecutorGuid ?? '');
+      text: widget.incident.gisAnswerExecutorGuid ?? '',
+    );
     for (final c in [_execName, _execGuid]) {
       c.addListener(() {
         if (!_dirty) setState(() => _dirty = true);
@@ -68,9 +71,10 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   }
 
   Future<void> _save() async {
-    if (!ref.read(permissionStateProvider)
+    if (!ref
+        .read(permissionStateProvider)
         .hasPermission(PermissionKey.incidentUpdate)) {
-      _toast('Нет прав на редактирование инцидентов', Colors.red);
+      _toast('Нет прав на редактирование инцидентов', AppTheme.red(context));
       return;
     }
     setState(() => _saving = true);
@@ -88,19 +92,30 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           );
       if (mounted) {
         setState(() => _dirty = false);
-        _toast('Ответ сохранён. Выгрузите его в «ГИС ЖКХ → Ответы на '
-            'обращения»', Colors.green);
+        _toast(
+          'Ответ сохранён. Выгрузите его в «ГИС ЖКХ → Ответы на обращения»',
+          AppTheme.green(context),
+        );
       }
     } on DioException catch (e) {
       final detail = e.response?.data;
-      _toast(
-        detail is Map && detail['detail'] != null
-            ? detail['detail'].toString()
-            : 'Не удалось сохранить ответ',
-        Colors.red,
-      );
+      if (mounted) {
+        _toast(
+          detail is Map && detail['detail'] != null
+              ? detail['detail'].toString()
+              : 'Не удалось сохранить ответ',
+          AppTheme.red(context),
+        );
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _copyText(String text, String label) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) {
+      _toast('$label скопирован', AppTheme.accent(context));
     }
   }
 
@@ -119,197 +134,465 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     return value.isEmpty || value == 'в работе' || value == 'исполнено';
   }
 
+  Color _appealStatusColor(BuildContext context, String? status) {
+    final value = (status ?? '').trim().toLowerCase();
+    if (value == 'исполнено' || value == 'закрыто') {
+      return AppTheme.green(context);
+    }
+    if (value == 'в работе') {
+      return AppTheme.accent(context);
+    }
+    if (value.contains('отказ') || value.contains('отклон')) {
+      return AppTheme.red(context);
+    }
+    if (!_isAnswerable(status)) {
+      return AppTheme.orange(context);
+    }
+    return AppTheme.systemTeal;
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final onSurface = theme.colorScheme.onSurface;
     final inc = widget.incident;
     final sent = inc.gisAnswerAt != null && !_dirty;
+    final hasStatus =
+        inc.gisAppealStatus != null && inc.gisAppealStatus!.trim().isNotEmpty;
+    final metadataRows = _buildMetadataRows(inc);
 
     return IosGlassCard(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(children: [
-            IosSquircleIcon(
-              icon: Icons.mark_email_unread_rounded,
-              color: AppTheme.accent(context),
-              size: 32,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text('Обращение ГИС ЖКХ',
-                  style: theme.textTheme.titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w700)),
-            ),
-            if (inc.gisAppealStatus != null)
-              IosStatusPill(
-                label: inc.gisAppealStatus!,
-                color: AppTheme.accent(context),
+          Row(
+            children: [
+              const IosSquircleIcon(
+                icon: Icons.account_balance_rounded,
+                color: AppTheme.systemTeal,
+                size: 32,
               ),
-          ]),
-          const Divider(height: 20),
-
-            // Реквизиты обращения — только чтение: это данные портала.
-            if (inc.gisAppealNumber != null)
-              _row(Icons.confirmation_number, 'Номер', inc.gisAppealNumber!),
-            if (inc.gisAppealDate != null)
-              _row(Icons.event, 'Дата обращения', _date(inc.gisAppealDate)),
-            if (inc.gisThemeName != null)
-              _row(Icons.topic, 'Тема',
-                  '${inc.gisThemeName}'
-                  '${inc.gisThemeCode != null ? " (код ${inc.gisThemeCode})" : ""}'),
-            if (inc.gisApplicantName != null)
-              _row(Icons.person, 'Заявитель', inc.gisApplicantName!),
-            if (inc.gisApplicantEmail != null)
-              _row(Icons.email, 'E-mail', inc.gisApplicantEmail!),
-            if (inc.gisApplicantPhone != null)
-              _row(Icons.phone, 'Телефон', inc.gisApplicantPhone!),
-            if (inc.gisAddress != null)
-              _row(Icons.location_on, 'Адрес',
-                  '${inc.gisAddress}'
-                  '${(inc.gisPremisesNumber ?? "").isNotEmpty ? ", пом. ${inc.gisPremisesNumber}" : ""}'),
-            if (inc.gisDueDate != null && inc.gisDueDate!.isNotEmpty)
-              _row(Icons.schedule, 'Срок исполнения', inc.gisDueDate!),
-            if ((inc.gisCollective ?? '').toLowerCase() == 'да')
-              _row(Icons.groups, 'Коллективное', 'Да'),
-
-            if ((inc.gisText ?? '').isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Text('Текст обращения',
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Обращение ГИС ЖКХ',
                   style: TextStyle(
-                      fontSize: 12, color: Colors.grey.shade600)),
-              const SizedBox(height: 4),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.grey.withAlpha(25),
-                  borderRadius: BorderRadius.circular(8),
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.25,
+                    color: onSurface,
+                  ),
                 ),
-                child: SelectableText(inc.gisText!,
-                    style: const TextStyle(fontSize: 13)),
               ),
             ],
-
-            // Портал принимает ответ только у обращения в статусе
-            // «В работе» или «Исполнено» (INT043021). Предупреждаем
-            // здесь, а не после отказа портала.
-            if (!_isAnswerable(inc.gisAppealStatus)) ...[
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.orange.withAlpha(30),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.orange.withAlpha(90)),
+          ),
+          if (hasStatus || sent) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (hasStatus)
+                  IosStatusPill(
+                    label: inc.gisAppealStatus!,
+                    color: _appealStatusColor(context, inc.gisAppealStatus),
+                    showDot: true,
+                  ),
+                if (sent)
+                  IosStatusPill(
+                    label: 'Выгружен ${_date(inc.gisAnswerAt)}',
+                    color: AppTheme.green(context),
+                    icon: Icons.check_circle_rounded,
+                  ),
+              ],
+            ),
+          ],
+          if (metadataRows.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Container(
+              decoration: BoxDecoration(
+                color: AppTheme.subtleFill(context),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: AppTheme.glassBorder(context),
+                  width: AppTheme.cardBorderWidth,
                 ),
-                child: Row(children: [
-                  const Icon(Icons.info_outline,
-                      size: 18, color: Colors.orange),
-                  const SizedBox(width: 8),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (int i = 0; i < metadataRows.length; i++) ...[
+                    metadataRows[i],
+                    if (i < metadataRows.length - 1)
+                      Divider(
+                        height: 0.75,
+                        thickness: 0.75,
+                        color: AppTheme.glassBorder(context),
+                        indent: 42,
+                        endIndent: 14,
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+          if ((inc.gisText ?? '').isNotEmpty) ...[
+            const SizedBox(height: 14),
+            _buildAppealTextBlock(context, inc.gisText!),
+          ],
+
+          // Портал принимает ответ только у обращения в статусе
+          // «В работе» или «Исполнено» (INT043021). Предупреждаем
+          // здесь, а не после отказа портала.
+          if (!_isAnswerable(inc.gisAppealStatus)) ...[
+            const SizedBox(height: 14),
+            IosGlassCard(
+              tintColor: AppTheme.orange(context),
+              borderRadius: 14,
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  IosSquircleIcon(
+                    icon: Icons.info_outline_rounded,
+                    color: AppTheme.orange(context),
+                    size: 30,
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       'Обращение в статусе «${inc.gisAppealStatus}». '
                       'Портал примет ответ только после того, как его '
                       'возьмут в работу в личном кабинете ГИС ЖКХ — '
                       'в выгрузку оно пока не попадёт.',
-                      style: const TextStyle(fontSize: 12),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.4,
+                        color: onSurface.withAlpha(220),
+                      ),
                     ),
                   ),
-                ]),
+                ],
               ),
-            ],
-
-            const Divider(height: 24),
-            _answerBlock(theme, sent),
+            ),
           ],
-        ),
+
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: Divider(
+              height: 0.75,
+              thickness: 0.75,
+              color: AppTheme.glassBorder(context),
+            ),
+          ),
+          _answerBlock(theme),
+        ],
+      ),
     );
   }
 
-  Widget _answerBlock(ThemeData theme, bool sent) {
+  List<Widget> _buildMetadataRows(IncidentResponse inc) {
+    final rows = <Widget>[];
+    if (inc.gisAppealNumber != null && inc.gisAppealNumber!.isNotEmpty) {
+      rows.add(
+        IosDetailRow(
+          icon: Icons.confirmation_number_rounded,
+          iconColor: AppTheme.systemTeal,
+          label: 'Номер',
+          value: inc.gisAppealNumber!,
+        ),
+      );
+    }
+    if (inc.gisAppealDate != null && inc.gisAppealDate!.isNotEmpty) {
+      rows.add(
+        IosDetailRow(
+          icon: Icons.event_rounded,
+          label: 'Дата обращения',
+          value: _date(inc.gisAppealDate),
+        ),
+      );
+    }
+    if (inc.gisThemeName != null && inc.gisThemeName!.isNotEmpty) {
+      rows.add(
+        IosDetailRow(
+          icon: Icons.topic_rounded,
+          label: 'Тема',
+          value: '${inc.gisThemeName}'
+              '${inc.gisThemeCode != null ? " (код ${inc.gisThemeCode})" : ""}',
+        ),
+      );
+    }
+    if (inc.gisApplicantName != null && inc.gisApplicantName!.isNotEmpty) {
+      rows.add(
+        IosDetailRow(
+          icon: Icons.person_rounded,
+          label: 'Заявитель',
+          value: inc.gisApplicantName!,
+        ),
+      );
+    }
+    if (inc.gisApplicantEmail != null && inc.gisApplicantEmail!.isNotEmpty) {
+      rows.add(
+        IosDetailRow(
+          icon: Icons.email_rounded,
+          label: 'E-mail',
+          value: inc.gisApplicantEmail!,
+        ),
+      );
+    }
+    if (inc.gisApplicantPhone != null && inc.gisApplicantPhone!.isNotEmpty) {
+      rows.add(
+        IosDetailRow(
+          icon: Icons.phone_rounded,
+          label: 'Телефон',
+          value: inc.gisApplicantPhone!,
+        ),
+      );
+    }
+    if (inc.gisAddress != null && inc.gisAddress!.isNotEmpty) {
+      rows.add(
+        IosDetailRow(
+          icon: Icons.location_on_rounded,
+          label: 'Адрес',
+          value: '${inc.gisAddress}'
+              '${(inc.gisPremisesNumber ?? "").isNotEmpty ? ", пом. ${inc.gisPremisesNumber}" : ""}',
+        ),
+      );
+    }
+    if (inc.gisDueDate != null && inc.gisDueDate!.isNotEmpty) {
+      rows.add(
+        IosDetailRow(
+          icon: Icons.schedule_rounded,
+          iconColor: AppTheme.orange(context),
+          label: 'Срок исполнения',
+          value: inc.gisDueDate!,
+        ),
+      );
+    }
+    if ((inc.gisCollective ?? '').toLowerCase() == 'да') {
+      rows.add(
+        IosDetailRow(
+          icon: Icons.groups_rounded,
+          iconColor: AppTheme.systemIndigo,
+          label: 'Коллективное',
+          value: 'Да',
+        ),
+      );
+    }
+    return rows;
+  }
+
+  Widget _buildAppealTextBlock(BuildContext context, String text) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: AppTheme.cardBorderWidth,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                'ТЕКСТ ОБРАЩЕНИЯ',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.5,
+                  color: onSurface.withAlpha(135),
+                ),
+              ),
+              const Spacer(),
+              IosCircleIconButton(
+                icon: Icons.copy_rounded,
+                tooltip: 'Копировать текст обращения',
+                size: 30,
+                iconSize: 15,
+                onPressed: () => _copyText(text, 'Текст обращения'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          SelectableText(
+            text,
+            style: TextStyle(
+              fontSize: 13.5,
+              height: 1.45,
+              color: onSurface,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _answerBlock(ThemeData theme) {
+    final onSurface = theme.colorScheme.onSurface;
+    final accent = AppTheme.accent(context);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(children: [
-          Text('Ответ на обращение',
-              style: theme.textTheme.titleSmall
-                  ?.copyWith(fontWeight: FontWeight.bold)),
-          const Spacer(),
-          if (sent)
-            Row(children: [
-              const Icon(Icons.check_circle, size: 14, color: Colors.green),
-              const SizedBox(width: 4),
-              Text('выгружен ${_date(widget.incident.gisAnswerAt)}',
-                  style: const TextStyle(fontSize: 11, color: Colors.green)),
-            ]),
-        ]),
-        const SizedBox(height: 8),
+        Row(
+          children: [
+            IosSquircleIcon(
+              icon: Icons.reply_rounded,
+              color: accent,
+              size: 28,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Ответ на обращение',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.2,
+                  color: onSurface,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
         TextField(
           controller: _answer,
           maxLines: 6,
           minLines: 3,
           // Портал ограничивает текст ответа 10 000 символами.
           maxLength: 10000,
-          decoration: const InputDecoration(
+          style: TextStyle(fontSize: 14, color: onSurface, height: 1.4),
+          decoration: InputDecoration(
             hintText: 'Что сделано по обращению — этот текст уйдёт заявителю',
             isDense: true,
+            counterStyle: TextStyle(
+              fontSize: 11.5,
+              color: onSurface.withAlpha(120),
+            ),
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         // Исполнитель выбирается из справочника организации, а GUID
         // подставляется сам: в шаблон уезжает только он (колонка E), а
         // вбивать 36 символов руками в каждое обращение — верный способ
         // получить отказ портала уже после загрузки файла.
         _executorPicker(theme),
-        const SizedBox(height: 4),
-        SwitchListTile.adaptive(
-          contentPadding: EdgeInsets.zero,
-          dense: true,
-          value: _markDone,
-          onChanged: (v) => setState(() {
-            _markDone = v;
-            _dirty = true;
-          }),
-          title: const Text('Отметить обращение исполненным',
-              style: TextStyle(fontSize: 13.5)),
-          subtitle: const Text(
-              'портал закроет обращение после приёма ответа',
-              style: TextStyle(fontSize: 11.5)),
+        const SizedBox(height: 12),
+        Container(
+          decoration: BoxDecoration(
+            color: AppTheme.subtleFill(context),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: AppTheme.glassBorder(context),
+              width: AppTheme.cardBorderWidth,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SwitchListTile.adaptive(
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                dense: true,
+                value: _markDone,
+                onChanged: (v) => setState(() {
+                  _markDone = v;
+                  _dirty = true;
+                }),
+                title: Text(
+                  'Отметить обращение исполненным',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500,
+                    color: onSurface,
+                  ),
+                ),
+                subtitle: Text(
+                  'портал закроет обращение после приёма ответа',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: onSurface.withAlpha(135),
+                  ),
+                ),
+              ),
+              Divider(
+                height: 0.75,
+                thickness: 0.75,
+                color: AppTheme.glassBorder(context),
+                indent: 14,
+                endIndent: 14,
+              ),
+              SwitchListTile.adaptive(
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                dense: true,
+                value: _autoSend,
+                onChanged: (v) => setState(() {
+                  _autoSend = v;
+                  _dirty = true;
+                }),
+                title: Text(
+                  'Отправить ответ заявителю автоматически',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500,
+                    color: onSurface,
+                  ),
+                ),
+                subtitle: Text(
+                  'иначе ответ только добавится, без отправки',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: onSurface.withAlpha(135),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
-        SwitchListTile.adaptive(
-          contentPadding: EdgeInsets.zero,
-          dense: true,
-          value: _autoSend,
-          onChanged: (v) => setState(() {
-            _autoSend = v;
-            _dirty = true;
-          }),
-          title: const Text('Отправить ответ заявителю автоматически',
-              style: TextStyle(fontSize: 13.5)),
-          subtitle: const Text(
-              'иначе ответ только добавится, без отправки',
-              style: TextStyle(fontSize: 11.5)),
-        ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 14),
         SizedBox(
           width: double.infinity,
+          height: 46,
           child: FilledButton.icon(
             onPressed: _saving || !_dirty ? null : _save,
+            style: FilledButton.styleFrom(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
+              ),
+            ),
             icon: _saving
-                ? const SizedBox(
-                    width: 16, height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.save, size: 18),
+                ? SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: theme.colorScheme.onPrimary,
+                    ),
+                  )
+                : const Icon(Icons.save_rounded, size: 18),
             label: Text(_saving ? 'Сохранение…' : 'Сохранить ответ'),
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 8),
         Text(
           'Готовый файл для портала: Настройки → ГИС ЖКХ → '
           '«Ответы на обращения» (выберите период).',
-          style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
+          style: TextStyle(
+            fontSize: 11.5,
+            height: 1.35,
+            color: onSurface.withAlpha(130),
+          ),
         ),
       ],
     );
@@ -321,63 +604,136 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   /// с сервера как есть — фильтровать на клиенте нечего.
   Widget _executorPicker(ThemeData theme) {
     final async = ref.watch(gisExecutorsProvider);
+    final onSurface = theme.colorScheme.onSurface;
+
     return async.when(
-      loading: () => const Padding(
-        padding: EdgeInsets.symmetric(vertical: 8),
-        child: LinearProgressIndicator(),
+      loading: () => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: const LinearProgressIndicator(minHeight: 3),
+        ),
       ),
-      error: (e, _) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Не удалось загрузить исполнителей: $e',
-              style: const TextStyle(fontSize: 12, color: AppTheme.errorRed)),
-          const SizedBox(height: 4),
-          // Запас на случай недоступного справочника: ответ всё равно
-          // можно отправить от текущего пользователя портала.
-          Text('Ответ уйдёт от текущего пользователя портала',
-              style: TextStyle(fontSize: 11, color: Colors.grey.shade500)),
-        ],
+      error: (e, _) => IosGlassCard(
+        tintColor: AppTheme.red(context),
+        borderRadius: 14,
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            IosSquircleIcon(
+              icon: Icons.error_outline_rounded,
+              color: AppTheme.red(context),
+              size: 28,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Не удалось загрузить исполнителей: $e',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: AppTheme.red(context),
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  // Запас на случай недоступного справочника: ответ всё равно
+                  // можно отправить от текущего пользователя портала.
+                  Text(
+                    'Ответ уйдёт от текущего пользователя портала',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: onSurface.withAlpha(140),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
       data: (list) {
         if (list.isEmpty) {
-          return Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: Colors.orange.withAlpha(25),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Column(
+          return IosGlassCard(
+            tintColor: AppTheme.orange(context),
+            borderRadius: 14,
+            padding: const EdgeInsets.all(12),
+            child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Справочник исполнителей пуст',
-                    style: TextStyle(
-                        fontSize: 13, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 2),
-                Text(
-                  'Идентификаторы берутся из личного кабинета портала. '
-                  'Без исполнителя ответ уйдёт от текущего пользователя '
-                  'портала — это тоже допустимо.',
-                  style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                IosSquircleIcon(
+                  icon: Icons.badge_outlined,
+                  color: AppTheme.orange(context),
+                  size: 30,
                 ),
-                const SizedBox(height: 6),
-                // Прямой переход: иначе оператор ищет справочник по
-                // меню, уже находясь в карточке обращения.
-                InkWell(
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                        builder: (_) => const GisExecutorsScreen()),
-                  ),
-                  child: const Row(children: [
-                    Icon(Icons.badge_outlined,
-                        size: 15, color: AppTheme.primaryBlue),
-                    SizedBox(width: 6),
-                    Text('Открыть справочник исполнителей',
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Справочник исполнителей пуст',
                         style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: AppTheme.primaryBlue)),
-                  ]),
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        'Идентификаторы берутся из личного кабинета портала. '
+                        'Без исполнителя ответ уйдёт от текущего пользователя '
+                        'портала — это тоже допустимо.',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.35,
+                          color: onSurface.withAlpha(165),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      // Прямой переход: иначе оператор ищет справочник по
+                      // меню, уже находясь в карточке обращения.
+                      Material(
+                        type: MaterialType.transparency,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const GisExecutorsScreen(),
+                            ),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.open_in_new_rounded,
+                                  size: 15,
+                                  color: AppTheme.accent(context),
+                                ),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    'Открыть справочник исполнителей',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppTheme.accent(context),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -391,18 +747,27 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         final current = _execGuid.text.isEmpty ? null : _execGuid.text;
 
         return DropdownButtonFormField<String?>(
-          initialValue: known ? current : (current == null ? null : '__kept__'),
+          initialValue:
+              known ? current : (current == null ? null : '__kept__'),
           isExpanded: true,
-          decoration: const InputDecoration(
+          borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
+          decoration: InputDecoration(
             labelText: 'Исполнитель',
             helperText: 'Пусто — ответ уйдёт от текущего пользователя портала',
             helperMaxLines: 2,
+            helperStyle: TextStyle(
+              fontSize: 11.5,
+              color: onSurface.withAlpha(130),
+            ),
             isDense: true,
           ),
           items: [
-            const DropdownMenuItem<String?>(
+            DropdownMenuItem<String?>(
               value: null,
-              child: Text('Не указывать', style: TextStyle(fontSize: 13)),
+              child: Text(
+                'Не указывать',
+                style: TextStyle(fontSize: 13.5, color: onSurface),
+              ),
             ),
             if (current != null && !known)
               DropdownMenuItem<String?>(
@@ -410,7 +775,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                 child: Text(
                   '${_execName.text.isEmpty ? "Прежний исполнитель" : _execName.text}'
                   ' (нет в справочнике)',
-                  style: const TextStyle(fontSize: 13),
+                  style: TextStyle(fontSize: 13.5, color: onSurface),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
@@ -421,14 +786,20 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(ex.fullName,
-                        style: const TextStyle(fontSize: 13),
-                        overflow: TextOverflow.ellipsis),
+                    Text(
+                      ex.fullName,
+                      style: TextStyle(fontSize: 13.5, color: onSurface),
+                      overflow: TextOverflow.ellipsis,
+                    ),
                     if (ex.subtitle.isNotEmpty)
-                      Text(ex.subtitle,
-                          style: TextStyle(
-                              fontSize: 10, color: Colors.grey.shade600),
-                          overflow: TextOverflow.ellipsis),
+                      Text(
+                        ex.subtitle,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: onSurface.withAlpha(140),
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                   ],
                 ),
               ),
@@ -451,22 +822,6 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
       },
     );
   }
-
-  Widget _row(IconData icon, String label, String value) => Padding(
-        padding: const EdgeInsets.only(bottom: 6),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(icon, size: 15, color: Colors.grey.shade500),
-            const SizedBox(width: 8),
-            Text('$label: ',
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-            Expanded(
-              child: Text(value, style: const TextStyle(fontSize: 13)),
-            ),
-          ],
-        ),
-      );
 
   /// «08.10.2026» из ISO-даты.
   String _date(String? iso) {

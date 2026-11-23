@@ -4,15 +4,17 @@ import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../models/permission_key.dart';
 import '../../services/base_api_service.dart';
 import '../../services/file_export_helper.dart';
-import '../../utils/safe_filename.dart';
-
+import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/safe_filename.dart';
 import '../ios_ui.dart';
 
 /// Документы инцидента: PDF и прочие файлы к ответу на обращение.
@@ -36,6 +38,8 @@ class IncidentAttachmentsCard extends ConsumerStatefulWidget {
 
 class _IncidentAttachmentsCardState
     extends ConsumerState<IncidentAttachmentsCard> {
+  static final DateFormat _dateFormat = DateFormat('dd.MM.yyyy HH:mm');
+
   List<Map<String, dynamic>> _items = const [];
   bool _loading = true;
   bool _busy = false;
@@ -87,45 +91,39 @@ class _IncidentAttachmentsCardState
       await dio.post('/incidents/${widget.incidentId}/attachments',
           data: form);
       await _load();
-      _toast('Документ приложен', AppTheme.successGreen);
+      if (mounted) _toast('Документ приложен', AppTheme.green(context));
     } on DioException catch (e) {
       final detail = e.response?.data;
-      _toast(
-        detail is Map && detail['detail'] != null
-            ? detail['detail'].toString()
-            : 'Не удалось загрузить документ',
-        AppTheme.errorRed,
-      );
+      if (mounted) {
+        _toast(
+          detail is Map && detail['detail'] != null
+              ? detail['detail'].toString()
+              : 'Не удалось загрузить документ',
+          AppTheme.red(context),
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _remove(Map<String, dynamic> item) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Удалить документ?'),
-        content: Text('«${item['filename']}» больше не уедет в портал.',
-            style: const TextStyle(fontSize: 13)),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Отмена')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Удалить')),
-        ],
-      ),
+    final ok = await showIosConfirmDialog(
+      context,
+      title: 'Удалить документ?',
+      message: '«${item['filename']}» больше не уедет в портал.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
     );
-    if (ok != true) return;
+    if (!ok) return;
     try {
       await ref
           .read(dioProvider)
           .delete('/incidents/${widget.incidentId}/attachments/${item['id']}');
       await _load();
     } catch (_) {
-      _toast('Не удалось удалить', AppTheme.errorRed);
+      if (mounted) _toast('Не удалось удалить', AppTheme.red(context));
     }
   }
 
@@ -162,10 +160,12 @@ class _IncidentAttachmentsCardState
       } else if (detail is Map && detail['detail'] != null) {
         msg = detail['detail'].toString();
       }
-      _toast(msg, AppTheme.errorRed);
+      if (mounted) _toast(msg, AppTheme.red(context));
       return null;
     } catch (e) {
-      _toast('Не удалось скачать документ: $e', AppTheme.errorRed);
+      if (mounted) {
+        _toast('Не удалось скачать документ: $e', AppTheme.red(context));
+      }
       return null;
     } finally {
       if (mounted) setState(() => _openingId = null);
@@ -187,7 +187,9 @@ class _IncidentAttachmentsCardState
     try {
       if (_isDesktop) {
         final ok = await launchUrl(Uri.file(file.path));
-        if (!ok) _toast('Нет программы для открытия файла', AppTheme.errorRed);
+        if (!ok && mounted) {
+          _toast('Нет программы для открытия файла', AppTheme.red(context));
+        }
       } else {
         final box = context.findRenderObject() as RenderBox?;
         await SharePlus.instance.share(ShareParams(
@@ -201,7 +203,9 @@ class _IncidentAttachmentsCardState
         ));
       }
     } catch (e) {
-      _toast('Не удалось открыть документ: $e', AppTheme.errorRed);
+      if (mounted) {
+        _toast('Не удалось открыть документ: $e', AppTheme.red(context));
+      }
     }
   }
 
@@ -215,9 +219,9 @@ class _IncidentAttachmentsCardState
         fileName: item['filename']?.toString() ?? 'document',
         mimeType: item['content_type']?.toString(),
       );
-      if (saved != null) _toast('Сохранено', AppTheme.successGreen);
+      if (saved != null && mounted) _toast('Сохранено', AppTheme.green(context));
     } catch (e) {
-      _toast('Не удалось сохранить: $e', AppTheme.errorRed);
+      if (mounted) _toast('Не удалось сохранить: $e', AppTheme.red(context));
     }
   }
 
@@ -231,149 +235,366 @@ class _IncidentAttachmentsCardState
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final onSurface = theme.colorScheme.onSurface;
     final accent = AppTheme.accent(context);
+    final perms = ref.watch(permissionStateProvider);
+    final canUpload =
+        !perms.isLoaded || perms.hasPermission(PermissionKey.photoCreate);
+    final canDelete =
+        !perms.isLoaded || perms.hasPermission(PermissionKey.photoDelete);
+
     return IosGlassCard(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(children: [
-            IosSquircleIcon(
-              icon: Icons.attach_file_rounded,
-              color: accent,
-              size: 30,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text('Документы инцидента',
-                  style: theme.textTheme.titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w700)),
-            ),
-            if (_busy)
-              const SizedBox(
-                  width: 20, height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2))
-            else
-              IosCircleIconButton(
-                icon: Icons.add_rounded,
-                iconColor: accent,
-                tooltip: 'Добавить документ',
-                size: 34,
-                onPressed: _add,
+          Row(
+            children: [
+              IosSquircleIcon(
+                icon: Icons.attach_file_rounded,
+                color: accent,
+                size: 32,
               ),
-          ]),
-          const SizedBox(height: 6),
-          Text(
-            'Уедут в портал вместе с ответом на обращение (ZIP-архив)',
-            style: TextStyle(fontSize: 11.5, color: theme.colorScheme.onSurface.withAlpha(135)),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            'Документы инцидента',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        if (_items.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          IosStatusPill(
+                            label: '${_items.length}',
+                            color: accent,
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Уйдут в портал вместе с ответом (ZIP-архив)',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: onSurface.withAlpha(140),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (canUpload) ...[
+                const SizedBox(width: 8),
+                if (_busy)
+                  SizedBox(
+                    width: 34,
+                    height: 34,
+                    child: Center(
+                      child: SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: accent,
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  IosCircleIconButton(
+                    icon: Icons.add_rounded,
+                    iconColor: accent,
+                    tooltip: 'Прикрепить файл',
+                    size: 34,
+                    iconSize: 20,
+                    onPressed: _add,
+                  ),
+              ],
+            ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           if (_loading)
-            const Center(
+            Center(
               child: Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
+                padding: const EdgeInsets.symmetric(vertical: 20),
                 child: SizedBox(
-                    width: 22, height: 22,
-                    child: CircularProgressIndicator(strokeWidth: 2)),
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: accent,
+                  ),
+                ),
               ),
             )
           else if (_items.isEmpty)
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                child: Column(children: [
-                  Text('Нет документов',
-                      style: TextStyle(color: theme.colorScheme.onSurface.withAlpha(135), fontSize: 14)),
-                  const SizedBox(height: 6),
-                  TextButton(
-                    onPressed: _add,
-                    child: const Text('Выбрать файл'),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'PDF, DOC, XLS, JPEG, TIFF, ZIP. PNG тоже можно — '
-                    'при выгрузке он станет JPEG, портал PNG не принимает.',
-                    textAlign: TextAlign.center,
-                    style:
-                        TextStyle(fontSize: 11, color: theme.colorScheme.onSurface.withAlpha(120)),
-                  ),
-                ]),
-              ),
-            )
+            _buildEmptyState(context, isDark, onSurface, accent, canUpload)
           else
-            ..._items.map(_tile),
+            _buildFileList(context, canDelete),
         ],
       ),
     );
   }
 
-  Widget _tile(Map<String, dynamic> item) {
-    final name = item['filename']?.toString() ?? 'Документ';
-    final loading = _openingId != null && _openingId == item['id'];
-    final locked = _openingId != null;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(children: [
-        Expanded(
-          child: InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: locked ? null : () => _open(item),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(children: [
-                if (loading)
-                  const SizedBox(
-                      width: 20, height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2))
-                else
-                  Icon(_icon(name), size: 20, color: Colors.blue.shade400),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(name,
-                          style: const TextStyle(
-                              fontSize: 13, color: AppTheme.primaryBlue),
-                          overflow: TextOverflow.ellipsis),
-                      Text(_size(item['file_size']),
-                          style: TextStyle(
-                              fontSize: 11, color: Colors.grey.shade500)),
-                    ],
-                  ),
-                ),
-              ]),
+  Widget _buildEmptyState(
+    BuildContext context,
+    bool isDark,
+    Color onSurface,
+    Color accent,
+    bool canUpload,
+  ) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+      decoration: BoxDecoration(
+        color: AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: AppTheme.cardBorderWidth,
+        ),
+      ),
+      child: Column(
+        children: [
+          IosSquircleIcon(
+            icon: Icons.upload_file_rounded,
+            color: accent,
+            size: 42,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Нет прикреплённых документов',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w600,
+              color: onSurface,
+              letterSpacing: -0.15,
             ),
           ),
-        ),
-        IconButton(
-          tooltip: 'Сохранить',
-          icon: Icon(Icons.download_rounded,
-              size: 20, color: Colors.blue.shade300),
-          onPressed: locked ? null : () => _save(item),
-          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-          padding: EdgeInsets.zero,
-        ),
-        IconButton(
-          tooltip: 'Удалить',
-          icon: Icon(Icons.delete_outline,
-              size: 20, color: Colors.red.shade300),
-          onPressed: () => _remove(item),
-          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-          padding: EdgeInsets.zero,
-        ),
-      ]),
+          const SizedBox(height: 4),
+          Text(
+            'PDF, DOC, XLS, JPEG, TIFF, ZIP. PNG конвертируется в JPEG при выгрузке.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.35,
+              color: onSurface.withAlpha(135),
+            ),
+          ),
+          if (canUpload) ...[
+            const SizedBox(height: 14),
+            FilledButton.tonalIcon(
+              onPressed: _busy ? null : _add,
+              style: FilledButton.styleFrom(
+                backgroundColor: accent.withAlpha(isDark ? 42 : 26),
+                foregroundColor: accent,
+                elevation: 0,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                visualDensity: VisualDensity.compact,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                textStyle: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              icon: const Icon(Icons.attach_file_rounded, size: 17),
+              label: const Text('Прикрепить файл'),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
-  IconData _icon(String name) {
+  Widget _buildFileList(BuildContext context, bool canDelete) {
+    final borderColor = AppTheme.glassBorder(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: borderColor,
+          width: AppTheme.cardBorderWidth,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          for (int i = 0; i < _items.length; i++) ...[
+            _tile(_items[i], canDelete: canDelete),
+            if (i < _items.length - 1)
+              Divider(
+                height: 0.75,
+                thickness: 0.75,
+                indent: 58,
+                endIndent: 12,
+                color: borderColor,
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _tile(Map<String, dynamic> item, {required bool canDelete}) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final name = item['filename']?.toString() ?? 'Документ';
+    final loading = _openingId != null && _openingId == item['id'];
+    final locked = _openingId != null;
+    final accent = AppTheme.accent(context);
+    final fileVisual = _fileVisual(context, name);
+    final sizeText = _size(item['file_size']);
+    final dateText = _formatDate(item['created_at'] ?? item['uploaded_at']);
+    final metadata =
+        dateText != null ? '$sizeText · $dateText' : sizeText;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: locked ? null : () => _open(item),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              IosSquircleIcon(
+                icon: fileVisual.icon,
+                color: fileVisual.color,
+                size: 36,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Tooltip(
+                      message: name,
+                      child: Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: onSurface,
+                          letterSpacing: -0.1,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      metadata,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: onSurface.withAlpha(135),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (loading)
+                Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    color: accent.withAlpha(24),
+                    shape: BoxShape.circle,
+                  ),
+                  alignment: Alignment.center,
+                  child: SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: accent,
+                    ),
+                  ),
+                )
+              else
+                IosCircleIconButton(
+                  icon: Icons.open_in_new_rounded,
+                  iconColor: accent,
+                  tooltip: _isDesktop ? 'Открыть' : 'Открыть / Поделиться',
+                  size: 32,
+                  iconSize: 16,
+                  onPressed: locked ? null : () => _open(item),
+                ),
+              const SizedBox(width: 6),
+              IosCircleIconButton(
+                icon: _isDesktop
+                    ? Icons.download_rounded
+                    : Icons.ios_share_rounded,
+                iconColor: accent,
+                tooltip: _isDesktop ? 'Сохранить' : 'Сохранить / Поделиться',
+                size: 32,
+                iconSize: 16,
+                onPressed: locked ? null : () => _save(item),
+              ),
+              if (canDelete) ...[
+                const SizedBox(width: 6),
+                IosCircleIconButton(
+                  icon: Icons.delete_outline_rounded,
+                  iconColor: AppTheme.red(context),
+                  tooltip: 'Удалить',
+                  size: 32,
+                  iconSize: 16,
+                  onPressed: locked ? null : () => _remove(item),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  ({IconData icon, Color color}) _fileVisual(
+    BuildContext context,
+    String name,
+  ) {
     final lower = name.toLowerCase();
-    if (lower.endsWith('.pdf')) return Icons.picture_as_pdf;
-    if (lower.endsWith('.zip')) return Icons.folder_zip;
-    if (RegExp(r'\.(jpe?g|png|webp|tiff?)$').hasMatch(lower)) {
-      return Icons.image;
+    if (lower.endsWith('.pdf')) {
+      return (icon: Icons.picture_as_pdf_rounded, color: AppTheme.red(context));
     }
-    return Icons.description;
+    if (RegExp(r'\.(docx?|rtf)$').hasMatch(lower)) {
+      return (icon: Icons.description_rounded, color: AppTheme.accent(context));
+    }
+    if (RegExp(r'\.(xlsx?|csv)$').hasMatch(lower)) {
+      return (icon: Icons.table_chart_rounded, color: AppTheme.green(context));
+    }
+    if (RegExp(r'\.(zip|rar|7z)$').hasMatch(lower)) {
+      return (icon: Icons.folder_zip_rounded, color: AppTheme.orange(context));
+    }
+    if (RegExp(r'\.(jpe?g|png|webp|tiff?)$').hasMatch(lower)) {
+      return (icon: Icons.image_rounded, color: AppTheme.systemPurple);
+    }
+    return (
+      icon: Icons.insert_drive_file_rounded,
+      color: AppTheme.systemIndigo,
+    );
+  }
+
+  String? _formatDate(dynamic raw) {
+    if (raw == null) return null;
+    final parsed = DateTime.tryParse(raw.toString());
+    if (parsed == null) return null;
+    return _dateFormat.format(parsed.toLocal());
   }
 
   String _size(dynamic bytes) {

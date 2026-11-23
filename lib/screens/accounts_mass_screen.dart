@@ -329,30 +329,18 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
       return;
     }
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Убрать дубли?'),
-        content: Text(
-          'Будет удалено ${plan.wouldRemove} лишних записей '
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: 'Убрать дубли?',
+      message: 'Будет удалено ${plan.wouldRemove} лишних записей '
           'по ${plan.groupsTotal} адресам.\n\n'
           'Это адресная база для кнопки «Копировать из…». Дома '
           'котельных, дома со счетами, подъездами и инцидентами не '
           'затрагиваются — на каждый адрес останется одна запись.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Убрать'),
-          ),
-        ],
-      ),
+      confirmLabel: 'Убрать',
+      icon: Icons.cleaning_services_rounded,
     );
-    if (confirmed != true) return;
+    if (!confirmed) return;
 
     setState(() => _busy = true);
     try {
@@ -404,7 +392,17 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Удалить лицевые счета?'),
+        title: Row(
+          children: [
+            IosSquircleIcon(
+              icon: Icons.delete_sweep_rounded,
+              color: AppTheme.red(ctx),
+              size: 32,
+            ),
+            const SizedBox(width: 12),
+            const Expanded(child: Text('Удалить лицевые счета?')),
+          ],
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -422,7 +420,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: AppTheme.errorRed.withAlpha(28),
+                color: AppTheme.red(ctx).withAlpha(28),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Text(
@@ -444,8 +442,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
             child: const Text('Отмена'),
           ),
           FilledButton(
-            style:
-                FilledButton.styleFrom(backgroundColor: AppTheme.errorRed),
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Удалить'),
           ),
@@ -526,7 +523,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: AppTheme.warningOrange.withAlpha(28),
+                  color: AppTheme.orange(ctx).withAlpha(28),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Column(
@@ -572,7 +569,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
           FilledButton(
             style: replacing
                 ? FilledButton.styleFrom(
-                    backgroundColor: AppTheme.warningOrange)
+                    backgroundColor: AppTheme.orange(ctx))
                 : null,
             onPressed: () => Navigator.pop(ctx, true),
             child: Text(replacing ? 'Заменить' : 'Создать'),
@@ -654,11 +651,12 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
       appBar: AppBar(
         title: const Text('Лицевые счета по квартирам'),
         actions: [
-          IconButton(
+          IosCircleIconButton(
             tooltip: 'Обновить список домов',
-            icon: const Icon(Icons.refresh),
+            icon: Icons.refresh_rounded,
             onPressed: _busy ? null : _load,
           ),
+          const SizedBox(width: 12),
         ],
       ),
       body: _loading
@@ -688,8 +686,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
 
   Widget _buildBody(bool canCreate) {
     return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 800),
+      child: IosAdaptiveBody(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
           children: [
@@ -1117,7 +1114,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
             if (house.hasAccounts) 'счетов ${house.accountsCount}',
           ].join(' • ');
 
-    return CheckboxListTile(
+    return SwitchListTile.adaptive(
       dense: true,
       controlAffinity: ListTileControlAffinity.leading,
       value: _selected.contains(house.id),
@@ -1130,7 +1127,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
         style: TextStyle(
           fontSize: 11,
           color: ok
-              ? (clearing ? AppTheme.errorRed : cs.onSurface.withAlpha(140))
+              ? (clearing ? AppTheme.red(context) : cs.onSurface.withAlpha(140))
               : cs.onSurface.withAlpha(90),
         ),
       ),
@@ -1139,7 +1136,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
               ? Chip(
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
-                  backgroundColor: AppTheme.errorRed.withAlpha(28),
+                  backgroundColor: AppTheme.red(context).withAlpha(28),
                   label: Text('−${house.accountsCount}',
                       style: const TextStyle(fontSize: 11)),
                 )
@@ -1152,7 +1149,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
                   style: const TextStyle(fontSize: 11)),
             )
           : (house.hasAccounts
-              ? Icon(Icons.check_circle, size: 18, color: AppTheme.successGreen)
+              ? Icon(Icons.check_circle, size: 18, color: AppTheme.green(context))
               : null),
     );
   }
@@ -1268,15 +1265,15 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
             ),
           ),
           if (on)
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Icon(Icons.shield_outlined,
-                      size: 16, color: AppTheme.successGreen),
-                  SizedBox(width: 8),
-                  Expanded(
+                      size: 16, color: AppTheme.green(context)),
+                  const SizedBox(width: 8),
+                  const Expanded(
                     child: Text(
                       'Счёт, по которому уже были платежи, квитанции или '
                       'кассовые операции, НЕ удаляется — он обновляется '
@@ -1322,8 +1319,8 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
             Text(
               'Без адреса дома: ${parsed.withoutAddress} строк — '
               'выберите дом для них ниже',
-              style: const TextStyle(
-                  fontSize: 12, color: AppTheme.warningOrange),
+              style: TextStyle(
+                  fontSize: 12, color: AppTheme.orange(context)),
             ),
             const SizedBox(height: 8),
             _buildDefaultHousePicker(),
@@ -1333,7 +1330,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
             CopyableReasons(
               title: 'Замечания разбора',
               items: parsed.warnings,
-              accent: AppTheme.warningOrange,
+              accent: AppTheme.orange(context),
             ),
           ],
         ],
@@ -1560,8 +1557,8 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
                 result.dryRun
                     ? 'Будет удалено: ${result.deleted}'
                     : 'Удалено: ${result.deleted}',
-                style: const TextStyle(
-                    fontSize: 13, color: AppTheme.warningOrange),
+                style: TextStyle(
+                    fontSize: 13, color: AppTheme.orange(context)),
               ),
             if (result.deletedAbsent > 0)
               Text(
@@ -1606,10 +1603,10 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
             Text(
               'Не нашлось домов по адресам: '
               '${result.unresolvedAddresses.length}',
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
-                  color: AppTheme.warningOrange),
+                  color: AppTheme.orange(context)),
             ),
             const SizedBox(height: 4),
             // ПРИЧИНА РЯДОМ С АДРЕСОМ, а не общей подсказкой внизу.
@@ -1677,10 +1674,10 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
           if (failed.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text('Не обработаны',
-                style: const TextStyle(
+                style: TextStyle(
                     fontWeight: FontWeight.w600,
                     fontSize: 12,
-                    color: AppTheme.warningOrange)),
+                    color: AppTheme.orange(context))),
             for (final h in failed.take(8))
               Padding(
                 padding: const EdgeInsets.only(bottom: 2),
@@ -1725,8 +1722,8 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
           if (result.keptWithHistory > 0)
             Text(
               'Сохранено (есть платежи): ${result.keptWithHistory}',
-              style: const TextStyle(
-                  fontSize: 13, color: AppTheme.warningOrange),
+              style: TextStyle(
+                  fontSize: 13, color: AppTheme.orange(context)),
             ),
           if (result.warnings.isNotEmpty) ...[
             const SizedBox(height: 8),
@@ -1762,8 +1759,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
         top: false,
         child: Center(
           heightFactor: 1,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 800),
+          child: IosAdaptiveBody(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
               child: Column(

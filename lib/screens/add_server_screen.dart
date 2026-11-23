@@ -118,8 +118,7 @@ class _AddServerScreenState extends ConsumerState<AddServerScreen> {
         onTap: () => FocusScope.of(context).unfocus(),
         child: Align(
           alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 560),
+          child: IosAdaptiveBody(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
               child: Column(

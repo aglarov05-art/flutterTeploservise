@@ -200,80 +200,70 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Dialog(
-      backgroundColor: Colors.transparent,
+    return IosDialogShell(
+      maxWidth: 600,
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 32),
-      child: Container(
-        width: 520,
-        decoration: BoxDecoration(
-          color: cs.surface,
-          borderRadius: BorderRadius.circular(AppTheme.sheetCornerRadius),
-          border: Border.all(color: AppTheme.glassBorder(context), width: 0.8),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          children: [
-            IosSheetHeader(
-              title: 'Выбрать дом',
-              subtitle: _isOfflineMode ? 'Офлайн — поиск по локальной базе' : null,
-              icon: Icons.home_work_rounded,
-              iconColor: AppTheme.accent(context),
-              showHandle: false,
-            ),
-            if (_isOfflineMode)
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                color: AppTheme.orange(context).withAlpha(28),
-                child: Row(
-                  children: [
-                    Icon(Icons.wifi_off_rounded, size: 16, color: AppTheme.orange(context)),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Оффлайн — поиск по локальной базе',
-                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppTheme.orange(context)),
-                      ),
+      child: Column(
+        children: [
+          IosSheetHeader(
+            title: 'Выбрать дом',
+            subtitle: _isOfflineMode ? 'Офлайн — поиск по локальной базе' : null,
+            icon: Icons.home_work_rounded,
+            iconColor: AppTheme.accent(context),
+            showHandle: false,
+          ),
+          if (_isOfflineMode)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              color: AppTheme.orange(context).withAlpha(28),
+              child: Row(
+                children: [
+                  Icon(Icons.wifi_off_rounded, size: 16, color: AppTheme.orange(context)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Оффлайн — поиск по локальной базе',
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppTheme.orange(context)),
                     ),
-                  ],
-                ),
-              ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-              child: IosSearchBar(
-                controller: _searchController,
-                hintText: 'Поиск по дому / УК / ЛС...',
-                onChanged: _onSearchChanged,
-                onClear: () => _onSearchChanged(''),
+                  ),
+                ],
               ),
             ),
-            Expanded(
-              child: _isLoading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _houses.isEmpty
-                      ? const IosEmptyState(
-                          icon: Icons.home_work_outlined,
-                          title: 'Дома не найдены',
-                          subtitle: 'Попробуйте изменить запрос поиска',
-                        )
-                      : ListView.builder(
-                          controller: _scrollController,
-                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                          itemCount: _houses.length + (_hasMore ? 1 : 0),
-                          itemBuilder: (context, index) {
-                            if (index == _houses.length) {
-                              return const Padding(
-                                padding: EdgeInsets.symmetric(vertical: 16),
-                                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-                              );
-                            }
-                            return _buildHouseCard(_houses[index]);
-                          },
-                        ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+            child: IosSearchBar(
+              controller: _searchController,
+              hintText: 'Поиск по дому / УК / ЛС...',
+              onChanged: _onSearchChanged,
+              onClear: () => _onSearchChanged(''),
             ),
-          ],
-        ),
+          ),
+          Expanded(
+            child: _isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : _houses.isEmpty
+                    ? const IosEmptyState(
+                        icon: Icons.home_work_outlined,
+                        title: 'Дома не найдены',
+                        subtitle: 'Попробуйте изменить запрос поиска',
+                      )
+                    : ListView.builder(
+                        controller: _scrollController,
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                        itemCount: _houses.length + (_hasMore ? 1 : 0),
+                        itemBuilder: (context, index) {
+                          if (index == _houses.length) {
+                            return const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 16),
+                              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                            );
+                          }
+                          return _buildHouseCard(_houses[index]);
+                        },
+                      ),
+          ),
+        ],
       ),
     );
   }
