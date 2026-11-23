@@ -96,4 +96,39 @@ void main() {
       expect(formatPaymentExportError(errTimeout), contains('Превышено время ожидания'));
     });
   });
+
+  group('detectExportExtension & formatDownloadProgress', () {
+    test('переключает расширение на zip, если сервер отдал многотомный ZIP вместо PDF/DOCX', () {
+      expect(
+        detectExportExtension(
+          fallbackExt: 'pdf',
+          contentType: 'application/zip',
+          contentDisposition: 'attachment; filename=dosudebnoye_20261123.zip',
+        ),
+        'zip',
+      );
+      expect(
+        detectExportExtension(
+          fallbackExt: 'docx',
+          contentType: 'application/zip',
+        ),
+        'zip',
+      );
+      expect(
+        detectExportExtension(
+          fallbackExt: 'pdf',
+          contentType: 'application/pdf',
+          contentDisposition: 'attachment; filename=dosudebnoye_20261123.pdf',
+        ),
+        'pdf',
+      );
+    });
+
+    test('форматирует прогресс загрузки в Б / КБ / МБ', () {
+      expect(formatDownloadProgress(512), '512 Б');
+      expect(formatDownloadProgress(2048), '2 КБ');
+      expect(formatDownloadProgress(5 * 1024 * 1024), '5.0 МБ');
+      expect(formatDownloadProgress(150 * 1024 * 1024), '150 МБ');
+    });
+  });
 }

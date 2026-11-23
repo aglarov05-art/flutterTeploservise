@@ -28,6 +28,48 @@ String sanitizeExportField(String? value, {bool keepNewlines = false}) {
   return noCtrl.replaceAll(RegExp(r'[\t\n]+'), ' ').trim();
 }
 
+/// Определяет реальное расширение файла по заголовкам ответа сервера.
+///
+/// При больших выгрузках (сотни/тысячи должников) досудебные и объединённый
+/// судебный приказ автоматически отдаются потоковым `.zip`-архивом из PDF/DOCX
+/// томов — клиент должен сохранить файл именно как `.zip`, а не `.pdf`/`.docx`.
+String detectExportExtension({
+  required String fallbackExt,
+  String? contentType,
+  String? contentDisposition,
+}) {
+  if (contentDisposition != null && contentDisposition.isNotEmpty) {
+    final match = RegExp(
+      r'''filename\*?=(?:UTF-8''|")?[^";\s]+\.([a-zA-Z0-9]{2,5})''',
+      caseSensitive: false,
+    ).firstMatch(contentDisposition);
+    if (match != null) {
+      final fromName = match.group(1)!.toLowerCase();
+      if (const {'zip', 'pdf', 'docx', 'xlsx', 'xml', 'json'}.contains(fromName)) {
+        return fromName;
+      }
+    }
+  }
+  final ct = (contentType ?? '').toLowerCase();
+  if (ct.contains('application/zip')) return 'zip';
+  if (ct.contains('application/pdf')) return 'pdf';
+  if (ct.contains('wordprocessingml')) return 'docx';
+  if (ct.contains('spreadsheetml')) return 'xlsx';
+  if (ct.contains('application/xml') || ct.contains('text/xml')) return 'xml';
+  if (ct.contains('application/json')) return 'json';
+  return fallbackExt;
+}
+
+/// Форматирует объём скачанных байт для индикатора потоковой загрузки.
+String formatDownloadProgress(int bytes) {
+  if (bytes < 1024) return '$bytes Б';
+  if (bytes < 1024 * 1024) {
+    return '${(bytes / 1024).toStringAsFixed(0)} КБ';
+  }
+  final mb = bytes / (1024 * 1024);
+  return '${mb.toStringAsFixed(mb >= 100 ? 0 : 1)} МБ';
+}
+
 /// MIME-тип для экспортируемого файла (мобильный Share Sheet).
 String exportMimeTypeForExt(String ext) {
   switch (ext) {
@@ -215,6 +257,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   // Экспорт
   bool _isExporting = false;
+  int _exportReceivedBytes = 0;
 
   // Debounce таймер
   Timer? _searchDebounce;
@@ -341,7 +384,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     }
 
     final extMap = {'excel': 'xlsx', 'baosna-xml': 'xml', 'baosna-json': 'json', 'baosna-xls': 'xlsx'};
-    final ext = isCourtOrder
+    final fallbackExt = isCourtOrder
         ? (extraParams['output_format'] == 'single' ? 'docx' : 'zip')
         : (extMap[format] ?? 'pdf');
     final namePrefix = {
@@ -354,36 +397,83 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       'obshee-dosudebnoye': 'obshee_dosudebnoye',
       'court-order': 'court_orders',
     }[format] ?? 'export';
-    final defaultName = '${namePrefix}_${DateTime.now().millisecondsSinceEpoch}.$ext';
+    final stamp = DateTime.now().millisecondsSinceEpoch;
 
-    setState(() => _isExporting = true);
+    setState(() {
+      _isExporting = true;
+      _exportReceivedBytes = 0;
+    });
+
+    File? tempDownloadFile;
+    var lastProgressUiUpdate = DateTime.fromMillisecondsSinceEpoch(0);
     try {
       final dio = ref.read(dioProvider);
       final params = _buildQueryParams();
       params.addAll(extraParams);
 
-      final response = await dio.get(
+      // Потоковая загрузка напрямую на диск — не держит сотни МБ в RAM
+      // даже на выгрузках в 100 000+ должников.
+      final tempDir = await getTemporaryDirectory();
+      tempDownloadFile = File('${tempDir.path}/${namePrefix}_$stamp.part');
+
+      final response = await dio.download(
         '/payment-documents/export/$format',
+        tempDownloadFile.path,
         queryParameters: params,
+        deleteOnError: true,
         options: Options(
-          responseType: ResponseType.bytes,
-          // Генерация DOCX/ZIP (судебные приказы, досудебные) — потоковая:
-          // при большом числе должников даём запас до 15 мин (под nginx 900с)
-          // и обходим offline-кэш при ручном экспорте.
-          receiveTimeout: const Duration(minutes: 15),
+          // Per-chunk таймаут: пока сервер шлёт чанки, даже 100 000 должников
+          // догружаются без обрыва; 401 идёт в AuthInterceptor для refresh.
+          receiveTimeout: const Duration(minutes: 30),
           extra: const {offlineBypassExtraKey: true},
+          validateStatus: (code) => code != null && code != 401,
         ),
+        onReceiveProgress: (received, _) {
+          final now = DateTime.now();
+          if (mounted &&
+              now.difference(lastProgressUiUpdate).inMilliseconds >= 250) {
+            lastProgressUiUpdate = now;
+            setState(() => _exportReceivedBytes = received);
+          }
+        },
       );
 
-      if (response.statusCode != 200) return;
+      final statusCode = response.statusCode ?? 0;
+      if (statusCode != 200) {
+        List<int>? errorBytes;
+        if (await tempDownloadFile.exists()) {
+          final len = await tempDownloadFile.length();
+          if (len > 0 && len <= 65536) {
+            errorBytes = await tempDownloadFile.readAsBytes();
+          }
+        }
+        throw DioException(
+          requestOptions: response.requestOptions,
+          response: Response(
+            requestOptions: response.requestOptions,
+            statusCode: statusCode,
+            data: errorBytes,
+            headers: response.headers,
+          ),
+          type: DioExceptionType.badResponse,
+        );
+      }
 
-      final bytes = response.data as List<int>;
+      // Определяем реальное расширение из заголовков сервера:
+      // большие досудебные и объединённый приказ приходят как .zip с томами.
+      final actualExt = detectExportExtension(
+        fallbackExt: fallbackExt,
+        contentType: response.headers.value(Headers.contentTypeHeader),
+        contentDisposition: response.headers.value('content-disposition'),
+      );
+      final defaultName = '${namePrefix}_$stamp.$actualExt';
 
-      // iOS/Android: сохраняем в temp и шарим через Share Sheet
+      // iOS/Android: переименовываем temp-файл с правильным расширением и шарим
       if (Platform.isIOS || Platform.isAndroid) {
-        final tempDir = await getTemporaryDirectory();
-        final tempFile = File('${tempDir.path}/$defaultName');
-        await tempFile.writeAsBytes(bytes);
+        final shareFile = File('${tempDir.path}/$defaultName');
+        if (await shareFile.exists()) await shareFile.delete();
+        await tempDownloadFile.rename(shareFile.path);
+        tempDownloadFile = null; // файл остаётся для Share Sheet
 
         if (!mounted) return;
         final box = context.findRenderObject() as RenderBox?;
@@ -392,7 +482,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             : const Rect.fromLTWH(0, 0, 100, 100);
         await SharePlus.instance.share(
           ShareParams(
-            files: [XFile(tempFile.path, mimeType: exportMimeTypeForExt(ext))],
+            files: [XFile(shareFile.path, mimeType: exportMimeTypeForExt(actualExt))],
             subject: defaultName,
             sharePositionOrigin: shareOrigin,
           ),
@@ -400,7 +490,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         return;
       }
 
-      // macOS / Windows / Linux: диалог «Сохранить как»
+      // macOS / Windows / Linux: диалог «Сохранить как» + копирование без загрузки в RAM
       String? savePath;
       try {
         savePath = await FilePicker.saveFile(
@@ -416,8 +506,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
       if (savePath == null) return;
 
-      final filePath = savePath.endsWith('.$ext') ? savePath : '$savePath.$ext';
-      await File(filePath).writeAsBytes(bytes);
+      final filePath = savePath.endsWith('.$actualExt') ? savePath : '$savePath.$actualExt';
+      await tempDownloadFile.copy(filePath);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -447,8 +537,18 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         );
       }
     } finally {
+      if (tempDownloadFile != null) {
+        try {
+          if (await tempDownloadFile.exists()) {
+            await tempDownloadFile.delete();
+          }
+        } catch (_) {}
+      }
       if (mounted) {
-        setState(() => _isExporting = false);
+        setState(() {
+          _isExporting = false;
+          _exportReceivedBytes = 0;
+        });
       }
     }
   }
@@ -1288,7 +1388,16 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             ),
             const SizedBox(width: 6),
           ],
-          // Экспорт
+          // Экспорт (+ живой счётчик скачанных байт при больших потоковых выгрузках)
+          if (_isExporting && _exportReceivedBytes > 0) ...[
+            Center(
+              child: IosStatusPill(
+                label: formatDownloadProgress(_exportReceivedBytes),
+                color: AppTheme.accent(context),
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
           IosCirclePopupMenuButton<String>(
             icon: Icons.upload_rounded,
             tooltip: 'Экспорт',
