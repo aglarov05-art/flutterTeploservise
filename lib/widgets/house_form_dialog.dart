@@ -48,6 +48,11 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   final _formKey = GlobalKey<FormState>();
   /// Снимок полей на момент открытия — см. `_snapshot`.
   String _initialSnapshot = '';
+  /// Реактивный флаг наличия несохранённых правок — обновляет шапку без
+  /// перерисовки всей формы на каждое нажатие клавиши.
+  final ValueNotifier<bool> _dirtyNotifier = ValueNotifier<bool>(false);
+  late final List<TextEditingController> _allControllers;
+  bool _lastHasGisIssues = false;
   late final TextEditingController _nameController;
   late final TextEditingController _floorsController;
   late final TextEditingController _residentsController;
@@ -151,6 +156,35 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     for (final controller in [_gisOktmoController, _gisUndergroundController]) {
       controller.addListener(_onGisFieldChanged);
     }
+    for (final controller in [_fiasHouseController, _fiasAOController]) {
+      controller.addListener(_onFiasFieldChanged);
+    }
+    _allControllers = [
+      _nameController,
+      _floorsController,
+      _residentsController,
+      _areaController,
+      _yearController,
+      _roomsController,
+      _latController,
+      _lngController,
+      _fiasHouseController,
+      _fiasAOController,
+      _cadastralController,
+      _commissioningDateController,
+      _entrancesController,
+      _nonlivingCountController,
+      _nonlivingAreaController,
+      _gisOktmoController,
+      _gisStateController,
+      _gisLifecycleController,
+      _gisUndergroundController,
+      _gisTimezoneController,
+      _gisHostelTypeController,
+    ];
+    for (final controller in _allControllers) {
+      controller.addListener(_syncDirtyState);
+    }
     _providesHeating = initial?.providesHeating ?? false;
     _providesHotWater = initial?.providesHotWater ?? false;
     _selectedManagementCompanyId = initial?.managementCompanyId;
@@ -158,6 +192,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     // Снимок всех полей сразу после заполнения — с ним сравниваем при
     // выходе, чтобы не спрашивать подтверждение, когда ничего не менялось.
     _initialSnapshot = _snapshot();
+    _lastHasGisIssues = _computeHasGisIssues();
     if (initial != null) {
       _loadDocuments(initial.id);
       _loadComputed(initial.id);
@@ -226,37 +261,102 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
         ? (value % 1 == 0 ? value.toInt().toString() : value.toString())
         : value.toString();
     if (text.isEmpty || text == '0') return const SizedBox.shrink();
-    final same = controller.text.trim() == text;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final cs = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(60, 0, 16, 8),
-      child: Row(
-        children: [
-          Icon(same ? Icons.check_circle_outline : Icons.calculate_outlined,
-              size: 13,
-              color: same ? Colors.green : cs.primary.withValues(alpha: 0.8)),
-          const SizedBox(width: 4),
-          Expanded(
-            child: Text(
-              same
-                  ? 'совпадает с размещённым'
-                  : 'по размещённым: $text${unit ?? ''}',
-              style: TextStyle(
-                  fontSize: 11,
-                  color: same ? Colors.green : cs.onSurface.withAlpha(165)),
+    final accent = AppTheme.accent(context);
+    final green = AppTheme.green(context);
+
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: controller,
+      builder: (context, textValue, _) {
+        final same = textValue.text.trim() == text;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(54, 0, 14, 10),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: same
+                  ? green.withAlpha(isDark ? 24 : 16)
+                  : AppTheme.subtleFill(context),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: same
+                    ? green.withAlpha(isDark ? 65 : 48)
+                    : AppTheme.glassBorder(context),
+                width: 0.75,
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  same
+                      ? Icons.check_circle_rounded
+                      : Icons.calculate_rounded,
+                  size: 14,
+                  color: same ? green : accent,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    same
+                        ? 'Совпадает с размещённым ($text${unit ?? ''})'
+                        : 'По размещённым: $text${unit ?? ''}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: same ? FontWeight.w600 : FontWeight.w500,
+                      color: same ? green : cs.onSurface.withAlpha(170),
+                    ),
+                  ),
+                ),
+                if (!same) ...[
+                  const SizedBox(width: 8),
+                  Material(
+                    color: accent.withAlpha(isDark ? 38 : 22),
+                    borderRadius: BorderRadius.circular(14),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () => setState(() => controller.text = text),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: accent.withAlpha(isDark ? 85 : 65),
+                            width: 0.75,
+                          ),
+                        ),
+                        child: Text(
+                          'Подставить $text',
+                          style: TextStyle(
+                            color: accent,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
-          if (!same)
-            TextButton(
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                minimumSize: const Size(0, 28),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: () => setState(() => controller.text = text),
-              child: const Text('подставить', style: TextStyle(fontSize: 11)),
-            ),
-        ],
+        );
+      },
+    );
+  }
+
+  Future<void> _copyCoordinates() async {
+    final lat = _latController.text.trim();
+    final lng = _lngController.text.trim();
+    if (lat.isEmpty || lng.isEmpty) return;
+    final coords = '$lat, $lng';
+    await Clipboard.setData(ClipboardData(text: coords));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Координаты скопированы: $coords'),
+        duration: const Duration(seconds: 2),
       ),
     );
   }
@@ -277,7 +377,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     final locationId = widget.initialLocation?.id;
     if (locationId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Сначала сохраните дом, затем загрузите документ')),
+        SnackBar(
+          content: const Text('Сначала сохраните дом, затем загрузите документ'),
+          backgroundColor: AppTheme.orange(context),
+        ),
       );
       return;
     }
@@ -316,18 +419,41 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
       await _loadDocuments(locationId);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('✅ Документ загружен'), backgroundColor: Colors.green),
+          SnackBar(
+            content: const Text('Документ загружен'),
+            backgroundColor: AppTheme.green(context),
+          ),
         );
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('❌ Ошибка загрузки: $e'), backgroundColor: Colors.red),
+          SnackBar(
+            content: Text('Ошибка загрузки: $e'),
+            backgroundColor: AppTheme.red(context),
+          ),
         );
       }
     } finally {
       if (mounted) setState(() => _isUploadingDoc = false);
     }
+  }
+
+  Future<void> _confirmAndDeleteDocument(Map<String, dynamic> doc) async {
+    final docId = doc['id'];
+    if (docId is! int) return;
+    final docName = (doc['title'] ?? doc['filename'] ?? 'Документ').toString();
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: 'Удалить документ?',
+      message: 'Документ «$docName» будет удалён без возможности восстановления.',
+      cancelLabel: 'Отмена',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
+    );
+    if (!confirmed || !mounted) return;
+    await _deleteDocument(docId);
   }
 
   Future<void> _deleteDocument(int docId) async {
@@ -336,10 +462,21 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
       await dio.delete('/house-documents/$docId');
       final locId = widget.initialLocation?.id;
       if (locId != null) await _loadDocuments(locId);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Документ удалён'),
+            backgroundColor: AppTheme.green(context),
+          ),
+        );
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Ошибка удаления: $e')),
+          SnackBar(
+            content: Text('Ошибка удаления: $e'),
+            backgroundColor: AppTheme.red(context),
+          ),
         );
       }
     }
@@ -350,6 +487,13 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     for (final controller in [_gisOktmoController, _gisUndergroundController]) {
       controller.removeListener(_onGisFieldChanged);
     }
+    for (final controller in [_fiasHouseController, _fiasAOController]) {
+      controller.removeListener(_onFiasFieldChanged);
+    }
+    for (final controller in _allControllers) {
+      controller.removeListener(_syncDirtyState);
+    }
+    _dirtyNotifier.dispose();
     _nameController.dispose();
     _floorsController.dispose();
     _residentsController.dispose();
@@ -632,7 +776,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Ошибка сохранения: $e')),
+          SnackBar(
+            content: Text('Ошибка сохранения: $e'),
+            backgroundColor: AppTheme.red(context),
+          ),
         );
       }
     } finally {
@@ -752,7 +899,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
             'дом будет привязан к котельной после сохранения.',
           ),
           duration: const Duration(seconds: 5),
-          backgroundColor: Colors.orange,
+          backgroundColor: AppTheme.orange(context),
         ),
       );
     } else {
@@ -808,6 +955,27 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   /// Есть ли несохранённые изменения.
   bool get _isDirty => _snapshot() != _initialSnapshot;
 
+  void _syncDirtyState() {
+    final dirty = _isDirty;
+    if (_dirtyNotifier.value != dirty) {
+      _dirtyNotifier.value = dirty;
+    }
+  }
+
+  bool _computeHasGisIssues() =>
+      gisGuidError(_fiasHouseController.text) != null ||
+      gisGuidError(_fiasAOController.text) != null ||
+      gisOktmoError(_gisOktmoController.text) != null ||
+      gisIntError(_gisUndergroundController.text, maxDigits: 2) != null;
+
+  void _onFiasFieldChanged() {
+    final hasIssues = _computeHasGisIssues();
+    if (hasIssues != _lastHasGisIssues) {
+      _lastHasGisIssues = hasIssues;
+      if (mounted) setState(() {});
+    }
+  }
+
   /// Подтверждение выхода, если что-то введено или изменено.
   Future<bool> _confirmLeave() async {
     if (!_isDirty) return true;
@@ -852,10 +1020,15 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     final green = AppTheme.green(context);
     final red = AppTheme.red(context);
     final cs = Theme.of(context).colorScheme;
-    final hasGisIssues = gisGuidError(_fiasHouseController.text) != null ||
-        gisGuidError(_fiasAOController.text) != null ||
-        gisOktmoError(_gisOktmoController.text) != null ||
-        gisIntError(_gisUndergroundController.text, maxDigits: 2) != null;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isCompact = MediaQuery.sizeOf(context).width < 480;
+    final tabPadding = EdgeInsets.fromLTRB(
+      isCompact ? 14 : 20,
+      4,
+      isCompact ? 14 : 20,
+      36,
+    );
+    final hasGisIssues = _computeHasGisIssues();
 
     return IosDialogShell(
       maxWidth: 740,
@@ -888,11 +1061,11 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                 children: [
                   // ═══ ВКЛАДКА 0: ОСНОВНОЕ ═══
                   SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 36),
+                    padding: tabPadding,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _SectionHeader('Основная информация'),
+                        const _SectionHeader('Основная информация'),
                         _buildSection([
                           _buildInputRow(Icons.apartment_rounded, accent, 'Название / адрес', _nameController, hint: 'ул. Ленина, д. 1'),
                           _buildDivider(),
@@ -906,7 +1079,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                           ),
                         ]),
 
-                        _SectionHeader('Услуги и управление'),
+                        const _SectionHeader('Услуги и управление'),
                         _buildSection([
                           _buildSwitchRow(Icons.water_drop_rounded, accent, 'Поставляется ГВС', _providesHotWater, (v) => setState(() => _providesHotWater = v)),
                           _buildDivider(),
@@ -924,7 +1097,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                           _buildManagerDropdown(),
                         ]),
 
-                        _SectionHeader('Характеристики'),
+                        const _SectionHeader('Характеристики'),
                         _buildSection([
                           _buildInputRow(Icons.square_foot_rounded, accent, 'Площадь, м²', _areaController,
                               hint: '150.0',
@@ -934,20 +1107,47 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                           if (_computed != null &&
                               (_computed!['living_area'] as num? ?? 0) > 0)
                             Padding(
-                              padding: const EdgeInsets.fromLTRB(56, 0, 16, 8),
-                              child: Text(
-                                'Площадь помещений по счетам: жилых '
-                                '${_computed!['living_area']} м², нежилых '
-                                '${_computed!['nonliving_area']} м². Общая '
-                                'площадь ЗДАНИЯ больше — в неё входит общее '
-                                'имущество.',
-                                style: TextStyle(
-                                    fontSize: 11,
-                                    color: cs.onSurface.withAlpha(150)),
+                              padding: const EdgeInsets.fromLTRB(54, 0, 14, 10),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 7),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.subtleFill(context),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: AppTheme.glassBorder(context),
+                                    width: 0.75,
+                                  ),
+                                ),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Icon(
+                                      Icons.info_outline_rounded,
+                                      size: 14,
+                                      color: accent,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        'Площадь помещений по счетам: жилых '
+                                        '${_computed!['living_area']} м², нежилых '
+                                        '${_computed!['nonliving_area']} м². Общая '
+                                        'площадь здания больше — в неё входит общее '
+                                        'имущество.',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          height: 1.3,
+                                          color: cs.onSurface.withAlpha(160),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           _buildDivider(),
-                          _buildInputRow(Icons.layers_rounded, Colors.blueGrey, 'Этажей', _floorsController,
+                          _buildInputRow(Icons.layers_rounded, AppTheme.systemIndigo, 'Этажей', _floorsController,
                               hint: '5', keyboardType: TextInputType.number,
                               inputFormatters: gisIntFormatters(3),
                               validator: (v) => gisIntError(v, maxDigits: 3)),
@@ -963,13 +1163,13 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                               validator: gisIntError),
                           _computedHint('living_count', _roomsController),
                           _buildDivider(),
-                          _buildInputRow(Icons.storefront_rounded, Colors.brown, 'Нежилых помещений', _nonlivingCountController,
+                          _buildInputRow(Icons.storefront_rounded, AppTheme.systemPink, 'Нежилых помещений', _nonlivingCountController,
                               hint: '3', keyboardType: TextInputType.number,
                               inputFormatters: gisIntFormatters(gisMaxIntDigits),
                               validator: gisIntError),
                           _computedHint('nonliving_count', _nonlivingCountController),
                           _buildDivider(),
-                          _buildInputRow(Icons.square_foot_rounded, Colors.brown, 'Площадь нежилых, м²', _nonlivingAreaController,
+                          _buildInputRow(Icons.square_foot_rounded, AppTheme.systemPink, 'Площадь нежилых, м²', _nonlivingAreaController,
                               hint: '240.5',
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               inputFormatters: const [GisDecimalFormatter()],
@@ -982,7 +1182,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                               validator: gisIntError),
                         ]),
 
-                        _SectionHeader('Дом'),
+                        const _SectionHeader('Дом'),
                         _buildSection([
                           _buildActionRow(
                             Icons.event_available_rounded,
@@ -1051,7 +1251,44 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                           ),
                         ]),
 
-                        _SectionHeader('Координаты'),
+                        _SectionHeader(
+                          'Координаты',
+                          trailing: Material(
+                            color: AppTheme.subtleFill(context),
+                            borderRadius: BorderRadius.circular(12),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: _copyCoordinates,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 4),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: AppTheme.glassBorder(context),
+                                    width: 0.75,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.copy_rounded,
+                                        size: 12.5, color: accent),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      'Копировать',
+                                      style: TextStyle(
+                                        color: accent,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                         _buildSection([
                           _buildInputRow(Icons.navigation_rounded, red, 'Широта', _latController, keyboardType: const TextInputType.numberWithOptions(decimal: true)),
                           _buildDivider(),
@@ -1063,11 +1300,11 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
 
                   // ═══ ВКЛАДКА 1: ГИС ЖКХ ═══
                   SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 36),
+                    padding: tabPadding,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _SectionHeader('ФИАС и кадастр'),
+                        const _SectionHeader('ФИАС и кадастр'),
                         _buildSection([
                           _buildInputRow(Icons.description_rounded, AppTheme.systemPurple, 'ФИАС дом', _fiasHouseController,
                               hint: '0a1b2c3d-4e5f-...', validator: gisGuidError),
@@ -1102,7 +1339,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                             (v) => setState(() => _gisLifecycleController.text = v ?? ''),
                           ),
                           _buildDivider(),
-                          _buildInputRow(Icons.stairs_rounded, Colors.brown,
+                          _buildInputRow(Icons.stairs_rounded, AppTheme.systemIndigo,
                               'Подземных этажей', _gisUndergroundController,
                               hint: '0', keyboardType: TextInputType.number,
                               inputFormatters: gisIntFormatters(2),
@@ -1131,12 +1368,12 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                           ),
                           if (_gisStatus != null && _gisStatus!.isNotEmpty) ...[
                             _buildDivider(),
-                            _buildActionRow(Icons.cloud_done_rounded, Colors.blueGrey,
+                            _buildActionRow(Icons.cloud_done_rounded, AppTheme.systemTeal,
                                 'Статус в ГИС', _gisStatus!),
                           ],
                         ]),
 
-                        _SectionHeader('Сведения для ГИС ЖКХ'),
+                        const _SectionHeader('Сведения для ГИС ЖКХ'),
                         if (widget.initialLocation?.id == null)
                           Padding(
                             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -1165,87 +1402,152 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
 
                   // ═══ ВКЛАДКА 2: ДОКУМЕНТЫ И РАБОТЫ ═══
                   SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 36),
+                    padding: tabPadding,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _SectionHeader('Документы дома'),
+                        _SectionHeader(
+                          'Документы дома',
+                          trailing: _documents.isNotEmpty
+                              ? IosStatusPill(
+                                  label: '${_documents.length}',
+                                  color: accent,
+                                )
+                              : null,
+                        ),
                         _buildSection([
-                          _buildActionRow(
-                            Icons.upload_file_rounded,
-                            AppTheme.systemIndigo,
-                            'Загрузить документ',
-                            _isUploadingDoc ? 'Загрузка...' : 'Выбрать файл',
-                            onTap: _isUploadingDoc || widget.initialLocation == null
-                                ? null
-                                : _uploadDocument,
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: SizedBox(
+                              width: double.infinity,
+                              child: FilledButton.tonalIcon(
+                                onPressed: _isUploadingDoc ||
+                                        widget.initialLocation == null
+                                    ? null
+                                    : _uploadDocument,
+                                style: FilledButton.styleFrom(
+                                  backgroundColor:
+                                      accent.withAlpha(isDark ? 36 : 22),
+                                  foregroundColor: accent,
+                                  disabledBackgroundColor:
+                                      AppTheme.subtleFill(context),
+                                  disabledForegroundColor:
+                                      cs.onSurface.withAlpha(105),
+                                  minimumSize: const Size(0, 44),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(
+                                        AppTheme.fieldCornerRadius),
+                                  ),
+                                ),
+                                icon: _isUploadingDoc
+                                    ? SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: accent,
+                                        ),
+                                      )
+                                    : const Icon(Icons.upload_file_rounded,
+                                        size: 19),
+                                label: Text(
+                                  _isUploadingDoc
+                                      ? 'Загрузка документа...'
+                                      : 'Загрузить документ',
+                                  style: const TextStyle(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
                           if (_documents.isNotEmpty) ...[
                             _buildDivider(),
-                            ..._documents.map((doc) => Column(
-                              children: [
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                                  child: Row(
-                                    children: [
-                                      IosSquircleIcon(
-                                        icon: _getDocIcon(doc['content_type'] ?? ''),
-                                        color: accent,
-                                        size: 30,
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              doc['title'] ?? doc['filename'] ?? 'Документ',
-                                              style: TextStyle(
-                                                color: cs.onSurface,
-                                                fontSize: 14.5,
-                                                fontWeight: FontWeight.w500,
-                                              ),
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                            Text(
-                                              '${doc['document_type_label'] ?? ''} • ${_formatFileSize(doc['file_size'])}',
-                                              style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(130)),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      IosCircleIconButton(
-                                        icon: Icons.delete_outline_rounded,
-                                        iconColor: red,
-                                        size: 30,
-                                        iconSize: 16,
-                                        tooltip: 'Удалить документ',
-                                        onPressed: () => _deleteDocument(doc['id']),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                if (doc != _documents.last) _buildDivider(),
-                              ],
-                            )),
-                          ],
-                          if (widget.initialLocation == null) ...[
+                            for (int i = 0; i < _documents.length; i++) ...[
+                              _buildDocumentRow(_documents[i]),
+                              if (i < _documents.length - 1) _buildDivider(),
+                            ],
+                          ] else if (widget.initialLocation != null) ...[
                             _buildDivider(),
                             Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                              child: Text(
-                                'Документы и работы по дому можно добавить сразу после сохранения дома.',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  color: cs.onSurface.withAlpha(135),
+                              padding:
+                                  const EdgeInsets.fromLTRB(16, 18, 16, 20),
+                              child: Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 16, vertical: 18),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.subtleFill(context),
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: AppTheme.glassBorder(context),
+                                    width: 0.75,
+                                  ),
                                 ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const IosSquircleIcon(
+                                      icon: Icons.folder_open_rounded,
+                                      color: AppTheme.systemIndigo,
+                                      size: 40,
+                                      iconSize: 22,
+                                    ),
+                                    const SizedBox(height: 10),
+                                    Text(
+                                      'Документов пока нет',
+                                      style: TextStyle(
+                                        color: cs.onSurface,
+                                        fontSize: 14.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'Загрузите техпаспорт, схемы или акты в формате PDF, DOC, XLS или изображений.',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: cs.onSurface.withAlpha(135),
+                                        fontSize: 12.5,
+                                        height: 1.35,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ] else ...[
+                            _buildDivider(),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 14, vertical: 12),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.info_outline_rounded,
+                                    size: 16,
+                                    color: cs.onSurface.withAlpha(135),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Документы и работы по дому можно добавить сразу после сохранения дома.',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        height: 1.3,
+                                        color: cs.onSurface.withAlpha(140),
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ],
                         ]),
 
                         if (widget.initialLocation?.id != null) ...[
-                          _SectionHeader('Работы и услуги (ГИС ЖКХ)'),
+                          const _SectionHeader('Работы и услуги (ГИС ЖКХ)'),
                           _buildSection([
                             _buildLinkRow(
                               Icons.checklist_rounded,
@@ -1285,40 +1587,105 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   }
 
   Widget _buildHeader() {
+    final cs = Theme.of(context).colorScheme;
+    final accent = AppTheme.accent(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           IosCircleIconButton(
             icon: Icons.close_rounded,
             tooltip: 'Закрыть',
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.maybePop(context),
           ),
+          const SizedBox(width: 8),
           Expanded(
-            child: Text(
-              widget.initialLocation != null ? 'Редактировать дом' : 'Новый дом',
-              textAlign: TextAlign.center,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurface,
-                fontSize: 17,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.25,
-              ),
+            child: ValueListenableBuilder<bool>(
+              valueListenable: _dirtyNotifier,
+              builder: (context, isDirtyValue, child) {
+                final dirty = _isDirty;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      widget.initialLocation != null
+                          ? 'Редактировать дом'
+                          : 'Новый дом',
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: cs.onSurface,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.25,
+                      ),
+                    ),
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      child: dirty
+                          ? Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      color: accent,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    'Есть изменения',
+                                    style: TextStyle(
+                                      color: accent,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
-          _isSaving 
-            ? const SizedBox(width: 80, height: 36, child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
-            : FilledButton(
-                onPressed: _save,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(80, 36),
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          const SizedBox(width: 8),
+          _isSaving
+              ? const SizedBox(
+                  width: 96,
+                  height: 36,
+                  child: Center(
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
+                )
+              : FilledButton(
+                  onPressed: _save,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(96, 36),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 8),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                  ),
+                  child: const Text(
+                    'Сохранить',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
                 ),
-                child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
-              ),
         ],
       ),
     );
@@ -1368,10 +1735,12 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
       future: _gisSummary,
       builder: (context, snapshot) {
         final summary = snapshot.data;
+        final accent = AppTheme.accent(context);
+        final orange = AppTheme.orange(context);
         return _buildSection([
           _buildLinkRow(
-            Icons.door_front_door,
-            Colors.brown,
+            Icons.door_front_door_rounded,
+            AppTheme.systemIndigo,
             'Подъезды и лифты',
             'номера, этажность, заводские номера',
             _openStructure,
@@ -1384,8 +1753,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           ),
           _buildDivider(),
           _buildLinkRow(
-            Icons.info_outline,
-            Colors.blue,
+            Icons.info_outline_rounded,
+            accent,
             'Информация о доме',
             'износ, площади, паркинг',
             () => _openParams('house_info', 'Информация о доме'),
@@ -1394,8 +1763,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           ),
           _buildDivider(),
           _buildLinkRow(
-            Icons.foundation,
-            Colors.deepOrange,
+            Icons.foundation_rounded,
+            orange,
             'Конструктивные элементы',
             'фундамент, стены, крыша, окна',
             () => _openParams('house_structure', 'Конструктивные элементы'),
@@ -1404,8 +1773,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           ),
           _buildDivider(),
           _buildLinkRow(
-            Icons.plumbing,
-            Colors.cyan,
+            Icons.plumbing_rounded,
+            AppTheme.systemTeal,
             'Внутридомовые сети',
             'отопление, ГВС, ХВС, газ, электричество',
             () => _openParams('house_networks', 'Внутридомовые сети'),
@@ -1644,29 +2013,137 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     try {
       return await showDialog<String>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(title),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            decoration: const InputDecoration(
-              labelText: 'Своё значение',
-              helperText: 'Портал сверяет текст дословно — проверьте '
-                  'формулировку в описании полей',
-              helperMaxLines: 3,
+        builder: (ctx) {
+          final cs = Theme.of(ctx).colorScheme;
+          final accent = AppTheme.accent(ctx);
+          return IosDialogShell(
+            maxWidth: 440,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      IosSquircleIcon(
+                        icon: Icons.edit_rounded,
+                        color: accent,
+                        size: 32,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: cs.onSurface,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.25,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IosCircleIconButton(
+                        icon: Icons.close_rounded,
+                        tooltip: 'Закрыть',
+                        size: 32,
+                        iconSize: 18,
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: controller,
+                    autofocus: true,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) =>
+                        Navigator.pop(ctx, controller.text.trim()),
+                    decoration: InputDecoration(
+                      labelText: 'Своё значение',
+                      hintText: 'Введите точное значение',
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(
+                            AppTheme.fieldCornerRadius),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(
+                            AppTheme.fieldCornerRadius),
+                        borderSide: BorderSide(
+                          color: AppTheme.glassBorder(ctx),
+                          width: 0.9,
+                        ),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(
+                            AppTheme.fieldCornerRadius),
+                        borderSide: BorderSide(color: accent, width: 1.5),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.info_outline_rounded,
+                        size: 15,
+                        color: cs.onSurface.withAlpha(135),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Портал сверяет текст дословно — проверьте формулировку в описании полей.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.35,
+                            color: cs.onSurface.withAlpha(135),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 44),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(
+                                  AppTheme.fieldCornerRadius),
+                            ),
+                          ),
+                          child: const Text('Отмена'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton(
+                          onPressed: () =>
+                              Navigator.pop(ctx, controller.text.trim()),
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(0, 44),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(
+                                  AppTheme.fieldCornerRadius),
+                            ),
+                          ),
+                          child: const Text('Применить'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Отмена')),
-            FilledButton(
-              onPressed: () =>
-                  Navigator.pop(ctx, controller.text.trim()),
-              child: const Text('Применить'),
-            ),
-          ],
-        ),
+          );
+        },
       );
     } finally {
       controller.dispose();
@@ -1719,8 +2196,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     final current = _gisTimezoneController.text;
     final match = gisTimezones.where((z) => z.id == current).firstOrNull;
     return _buildActionRow(
-      Icons.schedule,
-      Colors.deepPurple,
+      Icons.schedule_rounded,
+      AppTheme.systemPurple,
       'Часовая зона',
       match?.city ?? (current.isEmpty ? 'Не указано' : current),
       // Идентификатор Olson показываем подписью: в значение он не
@@ -1792,50 +2269,25 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   /// уходят в шаблон ГИС как есть, а портал отклоняет строку целиком и
   /// отвечает кодом без имени поля. Правила — в `utils/gis_validators`,
   /// по «Описание полей шаблона импорта сведений о МКД».
-  Widget _buildInputRow(IconData icon, Color iconColor, String label, TextEditingController controller, {String? hint, TextInputType? keyboardType, List<TextInputFormatter>? inputFormatters, String? Function(String?)? validator}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-      child: Row(
-        children: [
-          IosSquircleIcon(icon: icon, color: iconColor, size: 28),
-          const SizedBox(width: 12),
-          Expanded(
-            flex: 4,
-            child: Text(
-              label,
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15.5),
-            ),
-          ),
-          Expanded(
-            flex: 3,
-            child: TextFormField(
-              controller: controller,
-              keyboardType: keyboardType,
-              inputFormatters: inputFormatters,
-              validator: validator,
-              // Ошибку показываем сразу при вводе: иначе «1,23456» в
-              // площади или семизначный ОКТМО всплывут только отказом
-              // портала после загрузки файла.
-              autovalidateMode: validator == null
-                  ? AutovalidateMode.disabled
-                  : AutovalidateMode.onUserInteraction,
-              textAlign: TextAlign.right,
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15.5, fontWeight: FontWeight.w500),
-              decoration: InputDecoration(
-                filled: false,
-                hintText: hint,
-                hintStyle: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(90)),
-                isDense: true,
-                contentPadding: EdgeInsets.zero,
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                errorStyle: const TextStyle(fontSize: 10.5, height: 1.1),
-              ),
-            ),
-          ),
-        ],
-      ),
+  Widget _buildInputRow(
+    IconData icon,
+    Color iconColor,
+    String label,
+    TextEditingController controller, {
+    String? hint,
+    TextInputType? keyboardType,
+    List<TextInputFormatter>? inputFormatters,
+    String? Function(String?)? validator,
+  }) {
+    return _IosFormInputRow(
+      icon: icon,
+      iconColor: iconColor,
+      label: label,
+      controller: controller,
+      hint: hint,
+      keyboardType: keyboardType,
+      inputFormatters: inputFormatters,
+      validator: validator,
     );
   }
 
@@ -2050,55 +2502,42 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
         final usersAsync = ref.watch(usersProvider);
         return usersAsync.when(
           data: (users) {
-            final managers = users.where((u) => u.role == UserRole.manager).toList();
-            return Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              child: Row(
-                children: [
-                  const IosSquircleIcon(icon: Icons.person_rounded, color: Colors.blueGrey, size: 28),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      'Начальник участка',
-                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15.5),
-                    ),
-                  ),
-                  DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: _selectedSiteManager,
-                      dropdownColor: Theme.of(context).colorScheme.surface,
-                      icon: const SizedBox.shrink(),
-                      hint: Text(
-                        'Выберите',
-                        style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(77), fontSize: 16),
-                      ),
-                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16),
-                      onChanged: (v) => setState(() => _selectedSiteManager = v),
-                      items: managers.map((u) {
-                        final label = u.formattedDisplayName.split(' • ').first;
-                        return DropdownMenuItem(
-                          value: label,
-                          child: Text(label),
-                        );
-                      }).toList()
-                        ..addAll(
-                          _selectedSiteManager != null && 
-                          !managers.any((m) => m.formattedDisplayName.split(' • ').first == _selectedSiteManager)
-                              ? [
-                                  DropdownMenuItem<String>(
-                                    value: _selectedSiteManager,
-                                    child: Text(_selectedSiteManager!),
-                                  )
-                                ]
-                              : []
-                        ),
-                    ),
-                  ),
-                ],
-              ),
+            final managers =
+                users.where((u) => u.role == UserRole.manager).toList();
+            final labels = <String>{
+              for (final u in managers)
+                u.formattedDisplayName.split(' • ').first,
+            };
+            final options = [
+              for (final label in labels) _Option(label, label),
+            ];
+            return _buildActionRow(
+              Icons.person_rounded,
+              AppTheme.systemIndigo,
+              'Начальник участка',
+              _selectedSiteManager ?? 'Не выбран',
+              isEmpty: _selectedSiteManager == null,
+              onTap: () async {
+                final result = await _pickOne(
+                  title: 'Начальник участка',
+                  current: _selectedSiteManager ?? '',
+                  emptyLabel: 'Не выбран',
+                  options: options,
+                );
+                if (result != null) {
+                  setState(() =>
+                      _selectedSiteManager = result.isEmpty ? null : result);
+                }
+              },
             );
           },
-          loading: () => const SizedBox.shrink(),
+          loading: () => _buildActionRow(
+            Icons.person_rounded,
+            AppTheme.systemIndigo,
+            'Начальник участка',
+            'Загрузка...',
+            isEmpty: true,
+          ),
           error: (e, s) => const SizedBox.shrink(),
         );
       },
@@ -2106,15 +2545,103 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
   }
 
   Widget _buildDivider() {
-    return Divider(color: Theme.of(context).colorScheme.onSurface.withAlpha(25), height: 1, indent: 46);
+    return Divider(
+      color: AppTheme.glassBorder(context),
+      height: 0.75,
+      thickness: 0.75,
+      indent: 54,
+      endIndent: 14,
+    );
+  }
+
+  Widget _buildDocumentRow(Map<String, dynamic> doc) {
+    final cs = Theme.of(context).colorScheme;
+    final red = AppTheme.red(context);
+    final contentType = (doc['content_type'] ?? '').toString();
+    final typeLabel = (doc['document_type_label'] ?? '').toString().trim();
+    final sizeLabel = _formatFileSize(doc['file_size']);
+    final subtitleParts = <String>[
+      if (typeLabel.isNotEmpty) typeLabel,
+      if (sizeLabel.isNotEmpty) sizeLabel,
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Row(
+        children: [
+          IosSquircleIcon(
+            icon: _getDocIcon(contentType),
+            color: _getDocColor(context, contentType),
+            size: 32,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  (doc['title'] ?? doc['filename'] ?? 'Документ').toString(),
+                  style: TextStyle(
+                    color: cs.onSurface,
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (subtitleParts.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitleParts.join(' · '),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: cs.onSurface.withAlpha(135),
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          IosCircleIconButton(
+            icon: Icons.delete_outline_rounded,
+            iconColor: red,
+            size: 32,
+            iconSize: 17,
+            tooltip: 'Удалить документ',
+            onPressed: () => _confirmAndDeleteDocument(doc),
+          ),
+        ],
+      ),
+    );
   }
 
   IconData _getDocIcon(String contentType) {
-    if (contentType.contains('pdf')) return Icons.picture_as_pdf;
-    if (contentType.contains('image')) return Icons.image;
-    if (contentType.contains('word') || contentType.contains('doc')) return Icons.description;
-    if (contentType.contains('excel') || contentType.contains('sheet')) return Icons.table_chart;
-    return Icons.insert_drive_file;
+    final ct = contentType.toLowerCase();
+    if (ct.contains('pdf')) return Icons.picture_as_pdf_rounded;
+    if (ct.contains('image')) return Icons.image_rounded;
+    if (ct.contains('word') || ct.contains('doc')) {
+      return Icons.description_rounded;
+    }
+    if (ct.contains('excel') || ct.contains('sheet')) {
+      return Icons.table_chart_rounded;
+    }
+    return Icons.insert_drive_file_rounded;
+  }
+
+  Color _getDocColor(BuildContext context, String contentType) {
+    final ct = contentType.toLowerCase();
+    if (ct.contains('pdf')) return AppTheme.red(context);
+    if (ct.contains('image')) return AppTheme.systemPurple;
+    if (ct.contains('word') || ct.contains('doc')) {
+      return AppTheme.accent(context);
+    }
+    if (ct.contains('excel') || ct.contains('sheet')) {
+      return AppTheme.green(context);
+    }
+    return AppTheme.systemIndigo;
   }
 
   String _formatFileSize(dynamic bytes) {
@@ -2123,6 +2650,165 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     if (b < 1024) return '$b Б';
     if (b < 1024 * 1024) return '${(b / 1024).toStringAsFixed(1)} КБ';
     return '${(b / (1024 * 1024)).toStringAsFixed(1)} МБ';
+  }
+}
+
+/// Строка текстового ввода в стиле iOS 27.2.1 Liquid Glass:
+/// тап по любому месту строки фокусирует поле, в фокусе подсвечивается
+/// стеклянная пилюля ввода с тонким акцентным контуром, а placeholder
+/// чётко контрастирует с заполненным значением.
+class _IosFormInputRow extends StatefulWidget {
+  final IconData icon;
+  final Color iconColor;
+  final String label;
+  final TextEditingController controller;
+  final String? hint;
+  final TextInputType? keyboardType;
+  final List<TextInputFormatter>? inputFormatters;
+  final String? Function(String?)? validator;
+
+  const _IosFormInputRow({
+    required this.icon,
+    required this.iconColor,
+    required this.label,
+    required this.controller,
+    this.hint,
+    this.keyboardType,
+    this.inputFormatters,
+    this.validator,
+  });
+
+  @override
+  State<_IosFormInputRow> createState() => _IosFormInputRowState();
+}
+
+class _IosFormInputRowState extends State<_IosFormInputRow> {
+  late final FocusNode _focusNode;
+  bool _focused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _focusNode = FocusNode()..addListener(_handleFocusChange);
+  }
+
+  void _handleFocusChange() {
+    if (_focused != _focusNode.hasFocus) {
+      setState(() => _focused = _focusNode.hasFocus);
+    }
+  }
+
+  @override
+  void dispose() {
+    _focusNode.removeListener(_handleFocusChange);
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final accent = AppTheme.accent(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: _focusNode.requestFocus,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          color: _focused
+              ? accent.withAlpha(isDark ? 18 : 10)
+              : Colors.transparent,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          child: Row(
+            children: [
+              IosSquircleIcon(
+                icon: widget.icon,
+                color: widget.iconColor,
+                size: 28,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                flex: 4,
+                child: Text(
+                  widget.label,
+                  style: TextStyle(
+                    color: _focused ? accent : cs.onSurface,
+                    fontSize: 15,
+                    fontWeight: _focused ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 3,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  curve: Curves.easeOutCubic,
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: _focused
+                        ? AppTheme.subtleFill(context)
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: _focused
+                          ? accent.withAlpha(isDark ? 175 : 155)
+                          : Colors.transparent,
+                      width: 1.2,
+                    ),
+                  ),
+                  child: TextFormField(
+                    focusNode: _focusNode,
+                    controller: widget.controller,
+                    keyboardType: widget.keyboardType,
+                    inputFormatters: widget.inputFormatters,
+                    validator: widget.validator,
+                    // Ошибку показываем сразу при вводе: иначе «1,23456» в
+                    // площади или семизначный ОКТМО всплывут только отказом
+                    // портала после загрузки файла.
+                    autovalidateMode: widget.validator == null
+                        ? AutovalidateMode.disabled
+                        : AutovalidateMode.onUserInteraction,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      color: cs.onSurface,
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    decoration: InputDecoration(
+                      filled: false,
+                      hintText: widget.hint,
+                      hintStyle: TextStyle(
+                        color: cs.onSurface.withAlpha(72),
+                        fontSize: 15,
+                        fontWeight: FontWeight.w400,
+                      ),
+                      isDense: true,
+                      contentPadding: EdgeInsets.zero,
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      errorBorder: InputBorder.none,
+                      focusedErrorBorder: InputBorder.none,
+                      errorStyle: TextStyle(
+                        fontSize: 10.5,
+                        height: 1.15,
+                        color: AppTheme.red(context),
+                      ),
+                      errorMaxLines: 2,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -2146,7 +2832,15 @@ class _SectionHeader extends StatelessWidget {
   final int? filled;
   final int? total;
 
-  const _SectionHeader(this.title, {this.filled, this.total});
+  /// Произвольный правый элемент в заголовке секции (счётчик, кнопка и т.д.).
+  final Widget? trailing;
+
+  const _SectionHeader(
+    this.title, {
+    this.filled,
+    this.total,
+    this.trailing,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -2172,9 +2866,13 @@ class _SectionHeader extends StatelessWidget {
           if (showCounter)
             IosStatusPill(
               label: 'заполнено $filled из $total',
-              color: complete ? AppTheme.green(context) : scheme.onSurface.withAlpha(140),
+              color: complete
+                  ? AppTheme.green(context)
+                  : scheme.onSurface.withAlpha(140),
               icon: complete ? Icons.check_rounded : null,
-            ),
+            )
+          else
+            ?trailing,
         ],
       ),
     );

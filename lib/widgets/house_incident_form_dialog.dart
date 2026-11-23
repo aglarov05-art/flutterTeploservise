@@ -1,7 +1,9 @@
 import 'dart:io' as io;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
+import '../models/api_models.dart';
 import '../models/incident_models.dart';
 import '../models/location_models.dart';
 import '../models/user_role.dart';
@@ -12,7 +14,6 @@ import '../utils/app_theme.dart';
 import '../utils/incident_types.dart';
 import 'incident_type_picker.dart';
 import 'ios_ui.dart';
-import 'package:image_picker/image_picker.dart';
 
 class HouseIncidentFormDialog extends ConsumerStatefulWidget {
   final SavedLocationResponse house;
@@ -20,17 +21,20 @@ class HouseIncidentFormDialog extends ConsumerStatefulWidget {
   const HouseIncidentFormDialog({super.key, required this.house});
 
   @override
-  ConsumerState<HouseIncidentFormDialog> createState() => _HouseIncidentFormDialogState();
+  ConsumerState<HouseIncidentFormDialog> createState() =>
+      _HouseIncidentFormDialogState();
 }
 
-class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialog> {
+class _HouseIncidentFormDialogState
+    extends ConsumerState<HouseIncidentFormDialog> {
   final _formKey = GlobalKey<FormState>();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final controller = ref.read(incidentFormControllerProvider(null).notifier);
+      final controller =
+          ref.read(incidentFormControllerProvider(null).notifier);
       if (widget.house.boilerHouseId != null) {
         controller.updateTitle('Инцидент по дому: ${widget.house.name}');
         controller.updateBoilerHouse(widget.house.boilerHouseId!);
@@ -39,7 +43,9 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
         controller.updateStopHotWater(true);
       } else {
         // This will immediately fail validation if they try to save without selecting one
-        controller.setError('Этот дом не привязан к котельной. Выберите котельную на основном экране инцидентов.');
+        controller.setError(
+          'Этот дом не привязан к котельной. Выберите котельную на основном экране инцидентов.',
+        );
       }
     });
   }
@@ -87,16 +93,38 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
     );
   }
 
+  Color _statusColor(BuildContext context, IncidentStatus status) {
+    return switch (status) {
+      IncidentStatus.open => AppTheme.red(context),
+      IncidentStatus.inProgress => AppTheme.orange(context),
+      IncidentStatus.resolved => AppTheme.green(context),
+      IncidentStatus.closed => Theme.of(context).colorScheme.onSurfaceVariant,
+    };
+  }
+
+  Future<void> _submit(IncidentFormController controller) async {
+    if (_formKey.currentState?.validate() ?? false) {
+      final success = await controller.save();
+      if (success && mounted) {
+        Navigator.pop(context, true);
+      }
+    }
+  }
+
   Widget _buildDialog(
     BuildContext context,
     IncidentFormState state,
     IncidentFormController controller,
-    AsyncValue usersAsync,
+    AsyncValue<List<APIUserResponse>> usersAsync,
   ) {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final red = AppTheme.red(context);
     final orange = AppTheme.orange(context);
     final accent = AppTheme.accent(context);
     final green = AppTheme.green(context);
+    final borderColor = AppTheme.glassBorder(context);
+    final statusColor = _statusColor(context, state.status);
 
     return IosDialogShell(
       maxWidth: 660,
@@ -104,58 +132,19 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Header
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                IosCircleIconButton(
-                  icon: Icons.close_rounded,
-                  tooltip: 'Закрыть',
-                  onPressed: () => Navigator.pop(context),
-                ),
-                Expanded(
-                  child: Text(
-                    'Новый инцидент',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.onSurface,
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.25,
-                    ),
-                  ),
-                ),
-                state.isSaving
-                    ? const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 16),
-                        child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
-                      )
-                    : FilledButton(
-                        onPressed: () async {
-                          if (_formKey.currentState?.validate() ?? false) {
-                            final success = await controller.save();
-                            if (success && context.mounted) {
-                              Navigator.pop(context, true);
-                            }
-                          }
-                        },
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                        ),
-                        child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
-                      ),
-              ],
-            ),
+          IosSheetHeader(
+            title: 'Новый инцидент',
+            subtitle: widget.house.name,
+            icon: Icons.warning_amber_rounded,
+            iconColor: red,
+            showHandle: false,
+            onClose: () => Navigator.maybePop(context),
           ),
-          Divider(height: 0.75, thickness: 0.75, color: AppTheme.glassBorder(context)),
 
           // Content
           Expanded(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
               child: Form(
                 key: _formKey,
                 child: Column(
@@ -164,445 +153,780 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
                     if (state.errorMessage != null)
                       IosGlassCard(
                         tintColor: red,
-                        borderRadius: 14,
-                        margin: const EdgeInsets.only(bottom: 16.0),
+                        borderRadius: 16,
+                        margin: const EdgeInsets.only(bottom: 16),
                         padding: const EdgeInsets.all(12),
                         child: Row(
                           children: [
-                            IosSquircleIcon(icon: Icons.error_outline_rounded, color: red, size: 28),
-                            const SizedBox(width: 10),
+                            IosSquircleIcon(
+                              icon: Icons.error_outline_rounded,
+                              color: red,
+                              size: 30,
+                            ),
+                            const SizedBox(width: 12),
                             Expanded(
                               child: Text(
                                 state.errorMessage!,
-                                style: TextStyle(color: red, fontWeight: FontWeight.w600),
+                                style: TextStyle(
+                                  color: red,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
                           ],
                         ),
                       ),
-                    _buildSectionTitle('Основная информация'),
-                    _buildContainer(
-                      child: Column(
-                        children: [
-                          _buildRow(
-                            'Тип',
-                            state.title.isEmpty ? 'Инцидент' : state.title,
-                            icon: Icons.list_rounded,
-                            trailing: Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(97), size: 20),
-                            onTap: () => _showTypeSelector(context, state, controller),
+
+                    IosGroupedSection(
+                      header: 'Основная информация',
+                      dividerIndent: 56,
+                      children: [
+                        _buildRow(
+                          'Тип',
+                          state.title.isEmpty ? 'Инцидент' : state.title,
+                          icon: Icons.category_rounded,
+                          iconColor: accent,
+                          trailing: Icon(
+                            Icons.chevron_right_rounded,
+                            color: cs.onSurface.withAlpha(95),
+                            size: 20,
                           ),
-                          _buildDivider(),
-                          _buildDropdownRow<IncidentStatus>(
-                            'Статус',
-                            state.status,
-                            IncidentStatus.values.map((s) => DropdownMenuItem(value: s, child: Text(s.title, style: TextStyle(color: red)))).toList(),
-                            (v) { if (v != null) controller.updateStatus(v); },
-                            icon: Icons.flag_rounded,
-                          ),
-                          _buildDivider(),
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    IosSquircleIcon(icon: Icons.warning_amber_rounded, color: orange, size: 26),
-                                    const SizedBox(width: 10),
-                                    Text(
-                                      'Серьёзность',
-                                      style: TextStyle(
-                                        color: Theme.of(context).colorScheme.onSurface,
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w500,
-                                      ),
+                          onTap: () =>
+                              _showTypeSelector(context, state, controller),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  IosSquircleIcon(
+                                    icon: Icons.flag_rounded,
+                                    color: statusColor,
+                                    size: 28,
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Text(
+                                    'Статус',
+                                    style: TextStyle(
+                                      color: cs.onSurface,
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w500,
                                     ),
-                                  ],
-                                ),
-                                const SizedBox(height: 10),
-                                Row(
-                                  children: [
-                                    for (final item in [
-                                      ('1', '1 · Крит.', red),
-                                      ('2', '2 · Высок.', orange),
-                                      ('3', '3 · Обычн.', accent),
-                                    ]) ...[
-                                      Expanded(
-                                        child: GestureDetector(
-                                          onTap: () => controller.updateSeverity(item.$1),
+                                  ),
+                                  const Spacer(),
+                                  IosStatusPill(
+                                    label: state.status.title,
+                                    color: statusColor,
+                                    showDot: true,
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              IosSegmentedControl<IncidentStatus>(
+                                segments: const {
+                                  IncidentStatus.open: 'Открыт',
+                                  IncidentStatus.inProgress: 'В работе',
+                                  IncidentStatus.resolved: 'Решен',
+                                  IncidentStatus.closed: 'Закрыт',
+                                },
+                                selected: state.status,
+                                onChanged: controller.updateStatus,
+                              ),
+                            ],
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  IosSquircleIcon(
+                                    icon: Icons.priority_high_rounded,
+                                    color: orange,
+                                    size: 28,
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Text(
+                                    'Серьёзность',
+                                    style: TextStyle(
+                                      color: cs.onSurface,
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  for (final item in [
+                                    ('1', '1 · Крит.', red),
+                                    ('2', '2 · Высок.', orange),
+                                    ('3', '3 · Обычн.', accent),
+                                  ]) ...[
+                                    Expanded(
+                                      child: Material(
+                                        color: Colors.transparent,
+                                        child: InkWell(
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          onTap: () =>
+                                              controller.updateSeverity(item.$1),
                                           child: AnimatedContainer(
-                                            duration: const Duration(milliseconds: 160),
-                                            padding: const EdgeInsets.symmetric(vertical: 8),
+                                            duration: const Duration(
+                                              milliseconds: 160,
+                                            ),
+                                            padding: const EdgeInsets.symmetric(
+                                              vertical: 9,
+                                              horizontal: 6,
+                                            ),
                                             alignment: Alignment.center,
                                             decoration: BoxDecoration(
                                               color: state.severity == item.$1
                                                   ? item.$3
-                                                  : item.$3.withAlpha(Theme.of(context).brightness == Brightness.dark ? 28 : 18),
-                                              borderRadius: BorderRadius.circular(12),
+                                                  : item.$3.withAlpha(
+                                                      isDark ? 28 : 18,
+                                                    ),
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
                                               border: Border.all(
-                                                color: state.severity == item.$1 ? item.$3 : item.$3.withAlpha(90),
+                                                color: state.severity == item.$1
+                                                    ? item.$3
+                                                    : item.$3.withAlpha(90),
+                                                width: state.severity == item.$1
+                                                    ? 1.2
+                                                    : 0.8,
                                               ),
                                             ),
                                             child: Text(
                                               item.$2,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
                                                 fontSize: 12.5,
                                                 fontWeight: FontWeight.w600,
-                                                color: state.severity == item.$1 ? Colors.white : item.$3,
+                                                color: state.severity == item.$1
+                                                    ? Colors.white
+                                                    : item.$3,
                                               ),
                                             ),
                                           ),
                                         ),
                                       ),
-                                      if (item.$1 != '3') const SizedBox(width: 8),
-                                    ],
+                                    ),
+                                    if (item.$1 != '3')
+                                      const SizedBox(width: 8),
                                   ],
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+
+                    const SizedBox(height: 16),
+                    IosGroupedSection(
+                      header: 'Сроки',
+                      dividerIndent: 56,
+                      children: [
+                        // ─── Начало (startedAt) — может быть в будущем для запланированных ───
+                        _buildRow(
+                          'Начало',
+                          DateFormat('dd.MM.yyyy HH:mm')
+                              .format(state.startedAt ?? state.createdAt),
+                          icon: Icons.play_arrow_rounded,
+                          iconColor: green,
+                          trailing: Icon(
+                            Icons.chevron_right_rounded,
+                            color: cs.onSurface.withAlpha(95),
+                            size: 20,
+                          ),
+                          onTap: () async {
+                            final initialDate =
+                                state.startedAt ?? state.createdAt;
+                            final date = await showDatePicker(
+                              context: context,
+                              initialDate: initialDate,
+                              firstDate: DateTime(2000),
+                              lastDate: DateTime.now()
+                                  .add(const Duration(days: 365)),
+                            );
+                            if (date != null && context.mounted) {
+                              final time = await showTimePicker(
+                                context: context,
+                                initialTime:
+                                    TimeOfDay.fromDateTime(initialDate),
+                              );
+                              if (time != null) {
+                                controller.updateStartedAt(
+                                  DateTime(
+                                    date.year,
+                                    date.month,
+                                    date.day,
+                                    time.hour,
+                                    time.minute,
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                        ),
+                        // ─── Окончание (finishedAt) — опционально ───
+                        InkWell(
+                          onTap: () async {
+                            final initialDate = state.finishedAt ??
+                                state.startedAt
+                                    ?.add(const Duration(hours: 1)) ??
+                                DateTime.now().add(const Duration(hours: 1));
+                            final date = await showDatePicker(
+                              context: context,
+                              initialDate: initialDate,
+                              firstDate: DateTime(2000),
+                              lastDate: DateTime.now()
+                                  .add(const Duration(days: 365)),
+                            );
+                            if (date != null && context.mounted) {
+                              final time = await showTimePicker(
+                                context: context,
+                                initialTime:
+                                    TimeOfDay.fromDateTime(initialDate),
+                              );
+                              if (time != null) {
+                                controller.updateFinishedAt(
+                                  DateTime(
+                                    date.year,
+                                    date.month,
+                                    date.day,
+                                    time.hour,
+                                    time.minute,
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 11,
+                            ),
+                            child: Row(
+                              children: [
+                                IosSquircleIcon(
+                                  icon: Icons.stop_rounded,
+                                  color: orange,
+                                  size: 28,
                                 ),
+                                const SizedBox(width: 12),
+                                Text(
+                                  'Окончание',
+                                  style: TextStyle(
+                                    color: cs.onSurface,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    state.finishedAt != null
+                                        ? DateFormat('dd.MM.yyyy HH:mm')
+                                            .format(state.finishedAt!)
+                                        : 'Не задано',
+                                    style: TextStyle(
+                                      color: state.finishedAt != null
+                                          ? cs.onSurface.withAlpha(185)
+                                          : cs.onSurface.withAlpha(115),
+                                      fontSize: 14.5,
+                                      fontWeight: state.finishedAt != null
+                                          ? FontWeight.w500
+                                          : FontWeight.w400,
+                                    ),
+                                    textAlign: TextAlign.right,
+                                  ),
+                                ),
+                                if (state.finishedAt != null) ...[
+                                  const SizedBox(width: 8),
+                                  IosCircleIconButton(
+                                    icon: Icons.close_rounded,
+                                    tooltip: 'Очистить окончание',
+                                    iconColor: red,
+                                    size: 26,
+                                    iconSize: 15,
+                                    onPressed: () =>
+                                        controller.updateFinishedAt(null),
+                                  ),
+                                ] else ...[
+                                  const SizedBox(width: 4),
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    color: cs.onSurface.withAlpha(95),
+                                    size: 20,
+                                  ),
+                                ],
                               ],
                             ),
                           ),
-                        ],
-                      ),
-                    ),
-                      
-                      const SizedBox(height: 16),
-                      _buildSectionTitle('Сроки'),
-                      _buildContainer(
-                        child: Column(
-                          children: [
-                            // ─── Начало (startedAt) — может быть в будущем для запланированных ───
-                            _buildRow(
-                              'Начало', 
-                              state.startedAt != null 
-                                ? DateFormat('dd.MM.yyyy HH:mm').format(state.startedAt!)
-                                : DateFormat('dd.MM.yyyy HH:mm').format(state.createdAt),
-                              icon: Icons.play_arrow_rounded,
-                              onTap: () async {
-                                final initialDate = state.startedAt ?? state.createdAt;
-                                final date = await showDatePicker(
-                                  context: context,
-                                  initialDate: initialDate,
-                                  firstDate: DateTime(2000),
-                                  lastDate: DateTime.now().add(const Duration(days: 365)),
-                                );
-                                if (date != null && context.mounted) {
-                                  final time = await showTimePicker(
-                                    context: context,
-                                    initialTime: TimeOfDay.fromDateTime(initialDate),
-                                  );
-                                  if (time != null) {
-                                    controller.updateStartedAt(DateTime(date.year, date.month, date.day, time.hour, time.minute));
-                                  }
-                                }
-                              },
-                            ),
-                            _buildDivider(),
-                            // ─── Окончание (finishedAt) — опционально ───
-                            InkWell(
-                              onTap: () async {
-                                final initialDate = state.finishedAt ?? state.startedAt?.add(const Duration(hours: 1)) ?? DateTime.now().add(const Duration(hours: 1));
-                                final date = await showDatePicker(
-                                  context: context,
-                                  initialDate: initialDate,
-                                  firstDate: DateTime(2000),
-                                  lastDate: DateTime.now().add(const Duration(days: 365)),
-                                );
-                                if (date != null && context.mounted) {
-                                  final time = await showTimePicker(
-                                    context: context,
-                                    initialTime: TimeOfDay.fromDateTime(initialDate),
-                                  );
-                                  if (time != null) {
-                                    controller.updateFinishedAt(DateTime(date.year, date.month, date.day, time.hour, time.minute));
-                                  }
-                                }
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                                child: Row(
-                                  children: [
-                                    Icon(Icons.stop_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(140), size: 20),
-                                    const SizedBox(width: 12),
-                                    Text('Окончание', style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15)),
-                                    const SizedBox(width: 16),
-                                    Expanded(
-                                      child: Text(
-                                        state.finishedAt != null ? DateFormat('dd.MM.yyyy HH:mm').format(state.finishedAt!) : '—',
-                                        style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(128), fontSize: 15),
-                                        textAlign: TextAlign.right,
-                                      ),
-                                    ),
-                                    if (state.finishedAt != null) ...[
-                                      const SizedBox(width: 4),
-                                      GestureDetector(
-                                        onTap: () => controller.updateFinishedAt(null),
-                                        child: Icon(Icons.close_rounded, color: red, size: 18),
-                                      ),
-                                    ],
-                                  ],
+                        ),
+                        // ─── Тумблер авто-завершения ───
+                        _buildToggleRow(
+                          'Авто-завершение',
+                          Icons.task_alt_rounded,
+                          state.autoResolveOnFinish
+                              ? green
+                              : cs.onSurfaceVariant,
+                          state.autoResolveOnFinish,
+                          (value) {
+                            // Если включают автозавершение и нет finishedAt — предлагаем задать
+                            if (value && state.finishedAt == null) {
+                              controller.updateAutoResolveOnFinish(value);
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Задайте «Окончание» для авто-завершения',
+                                  ),
+                                  duration: Duration(seconds: 2),
                                 ),
-                              ),
-                            ),
-                            _buildDivider(),
-                            // ─── Тумблер авто-завершения ───
-                            _buildToggleRow(
-                              'Авто-завершение',
-                              Icons.check_circle_outline_rounded,
-                              state.autoResolveOnFinish ? green : Colors.blueGrey,
-                              state.autoResolveOnFinish,
-                              (value) {
-                                // Если включают автозавершение и нет finishedAt — предлагаем задать
-                                if (value && state.finishedAt == null) {
-                                  controller.updateAutoResolveOnFinish(value);
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(content: Text('Задайте "Окончание" для авто-завершения'), duration: Duration(seconds: 2)),
-                                  );
-                                } else {
-                                  controller.updateAutoResolveOnFinish(value);
-                                }
-                              },
-                            ),
-                          ],
+                              );
+                            } else {
+                              controller.updateAutoResolveOnFinish(value);
+                            }
+                          },
                         ),
-                      ),
-                      
-                      const SizedBox(height: 16),
-                      _buildSectionTitle('Затронутые ресурсы и дома'),
-                      _buildContainer(
-                        child: Column(
-                          children: [
-                            _buildToggleRow('Остановить ГВС', Icons.water_drop_rounded, accent, state.stopHotWater, controller.updateStopHotWater),
-                            _buildDivider(),
-                            _buildToggleRow('Остановить отопление', Icons.local_fire_department_rounded, red, state.stopHeating, controller.updateStopHeating),
-                            _buildDivider(),
-                            _buildRow(
-                              'Затронутые дома',
-                              'выбрано: ${state.affectedHouseIds.length}',
-                              icon: Icons.apartment_rounded,
-                              trailing: Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(97), size: 20),
-                              onTap: () => _showHouseSelector(context, ref, state, controller),
-                            ),
-                          ],
-                        ),
-                      ),
+                      ],
+                    ),
 
-                      const SizedBox(height: 16),
-                      // ─── СОСТОЯНИЕ КОТЛОВ ───
-                      _buildBoilerSection(context, state, controller),
-                      
-                      const SizedBox(height: 16),
-                      _buildSectionTitle('Назначение и уведомления'),
-                      _buildContainer(
-                        child: Column(
-                          children: [
-                            usersAsync.when(
-                              data: (users) {
-                                return _buildDropdownRow<int?>(
-                                  'Исполнитель',
-                                  state.assignedTo,
-                                  [
-                                    DropdownMenuItem<int?>(
-                                      value: null,
-                                      child: Text('Не назначен', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180))),
-                                    ),
-                                    ...users.map((u) {
-                                      final label = u.formattedDisplayName.split(' • ').first;
-                                      return DropdownMenuItem<int?>(
-                                        value: u.id,
-                                        child: Text(label, style: TextStyle(color: Theme.of(context).colorScheme.onSurface)),
-                                      );
-                                    }),
-                                  ],
-                                  (v) => controller.updateAssignedTo(v),
-                                  icon: Icons.person_outline,
-                                );
-                              },
-                              loading: () => const Padding(
-                                padding: EdgeInsets.all(16.0),
-                                child: Center(child: CircularProgressIndicator()),
+                    const SizedBox(height: 16),
+                    IosGroupedSection(
+                      header: 'Затронутые ресурсы и дома',
+                      dividerIndent: 56,
+                      children: [
+                        _buildToggleRow(
+                          'Остановить ГВС',
+                          Icons.water_drop_rounded,
+                          accent,
+                          state.stopHotWater,
+                          controller.updateStopHotWater,
+                        ),
+                        _buildToggleRow(
+                          'Остановить отопление',
+                          Icons.local_fire_department_rounded,
+                          red,
+                          state.stopHeating,
+                          controller.updateStopHeating,
+                        ),
+                        _buildRow(
+                          'Затронутые дома',
+                          '',
+                          icon: Icons.apartment_rounded,
+                          iconColor: AppTheme.systemIndigo,
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IosStatusPill(
+                                label: '${state.affectedHouseIds.length}',
+                                color: accent,
                               ),
-                              error: (e, st) => Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Text('Ошибка: $e', style: TextStyle(color: red)),
+                              const SizedBox(width: 4),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                color: cs.onSurface.withAlpha(95),
+                                size: 20,
                               ),
-                            ),
-                            _buildDivider(),
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                            ],
+                          ),
+                          onTap: () => _showHouseSelector(
+                            context,
+                            ref,
+                            state,
+                            controller,
+                          ),
+                        ),
+                      ],
+                    ),
+
+                    // ─── СОСТОЯНИЕ КОТЛОВ ───
+                    _buildBoilerSection(context, state, controller),
+
+                    const SizedBox(height: 16),
+                    IosGroupedSection(
+                      header: 'Назначение и уведомления',
+                      dividerIndent: 56,
+                      children: [
+                        _buildAssigneeRow(
+                          context,
+                          state,
+                          controller,
+                          usersAsync,
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
                                 children: [
+                                  const IosSquircleIcon(
+                                    icon: Icons.notifications_active_rounded,
+                                    color: AppTheme.systemIndigo,
+                                    size: 28,
+                                  ),
+                                  const SizedBox(width: 12),
                                   Text(
                                     'Уведомить (Пуш)',
                                     style: TextStyle(
-                                      color: Theme.of(context).colorScheme.onSurface.withAlpha(155),
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w600,
+                                      color: cs.onSurface,
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w500,
                                     ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  IosSegmentedControl<AudienceType>(
-                                    segments: const {
-                                      AudienceType.broadcast: 'Всем',
-                                      AudienceType.roleBased: 'По ролям',
-                                      AudienceType.userBased: 'Людям',
-                                    },
-                                    selected: state.notificationConfig?.type ?? AudienceType.broadcast,
-                                    onChanged: (v) {
-                                      controller.updateNotificationConfig(
-                                        NotificationConfig(
-                                          type: v,
-                                          userIds: state.notificationConfig?.userIds,
-                                          roleIds: state.notificationConfig?.roleIds,
-                                        ),
-                                      );
-                                    },
                                   ),
                                 ],
                               ),
-                            ),
-                            if (state.notificationConfig?.type == AudienceType.userBased) ...[
-                              _buildDivider(),
-                              _buildRow(
-                                'Выбрать получателей',
-                                'выбрано: ${state.notificationConfig?.userIds?.length ?? 0}',
-                                icon: Icons.group_add,
-                                trailing: Icon(Icons.chevron_right, color: Theme.of(context).colorScheme.onSurface.withAlpha(97), size: 20),
-                                onTap: () => _showUserSelector(context, ref, state, controller),
+                              const SizedBox(height: 10),
+                              IosSegmentedControl<AudienceType>(
+                                segments: const {
+                                  AudienceType.broadcast: 'Всем',
+                                  AudienceType.roleBased: 'По ролям',
+                                  AudienceType.userBased: 'Людям',
+                                },
+                                selected: state.notificationConfig?.type ??
+                                    AudienceType.broadcast,
+                                onChanged: (v) {
+                                  controller.updateNotificationConfig(
+                                    NotificationConfig(
+                                      type: v,
+                                      userIds:
+                                          state.notificationConfig?.userIds,
+                                      roleIds:
+                                          state.notificationConfig?.roleIds,
+                                    ),
+                                  );
+                                },
                               ),
                             ],
-                            if (state.notificationConfig?.type == AudienceType.roleBased) ...[
-                              _buildDivider(),
-                              _buildRow(
-                                'Выбрать роли',
-                                'выбрано: ${state.notificationConfig?.roleIds?.length ?? 0}',
-                                icon: Icons.admin_panel_settings,
-                                trailing: Icon(Icons.chevron_right, color: Theme.of(context).colorScheme.onSurface.withAlpha(97), size: 20),
-                                onTap: () => _showRoleSelector(context, ref, state, controller),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      
-                      const SizedBox(height: 16),
-                      _buildSectionTitle('Сведения'),
-                      _buildContainer(
-                        padding: EdgeInsets.zero,
-                        child: TextFormField(
-                          initialValue: state.description,
-                          maxLines: 4,
-                          style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
-                          decoration: InputDecoration(
-                            hintText: 'Описание инцидента...',
-                            hintStyle: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(77)),
-                            border: InputBorder.none,
-                            contentPadding: const EdgeInsets.all(16),
                           ),
-                          onChanged: controller.updateDescription,
+                        ),
+                        if (state.notificationConfig?.type ==
+                            AudienceType.userBased)
+                          _buildRow(
+                            'Выбрать получателей',
+                            '',
+                            icon: Icons.group_add_rounded,
+                            iconColor: accent,
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IosStatusPill(
+                                  label:
+                                      '${state.notificationConfig?.userIds?.length ?? 0}',
+                                  color: accent,
+                                ),
+                                const SizedBox(width: 4),
+                                Icon(
+                                  Icons.chevron_right_rounded,
+                                  color: cs.onSurface.withAlpha(95),
+                                  size: 20,
+                                ),
+                              ],
+                            ),
+                            onTap: () => _showUserSelector(
+                              context,
+                              ref,
+                              state,
+                              controller,
+                            ),
+                          ),
+                        if (state.notificationConfig?.type ==
+                            AudienceType.roleBased)
+                          _buildRow(
+                            'Выбрать роли',
+                            '',
+                            icon: Icons.admin_panel_settings_rounded,
+                            iconColor: AppTheme.systemPurple,
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IosStatusPill(
+                                  label:
+                                      '${state.notificationConfig?.roleIds?.length ?? 0}',
+                                  color: AppTheme.systemPurple,
+                                ),
+                                const SizedBox(width: 4),
+                                Icon(
+                                  Icons.chevron_right_rounded,
+                                  color: cs.onSurface.withAlpha(95),
+                                  size: 20,
+                                ),
+                              ],
+                            ),
+                            onTap: () => _showRoleSelector(
+                              context,
+                              ref,
+                              state,
+                              controller,
+                            ),
+                          ),
+                      ],
+                    ),
+
+                    const SizedBox(height: 16),
+                    const IosSectionHeader('Сведения'),
+                    TextFormField(
+                      initialValue: state.description,
+                      minLines: 3,
+                      maxLines: 5,
+                      style: TextStyle(color: cs.onSurface, fontSize: 15),
+                      decoration: InputDecoration(
+                        hintText: 'Описание инцидента...',
+                        hintStyle:
+                            TextStyle(color: cs.onSurface.withAlpha(95)),
+                        filled: true,
+                        fillColor: cs.surface,
+                        contentPadding: const EdgeInsets.all(14),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(
+                            AppTheme.fieldCornerRadius,
+                          ),
+                          borderSide:
+                              BorderSide(color: borderColor, width: 0.8),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(
+                            AppTheme.fieldCornerRadius,
+                          ),
+                          borderSide:
+                              BorderSide(color: borderColor, width: 0.8),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(
+                            AppTheme.fieldCornerRadius,
+                          ),
+                          borderSide: BorderSide(color: accent, width: 1.5),
                         ),
                       ),
+                      onChanged: controller.updateDescription,
+                    ),
 
-                      const SizedBox(height: 16),
-                      _buildSectionTitle('Фотографии'),
-                      _buildPhotosSection(state, controller),
-                    ],
-                  ),
+                    const SizedBox(height: 16),
+                    _buildPhotosSection(state, controller),
+                  ],
                 ),
               ),
             ),
-          ],
-        ),
-    );
-  }
+          ),
 
-  Widget _buildSectionTitle(String title) {
-    return IosSectionHeader(title, padding: const EdgeInsets.fromLTRB(4, 0, 4, 8));
-  }
-
-  Widget _buildContainer({required Widget child, EdgeInsets padding = const EdgeInsets.all(0)}) {
-    return IosGlassCard(
-      padding: padding == EdgeInsets.zero ? null : padding,
-      child: child,
-    );
-  }
-
-  Widget _buildDivider() {
-    return Divider(height: 1, color: Theme.of(context).colorScheme.onSurface.withAlpha(18), indent: 48, endIndent: 16);
-  }
-
-  Widget _buildRow(String title, String value, {required IconData icon, Widget? trailing, VoidCallback? onTap}) {
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Row(
-          children: [
-            Icon(icon, color: Theme.of(context).colorScheme.onSurface.withAlpha(140), size: 20),
-            const SizedBox(width: 12),
-            Text(title, style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15)),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Text(
-                value,
-                style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(128), fontSize: 15),
-                textAlign: TextAlign.right,
-                overflow: TextOverflow.ellipsis,
-              ),
+          // Footer
+          Divider(height: 0.75, thickness: 0.75, color: borderColor),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+            child: Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: state.isSaving
+                        ? null
+                        : () => Navigator.maybePop(context),
+                    child: const Text('Отмена'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 2,
+                  child: FilledButton.icon(
+                    onPressed:
+                        state.isSaving ? null : () => _submit(controller),
+                    icon: state.isSaving
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.check_rounded, size: 18),
+                    label: Text(
+                      state.isSaving ? 'Сохранение...' : 'Сохранить',
+                    ),
+                  ),
+                ),
+              ],
             ),
-            if (trailing != null) ...[const SizedBox(width: 8), trailing],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildToggleRow(String title, IconData icon, Color iconColor, bool value, ValueChanged<bool> onChanged) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      child: Row(
-        children: [
-          Icon(icon, color: iconColor, size: 20),
-          const SizedBox(width: 12),
-          Text(title, style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15)),
-          const Spacer(),
-          Switch.adaptive(
-            value: value,
-            onChanged: onChanged,
           ),
         ],
       ),
     );
   }
 
-  Widget _buildDropdownRow<T>(
-    String title, 
-    T value, 
-    List<DropdownMenuItem<T>> items, 
-    ValueChanged<T?> onChanged, 
-    {required IconData icon}
+  Widget _buildAssigneeRow(
+    BuildContext context,
+    IncidentFormState state,
+    IncidentFormController controller,
+    AsyncValue<List<APIUserResponse>> usersAsync,
   ) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      child: Row(
-        children: [
-          Icon(icon, color: Theme.of(context).colorScheme.onSurface.withAlpha(140), size: 20),
-          const SizedBox(width: 12),
-          Text(title, style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15)),
-          const SizedBox(width: 16),
-          Expanded(
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<T>(
-                isExpanded: true,
-                alignment: AlignmentDirectional.centerEnd,
-                value: value,
-                items: items,
-                onChanged: onChanged,
-                dropdownColor: Theme.of(context).colorScheme.surface,
-                icon: Icon(Icons.chevron_right, color: Theme.of(context).colorScheme.onSurface.withAlpha(97), size: 20),
-                style: const TextStyle(fontSize: 15),
+    final cs = Theme.of(context).colorScheme;
+    final red = AppTheme.red(context);
+
+    return usersAsync.when(
+      data: (users) {
+        final assigned = state.assignedTo != null
+            ? users.where((u) => u.id == state.assignedTo).firstOrNull
+            : null;
+        final label = assigned != null
+            ? assigned.formattedDisplayName.split(' • ').first
+            : 'Не назначен';
+        return _buildRow(
+          'Исполнитель',
+          label,
+          icon: Icons.person_rounded,
+          iconColor: AppTheme.systemTeal,
+          valueIsMuted: assigned == null,
+          trailing: Icon(
+            Icons.chevron_right_rounded,
+            color: cs.onSurface.withAlpha(95),
+            size: 20,
+          ),
+          onTap: () => _showAssigneeSelector(context, users, state, controller),
+        );
+      },
+      loading: () => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            const IosSquircleIcon(
+              icon: Icons.person_rounded,
+              color: AppTheme.systemTeal,
+              size: 28,
+            ),
+            const SizedBox(width: 12),
+            Text(
+              'Исполнитель',
+              style: TextStyle(
+                color: cs.onSurface,
+                fontSize: 15,
+                fontWeight: FontWeight.w500,
               ),
             ),
+            const Spacer(),
+            const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          ],
+        ),
+      ),
+      error: (e, st) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            IosSquircleIcon(
+              icon: Icons.person_off_rounded,
+              color: red,
+              size: 28,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Не удалось загрузить исполнителей',
+                style: TextStyle(color: red, fontSize: 13.5),
+              ),
+            ),
+            TextButton(
+              onPressed: () => ref.invalidate(usersProvider),
+              child: const Text('Повторить'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRow(
+    String title,
+    String value, {
+    required IconData icon,
+    required Color iconColor,
+    bool valueIsMuted = false,
+    Widget? trailing,
+    VoidCallback? onTap,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          child: Row(
+            children: [
+              IosSquircleIcon(icon: icon, color: iconColor, size: 28),
+              const SizedBox(width: 12),
+              Text(
+                title,
+                style: TextStyle(
+                  color: cs.onSurface,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: value.isEmpty
+                    ? const SizedBox.shrink()
+                    : Text(
+                        value,
+                        style: TextStyle(
+                          color: valueIsMuted
+                              ? cs.onSurface.withAlpha(115)
+                              : cs.onSurface.withAlpha(175),
+                          fontSize: 14.5,
+                        ),
+                        textAlign: TextAlign.right,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+              ),
+              if (trailing != null) ...[const SizedBox(width: 6), trailing],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildToggleRow(
+    String title,
+    IconData icon,
+    Color iconColor,
+    bool value,
+    ValueChanged<bool> onChanged,
+  ) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      child: Row(
+        children: [
+          IosSquircleIcon(icon: icon, color: iconColor, size: 28),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              title,
+              style: TextStyle(
+                color: cs.onSurface,
+                fontSize: 15,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          Switch.adaptive(
+            value: value,
+            onChanged: onChanged,
           ),
         ],
       ),
@@ -636,80 +960,211 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
     if (hotWater) controller.updateStopHotWater(true);
   }
 
-  void _showUserSelector(
+  Future<void> _showAssigneeSelector(
     BuildContext context,
-    WidgetRef ref,
+    List<APIUserResponse> users,
     IncidentFormState state,
     IncidentFormController controller,
-  ) {
-    final usersAsync = ref.read(usersProvider);
-    final users = usersAsync.value ?? [];
+  ) async {
+    final searchCtrl = TextEditingController();
+    var query = '';
 
-    showModalBottomSheet(
+    await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: Theme.of(context).colorScheme.surface,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
       ),
-      builder: (context) {
-        return Consumer(
-          builder: (context, modalRef, child) {
-            final modalState = modalRef.watch(incidentFormControllerProvider(null));
-            final selectedUserIds = Set<int>.from(modalState.notificationConfig?.userIds ?? []);
-            final allIds = users.map((u) => u.id).toList();
-            final allIncluded = allIds.isNotEmpty && allIds.every((id) => selectedUserIds.contains(id));
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            final cs = Theme.of(sheetCtx).colorScheme;
+            final accent = AppTheme.accent(sheetCtx);
+            final q = query.trim().toLowerCase();
+            final filtered = users.where((u) {
+              if (q.isEmpty) return true;
+              final name = u.formattedDisplayName.toLowerCase();
+              final role = u.role.title.toLowerCase();
+              return name.contains(q) || role.contains(q);
+            }).toList();
 
             return DraggableScrollableSheet(
               expand: false,
-              initialChildSize: 0.7,
-              builder: (context, scrollController) {
-                return Column(
-                  children: [
-                    IosSheetHeader(
-                      title: 'Выбор пользователей',
-                      subtitle: 'Выбрано ${selectedUserIds.length} из ${users.length}',
-                      icon: Icons.group_rounded,
-                      iconColor: AppTheme.accent(context),
-                      actions: [
-                        TextButton(
-                          onPressed: () {
-                            if (allIncluded) {
-                              controller.updateNotificationConfig(NotificationConfig(type: AudienceType.userBased, userIds: []));
-                            } else {
-                              controller.updateNotificationConfig(NotificationConfig(type: AudienceType.userBased, userIds: allIds));
-                            }
-                          },
-                          child: Text(allIncluded ? 'Снять всех' : 'Выбрать всех'),
-                        ),
-                      ],
-                    ),
-                    Expanded(
-                      child: ListView.builder(
-                        controller: scrollController,
-                        itemCount: users.length,
-                        itemBuilder: (context, index) {
-                          final user = users[index];
-                          final isSelected = selectedUserIds.contains(user.id);
-                          return SwitchListTile.adaptive(
-                            title: Text(user.formattedDisplayName.split(' • ').first, style: TextStyle(color: Theme.of(context).colorScheme.onSurface)),
-                            subtitle: Text(user.role.name, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 12)),
-                            value: isSelected,
-                            onChanged: (v) {
-                              if (v) {
-                                selectedUserIds.add(user.id);
-                              } else {
-                                selectedUserIds.remove(user.id);
-                              }
-                              controller.updateNotificationConfig(
-                                NotificationConfig(type: AudienceType.userBased, userIds: selectedUserIds.toList()),
-                              );
-                            },
-                          );
-                        },
+              initialChildSize: 0.72,
+              maxChildSize: 0.92,
+              builder: (sheetCtx, scrollController) {
+                return SafeArea(
+                  top: false,
+                  child: Column(
+                    children: [
+                      IosSheetHeader(
+                        title: 'Выбор исполнителя',
+                        subtitle: 'Доступно сотрудников: ${users.length}',
+                        icon: Icons.person_rounded,
+                        iconColor: AppTheme.systemTeal,
+                        onClose: () => Navigator.pop(sheetCtx),
                       ),
-                    ),
-                  ],
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                        child: IosSearchBar(
+                          controller: searchCtrl,
+                          hintText: 'Поиск по ФИО или роли...',
+                          onChanged: (v) => setSheetState(() => query = v),
+                          onClear: () => setSheetState(() => query = ''),
+                        ),
+                      ),
+                      Expanded(
+                        child: filtered.isEmpty && q.isNotEmpty
+                            ? IosEmptyState(
+                                icon: Icons.search_off_rounded,
+                                iconColor: accent,
+                                title: 'Сотрудники не найдены',
+                                subtitle:
+                                    'По запросу «${query.trim()}» ничего не найдено',
+                                action: OutlinedButton.icon(
+                                  onPressed: () {
+                                    searchCtrl.clear();
+                                    setSheetState(() => query = '');
+                                  },
+                                  icon:
+                                      const Icon(Icons.close_rounded, size: 18),
+                                  label: const Text('Сбросить поиск'),
+                                ),
+                              )
+                            : ListView(
+                                controller: scrollController,
+                                padding:
+                                    const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                                children: [
+                                  if (q.isEmpty)
+                                    IosGlassCard(
+                                      margin:
+                                          const EdgeInsets.only(bottom: 10),
+                                      borderRadius: 16,
+                                      onTap: () {
+                                        controller.updateAssignedTo(null);
+                                        Navigator.pop(sheetCtx);
+                                      },
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 12,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          IosSquircleIcon(
+                                            icon: Icons.person_off_rounded,
+                                            color: cs.onSurfaceVariant,
+                                            size: 32,
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: Text(
+                                              'Не назначен',
+                                              style: TextStyle(
+                                                color: cs.onSurface,
+                                                fontSize: 15,
+                                                fontWeight:
+                                                    state.assignedTo == null
+                                                        ? FontWeight.w600
+                                                        : FontWeight.w500,
+                                              ),
+                                            ),
+                                          ),
+                                          if (state.assignedTo == null)
+                                            Icon(
+                                              Icons.check_circle_rounded,
+                                              color: accent,
+                                              size: 22,
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  IosGroupedSection(
+                                    dividerIndent: 58,
+                                    children: filtered.map((user) {
+                                      final isSelected =
+                                          state.assignedTo == user.id;
+                                      final label = user.formattedDisplayName
+                                          .split(' • ')
+                                          .first;
+                                      return Material(
+                                        color: Colors.transparent,
+                                        child: InkWell(
+                                          onTap: () {
+                                            controller
+                                                .updateAssignedTo(user.id);
+                                            Navigator.pop(sheetCtx);
+                                          },
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 11,
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                IosSquircleIcon(
+                                                  icon: Icons.person_rounded,
+                                                  color: isSelected
+                                                      ? accent
+                                                      : AppTheme.systemTeal,
+                                                  size: 32,
+                                                ),
+                                                const SizedBox(width: 12),
+                                                Expanded(
+                                                  child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      Text(
+                                                        label,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: TextStyle(
+                                                          color: cs.onSurface,
+                                                          fontSize: 15,
+                                                          fontWeight: isSelected
+                                                              ? FontWeight.w600
+                                                              : FontWeight.w500,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(height: 2),
+                                                      Text(
+                                                        user.role.title,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: TextStyle(
+                                                          color: cs.onSurface
+                                                              .withAlpha(135),
+                                                          fontSize: 12.5,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                                if (isSelected)
+                                                  Icon(
+                                                    Icons.check_circle_rounded,
+                                                    color: accent,
+                                                    size: 22,
+                                                  ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    }).toList(),
+                                  ),
+                                ],
+                              ),
+                      ),
+                    ],
+                  ),
                 );
               },
             );
@@ -717,6 +1172,195 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
         );
       },
     );
+
+    searchCtrl.dispose();
+  }
+
+  Future<void> _showUserSelector(
+    BuildContext context,
+    WidgetRef ref,
+    IncidentFormState state,
+    IncidentFormController controller,
+  ) async {
+    final usersAsync = ref.read(usersProvider);
+    final users = usersAsync.value ?? [];
+    final searchCtrl = TextEditingController();
+    var query = '';
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
+      ),
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            return Consumer(
+              builder: (sheetCtx, modalRef, child) {
+                final cs = Theme.of(sheetCtx).colorScheme;
+                final accent = AppTheme.accent(sheetCtx);
+                final modalState =
+                    modalRef.watch(incidentFormControllerProvider(null));
+                final selectedUserIds =
+                    Set<int>.from(modalState.notificationConfig?.userIds ?? []);
+                final allIds = users.map((u) => u.id).toList();
+                final allIncluded = allIds.isNotEmpty &&
+                    allIds.every((id) => selectedUserIds.contains(id));
+
+                final q = query.trim().toLowerCase();
+                final filtered = users.where((u) {
+                  if (q.isEmpty) return true;
+                  return u.formattedDisplayName.toLowerCase().contains(q) ||
+                      u.role.title.toLowerCase().contains(q);
+                }).toList();
+
+                return DraggableScrollableSheet(
+                  expand: false,
+                  initialChildSize: 0.72,
+                  maxChildSize: 0.92,
+                  builder: (sheetCtx, scrollController) {
+                    return SafeArea(
+                      top: false,
+                      child: Column(
+                        children: [
+                          IosSheetHeader(
+                            title: 'Выбор пользователей',
+                            subtitle:
+                                'Выбрано ${selectedUserIds.length} из ${users.length}',
+                            icon: Icons.group_rounded,
+                            iconColor: accent,
+                            actions: [
+                              TextButton(
+                                onPressed: () {
+                                  if (allIncluded) {
+                                    controller.updateNotificationConfig(
+                                      NotificationConfig(
+                                        type: AudienceType.userBased,
+                                        userIds: [],
+                                      ),
+                                    );
+                                  } else {
+                                    controller.updateNotificationConfig(
+                                      NotificationConfig(
+                                        type: AudienceType.userBased,
+                                        userIds: allIds,
+                                      ),
+                                    );
+                                  }
+                                },
+                                child: Text(
+                                  allIncluded ? 'Снять всех' : 'Выбрать всех',
+                                ),
+                              ),
+                            ],
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                            child: IosSearchBar(
+                              controller: searchCtrl,
+                              hintText: 'Поиск по ФИО или роли...',
+                              onChanged: (v) => setSheetState(() => query = v),
+                              onClear: () => setSheetState(() => query = ''),
+                            ),
+                          ),
+                          Expanded(
+                            child: filtered.isEmpty
+                                ? IosEmptyState(
+                                    icon: q.isNotEmpty
+                                        ? Icons.search_off_rounded
+                                        : Icons.group_off_rounded,
+                                    iconColor: accent,
+                                    title: 'Пользователи не найдены',
+                                    subtitle: q.isNotEmpty
+                                        ? 'По запросу «${query.trim()}» ничего не найдено'
+                                        : 'Список пользователей пуст',
+                                    action: q.isNotEmpty
+                                        ? OutlinedButton.icon(
+                                            onPressed: () {
+                                              searchCtrl.clear();
+                                              setSheetState(() => query = '');
+                                            },
+                                            icon: const Icon(
+                                              Icons.close_rounded,
+                                              size: 18,
+                                            ),
+                                            label:
+                                                const Text('Сбросить поиск'),
+                                          )
+                                        : null,
+                                  )
+                                : ListView(
+                                    controller: scrollController,
+                                    padding: const EdgeInsets.fromLTRB(
+                                      16,
+                                      4,
+                                      16,
+                                      16,
+                                    ),
+                                    children: [
+                                      IosGroupedSection(
+                                        dividerIndent: 16,
+                                        children: filtered.map((user) {
+                                          final isSelected = selectedUserIds
+                                              .contains(user.id);
+                                          return SwitchListTile.adaptive(
+                                            title: Text(
+                                              user.formattedDisplayName
+                                                  .split(' • ')
+                                                  .first,
+                                              style: TextStyle(
+                                                color: cs.onSurface,
+                                                fontSize: 15,
+                                                fontWeight: FontWeight.w500,
+                                              ),
+                                            ),
+                                            subtitle: Text(
+                                              user.role.title,
+                                              style: TextStyle(
+                                                color:
+                                                    cs.onSurface.withAlpha(140),
+                                                fontSize: 12.5,
+                                              ),
+                                            ),
+                                            value: isSelected,
+                                            onChanged: (v) {
+                                              if (v) {
+                                                selectedUserIds.add(user.id);
+                                              } else {
+                                                selectedUserIds.remove(user.id);
+                                              }
+                                              controller
+                                                  .updateNotificationConfig(
+                                                NotificationConfig(
+                                                  type: AudienceType.userBased,
+                                                  userIds:
+                                                      selectedUserIds.toList(),
+                                                ),
+                                              );
+                                            },
+                                          );
+                                        }).toList(),
+                                      ),
+                                    ],
+                                  ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                );
+              },
+            );
+          },
+        );
+      },
+    );
+
+    searchCtrl.dispose();
   }
 
   void _showRoleSelector(
@@ -727,66 +1371,93 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
   ) {
     showModalBottomSheet(
       context: context,
-      backgroundColor: Theme.of(context).colorScheme.surface,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
       ),
-      builder: (context) {
+      builder: (sheetCtx) {
         return Consumer(
-          builder: (context, modalRef, child) {
-            final modalState = modalRef.watch(incidentFormControllerProvider(null));
-            final selectedRoles = Set<String>.from(modalState.notificationConfig?.roleIds ?? []);
-            final allRoles = UserRole.values.map((r) => r.serverValue).toList();
+          builder: (sheetCtx, modalRef, child) {
+            final cs = Theme.of(sheetCtx).colorScheme;
+            final modalState =
+                modalRef.watch(incidentFormControllerProvider(null));
+            final selectedRoles =
+                Set<String>.from(modalState.notificationConfig?.roleIds ?? []);
+            final allRoles =
+                UserRole.values.map((r) => r.serverValue).toList();
             final allIncluded = allRoles.every((r) => selectedRoles.contains(r));
 
             return DraggableScrollableSheet(
               expand: false,
               initialChildSize: 0.7,
-              builder: (context, scrollController) {
-                return Column(
-                  children: [
-                    IosSheetHeader(
-                      title: 'Выбор ролей',
-                      subtitle: 'Выбрано ${selectedRoles.length} из ${UserRole.values.length}',
-                      icon: Icons.admin_panel_settings_rounded,
-                      iconColor: AppTheme.systemPurple,
-                      actions: [
-                        TextButton(
-                          onPressed: () {
-                            if (allIncluded) {
-                              controller.updateNotificationRoles([]);
-                            } else {
-                              controller.updateNotificationRoles(allRoles);
-                            }
-                          },
-                          child: Text(allIncluded ? 'Снять все' : 'Выбрать все'),
-                        ),
-                      ],
-                    ),
-                    Expanded(
-                      child: ListView.builder(
-                        controller: scrollController,
-                        itemCount: UserRole.values.length,
-                        itemBuilder: (context, index) {
-                          final role = UserRole.values[index];
-                          final isSelected = selectedRoles.contains(role.serverValue);
-                          return SwitchListTile.adaptive(
-                            title: Text(role.title, style: TextStyle(color: Theme.of(context).colorScheme.onSurface)),
-                            value: isSelected,
-                            onChanged: (v) {
-                              if (v) {
-                                selectedRoles.add(role.serverValue);
+              maxChildSize: 0.9,
+              builder: (sheetCtx, scrollController) {
+                return SafeArea(
+                  top: false,
+                  child: Column(
+                    children: [
+                      IosSheetHeader(
+                        title: 'Выбор ролей',
+                        subtitle:
+                            'Выбрано ${selectedRoles.length} из ${UserRole.values.length}',
+                        icon: Icons.admin_panel_settings_rounded,
+                        iconColor: AppTheme.systemPurple,
+                        actions: [
+                          TextButton(
+                            onPressed: () {
+                              if (allIncluded) {
+                                controller.updateNotificationRoles([]);
                               } else {
-                                selectedRoles.remove(role.serverValue);
+                                controller.updateNotificationRoles(allRoles);
                               }
-                              controller.updateNotificationRoles(selectedRoles.toList());
                             },
-                          );
-                        },
+                            child: Text(
+                              allIncluded ? 'Снять все' : 'Выбрать все',
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                  ],
+                      Expanded(
+                        child: ListView(
+                          controller: scrollController,
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                          children: [
+                            IosGroupedSection(
+                              dividerIndent: 16,
+                              children: UserRole.values.map((role) {
+                                final isSelected =
+                                    selectedRoles.contains(role.serverValue);
+                                return SwitchListTile.adaptive(
+                                  title: Text(
+                                    role.title,
+                                    style: TextStyle(
+                                      color: cs.onSurface,
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                  value: isSelected,
+                                  onChanged: (v) {
+                                    if (v) {
+                                      selectedRoles.add(role.serverValue);
+                                    } else {
+                                      selectedRoles.remove(role.serverValue);
+                                    }
+                                    controller.updateNotificationRoles(
+                                      selectedRoles.toList(),
+                                    );
+                                  },
+                                );
+                              }).toList(),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 );
               },
             );
@@ -800,90 +1471,123 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
   // ─── СЕКЦИЯ ФОТОГРАФИЙ ────────────────────────────────────
   // ═══════════════════════════════════════════════════════════
 
-  Widget _buildPhotosSection(IncidentFormState state, IncidentFormController controller) {
+  Widget _buildPhotosSection(
+    IncidentFormState state,
+    IncidentFormController controller,
+  ) {
+    final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
-    return _buildContainer(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Кнопка добавления фото
-          InkWell(
+    final borderColor = AppTheme.glassBorder(context);
+
+    return IosGroupedSection(
+      header: 'Фотографии',
+      dividerIndent: 16,
+      children: [
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
             onTap: () => _pickPhoto(controller),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
               child: Row(
                 children: [
-                  IosSquircleIcon(icon: Icons.add_a_photo_rounded, color: accent, size: 28),
+                  IosSquircleIcon(
+                    icon: Icons.add_a_photo_rounded,
+                    color: accent,
+                    size: 28,
+                  ),
                   const SizedBox(width: 12),
-                  Text('Добавить фото', style: TextStyle(color: accent, fontSize: 15, fontWeight: FontWeight.w600)),
+                  Text(
+                    'Добавить фото',
+                    style: TextStyle(
+                      color: accent,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                   const Spacer(),
-                  if (state.pendingPhotoPaths.isNotEmpty)
-                    IosStatusPill(label: '${state.pendingPhotoPaths.length}', color: accent),
-                  const SizedBox(width: 4),
-                  Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(97), size: 20),
+                  if (state.pendingPhotoPaths.isNotEmpty) ...[
+                    IosStatusPill(
+                      label: '${state.pendingPhotoPaths.length}',
+                      color: accent,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    color: cs.onSurface.withAlpha(95),
+                    size: 20,
+                  ),
                 ],
               ),
             ),
           ),
-          // Превью выбранных фото
-          if (state.pendingPhotoPaths.isNotEmpty) ...[
-            _buildDivider(),
-            SizedBox(
-              height: 100,
-              child: ListView.builder(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                itemCount: state.pendingPhotoPaths.length,
-                itemBuilder: (context, index) {
-                  final path = state.pendingPhotoPaths[index];
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: Stack(
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(12),
-                          child: Image.file(
-                            io.File(path),
-                            width: 84,
-                            height: 84,
-                            fit: BoxFit.cover,
-                            errorBuilder: (context, error, stackTrace) {
-                              return Container(
-                                width: 84,
-                                height: 84,
-                                decoration: BoxDecoration(
-                                  color: AppTheme.subtleFill(context),
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: Icon(Icons.broken_image_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(110), size: 28),
-                              );
-                            },
-                          ),
+        ),
+        if (state.pendingPhotoPaths.isNotEmpty)
+          SizedBox(
+            height: 102,
+            child: ListView.builder(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              itemCount: state.pendingPhotoPaths.length,
+              itemBuilder: (context, index) {
+                final path = state.pendingPhotoPaths[index];
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Stack(
+                    children: [
+                      Container(
+                        width: 84,
+                        height: 84,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: borderColor, width: 0.8),
                         ),
-                        Positioned(
-                          top: 3,
-                          right: 3,
-                          child: GestureDetector(
-                            onTap: () => controller.removePhoto(index),
-                            child: Container(
-                              padding: const EdgeInsets.all(3),
-                              decoration: const BoxDecoration(
-                                color: Colors.black54,
-                                shape: BoxShape.circle,
+                        clipBehavior: Clip.antiAlias,
+                        child: Image.file(
+                          io.File(path),
+                          width: 84,
+                          height: 84,
+                          fit: BoxFit.cover,
+                          errorBuilder: (context, error, stackTrace) {
+                            return Container(
+                              color: AppTheme.subtleFill(context),
+                              alignment: Alignment.center,
+                              child: Icon(
+                                Icons.broken_image_rounded,
+                                color: cs.onSurface.withAlpha(110),
+                                size: 28,
                               ),
-                              child: const Icon(Icons.close_rounded, color: Colors.white, size: 14),
+                            );
+                          },
+                        ),
+                      ),
+                      Positioned(
+                        top: 4,
+                        right: 4,
+                        child: GestureDetector(
+                          onTap: () => controller.removePhoto(index),
+                          child: Container(
+                            padding: const EdgeInsets.all(4),
+                            decoration: BoxDecoration(
+                              color: cs.scrim.withAlpha(165),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Icons.close_rounded,
+                              color: Colors.white,
+                              size: 13,
                             ),
                           ),
                         ),
-                      ],
-                    ),
-                  );
-                },
-              ),
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
-          ],
-        ],
-      ),
+          ),
+      ],
     );
   }
 
@@ -893,8 +1597,12 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
 
     final source = await showModalBottomSheet<ImageSource>(
       context: context,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius))),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
+      ),
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -958,94 +1666,130 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
   ) {
     final mapData = ref.watch(mapDataProvider);
     final selectedBh = state.boilerHouseId != null
-        ? mapData.boilerHouses.where((b) => b.id == state.boilerHouseId).firstOrNull
+        ? mapData.boilerHouses
+            .where((b) => b.id == state.boilerHouseId)
+            .firstOrNull
         : null;
     final totalBoilers = selectedBh?.totalBoilersCount ?? 0;
 
     if (totalBoilers == 0) return const SizedBox.shrink();
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildSectionTitle('Состояние котлов'),
-        _buildContainer(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // ── Чипы котлов ──
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: List.generate(totalBoilers, (index) {
-                    final boilerNumber = index + 1;
-                    final isInactive = state.inactiveBoilers.contains(boilerNumber);
-                    final chipColor = isInactive ? AppTheme.red(context) : AppTheme.green(context);
-                    return GestureDetector(
-                      onTap: () => controller.toggleBoiler(boilerNumber, totalBoilers: totalBoilers),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        curve: Curves.easeInOut,
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: chipColor.withAlpha(Theme.of(context).brightness == Brightness.dark ? 45 : 26),
-                          borderRadius: BorderRadius.circular(18),
-                          border: Border.all(
-                            color: chipColor.withAlpha(160),
-                            width: 1.2,
-                          ),
-                        ),
-                        child: Text(
-                          'Котёл $boilerNumber',
-                          style: TextStyle(
-                            color: chipColor,
-                            fontSize: 13,
-                            fontWeight: isInactive ? FontWeight.w700 : FontWeight.w600,
-                          ),
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final red = AppTheme.red(context);
+    final green = AppTheme.green(context);
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: IosGroupedSection(
+        header: 'Состояние котлов',
+        dividerIndent: 16,
+        children: [
+          // ── Чипы котлов ──
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: List.generate(totalBoilers, (index) {
+                final boilerNumber = index + 1;
+                final isInactive =
+                    state.inactiveBoilers.contains(boilerNumber);
+                final chipColor = isInactive ? red : green;
+                return Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(18),
+                    onTap: () => controller.toggleBoiler(
+                      boilerNumber,
+                      totalBoilers: totalBoilers,
+                    ),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: chipColor.withAlpha(isDark ? 42 : 24),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(
+                          color: chipColor.withAlpha(isInactive ? 190 : 120),
+                          width: isInactive ? 1.2 : 0.9,
                         ),
                       ),
-                    );
-                  }),
-                ),
-              ),
-
-              _buildDivider(),
-
-              // ── Тумблер «Услуги поступают» (инверсный) ──
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: Row(
-                  children: [
-                    IosSquircleIcon(
-                      icon: state.supplyFullyStopped
-                          ? Icons.cancel_outlined
-                          : Icons.check_circle_outline_rounded,
-                      color: state.supplyFullyStopped ? AppTheme.red(context) : AppTheme.green(context),
-                      size: 28,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            isInactive
+                                ? Icons.power_off_rounded
+                                : Icons.local_fire_department_rounded,
+                            size: 15,
+                            color: chipColor,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            'Котёл $boilerNumber',
+                            style: TextStyle(
+                              color: chipColor,
+                              fontSize: 13,
+                              fontWeight: isInactive
+                                  ? FontWeight.w700
+                                  : FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(width: 12),
-                    Text(
-                      'Услуги поступают',
-                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15, fontWeight: FontWeight.w500),
-                    ),
-                    const Spacer(),
-                    Switch.adaptive(
-                      value: !state.supplyFullyStopped,
-                      onChanged: (state.inactiveBoilers.length >= totalBoilers && totalBoilers > 0)
-                          ? null
-                          : (value) => controller.updateSupplyFullyStopped(!value, totalBoilers: totalBoilers),
-                    ),
-                  ],
-                ),
-              ),
-
-              // ── Статус-индикатор ──
-              _buildBoilerStatusBanner(state, totalBoilers),
-            ],
+                  ),
+                );
+              }),
+            ),
           ),
-        ),
-      ],
+
+          // ── Тумблер «Услуги поступают» (инверсный) ──
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Row(
+              children: [
+                IosSquircleIcon(
+                  icon: state.supplyFullyStopped
+                      ? Icons.cancel_rounded
+                      : Icons.check_circle_rounded,
+                  color: state.supplyFullyStopped ? red : green,
+                  size: 28,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    'Услуги поступают',
+                    style: TextStyle(
+                      color: cs.onSurface,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                Switch.adaptive(
+                  value: !state.supplyFullyStopped,
+                  onChanged: (state.inactiveBoilers.length >= totalBoilers &&
+                          totalBoilers > 0)
+                      ? null
+                      : (value) => controller.updateSupplyFullyStopped(
+                            !value,
+                            totalBoilers: totalBoilers,
+                          ),
+                ),
+              ],
+            ),
+          ),
+
+          // ── Статус-индикатор ──
+          _buildBoilerStatusBanner(state, totalBoilers),
+        ],
+      ),
     );
   }
 
@@ -1076,13 +1820,14 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
       toneColor = AppTheme.orange(context);
       statusIcon = Icons.warning_amber_rounded;
       statusText = 'Частичная остановка';
-      subText = '${state.inactiveBoilers.length} из $totalBoilers котлов не работает';
+      subText =
+          '${state.inactiveBoilers.length} из $totalBoilers котлов не работает';
     }
 
     return IosGlassCard(
       tintColor: toneColor,
       borderRadius: 14,
-      margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 12),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       child: Row(
         children: [
@@ -1092,8 +1837,21 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(statusText, style: TextStyle(color: toneColor, fontWeight: FontWeight.w700, fontSize: 13)),
-                Text(subText, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(165), fontSize: 11.5)),
+                Text(
+                  statusText,
+                  style: TextStyle(
+                    color: toneColor,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+                Text(
+                  subText,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurface.withAlpha(165),
+                    fontSize: 12,
+                  ),
+                ),
               ],
             ),
           ),
@@ -1106,12 +1864,12 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
   // ─── ВЫБОР ЗАТРОНУТЫХ ДОМОВ ───────────────────────────────
   // ═══════════════════════════════════════════════════════════
 
-  void _showHouseSelector(
+  Future<void> _showHouseSelector(
     BuildContext context,
     WidgetRef ref,
     IncidentFormState state,
     IncidentFormController controller,
-  ) {
+  ) async {
     final mapData = ref.read(mapDataProvider);
     final relevantHouses = mapData.locations
         .where((loc) => loc.boilerHouseId == state.boilerHouseId)
@@ -1119,64 +1877,151 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
 
     if (relevantHouses.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Нет домов привязанных к этой котельной')),
+        const SnackBar(
+          content: Text('Нет домов привязанных к этой котельной'),
+        ),
       );
       return;
     }
 
-    showModalBottomSheet(
+    final searchCtrl = TextEditingController();
+    var query = '';
+
+    await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: Theme.of(context).colorScheme.surface,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
       ),
-      builder: (context) {
-        return Consumer(
-          builder: (context, modalRef, child) {
-            final modalState = modalRef.watch(incidentFormControllerProvider(null));
-            final allSelected = relevantHouses.every((h) => modalState.affectedHouseIds.contains(h.id));
-            return DraggableScrollableSheet(
-              expand: false,
-              initialChildSize: 0.7,
-              builder: (context, scrollController) {
-                return Column(
-                  children: [
-                    IosSheetHeader(
-                      title: 'Затронутые дома',
-                      subtitle: 'Выбрано ${modalState.affectedHouseIds.length} из ${relevantHouses.length}',
-                      icon: Icons.apartment_rounded,
-                      iconColor: AppTheme.accent(context),
-                      actions: [
-                        TextButton(
-                          onPressed: () {
-                            controller.toggleAllHouses(
-                              relevantHouses.map((h) => h.id).toList(),
-                            );
-                          },
-                          child: Text(allSelected ? 'Снять все' : 'Выбрать все'),
-                        ),
-                      ],
-                    ),
-                    Expanded(
-                      child: ListView.builder(
-                        controller: scrollController,
-                        itemCount: relevantHouses.length,
-                        itemBuilder: (context, index) {
-                          final house = relevantHouses[index];
-                          final isSelected = modalState.affectedHouseIds.contains(house.id);
-                          return SwitchListTile.adaptive(
-                            title: Text(
-                              house.name,
-                              style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            return Consumer(
+              builder: (sheetCtx, modalRef, child) {
+                final cs = Theme.of(sheetCtx).colorScheme;
+                final accent = AppTheme.accent(sheetCtx);
+                final modalState =
+                    modalRef.watch(incidentFormControllerProvider(null));
+                final allSelected = relevantHouses.every(
+                  (h) => modalState.affectedHouseIds.contains(h.id),
+                );
+                final q = query.trim().toLowerCase();
+                final filtered = relevantHouses.where((h) {
+                  if (q.isEmpty) return true;
+                  return h.name.toLowerCase().contains(q) ||
+                      (h.managementCompanyName?.toLowerCase().contains(q) ??
+                          false);
+                }).toList();
+
+                return DraggableScrollableSheet(
+                  expand: false,
+                  initialChildSize: 0.72,
+                  maxChildSize: 0.92,
+                  builder: (sheetCtx, scrollController) {
+                    return SafeArea(
+                      top: false,
+                      child: Column(
+                        children: [
+                          IosSheetHeader(
+                            title: 'Затронутые дома',
+                            subtitle:
+                                'Выбрано ${modalState.affectedHouseIds.length} из ${relevantHouses.length}',
+                            icon: Icons.apartment_rounded,
+                            iconColor: accent,
+                            actions: [
+                              TextButton(
+                                onPressed: () {
+                                  controller.toggleAllHouses(
+                                    relevantHouses.map((h) => h.id).toList(),
+                                  );
+                                },
+                                child: Text(
+                                  allSelected ? 'Снять все' : 'Выбрать все',
+                                ),
+                              ),
+                            ],
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                            child: IosSearchBar(
+                              controller: searchCtrl,
+                              hintText: 'Поиск дома по адресу или УК...',
+                              onChanged: (v) => setSheetState(() => query = v),
+                              onClear: () => setSheetState(() => query = ''),
                             ),
-                            value: isSelected,
-                            onChanged: (_) => controller.toggleHouse(house.id),
-                          );
-                        },
+                          ),
+                          Expanded(
+                            child: filtered.isEmpty
+                                ? IosEmptyState(
+                                    icon: Icons.search_off_rounded,
+                                    iconColor: accent,
+                                    title: 'Дома не найдены',
+                                    subtitle:
+                                        'По запросу «${query.trim()}» ничего не найдено',
+                                    action: OutlinedButton.icon(
+                                      onPressed: () {
+                                        searchCtrl.clear();
+                                        setSheetState(() => query = '');
+                                      },
+                                      icon: const Icon(
+                                        Icons.close_rounded,
+                                        size: 18,
+                                      ),
+                                      label: const Text('Сбросить поиск'),
+                                    ),
+                                  )
+                                : ListView(
+                                    controller: scrollController,
+                                    padding: const EdgeInsets.fromLTRB(
+                                      16,
+                                      4,
+                                      16,
+                                      16,
+                                    ),
+                                    children: [
+                                      IosGroupedSection(
+                                        dividerIndent: 16,
+                                        children: filtered.map((house) {
+                                          final isSelected = modalState
+                                              .affectedHouseIds
+                                              .contains(house.id);
+                                          return SwitchListTile.adaptive(
+                                            title: Text(
+                                              house.name,
+                                              style: TextStyle(
+                                                color: cs.onSurface,
+                                                fontSize: 15,
+                                                fontWeight: FontWeight.w500,
+                                              ),
+                                            ),
+                                            subtitle: house.residentsCount !=
+                                                        null &&
+                                                    house.residentsCount! > 0
+                                                ? Text(
+                                                    'Жителей: ${house.residentsCount}',
+                                                    style: TextStyle(
+                                                      color: cs.onSurface
+                                                          .withAlpha(135),
+                                                      fontSize: 12.5,
+                                                    ),
+                                                  )
+                                                : null,
+                                            value: isSelected,
+                                            onChanged: (_) =>
+                                                controller.toggleHouse(house.id),
+                                          );
+                                        }).toList(),
+                                      ),
+                                    ],
+                                  ),
+                          ),
+                        ],
                       ),
-                    ),
-                  ],
+                    );
+                  },
                 );
               },
             );
@@ -1184,5 +2029,7 @@ class _HouseIncidentFormDialogState extends ConsumerState<HouseIncidentFormDialo
         );
       },
     );
+
+    searchCtrl.dispose();
   }
 }

@@ -33,6 +33,18 @@ Future<List<Map<String, String>>> fetchHouseDocumentTypes(Dio dio) async {
   return kDefaultHouseDocumentTypes;
 }
 
+IconData _iconForDocumentType(String code) {
+  return switch (code) {
+    'commissioning' => Icons.verified_rounded,
+    'tech_passport' => Icons.fact_check_rounded,
+    'permit' => Icons.engineering_rounded,
+    'cadastral' => Icons.map_rounded,
+    'act' => Icons.assignment_turned_in_rounded,
+    'contract' => Icons.handshake_rounded,
+    _ => Icons.insert_drive_file_rounded,
+  };
+}
+
 /// Диалог выбора типа, названия и описания перед загрузкой документа дома.
 Future<Map<String, String>?> showHouseDocumentUploadDialog(
   BuildContext context,
@@ -49,93 +61,232 @@ Future<Map<String, String>?> showHouseDocumentUploadDialog(
   final result = await showDialog<Map<String, String>>(
     context: context,
     builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setDlgState) => IosDialogShell(
-        maxWidth: 520,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            IosSheetHeader(
-              title: 'Параметры документа',
-              subtitle: 'Укажите тип и название файла',
-              icon: Icons.upload_file_rounded,
-              iconColor: AppTheme.systemIndigo,
-              showHandle: false,
-              onClose: () => Navigator.pop(ctx),
+      builder: (ctx, setDlgState) {
+        final cs = Theme.of(ctx).colorScheme;
+        final isDark = Theme.of(ctx).brightness == Brightness.dark;
+        final accent = AppTheme.accent(ctx);
+        const indigo = AppTheme.systemIndigo;
+        final borderColor = AppTheme.glassBorder(ctx);
+
+        void submit() {
+          final title = titleCtrl.text.trim();
+          Navigator.pop(ctx, {
+            'document_type': selectedType,
+            'title': title.isNotEmpty ? title : initialTitle,
+            'description': descCtrl.text.trim(),
+          });
+        }
+
+        InputDecoration fieldDecoration({
+          required String label,
+          required String hint,
+          IconData? prefixIcon,
+          Widget? suffixIcon,
+          bool alignLabelWithHint = false,
+        }) {
+          final radius = BorderRadius.circular(AppTheme.fieldCornerRadius);
+          return InputDecoration(
+            labelText: label,
+            hintText: hint,
+            alignLabelWithHint: alignLabelWithHint,
+            filled: true,
+            fillColor: cs.surfaceContainerHighest,
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+            prefixIcon: prefixIcon != null
+                ? Icon(prefixIcon, size: 19, color: cs.onSurface.withAlpha(135))
+                : null,
+            suffixIcon: suffixIcon,
+            border: OutlineInputBorder(
+              borderRadius: radius,
+              borderSide: BorderSide(color: borderColor, width: 0.8),
             ),
-            Flexible(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+            enabledBorder: OutlineInputBorder(
+              borderRadius: radius,
+              borderSide: BorderSide(color: borderColor, width: 0.8),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: radius,
+              borderSide: BorderSide(color: accent, width: 1.5),
+            ),
+          );
+        }
+
+        return IosDialogShell(
+          maxWidth: 540,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IosSheetHeader(
+                title: 'Параметры документа',
+                subtitle: 'Укажите тип, название и описание файла',
+                icon: Icons.upload_file_rounded,
+                iconColor: indigo,
+                showHandle: false,
+                onClose: () => Navigator.pop(ctx),
+              ),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const IosSectionHeader(
+                        'Тип документа',
+                        padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+                      ),
+                      IosGlassCard(
+                        padding: const EdgeInsets.all(12),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: types.map((t) {
+                            final code = t['code'] ?? 'other';
+                            final label = t['label'] ?? code;
+                            final isSelected = selectedType == code;
+                            return Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(14),
+                                onTap: () => setDlgState(() => selectedType = code),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 160),
+                                  curve: Curves.easeOutCubic,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 11,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isSelected
+                                        ? indigo.withAlpha(isDark ? 52 : 28)
+                                        : AppTheme.subtleFill(ctx),
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                      color: isSelected
+                                          ? indigo
+                                          : borderColor,
+                                      width: isSelected ? 1.2 : 0.8,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        isSelected
+                                            ? Icons.check_circle_rounded
+                                            : _iconForDocumentType(code),
+                                        size: 16,
+                                        color: isSelected
+                                            ? indigo
+                                            : cs.onSurface.withAlpha(145),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Flexible(
+                                        child: Text(
+                                          label,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: isSelected
+                                                ? FontWeight.w600
+                                                : FontWeight.w500,
+                                            color: isSelected
+                                                ? indigo
+                                                : cs.onSurface,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      const IosSectionHeader(
+                        'Сведения о файле',
+                        padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+                      ),
+                      IosGlassCard(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            TextField(
+                              controller: titleCtrl,
+                              textInputAction: TextInputAction.next,
+                              onChanged: (_) => setDlgState(() {}),
+                              decoration: fieldDecoration(
+                                label: 'Название документа',
+                                hint: initialTitle,
+                                prefixIcon: Icons.description_rounded,
+                                suffixIcon: titleCtrl.text.isNotEmpty
+                                    ? IconButton(
+                                        tooltip: 'Очистить',
+                                        icon: Icon(
+                                          Icons.cancel_rounded,
+                                          size: 18,
+                                          color: cs.onSurface.withAlpha(115),
+                                        ),
+                                        onPressed: () {
+                                          titleCtrl.clear();
+                                          setDlgState(() {});
+                                        },
+                                      )
+                                    : null,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            TextField(
+                              controller: descCtrl,
+                              minLines: 2,
+                              maxLines: 3,
+                              textInputAction: TextInputAction.done,
+                              onSubmitted: (_) => submit(),
+                              decoration: fieldDecoration(
+                                label: 'Описание (необязательно)',
+                                hint: 'Краткое примечание к документу...',
+                                alignLabelWithHint: true,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Divider(height: 0.75, thickness: 0.75, color: borderColor),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                child: Row(
                   children: [
-                    DropdownButtonFormField<String>(
-                      initialValue: selectedType,
-                      isExpanded: true,
-                      dropdownColor: Theme.of(ctx).colorScheme.surface,
-                      decoration: const InputDecoration(
-                        labelText: 'Тип документа',
-                        isDense: true,
-                      ),
-                      items: types
-                          .map((t) => DropdownMenuItem<String>(
-                                value: t['code'],
-                                child: Text(t['label'] ?? t['code'] ?? ''),
-                              ))
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) setDlgState(() => selectedType = v);
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: titleCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Название документа',
-                        isDense: true,
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        child: const Text('Отмена'),
                       ),
                     ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: descCtrl,
-                      maxLines: 3,
-                      decoration: const InputDecoration(
-                        labelText: 'Описание (необязательно)',
-                        isDense: true,
+                    const SizedBox(width: 10),
+                    Expanded(
+                      flex: 2,
+                      child: FilledButton.icon(
+                        onPressed: submit,
+                        icon: const Icon(Icons.upload_rounded, size: 18),
+                        label: const Text('Загрузить'),
                       ),
                     ),
                   ],
                 ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('Отмена'),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton.icon(
-                    onPressed: () {
-                      final title = titleCtrl.text.trim();
-                      Navigator.pop(ctx, {
-                        'document_type': selectedType,
-                        'title': title.isNotEmpty ? title : initialTitle,
-                        'description': descCtrl.text.trim(),
-                      });
-                    },
-                    icon: const Icon(Icons.upload_rounded, size: 18),
-                    label: const Text('Загрузить'),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
+            ],
+          ),
+        );
+      },
     ),
   );
 

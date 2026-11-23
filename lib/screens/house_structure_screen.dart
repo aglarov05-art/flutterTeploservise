@@ -122,29 +122,97 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     final liftsWithoutEntrance =
         _lifts.where((l) => l.entranceId == null).length;
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        title: const Text('Подъезды и лифты'),
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(20),
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 6, left: 16, right: 16),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                widget.houseName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-                ),
+        title: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('Подъезды и лифты'),
+            const SizedBox(height: 1),
+            Text(
+              widget.houseName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w400,
+                color: cs.onSurface.withAlpha(140),
               ),
             ),
+          ],
+        ),
+        actions: [
+          IosCircleIconButton(
+            icon: Icons.refresh_rounded,
+            tooltip: 'Обновить',
+            onPressed: (_loading || _busy) ? null : _load,
+          ),
+          const SizedBox(width: 6),
+          IosCirclePopupMenuButton<String>(
+            icon: Icons.add_rounded,
+            tooltip: 'Добавить',
+            enabled: !_loading && !_busy,
+            onSelected: (value) {
+              switch (value) {
+                case 'entrance':
+                  _editEntrance();
+                  break;
+                case 'lift':
+                  _editLift();
+                  break;
+                case 'assignment':
+                  _openAssignment();
+                  break;
+              }
+            },
+            itemBuilder: (ctx) => [
+              PopupMenuItem(
+                value: 'entrance',
+                child: Row(
+                  children: [
+                    Icon(Icons.door_front_door_rounded,
+                        size: 18, color: AppTheme.accent(ctx)),
+                    const SizedBox(width: 10),
+                    const Text('Добавить подъезд'),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'lift',
+                child: Row(
+                  children: [
+                    Icon(Icons.elevator_rounded,
+                        size: 18, color: AppTheme.systemIndigo),
+                    SizedBox(width: 10),
+                    Text('Добавить лифт'),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'assignment',
+                child: Row(
+                  children: [
+                    Icon(Icons.format_list_numbered_rounded,
+                        size: 18, color: AppTheme.green(ctx)),
+                    const SizedBox(width: 10),
+                    const Text('Квартиры по подъездам'),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(width: 12),
+        ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(0.75),
+          child: Container(
+            height: 0.75,
+            color: AppTheme.glassBorder(context),
           ),
         ),
       ),
@@ -156,108 +224,251 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
                   iconColor: AppTheme.orange(context),
                   title: 'Ошибка загрузки',
                   subtitle: _error!,
-                  action: OutlinedButton(
+                  action: FilledButton.icon(
                     onPressed: _load,
-                    child: const Text('Повторить'),
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Повторить'),
                   ),
                 )
               : RefreshIndicator(
                   onRefresh: _load,
-                  child: Center(
-                    child: IosAdaptiveBody(
-                      child: ListView(
-                        padding: const EdgeInsets.fromLTRB(0, 4, 0, 96),
-                        children: [
-                          if (liftsWithoutEntrance > 0)
-                            _warningBanner(
-                              'Лифтов без подъезда: $liftsWithoutEntrance. '
-                              'Портал требует номер подъезда — такие строки он '
-                              'не примет.',
-                            ),
-                          _header('Подъезды', _entrances.length,
-                              'лист «Подъезды» шаблона'),
-                          if (_entrances.isEmpty)
-                            _empty('Подъезды не заведены. В выгрузку попадёт '
-                                'нумерация 1..N по количеству из карточки дома.'),
-                          ..._entrances.map(_entranceCard),
-                          _addButton('Добавить подъезд', () => _editEntrance()),
-                          // Подъезд КАЖДОЙ квартиры — отдельная колонка
-                          // листа «Жилые помещения»: без неё портал считает
-                          // квартиру помещением с отдельным входом. В доме
-                          // их сотня, поэтому распределяем диапазонами.
-                          _addButton(
-                            'Квартиры по подъездам',
-                            _openAssignment,
-                            icon: Icons.format_list_numbered_rounded,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final isWide = constraints.maxWidth >= 900;
+                      final hPad =
+                          AppTheme.pageHorizontalPadding(constraints.maxWidth);
+
+                      return IosAdaptiveBody(
+                        maxWidth: 1120,
+                        addDesktopPadding: false,
+                        child: SingleChildScrollView(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: EdgeInsets.fromLTRB(hPad, 14, hPad, 96),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (liftsWithoutEntrance > 0) ...[
+                                _warningBanner(liftsWithoutEntrance),
+                                const SizedBox(height: 14),
+                              ],
+                              if (isWide)
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(child: _entrancesSection()),
+                                    const SizedBox(width: 18),
+                                    Expanded(child: _liftsSection()),
+                                  ],
+                                )
+                              else ...[
+                                _entrancesSection(),
+                                const SizedBox(height: 20),
+                                _liftsSection(),
+                              ],
+                            ],
                           ),
-                          const SizedBox(height: 12),
-                          _header('Лифты', _lifts.length,
-                              'листы «Лифты» и «Информация о лифтах»'),
-                          if (_lifts.isEmpty)
-                            _empty('Лифтов нет — лист «Лифты» останется пустым.'),
-                          ..._lifts.map(_liftCard),
-                          _addButton('Добавить лифт', () => _editLift()),
-                        ],
-                      ),
-                    ),
+                        ),
+                      );
+                    },
                   ),
                 ),
     );
   }
 
-  Widget _warningBanner(String text) => IosGlassCard(
-        margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-        padding: const EdgeInsets.all(14),
-        tintColor: AppTheme.orange(context),
-        child: Row(
-          children: [
-            IosSquircleIcon(
-              icon: Icons.warning_amber_rounded,
-              color: AppTheme.orange(context),
-              size: 32,
-            ),
-            const SizedBox(width: 12),
-            Expanded(child: Text(text, style: const TextStyle(fontSize: 13))),
-          ],
+  Widget _entrancesSection() {
+    final accent = AppTheme.accent(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionHeader(
+          title: 'Подъезды',
+          count: _entrances.length,
+          subtitle: 'Лист «Подъезды» шаблона ГИС ЖКХ',
+          icon: Icons.door_front_door_rounded,
+          color: accent,
+          addTooltip: 'Добавить подъезд',
+          onAdd: () => _editEntrance(),
         ),
-      );
-
-  Widget _header(String title, int count, String subtitle) => Padding(
-        padding: const EdgeInsets.fromLTRB(18, 18, 18, 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Text(title,
-                    style: const TextStyle(
-                        fontSize: 17, fontWeight: FontWeight.w700, letterSpacing: -0.25)),
-                const SizedBox(width: 8),
-                IosStatusPill(label: '$count', color: AppTheme.accent(context)),
-              ],
-            ),
-            const SizedBox(height: 2),
-            Text(
-              subtitle,
-              style: TextStyle(
-                fontSize: 12,
-                color: Theme.of(context).colorScheme.onSurface.withAlpha(130),
+        if (_entrances.isEmpty)
+          IosGlassCard(
+            child: IosEmptyState(
+              icon: Icons.door_front_door_rounded,
+              iconColor: accent,
+              title: 'Подъезды не заведены',
+              subtitle: 'В выгрузку попадёт нумерация 1..N по количеству из '
+                  'карточки дома.',
+              action: FilledButton.icon(
+                onPressed: _busy ? null : () => _editEntrance(),
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('Добавить подъезд'),
               ),
             ),
+          )
+        else ...[
+          for (final item in _entrances) ...[
+            _entranceCard(item),
+            const SizedBox(height: 8),
+          ],
+          _addButton('Добавить подъезд', () => _editEntrance()),
+        ],
+        const SizedBox(height: 10),
+        // Подъезд КАЖДОЙ квартиры — отдельная колонка
+        // листа «Жилые помещения»: без неё портал считает
+        // квартиру помещением с отдельным входом. В доме
+        // их сотня, поэтому распределяем диапазонами.
+        IosGroupedSection(
+          children: [
+            IosNavTile(
+              icon: Icons.format_list_numbered_rounded,
+              iconColor: AppTheme.green(context),
+              title: 'Квартиры по подъездам',
+              subtitle: 'Распределить диапазоны квартир для листа «Жилые помещения»',
+              onTap: _busy ? null : _openAssignment,
+            ),
           ],
         ),
-      );
+      ],
+    );
+  }
 
-  Widget _empty(String text) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
-        child: Text(
-          text,
-          style: TextStyle(
-            fontSize: 12.5,
-            color: Theme.of(context).colorScheme.onSurface.withAlpha(135),
-          ),
+  Widget _liftsSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionHeader(
+          title: 'Лифты',
+          count: _lifts.length,
+          subtitle: 'Листы «Лифты» и «Информация о лифтах»',
+          icon: Icons.elevator_rounded,
+          color: AppTheme.systemIndigo,
+          addTooltip: 'Добавить лифт',
+          onAdd: () => _editLift(),
         ),
-      );
+        if (_lifts.isEmpty)
+          IosGlassCard(
+            child: IosEmptyState(
+              icon: Icons.elevator_rounded,
+              iconColor: AppTheme.systemIndigo,
+              title: 'Лифтов нет',
+              subtitle: 'Лист «Лифты» шаблона ГИС ЖКХ останется пустым.',
+              action: FilledButton.icon(
+                onPressed: _busy ? null : () => _editLift(),
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('Добавить лифт'),
+              ),
+            ),
+          )
+        else ...[
+          for (final item in _lifts) ...[
+            _liftCard(item),
+            const SizedBox(height: 8),
+          ],
+          _addButton('Добавить лифт', () => _editLift()),
+        ],
+      ],
+    );
+  }
+
+  Widget _warningBanner(int liftsWithoutEntrance) {
+    final orange = AppTheme.orange(context);
+    final cs = Theme.of(context).colorScheme;
+    return IosGlassCard(
+      padding: const EdgeInsets.all(14),
+      tintColor: orange,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          IosSquircleIcon(
+            icon: Icons.warning_amber_rounded,
+            color: orange,
+            size: 34,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                IosStatusPill(
+                  label: 'Лифтов без подъезда: $liftsWithoutEntrance',
+                  color: orange,
+                  showDot: true,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Портал требует номер подъезда — такие строки он не примет.',
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.35,
+                    color: cs.onSurface.withAlpha(200),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sectionHeader({
+    required String title,
+    required int count,
+    required String subtitle,
+    required IconData icon,
+    required Color color,
+    required String addTooltip,
+    required VoidCallback onAdd,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 2, 2, 10),
+      child: Row(
+        children: [
+          IosSquircleIcon(icon: icon, color: color, size: 30, iconSize: 17),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.25,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IosStatusPill(label: '$count', color: color),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: cs.onSurface.withAlpha(130),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IosCircleIconButton(
+            icon: Icons.add_rounded,
+            tooltip: addTooltip,
+            size: 32,
+            iconSize: 18,
+            onPressed: _busy ? null : onAdd,
+          ),
+        ],
+      ),
+    );
+  }
 
   /// Экран распределения квартир по подъездам.
   void _openAssignment() {
@@ -271,17 +482,20 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
   }
 
   Widget _addButton(String label, VoidCallback onTap,
-          {IconData icon = Icons.add}) =>
+          {IconData icon = Icons.add_rounded}) =>
       Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        child: OutlinedButton.icon(
-          icon: Icon(icon),
-          label: Text(label),
-          onPressed: _busy ? null : onTap,
+        padding: const EdgeInsets.only(top: 2),
+        child: SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            icon: Icon(icon, size: 18),
+            label: Text(label),
+            onPressed: _busy ? null : onTap,
+          ),
         ),
       );
 
-  /// Кнопки карточки: «Дублировать» и «Удалить».
+  /// Кнопки карточки: «Расширенные сведения», «Дублировать» и «Удалить».
   ///
   /// Дублирование нужно, когда подъезды отличаются одним-двумя полями:
   /// в доме их бывает восемь, и заполнять каждый с нуля — лишняя работа.
@@ -293,60 +507,87 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
       Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (onParams != null)
-            IconButton(
-              icon: const Icon(Icons.tune, size: 20),
+          if (onParams != null) ...[
+            IosCircleIconButton(
+              icon: Icons.tune_rounded,
               tooltip: 'Расширенные сведения',
+              size: 32,
+              iconSize: 17,
               onPressed: _busy ? null : onParams,
             ),
-          IconButton(
-            icon: const Icon(Icons.copy_all_outlined, size: 20),
+            const SizedBox(width: 6),
+          ],
+          IosCircleIconButton(
+            icon: Icons.copy_all_rounded,
             tooltip: 'Дублировать',
+            size: 32,
+            iconSize: 17,
             onPressed: _busy ? null : onDuplicate,
           ),
-          IconButton(
-            icon: Icon(Icons.delete_outline, size: 20, color: AppTheme.red(context)),
+          const SizedBox(width: 6),
+          IosCircleIconButton(
+            icon: Icons.delete_outline_rounded,
             tooltip: 'Удалить',
+            iconColor: AppTheme.red(context),
+            size: 32,
+            iconSize: 17,
             onPressed: _busy ? null : onDelete,
           ),
         ],
       );
 
   Widget _entranceCard(Entrance item) {
+    final cs = Theme.of(context).colorScheme;
+    final accent = AppTheme.accent(context);
+    final orange = AppTheme.orange(context);
     final yearBelowHouse = item.yearBuilt != null &&
         widget.houseYearBuilt != null &&
         item.yearBuilt! < widget.houseYearBuilt!;
+    final liftCount = _lifts.where((l) => l.entranceId == item.id).length;
 
     final chips = <Widget>[
-      if (item.floors != null) _chip('${item.floors} эт.', Icons.layers),
+      if (item.floors != null) _metaChip('${item.floors} эт.', Icons.layers_rounded),
       if (item.yearBuilt != null)
-        _chip('${item.yearBuilt} г.', Icons.calendar_month,
-            warning: yearBelowHouse),
+        yearBelowHouse
+            ? IosStatusPill(
+                label: '${item.yearBuilt} г.',
+                color: orange,
+                icon: Icons.calendar_month_rounded,
+              )
+            : _metaChip('${item.yearBuilt} г.', Icons.calendar_month_rounded),
       if (!item.confirmed)
-        _chip('не подтверждено', Icons.help_outline, warning: true),
-      _chip('лифтов ${_lifts.where((l) => l.entranceId == item.id).length}',
-          Icons.elevator),
+        IosStatusPill(
+          label: 'не подтверждено',
+          color: orange,
+          icon: Icons.help_outline_rounded,
+        ),
+      _metaChip('лифтов $liftCount', Icons.elevator_rounded),
     ];
 
     return IosGlassCard(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
       onTap: _busy ? null : () => _editEntrance(item),
-      padding: const EdgeInsets.fromLTRB(14, 10, 6, 12),
+      padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const IosSquircleIcon(
+              IosSquircleIcon(
                 icon: Icons.door_front_door_rounded,
-                color: Colors.brown,
-                size: 32,
+                color: accent,
+                size: 34,
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: Text('Подъезд №${item.number}',
-                    style: const TextStyle(
-                        fontSize: 15.5, fontWeight: FontWeight.w600)),
+                child: Text(
+                  'Подъезд №${item.number}',
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.2,
+                    color: cs.onSurface,
+                  ),
+                ),
               ),
               _cardActions(
                 onDuplicate: () => _duplicateEntrance(item),
@@ -354,49 +595,81 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
               ),
             ],
           ),
-          Padding(
-            padding: const EdgeInsets.only(left: 44, right: 10),
-            child: Wrap(spacing: 6, runSpacing: 6, children: chips),
-          ),
-          if (yearBelowHouse)
-            Padding(
-              padding: const EdgeInsets.only(left: 44, top: 6, right: 10),
-              child: Text(
-                'Год подъезда меньше года дома (${widget.houseYearBuilt}) '
-                '— портал такую строку отклоняет, год не выгрузится.',
-                style: TextStyle(fontSize: 11.5, color: AppTheme.orange(context)),
+          const SizedBox(height: 10),
+          Wrap(spacing: 6, runSpacing: 6, children: chips),
+          if (yearBelowHouse) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: orange.withAlpha(22),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: orange.withAlpha(65), width: 0.75),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.warning_amber_rounded, size: 15, color: orange),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Год подъезда меньше года дома (${widget.houseYearBuilt}) '
+                      '— портал такую строку отклоняет, год не выгрузится.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.3,
+                        color: orange,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-          if (item.gisStatus != null && item.gisStatus!.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(left: 44, top: 6, right: 10),
-              child: Text('Статус портала: ${item.gisStatus}',
-                  style: TextStyle(
-                      fontSize: 11.5,
-                      color: Theme.of(context).colorScheme.onSurface.withAlpha(135))),
+          ],
+          if (item.gisStatus != null && item.gisStatus!.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Divider(
+              height: 0.75,
+              thickness: 0.75,
+              color: AppTheme.glassBorder(context),
             ),
+            const SizedBox(height: 8),
+            Text(
+              'Статус портала: ${item.gisStatus}',
+              style: TextStyle(
+                fontSize: 12,
+                color: cs.onSurface.withAlpha(135),
+              ),
+            ),
+          ],
         ],
       ),
     );
   }
 
   Widget _liftCard(Lift item) {
+    final cs = Theme.of(context).colorScheme;
+    final orange = AppTheme.orange(context);
     final entrance =
         _entrances.where((e) => e.id == item.entranceId).firstOrNull;
     final chips = <Widget>[
       if ((item.liftType ?? '').isNotEmpty)
-        _chip(item.liftType!, Icons.category),
+        _metaChip(item.liftType!, Icons.category_rounded),
       entrance != null
-          ? _chip('подъезд ${entrance.number}', Icons.door_front_door)
-          : _chip('подъезд не указан', Icons.door_front_door, warning: true),
+          ? _metaChip('подъезд ${entrance.number}', Icons.door_front_door_rounded)
+          : IosStatusPill(
+              label: 'подъезд не указан',
+              color: orange,
+              icon: Icons.warning_amber_rounded,
+            ),
       if (item.serviceLifeUntil != null)
-        _chip('до ${item.serviceLifeUntil} г.', Icons.event_busy),
+        _metaChip('до ${item.serviceLifeUntil} г.', Icons.event_busy_rounded),
     ];
 
     return IosGlassCard(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
       onTap: _busy ? null : () => _editLift(item),
-      padding: const EdgeInsets.fromLTRB(14, 10, 6, 12),
+      padding: const EdgeInsets.all(14),
+      tintColor: entrance == null ? orange : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -404,14 +677,20 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
             children: [
               const IosSquircleIcon(
                 icon: Icons.elevator_rounded,
-                color: Colors.indigo,
-                size: 32,
+                color: AppTheme.systemIndigo,
+                size: 34,
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: Text('№ ${item.factoryNumber}',
-                    style: const TextStyle(
-                        fontSize: 15.5, fontWeight: FontWeight.w600)),
+                child: Text(
+                  '№ ${item.factoryNumber}',
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.2,
+                    color: cs.onSurface,
+                  ),
+                ),
               ),
               _cardActions(
                 onDuplicate: () => _duplicateLift(item),
@@ -420,41 +699,54 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
               ),
             ],
           ),
-          Padding(
-            padding: const EdgeInsets.only(left: 44, right: 10),
-            child: Wrap(spacing: 6, runSpacing: 6, children: chips),
-          ),
-          if (item.gisStatus != null && item.gisStatus!.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(left: 44, top: 6, right: 10),
-              child: Text('Статус портала: ${item.gisStatus}',
-                  style: TextStyle(
-                      fontSize: 11.5,
-                      color: Theme.of(context).colorScheme.onSurface.withAlpha(135))),
+          const SizedBox(height: 10),
+          Wrap(spacing: 6, runSpacing: 6, children: chips),
+          if (item.gisStatus != null && item.gisStatus!.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Divider(
+              height: 0.75,
+              thickness: 0.75,
+              color: AppTheme.glassBorder(context),
             ),
+            const SizedBox(height: 8),
+            Text(
+              'Статус портала: ${item.gisStatus}',
+              style: TextStyle(
+                fontSize: 12,
+                color: cs.onSurface.withAlpha(135),
+              ),
+            ),
+          ],
         ],
       ),
     );
   }
 
-  Widget _chip(String text, IconData icon, {bool warning = false}) {
-    final scheme = Theme.of(context).colorScheme;
-    final orange = AppTheme.orange(context);
-    final color = warning ? orange : scheme.onSurface;
+  Widget _metaChip(String text, IconData icon) {
+    final cs = Theme.of(context).colorScheme;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
-        color: warning
-            ? orange.withValues(alpha: 0.12)
-            : scheme.onSurface.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(8),
+        color: AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: 0.7,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 13, color: color.withValues(alpha: 0.8)),
-          const SizedBox(width: 4),
-          Text(text, style: TextStyle(fontSize: 11.5, color: color)),
+          Icon(icon, size: 13, color: cs.onSurface.withAlpha(150)),
+          const SizedBox(width: 5),
+          Text(
+            text,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: cs.onSurface.withAlpha(205),
+            ),
+          ),
         ],
       ),
     );
@@ -679,117 +971,187 @@ class _EntranceDialogState extends State<_EntranceDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final orange = AppTheme.orange(context);
     final yearValue = int.tryParse(_year.text);
     final yearBelowHouse = yearValue != null &&
         widget.houseYearBuilt != null &&
         yearValue < widget.houseYearBuilt!;
 
-    return AlertDialog(
-      title: Text(widget.isCopy
-          ? 'Копия подъезда'
-          : (widget.initial?.id == null ? 'Новый подъезд' : 'Подъезд')),
-      content: Form(
-        key: _formKey,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(
-                controller: _number,
-                autofocus: true,
-                decoration: const InputDecoration(
-                  labelText: 'Номер подъезда *',
-                  helperText: 'Обязательное поле портала. По нему к подъезду '
-                      'привязываются лифты',
-                  helperMaxLines: 3,
+    final title = widget.isCopy
+        ? 'Копия подъезда'
+        : (widget.initial?.id == null ? 'Новый подъезд' : 'Подъезд');
+
+    return IosDialogShell(
+      maxWidth: 480,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IosSheetHeader(
+            showHandle: false,
+            title: title,
+            subtitle: 'Лист «Подъезды» шаблона ГИС ЖКХ',
+            icon: Icons.door_front_door_rounded,
+            iconColor: AppTheme.accent(context),
+            onClose: () => Navigator.of(context).pop(),
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextFormField(
+                      controller: _number,
+                      autofocus: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Номер подъезда *',
+                        helperText: 'Обязательное поле портала. По нему к '
+                            'подъезду привязываются лифты',
+                        helperMaxLines: 3,
+                      ),
+                      validator: (v) => (v ?? '').trim().isEmpty
+                          ? 'Укажите номер подъезда'
+                          : null,
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _floors,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(3),
+                      ],
+                      decoration: const InputDecoration(
+                        labelText: 'Этажность',
+                        suffixText: 'эт.',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _year,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(4),
+                      ],
+                      decoration: InputDecoration(
+                        labelText: 'Год постройки',
+                        suffixText: 'год',
+                        helperMaxLines: 3,
+                        helperText: widget.houseYearBuilt == null
+                            ? 'Необязательное поле'
+                            : 'Не меньше года дома (${widget.houseYearBuilt})',
+                        helperStyle:
+                            yearBelowHouse ? TextStyle(color: orange) : null,
+                      ),
+                      onChanged: (_) => setState(() {}),
+                      validator: (v) {
+                        final year = int.tryParse((v ?? '').trim());
+                        if (year == null) return null;
+                        if (year < 1600 || year > 2200) {
+                          return 'Год от 1600 до 2200';
+                        }
+                        return null;
+                      },
+                    ),
+                    if (yearBelowHouse) ...[
+                      const SizedBox(height: 10),
+                      IosGlassCard(
+                        borderRadius: AppTheme.fieldCornerRadius,
+                        tintColor: orange,
+                        padding: const EdgeInsets.all(10),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(Icons.warning_amber_rounded,
+                                size: 16, color: orange),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Портал отклоняет подъезд с годом меньше года '
+                                'дома (SRV004047). Такой год в выгрузку не '
+                                'попадёт.',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  height: 1.3,
+                                  color: orange,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    IosGlassCard(
+                      borderRadius: AppTheme.fieldCornerRadius,
+                      child: SwitchListTile.adaptive(
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 2),
+                        title: Text(
+                          'Информация подтверждена',
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w500,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                        subtitle: Text(
+                          'Обязательное поле портала (колонка E листа '
+                          '«Подъезды»)',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: cs.onSurface.withAlpha(135),
+                          ),
+                        ),
+                        value: _confirmed,
+                        onChanged: (v) => setState(() => _confirmed = v),
+                      ),
+                    ),
+                  ],
                 ),
-                validator: (v) => (v ?? '').trim().isEmpty
-                    ? 'Укажите номер подъезда'
-                    : null,
               ),
-              const SizedBox(height: 10),
-              TextFormField(
-                controller: _floors,
-                keyboardType: TextInputType.number,
-                inputFormatters: [
-                  FilteringTextInputFormatter.digitsOnly,
-                  LengthLimitingTextInputFormatter(3),
-                ],
-                decoration: const InputDecoration(
-                  labelText: 'Этажность',
-                  suffixText: 'эт.',
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextFormField(
-                controller: _year,
-                keyboardType: TextInputType.number,
-                inputFormatters: [
-                  FilteringTextInputFormatter.digitsOnly,
-                  LengthLimitingTextInputFormatter(4),
-                ],
-                decoration: InputDecoration(
-                  labelText: 'Год постройки',
-                  suffixText: 'год',
-                  helperMaxLines: 3,
-                  helperText: widget.houseYearBuilt == null
-                      ? 'Необязательное поле'
-                      : 'Не меньше года дома (${widget.houseYearBuilt})',
-                  helperStyle: yearBelowHouse
-                      ? TextStyle(color: AppTheme.orange(context))
-                      : null,
-                ),
-                onChanged: (_) => setState(() {}),
-                validator: (v) {
-                  final year = int.tryParse((v ?? '').trim());
-                  if (year == null) return null;
-                  if (year < 1600 || year > 2200) {
-                    return 'Год от 1600 до 2200';
-                  }
-                  return null;
-                },
-              ),
-              if (yearBelowHouse)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    'Портал отклоняет подъезд с годом меньше года дома '
-                    '(SRV004047). Такой год в выгрузку не попадёт.',
-                    style:
-                        TextStyle(fontSize: 11, color: AppTheme.orange(context)),
+            ),
+          ),
+          Divider(
+            height: 0.75,
+            thickness: 0.75,
+            color: AppTheme.glassBorder(context),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+            child: Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Отмена'),
                   ),
                 ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Информация подтверждена'),
-                subtitle: const Text(
-                    'Обязательное поле портала (колонка E листа «Подъезды»)',
-                    style: TextStyle(fontSize: 11)),
-                value: _confirmed,
-                onChanged: (v) => setState(() => _confirmed = v),
-              ),
-            ],
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () {
+                      if (!(_formKey.currentState?.validate() ?? false)) return;
+                      Navigator.of(context).pop(Entrance(
+                        locationId: widget.locationId,
+                        number: _number.text.trim(),
+                        floors: int.tryParse(_floors.text.trim()),
+                        yearBuilt: int.tryParse(_year.text.trim()),
+                        confirmed: _confirmed,
+                      ));
+                    },
+                    child: const Text('Сохранить'),
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
+        ],
       ),
-      actions: [
-        TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Отмена')),
-        FilledButton(
-          onPressed: () {
-            if (!(_formKey.currentState?.validate() ?? false)) return;
-            Navigator.of(context).pop(Entrance(
-              locationId: widget.locationId,
-              number: _number.text.trim(),
-              floors: int.tryParse(_floors.text.trim()),
-              yearBuilt: int.tryParse(_year.text.trim()),
-              confirmed: _confirmed,
-            ));
-          },
-          child: const Text('Сохранить'),
-        ),
-      ],
     );
   }
 }
@@ -845,116 +1207,158 @@ class _LiftDialogState extends State<_LiftDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text(widget.isCopy
-          ? 'Копия лифта'
-          : (widget.initial?.id == null ? 'Новый лифт' : 'Лифт')),
-      content: Form(
-        key: _formKey,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(
-                controller: _factory,
-                autofocus: true,
-                decoration: InputDecoration(
-                  labelText: 'Заводской номер *',
-                  helperMaxLines: 3,
-                  helperText: widget.isCopy
-                      ? 'У копии номер пустой: он уникален в доме, и '
-                          'выдумывать его нельзя'
-                      : 'Обязательное поле портала. По нему к лифту '
-                          'привязываются расширенные сведения',
-                ),
-                validator: (v) => (v ?? '').trim().isEmpty
-                    ? 'Укажите заводской номер'
-                    : null,
-              ),
-              const SizedBox(height: 4),
-              // Тип лифта — строго из списка портала; «Свой вариант»
-              // внутри компонента на случай, если портал добавил новый
-              // тип раньше, чем обновился шаблон на сервере.
-              SelectWithCustomInput(
-                label: 'Тип лифта',
-                value: _liftType,
-                values: _liftTypes,
-                hint: 'Лист «Тип лифта» шаблона МКД',
-                onChanged: (v) => setState(() => _liftType = v),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: DropdownButtonFormField<int?>(
-                  initialValue: _entranceId,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    labelText: 'Подъезд',
-                    isDense: true,
-                    helperMaxLines: 3,
-                    helperText: widget.entrances.isEmpty
-                        ? 'Подъезды не заведены — сначала добавьте подъезд'
-                        : 'Портал связывает лифт с подъездом по его номеру',
-                    helperStyle: _entranceId == null
-                        ? TextStyle(color: AppTheme.orange(context))
-                        : null,
-                  ),
-                  items: [
-                    const DropdownMenuItem(
-                        value: null, child: Text('не указан')),
-                    for (final e in widget.entrances)
-                      DropdownMenuItem(
-                          value: e.id, child: Text('Подъезд №${e.number}')),
-                  ],
-                  onChanged: (v) => setState(() => _entranceId = v),
-                ),
-              ),
-              const SizedBox(height: 10),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: TextFormField(
-                  controller: _life,
-                  keyboardType: TextInputType.number,
-                  inputFormatters: [
-                    FilteringTextInputFormatter.digitsOnly,
-                    LengthLimitingTextInputFormatter(4),
-                  ],
-                  decoration: const InputDecoration(
-                    labelText: 'Предельный срок эксплуатации',
-                    suffixText: 'год',
-                    isDense: true,
-                  ),
-                  validator: (v) {
-                    final year = int.tryParse((v ?? '').trim());
-                    if (year == null) return null;
-                    if (year < 1600 || year > 2200) {
-                      return 'Год от 1600 до 2200';
-                    }
-                    return null;
-                  },
-                ),
-              ),
-            ],
+    final title = widget.isCopy
+        ? 'Копия лифта'
+        : (widget.initial?.id == null ? 'Новый лифт' : 'Лифт');
+
+    return IosDialogShell(
+      maxWidth: 480,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IosSheetHeader(
+            showHandle: false,
+            title: title,
+            subtitle: 'Лист «Лифты» шаблона ГИС ЖКХ',
+            icon: Icons.elevator_rounded,
+            iconColor: AppTheme.systemIndigo,
+            onClose: () => Navigator.of(context).pop(),
           ),
-        ),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: TextFormField(
+                        controller: _factory,
+                        autofocus: true,
+                        decoration: InputDecoration(
+                          labelText: 'Заводской номер *',
+                          helperMaxLines: 3,
+                          helperText: widget.isCopy
+                              ? 'У копии номер пустой: он уникален в доме, и '
+                                  'выдумывать его нельзя'
+                              : 'Обязательное поле портала. По нему к лифту '
+                                  'привязываются расширенные сведения',
+                        ),
+                        validator: (v) => (v ?? '').trim().isEmpty
+                            ? 'Укажите заводской номер'
+                            : null,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    // Тип лифта — строго из списка портала; «Свой вариант»
+                    // внутри компонента на случай, если портал добавил новый
+                    // тип раньше, чем обновился шаблон на сервере.
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: SelectWithCustomInput(
+                        label: 'Тип лифта',
+                        value: _liftType,
+                        values: _liftTypes,
+                        hint: 'Лист «Тип лифта» шаблона МКД',
+                        onChanged: (v) => setState(() => _liftType = v),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: DropdownButtonFormField<int?>(
+                        initialValue: _entranceId,
+                        isExpanded: true,
+                        decoration: InputDecoration(
+                          labelText: 'Подъезд',
+                          isDense: true,
+                          helperMaxLines: 3,
+                          helperText: widget.entrances.isEmpty
+                              ? 'Подъезды не заведены — сначала добавьте подъезд'
+                              : 'Портал связывает лифт с подъездом по его номеру',
+                          helperStyle: _entranceId == null
+                              ? TextStyle(color: AppTheme.orange(context))
+                              : null,
+                        ),
+                        items: [
+                          const DropdownMenuItem(
+                              value: null, child: Text('не указан')),
+                          for (final e in widget.entrances)
+                            DropdownMenuItem(
+                                value: e.id,
+                                child: Text('Подъезд №${e.number}')),
+                        ],
+                        onChanged: (v) => setState(() => _entranceId = v),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: TextFormField(
+                        controller: _life,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                          LengthLimitingTextInputFormatter(4),
+                        ],
+                        decoration: const InputDecoration(
+                          labelText: 'Предельный срок эксплуатации',
+                          suffixText: 'год',
+                          isDense: true,
+                        ),
+                        validator: (v) {
+                          final year = int.tryParse((v ?? '').trim());
+                          if (year == null) return null;
+                          if (year < 1600 || year > 2200) {
+                            return 'Год от 1600 до 2200';
+                          }
+                          return null;
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Divider(
+            height: 0.75,
+            thickness: 0.75,
+            color: AppTheme.glassBorder(context),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+            child: Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Отмена'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () {
+                      if (!(_formKey.currentState?.validate() ?? false)) return;
+                      Navigator.of(context).pop(Lift(
+                        locationId: widget.locationId,
+                        entranceId: _entranceId,
+                        factoryNumber: _factory.text.trim(),
+                        liftType: _liftType,
+                        serviceLifeUntil: int.tryParse(_life.text.trim()),
+                      ));
+                    },
+                    child: const Text('Сохранить'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Отмена')),
-        FilledButton(
-          onPressed: () {
-            if (!(_formKey.currentState?.validate() ?? false)) return;
-            Navigator.of(context).pop(Lift(
-              locationId: widget.locationId,
-              entranceId: _entranceId,
-              factoryNumber: _factory.text.trim(),
-              liftType: _liftType,
-              serviceLifeUntil: int.tryParse(_life.text.trim()),
-            ));
-          },
-          child: const Text('Сохранить'),
-        ),
-      ],
     );
   }
 }

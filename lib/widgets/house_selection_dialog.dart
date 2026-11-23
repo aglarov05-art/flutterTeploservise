@@ -21,7 +21,7 @@ class HouseSelectionDialog extends ConsumerStatefulWidget {
 class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
-  
+
   List<SavedLocationResponse> _houses = [];
   bool _isLoading = false;
   bool _isMoreLoading = false;
@@ -31,6 +31,7 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
   String _query = '';
   Timer? _debounce;
   bool _isOfflineMode = false;
+  String? _errorMessage;
 
   @override
   void initState() {
@@ -63,20 +64,24 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
         _hasMore = true;
         _houses = [];
         _isOfflineMode = false;
+        _errorMessage = null;
       });
     } else {
       setState(() => _isMoreLoading = true);
     }
 
+    final effectiveLimit = _query.isNotEmpty ? 500 : _limit;
+
     try {
       final service = ref.read(locationServiceProvider);
       final results = await service.searchHouses(
         skip: _skip,
-        limit: _query.isNotEmpty ? 500 : _limit,
+        limit: effectiveLimit,
         q: _query,
         unassignedOnly: widget.unassignedOnly,
       );
 
+      if (!mounted) return;
       setState(() {
         if (isInitial) {
           _houses = results;
@@ -85,22 +90,27 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
           _houses.addAll(results);
           _isMoreLoading = false;
         }
-        _hasMore = results.length == _limit;
+        _hasMore = results.length >= effectiveLimit;
         _skip += results.length;
         _isOfflineMode = false;
+        _errorMessage = null;
       });
     } catch (e) {
       // OFFLINE FALLBACK: при сетевой ошибке ищем в локальной Drift БД
       if (_isNetworkError(e)) {
         await _loadFromLocalDb();
       } else {
+        if (!mounted) return;
         setState(() {
           _isLoading = false;
           _isMoreLoading = false;
+          if (isInitial) {
+            _errorMessage = 'Не удалось загрузить список домов. Проверьте подключение и попробуйте снова.';
+          }
         });
-        if (mounted) {
+        if (!isInitial) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Ошибка загрузки: $e')),
+            SnackBar(content: Text('Ошибка загрузки домов: $e')),
           );
         }
       }
@@ -112,19 +122,19 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
     try {
       final db = ref.read(databaseProvider);
       final allLocal = await db.select(db.savedLocations).get();
-      
+
       List<SavedLocationDb> filtered;
       if (_query.isNotEmpty) {
         // Нечёткий поиск через AddressSearchHelper
         filtered = allLocal.where((loc) {
           final name = loc.name ?? '';
           final mc = loc.managementCompany ?? '';
-          
+
           // Fuzzy по имени ИЛИ точный по УК
           return AddressSearchHelper.fuzzyMatch(_query, name) ||
-                 mc.toLowerCase().contains(_query.toLowerCase());
+              mc.toLowerCase().contains(_query.toLowerCase());
         }).toList();
-        
+
         // Сортировка по релевантности
         filtered.sort((a, b) {
           final scoreA = AddressSearchHelper.matchScore(_query, a.name ?? '');
@@ -136,38 +146,45 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
       }
 
       // Конвертируем Drift модели в API модели для совместимости с UI
-      final asApiModels = filtered.take(100).map((loc) => SavedLocationResponse(
-        id: loc.backendId ?? loc.id,
-        name: loc.name ?? '',
-        latitude: loc.latitude ?? 0.0,
-        longitude: loc.longitude ?? 0.0,
-        fiasHouseGuid: loc.fiasHouseGuid,
-        floors: loc.floors,
-        rooms: loc.rooms,
-        totalArea: loc.totalArea,
-        yearBuilt: loc.yearBuilt,
-        residentsCount: loc.residentsCount,
-        managementCompanyName: loc.managementCompany,
-        createdAt: loc.updatedAt?.toIso8601String() ?? '',
-      )).toList();
+      final asApiModels = filtered
+          .take(100)
+          .map(
+            (loc) => SavedLocationResponse(
+              id: loc.backendId ?? loc.id,
+              name: loc.name ?? '',
+              latitude: loc.latitude ?? 0.0,
+              longitude: loc.longitude ?? 0.0,
+              fiasHouseGuid: loc.fiasHouseGuid,
+              floors: loc.floors,
+              rooms: loc.rooms,
+              totalArea: loc.totalArea,
+              yearBuilt: loc.yearBuilt,
+              residentsCount: loc.residentsCount,
+              managementCompanyName: loc.managementCompany,
+              createdAt: loc.updatedAt?.toIso8601String() ?? '',
+            ),
+          )
+          .toList();
 
+      if (!mounted) return;
       setState(() {
         _houses = asApiModels;
         _isLoading = false;
         _isMoreLoading = false;
         _hasMore = false; // Локальные данные — пагинация не нужна
         _isOfflineMode = true;
+        _errorMessage = null;
       });
     } catch (dbError) {
+      if (!mounted) return;
       setState(() {
         _isLoading = false;
         _isMoreLoading = false;
+        _errorMessage = 'Нет подключения к серверу и не удалось прочитать локальную базу.';
       });
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Нет интернета и ошибка локальной БД: $dbError')),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Нет интернета и ошибка локальной БД: $dbError')),
+      );
     }
   }
 
@@ -187,8 +204,9 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
   }
 
   void _onSearchChanged(String value) {
-    if (_debounce?.isActive ?? false) _debounce!.cancel();
-    _debounce = Timer(const Duration(milliseconds: 500), () {
+    setState(() {});
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 450), () {
       if (_query != value) {
         setState(() {
           _query = value;
@@ -198,70 +216,165 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
     });
   }
 
+  void _clearSearch() {
+    _debounce?.cancel();
+    if (_searchController.text.isNotEmpty) {
+      _searchController.clear();
+    }
+    if (_query.isNotEmpty) {
+      setState(() => _query = '');
+      _loadHouses();
+    } else {
+      setState(() {});
+    }
+  }
+
+  String? _headerSubtitle() {
+    if (widget.unassignedOnly) {
+      if (!_isLoading && _errorMessage == null && _houses.isNotEmpty) {
+        return 'Без котельной • найдено ${_houses.length}${_hasMore ? '+' : ''}';
+      }
+      return 'Дома без привязки к котельной';
+    }
+    if (!_isLoading && _errorMessage == null && _houses.isNotEmpty) {
+      return 'Найдено домов: ${_houses.length}${_hasMore ? '+' : ''}';
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final accent = AppTheme.accent(context);
+    final orange = AppTheme.orange(context);
+    final red = AppTheme.red(context);
+
     return IosDialogShell(
-      maxWidth: 600,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 32),
+      maxWidth: 620,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 28),
       child: Column(
         children: [
           IosSheetHeader(
             title: 'Выбрать дом',
-            subtitle: _isOfflineMode ? 'Офлайн — поиск по локальной базе' : null,
+            subtitle: _headerSubtitle(),
             icon: Icons.home_work_rounded,
-            iconColor: AppTheme.accent(context),
+            iconColor: accent,
             showHandle: false,
+            actions: [
+              if (_isOfflineMode)
+                Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: IosStatusPill(
+                    label: 'Офлайн',
+                    color: orange,
+                    showDot: true,
+                  ),
+                ),
+            ],
+            onClose: () => Navigator.pop(context),
           ),
           if (_isOfflineMode)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              color: AppTheme.orange(context).withAlpha(28),
-              child: Row(
-                children: [
-                  Icon(Icons.wifi_off_rounded, size: 16, color: AppTheme.orange(context)),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Оффлайн — поиск по локальной базе',
-                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppTheme.orange(context)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: IosGlassCard(
+                tintColor: orange,
+                borderRadius: 14,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                child: Row(
+                  children: [
+                    IosSquircleIcon(
+                      icon: Icons.wifi_off_rounded,
+                      color: orange,
+                      size: 28,
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Поиск по локальной базе (нет сети)',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: orange,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => _loadHouses(),
+                      style: TextButton.styleFrom(
+                        foregroundColor: orange,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: const Text('Повторить'),
+                    ),
+                  ],
+                ),
               ),
             ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
             child: IosSearchBar(
               controller: _searchController,
-              hintText: 'Поиск по дому / УК / ЛС...',
+              hintText: 'Поиск по адресу, УК или ЛС...',
               onChanged: _onSearchChanged,
-              onClear: () => _onSearchChanged(''),
+              onClear: _clearSearch,
             ),
           ),
           Expanded(
             child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
-                : _houses.isEmpty
-                    ? const IosEmptyState(
-                        icon: Icons.home_work_outlined,
-                        title: 'Дома не найдены',
-                        subtitle: 'Попробуйте изменить запрос поиска',
+                : _errorMessage != null
+                    ? IosEmptyState(
+                        icon: Icons.cloud_off_rounded,
+                        iconColor: red,
+                        title: 'Ошибка загрузки',
+                        subtitle: _errorMessage,
+                        action: FilledButton.icon(
+                          onPressed: () => _loadHouses(),
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                          label: const Text('Повторить'),
+                        ),
                       )
-                    : ListView.builder(
-                        controller: _scrollController,
-                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                        itemCount: _houses.length + (_hasMore ? 1 : 0),
-                        itemBuilder: (context, index) {
-                          if (index == _houses.length) {
-                            return const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 16),
-                              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-                            );
-                          }
-                          return _buildHouseCard(_houses[index]);
-                        },
-                      ),
+                    : _houses.isEmpty
+                        ? IosEmptyState(
+                            icon: _query.isNotEmpty
+                                ? Icons.search_off_rounded
+                                : Icons.home_work_outlined,
+                            iconColor: accent,
+                            title: _query.isNotEmpty
+                                ? 'Дома не найдены'
+                                : 'Список домов пуст',
+                            subtitle: _query.isNotEmpty
+                                ? 'По запросу «$_query» ничего не найдено'
+                                : (widget.unassignedOnly
+                                    ? 'Все дома уже привязаны к котельным'
+                                    : 'Нет доступных домов для выбора'),
+                            action: _query.isNotEmpty
+                                ? OutlinedButton.icon(
+                                    onPressed: _clearSearch,
+                                    icon: const Icon(Icons.close_rounded, size: 18),
+                                    label: const Text('Сбросить поиск'),
+                                  )
+                                : OutlinedButton.icon(
+                                    onPressed: () => _loadHouses(),
+                                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                                    label: const Text('Повторить'),
+                                  ),
+                          )
+                        : ListView.builder(
+                            controller: _scrollController,
+                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                            itemCount: _houses.length + (_hasMore ? 1 : 0),
+                            itemBuilder: (context, index) {
+                              if (index == _houses.length) {
+                                return const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 16),
+                                  child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                                );
+                              }
+                              return _buildHouseCard(_houses[index]);
+                            },
+                          ),
           ),
         ],
       ),
@@ -270,6 +383,18 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
 
   Widget _buildHouseCard(SavedLocationResponse house) {
     final cs = Theme.of(context).colorScheme;
+    final accent = AppTheme.accent(context);
+    final stats = <String>[
+      if (house.yearBuilt != null) '${house.yearBuilt} г.',
+      if (house.floors != null) '${house.floors} эт.',
+      if (house.rooms != null) '${house.rooms} кв.',
+      if (house.totalArea != null)
+        '${house.totalArea!.toStringAsFixed(house.totalArea! % 1 == 0 ? 0 : 1)} м²',
+    ];
+    final mcName = house.managementCompanyName?.trim();
+    final hasAccounts = house.accountsCount != null;
+    final hasResidents = house.residentsCount != null && house.residentsCount! > 0;
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: IosGlassCard(
@@ -277,11 +402,12 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
         borderRadius: 18,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             IosSquircleIcon(
               icon: Icons.apartment_rounded,
-              color: AppTheme.accent(context),
-              size: 36,
+              color: accent,
+              size: 38,
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -290,6 +416,8 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
                 children: [
                   Text(
                     house.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: cs.onSurface,
                       fontSize: 15,
@@ -297,16 +425,81 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
                       letterSpacing: -0.15,
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Год: ${house.yearBuilt ?? "Н/Д"} • Этажей: ${house.floors ?? "Н/Д"} • Помещений: ${house.rooms ?? "Н/Д"} • Площадь: ${house.totalArea ?? "Н/Д"}',
-                    style: TextStyle(color: cs.onSurface.withAlpha(135), fontSize: 12),
-                  ),
+                  if (mcName != null && mcName.isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.business_rounded,
+                          size: 13,
+                          color: cs.onSurface.withAlpha(125),
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            mcName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: cs.onSurface.withAlpha(145),
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (stats.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      stats.join(' • '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: cs.onSurface.withAlpha(130),
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                  if (hasAccounts || hasResidents) ...[
+                    const SizedBox(height: 7),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        if (hasAccounts)
+                          IosStatusPill(
+                            label: '${house.accountsCount} ЛС',
+                            color: accent,
+                            icon: Icons.receipt_long_rounded,
+                          ),
+                        if (hasResidents)
+                          IosStatusPill(
+                            label: '${house.residentsCount} жит.',
+                            color: AppTheme.systemIndigo,
+                            icon: Icons.people_outline_rounded,
+                          ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
-            const SizedBox(width: 6),
-            Icon(Icons.chevron_right_rounded, color: cs.onSurface.withAlpha(85), size: 20),
+            const SizedBox(width: 8),
+            Container(
+              width: 28,
+              height: 28,
+              decoration: BoxDecoration(
+                color: AppTheme.subtleFill(context),
+                shape: BoxShape.circle,
+              ),
+              alignment: Alignment.center,
+              child: Icon(
+                Icons.chevron_right_rounded,
+                color: cs.onSurface.withAlpha(120),
+                size: 18,
+              ),
+            ),
           ],
         ),
       ),

@@ -3,9 +3,10 @@
 // Открывается из карточки дома (house_form_dialog). Показывает
 // план работ: для каждой работы — значения по месяцам (дата/кол-во),
 // автозаполнение по характеристикам дома.
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:dio/dio.dart';
+
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
 import 'ios_ui.dart';
@@ -48,7 +49,10 @@ class _PlanItem {
         ],
       };
 
-  bool get hasData => months.values.any((v) => v != null && v.isNotEmpty);
+  int get filledMonthsCount =>
+      months.values.where((v) => v != null && v.isNotEmpty).length;
+
+  bool get hasData => filledMonthsCount > 0;
 }
 
 /// Узел каталога работ.
@@ -164,8 +168,7 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
 
       final parts = code.split('.').where((s) => s.isNotEmpty).toList();
       if (parts.length > 1) {
-        final parentCode =
-            '${parts.sublist(0, parts.length - 1).join('.')}.';
+        final parentCode = '${parts.sublist(0, parts.length - 1).join('.')}.';
         final parent = flat[parentCode];
         if (parent != null) {
           parent.children.add(node);
@@ -237,49 +240,11 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
 
       final accept = await showDialog<bool>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Автозаполнение плана'),
-          content: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                    'Предложено ${proposed.length} работ на $_year год.',
-                    style: const TextStyle(fontSize: 14)),
-                if (warnings.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  for (final w in warnings)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(Icons.warning_amber,
-                              size: 16, color: AppTheme.orange(ctx)),
-                          const SizedBox(width: 6),
-                          Expanded(
-                              child: Text(w,
-                                  style: const TextStyle(fontSize: 12))),
-                        ],
-                      ),
-                    ),
-                ],
-                const SizedBox(height: 12),
-                const Text('Заменить текущий план?',
-                    style: TextStyle(fontWeight: FontWeight.w500)),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Отмена')),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Заменить'),
-            ),
-          ],
+        builder: (ctx) => _PlanAutoFillDialog(
+          year: _year,
+          houseName: widget.houseName,
+          proposedCount: proposed.length,
+          warnings: warnings,
         ),
       );
 
@@ -307,7 +272,9 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
 
   void _toast(String text, Color color) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
       SnackBar(
         content: Text(text),
         backgroundColor: color,
@@ -330,100 +297,157 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final filledCount = _items.where((w) => w.hasData).length;
+
     return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        title: Text('План работ $_year',
-            style: const TextStyle(fontSize: 17)),
+        title: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('План работ'),
+            const SizedBox(height: 1),
+            Text(
+              widget.houseName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w400,
+                color: cs.onSurface.withAlpha(140),
+              ),
+            ),
+          ],
+        ),
         actions: [
           IosCircleIconButton(
-            icon: Icons.chevron_left,
-            tooltip: 'Предыдущий год',
-            onPressed: _loading ? null : () => _changeYear(-1),
-          ),
-          const SizedBox(width: 6),
-          IosCircleIconButton(
-            icon: Icons.chevron_right,
-            tooltip: 'Следующий год',
-            onPressed: _loading ? null : () => _changeYear(1),
+            icon: Icons.refresh_rounded,
+            tooltip: 'Обновить',
+            onPressed: (_loading || _saving) ? null : _load,
           ),
           const SizedBox(width: 6),
           if (_autoFilling)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 6),
-              child: SizedBox(
-                width: 20,
-                height: 20,
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: AppTheme.subtleFill(context),
+                shape: BoxShape.circle,
+              ),
+              alignment: Alignment.center,
+              child: const SizedBox(
+                width: 17,
+                height: 17,
                 child: CircularProgressIndicator(strokeWidth: 2),
               ),
             )
           else
             IosCircleIconButton(
-              icon: Icons.auto_fix_high,
+              icon: Icons.auto_fix_high_rounded,
               tooltip: 'Автозаполнение',
-              onPressed: _loading ? null : _autoFill,
+              onPressed: (_loading || _saving) ? null : _autoFill,
             ),
           const SizedBox(width: 6),
           IosCircleIconButton(
-            icon: Icons.add,
+            icon: Icons.add_rounded,
             tooltip: 'Добавить работу',
-            onPressed: _loading ? null : () => _showCatalogPicker(),
+            onPressed: (_loading || _saving) ? null : _showCatalogPicker,
           ),
           const SizedBox(width: 12),
         ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(0.75),
+          child: Container(
+            height: 0.75,
+            color: AppTheme.glassBorder(context),
+          ),
+        ),
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-              ? IosEmptyState(
-                  icon: Icons.error_outline_rounded,
-                  iconColor: AppTheme.red(context),
-                  title: 'Ошибка загрузки',
-                  subtitle: _error!,
-                  action: OutlinedButton(
-                    onPressed: _load,
-                    child: const Text('Повторить'),
-                  ),
-                )
-              : _items.isEmpty
-                  ? _emptyState()
-                  : _buildList(),
+      body: Column(
+        children: [
+          _yearSelector(),
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _error != null
+                    ? IosEmptyState(
+                        icon: Icons.error_outline_rounded,
+                        iconColor: AppTheme.red(context),
+                        title: 'Ошибка загрузки',
+                        subtitle: _error!,
+                        action: FilledButton.icon(
+                          onPressed: _load,
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                          label: const Text('Повторить'),
+                        ),
+                      )
+                    : _items.isEmpty
+                        ? _emptyState()
+                        : _buildList(),
+          ),
+        ],
+      ),
       bottomNavigationBar: _items.isNotEmpty
           ? Container(
               decoration: BoxDecoration(
                 color: cs.surface,
                 border: Border(
-                  top: BorderSide(color: AppTheme.glassBorder(context), width: 0.7),
+                  top: BorderSide(
+                    color: AppTheme.glassBorder(context),
+                    width: 0.75,
+                  ),
                 ),
               ),
               child: SafeArea(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          '${_items.length} работ · '
-                          '${_items.where((w) => w.hasData).length} заполнены',
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w500,
-                            color: cs.onSurface.withAlpha(155),
+                child: IosAdaptiveBody(
+                  maxWidth: 1040,
+                  addDesktopPadding: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              IosStatusPill(
+                                label: '${_items.length} работ',
+                                color: AppTheme.systemIndigo,
+                              ),
+                              IosStatusPill(
+                                label: '$filledCount заполнены',
+                                color: filledCount == _items.length
+                                    ? AppTheme.green(context)
+                                    : AppTheme.accent(context),
+                              ),
+                              if (_dirty)
+                                IosStatusPill(
+                                  label: 'Не сохранено',
+                                  color: AppTheme.orange(context),
+                                  showDot: true,
+                                ),
+                            ],
                           ),
                         ),
-                      ),
-                      _saving
-                          ? const SizedBox(
-                              width: 44,
-                              height: 44,
-                              child: Center(
+                        const SizedBox(width: 10),
+                        _saving
+                            ? const SizedBox(
+                                width: 44,
+                                height: 44,
+                                child: Center(
                                   child: CircularProgressIndicator(
-                                      strokeWidth: 2)))
-                          : FilledButton.icon(
-                              onPressed: _dirty ? _save : null,
-                              icon: const Icon(Icons.save_rounded, size: 18),
-                              label: const Text('Сохранить'),
-                            ),
-                    ],
+                                      strokeWidth: 2),
+                                ),
+                              )
+                            : FilledButton.icon(
+                                onPressed: _dirty ? _save : null,
+                                icon: const Icon(Icons.save_rounded, size: 18),
+                                label: const Text('Сохранить'),
+                              ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -432,26 +456,87 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
     );
   }
 
+  Widget _yearSelector() {
+    final cs = Theme.of(context).colorScheme;
+    final width = MediaQuery.sizeOf(context).width;
+    final hPad = AppTheme.pageHorizontalPadding(width);
+
+    return IosAdaptiveBody(
+      maxWidth: 1040,
+      addDesktopPadding: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 4),
+        child: IosGlassCard(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: Row(
+            children: [
+              IosCircleIconButton(
+                icon: Icons.chevron_left_rounded,
+                tooltip: 'Предыдущий год',
+                onPressed: _loading ? null : () => _changeYear(-1),
+              ),
+              Expanded(
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(
+                      Icons.calendar_month_rounded,
+                      size: 18,
+                      color: AppTheme.systemIndigo,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '$_year год',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.2,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                    if (!_loading && _error == null) ...[
+                      const SizedBox(width: 10),
+                      IosStatusPill(
+                        label: '${_items.length}',
+                        color: AppTheme.systemIndigo,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              IosCircleIconButton(
+                icon: Icons.chevron_right_rounded,
+                tooltip: 'Следующий год',
+                onPressed: _loading ? null : () => _changeYear(1),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _emptyState() {
     return IosEmptyState(
       icon: Icons.calendar_month_rounded,
-      iconColor: Colors.indigo,
-      title: 'План работ пуст',
-      subtitle: 'Добавьте работы из справочника ГИС ЖКХ\nили используйте автозаполнение',
+      iconColor: AppTheme.systemIndigo,
+      title: 'План работ на $_year год пуст',
+      subtitle: 'Добавьте работы из справочника ГИС ЖКХ\n'
+          'или используйте автозаполнение',
       action: Wrap(
         spacing: 10,
         runSpacing: 8,
         alignment: WrapAlignment.center,
         children: [
           OutlinedButton.icon(
-            onPressed: _autoFill,
+            onPressed: _autoFilling ? null : _autoFill,
             icon: const Icon(Icons.auto_fix_high_rounded, size: 18),
             label: const Text('Автозаполнение'),
           ),
           FilledButton.icon(
-            onPressed: () => _showCatalogPicker(),
+            onPressed: _showCatalogPicker,
             icon: const Icon(Icons.add_rounded, size: 18),
-            label: const Text('Добавить'),
+            label: const Text('Добавить работу'),
           ),
         ],
       ),
@@ -459,27 +544,37 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
   }
 
   Widget _buildList() {
-    return Center(
-      child: IosAdaptiveBody(
-        child: ListView.separated(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 80),
-          itemCount: _items.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 8),
-          itemBuilder: (context, index) {
-            final item = _items[index];
-            return _PlanCard(
-              item: item,
-              year: _year,
-              onChanged: () => setState(() => _dirty = true),
-              onRemove: () {
-                setState(() {
-                  _items.removeAt(index);
-                  _dirty = true;
-                });
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final hPad = AppTheme.pageHorizontalPadding(constraints.maxWidth);
+          return IosAdaptiveBody(
+            maxWidth: 1040,
+            addDesktopPadding: false,
+            child: ListView.separated(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 88),
+              itemCount: _items.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 8),
+              itemBuilder: (context, index) {
+                final item = _items[index];
+                return _PlanCard(
+                  key: ValueKey('${item.workUuid}_$_year'),
+                  item: item,
+                  year: _year,
+                  onChanged: () => setState(() => _dirty = true),
+                  onRemove: () {
+                    setState(() {
+                      _items.removeAt(index);
+                      _dirty = true;
+                    });
+                  },
+                );
               },
-            );
-          },
-        ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -506,6 +601,131 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
   }
 }
 
+/// Диалог подтверждения автозаполнения плана в стиле iOS 27.2.1.
+class _PlanAutoFillDialog extends StatelessWidget {
+  final int year;
+  final String houseName;
+  final int proposedCount;
+  final List<String> warnings;
+
+  const _PlanAutoFillDialog({
+    required this.year,
+    required this.houseName,
+    required this.proposedCount,
+    required this.warnings,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final orange = AppTheme.orange(context);
+
+    return IosDialogShell(
+      maxWidth: 460,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IosSheetHeader(
+            showHandle: false,
+            title: 'Автозаполнение плана',
+            subtitle: '$year год · $houseName',
+            icon: Icons.auto_fix_high_rounded,
+            iconColor: AppTheme.systemIndigo,
+            onClose: () => Navigator.pop(context, false),
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Предложено $proposedCount работ на $year год.',
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      height: 1.4,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                  if (warnings.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    IosGlassCard(
+                      borderRadius: AppTheme.fieldCornerRadius,
+                      tintColor: orange,
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (int i = 0; i < warnings.length; i++) ...[
+                            if (i > 0) const SizedBox(height: 6),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(Icons.warning_amber_rounded,
+                                    size: 16, color: orange),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    warnings[i],
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      height: 1.35,
+                                      color: cs.onSurface.withAlpha(215),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Text(
+                    'Заменить текущий план?',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Divider(
+            height: 0.75,
+            thickness: 0.75,
+            color: AppTheme.glassBorder(context),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+            child: Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('Отмена'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: const Text('Заменить'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Карточка одной работы плана с полями ввода по месяцам.
 class _PlanCard extends StatefulWidget {
   final _PlanItem item;
@@ -514,6 +734,7 @@ class _PlanCard extends StatefulWidget {
   final VoidCallback onRemove;
 
   const _PlanCard({
+    super.key,
     required this.item,
     required this.year,
     required this.onChanged,
@@ -537,15 +758,16 @@ class _PlanCardState extends State<_PlanCard> {
   void initState() {
     super.initState();
     for (int m = 1; m <= 12; m++) {
-      _controllers[m] = TextEditingController(
-          text: widget.item.months[m] ?? '');
+      _controllers[m] =
+          TextEditingController(text: widget.item.months[m] ?? '');
     }
   }
 
   @override
   void didUpdateWidget(covariant _PlanCard old) {
     super.didUpdateWidget(old);
-    if (old.item.workUuid != widget.item.workUuid) {
+    if (old.item.workUuid != widget.item.workUuid ||
+        old.year != widget.year) {
       for (int m = 1; m <= 12; m++) {
         _controllers[m]!.text = widget.item.months[m] ?? '';
       }
@@ -555,6 +777,7 @@ class _PlanCardState extends State<_PlanCard> {
   void _apply(int month) {
     final text = _controllers[month]!.text.trim();
     widget.item.months[month] = text.isEmpty ? null : text;
+    setState(() {});
     widget.onChanged();
   }
 
@@ -583,84 +806,139 @@ class _PlanCardState extends State<_PlanCard> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final item = widget.item;
+    final filledMonths = item.filledMonthsCount;
+
     return IosGlassCard(
       onTap: () => setState(() => _expanded = !_expanded),
-      padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+      padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(
-                item.hasData
-                    ? Icons.check_circle_rounded
-                    : Icons.radio_button_unchecked_rounded,
-                size: 21,
-                color: item.hasData
-                    ? AppTheme.green(context)
-                    : cs.onSurface.withAlpha(80),
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(
+                  item.hasData
+                      ? Icons.check_circle_rounded
+                      : Icons.radio_button_unchecked_rounded,
+                  size: 21,
+                  color: item.hasData
+                      ? AppTheme.green(context)
+                      : cs.onSurface.withAlpha(80),
+                ),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      item.code.isNotEmpty ? item.code : item.title,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: AppTheme.accent(context),
-                      ),
+                    Row(
+                      children: [
+                        if (item.code.isNotEmpty) ...[
+                          Text(
+                            item.code,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppTheme.accent(context),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        IosStatusPill(
+                          label: '$filledMonths/12 мес.',
+                          color: item.hasData
+                              ? AppTheme.green(context)
+                              : cs.onSurfaceVariant,
+                        ),
+                      ],
                     ),
+                    const SizedBox(height: 3),
                     Text(
                       item.title,
-                      style:
-                          TextStyle(fontSize: 14.5, color: cs.onSurface),
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w500,
+                        height: 1.3,
+                        color: cs.onSurface,
+                      ),
                       maxLines: _expanded ? 10 : 2,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    if (!_expanded)
+                    if (!_expanded) ...[
+                      const SizedBox(height: 3),
                       Text(
                         _summary(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                            fontSize: 11.5,
-                            color: cs.onSurface.withAlpha(125)),
+                          fontSize: 12,
+                          color: cs.onSurface.withAlpha(130),
+                        ),
                       ),
+                    ],
                   ],
                 ),
               ),
-              IconButton(
-                icon: Icon(Icons.close_rounded,
-                    size: 18, color: cs.onSurface.withAlpha(110)),
+              const SizedBox(width: 6),
+              Icon(
+                _expanded
+                    ? Icons.expand_less_rounded
+                    : Icons.expand_more_rounded,
+                size: 20,
+                color: cs.onSurface.withAlpha(120),
+              ),
+              const SizedBox(width: 6),
+              IosCircleIconButton(
+                icon: Icons.delete_outline_rounded,
+                tooltip: 'Удалить',
+                iconColor: AppTheme.red(context),
+                size: 30,
+                iconSize: 16,
                 onPressed: widget.onRemove,
-                padding: EdgeInsets.zero,
-                constraints:
-                    const BoxConstraints(minWidth: 32, minHeight: 32),
               ),
             ],
           ),
           if (_expanded) ...[
             const SizedBox(height: 12),
-            // Сетка месяцев 4×3
-            for (int row = 0; row < 3; row++) ...[
-              if (row > 0) const SizedBox(height: 6),
-              Row(
-                children: [
-                  for (int col = 0; col < 4; col++) ...[
-                    if (col > 0) const SizedBox(width: 6),
-                    Expanded(
-                      child: _monthField(row * 4 + col + 1),
-                    ),
+            Divider(
+              height: 0.75,
+              thickness: 0.75,
+              color: AppTheme.glassBorder(context),
+            ),
+            const SizedBox(height: 12),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final cols = constraints.maxWidth >= 680 ? 6 : 4;
+                final rows = 12 ~/ cols;
+                return Column(
+                  children: [
+                    for (int row = 0; row < rows; row++) ...[
+                      if (row > 0) const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          for (int col = 0; col < cols; col++) ...[
+                            if (col > 0) const SizedBox(width: 8),
+                            Expanded(
+                              child: _monthField(row * cols + col + 1),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
                   ],
-                ],
-              ),
-            ],
-            const SizedBox(height: 6),
+                );
+              },
+            ),
+            const SizedBox(height: 8),
             Text(
               'Число (0-99) или даты ДД.ММ.ГГГГ через ;',
               style: TextStyle(
-                  fontSize: 11, color: cs.onSurface.withAlpha(115)),
+                fontSize: 11.5,
+                color: cs.onSurface.withAlpha(120),
+              ),
             ),
           ],
         ],
@@ -672,13 +950,15 @@ class _PlanCardState extends State<_PlanCard> {
     return TextField(
       controller: _controllers[month],
       onChanged: (_) => _apply(month),
-      style: const TextStyle(fontSize: 12),
+      style: const TextStyle(fontSize: 12.5),
       decoration: InputDecoration(
         labelText: _monthNames[month - 1],
-        labelStyle: const TextStyle(fontSize: 10.5),
+        labelStyle: const TextStyle(fontSize: 11),
         isDense: true,
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
+        ),
       ),
     );
   }
@@ -706,6 +986,13 @@ class _CatalogPickerState extends State<_CatalogPicker> {
   final _searchController = TextEditingController();
   String _searchQuery = '';
   final Set<String> _expanded = {};
+  late Set<String> _selected;
+
+  @override
+  void initState() {
+    super.initState();
+    _selected = Set<String>.from(widget.selectedUuids);
+  }
 
   @override
   void dispose() {
@@ -731,8 +1018,7 @@ class _CatalogPickerState extends State<_CatalogPicker> {
           uuid: node.uuid,
           isParent: node.isParent,
           depth: node.depth,
-          children:
-              childMatches.isNotEmpty ? childMatches : node.children,
+          children: childMatches.isNotEmpty ? childMatches : node.children,
         ));
       }
     }
@@ -741,6 +1027,7 @@ class _CatalogPickerState extends State<_CatalogPicker> {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     final filtered = _filtered(widget.roots);
     return DraggableScrollableSheet(
       initialChildSize: 0.85,
@@ -749,32 +1036,40 @@ class _CatalogPickerState extends State<_CatalogPicker> {
       expand: false,
       builder: (context, scrollController) => Column(
         children: [
-          const IosSheetHeader(
+          IosSheetHeader(
             title: 'Справочник работ и услуг',
+            subtitle: 'Выбрано: ${_selected.length}',
             icon: Icons.calendar_month_rounded,
-            iconColor: Colors.indigo,
+            iconColor: AppTheme.systemIndigo,
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
             child: IosSearchBar(
               controller: _searchController,
               hintText: 'Поиск работы...',
-              onChanged: (v) =>
-                  setState(() => _searchQuery = v.toLowerCase()),
+              onChanged: (v) => setState(() => _searchQuery = v.toLowerCase()),
             ),
           ),
           Expanded(
             child: filtered.isEmpty
-                ? const IosEmptyState(
+                ? IosEmptyState(
                     icon: Icons.search_off_rounded,
-                    iconColor: Colors.grey,
+                    iconColor: cs.onSurfaceVariant,
                     title: 'Ничего не найдено',
+                    subtitle: 'Попробуйте изменить поисковый запрос',
                   )
-                : ListView.builder(
+                : ListView.separated(
                     controller: scrollController,
+                    padding: const EdgeInsets.only(bottom: 24),
                     itemCount: filtered.length,
-                    itemBuilder: (ctx, i) =>
-                        _buildNode(filtered[i], 0),
+                    separatorBuilder: (_, _) => Divider(
+                      height: 0.75,
+                      thickness: 0.75,
+                      indent: 16,
+                      endIndent: 16,
+                      color: AppTheme.glassBorder(context),
+                    ),
+                    itemBuilder: (ctx, i) => _buildNode(filtered[i], 0),
                   ),
           ),
         ],
@@ -784,9 +1079,10 @@ class _CatalogPickerState extends State<_CatalogPicker> {
 
   Widget _buildNode(_CatalogNode node, int indent) {
     final cs = Theme.of(context).colorScheme;
+    final accent = AppTheme.accent(context);
     final isExpanded =
         _expanded.contains(node.code) || _searchQuery.isNotEmpty;
-    final selected = widget.selectedUuids.contains(node.uuid);
+    final selected = _selected.contains(node.uuid);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -804,33 +1100,39 @@ class _CatalogPickerState extends State<_CatalogPicker> {
               });
             } else {
               widget.onToggle(node.uuid, node.code, node.title);
-              setState(() {});
+              setState(() {
+                if (_selected.contains(node.uuid)) {
+                  _selected.remove(node.uuid);
+                } else {
+                  _selected.add(node.uuid);
+                }
+              });
             }
           },
           child: Padding(
-            padding:
-                EdgeInsets.fromLTRB(16.0 + indent * 16, 6, 12, 6),
+            padding: EdgeInsets.fromLTRB(16.0 + indent * 16, 9, 14, 9),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (node.isParent)
-                  Icon(
-                    isExpanded
-                        ? Icons.expand_more
-                        : Icons.chevron_right,
-                    size: 20,
-                    color: cs.onSurface.withAlpha(120),
-                  )
-                else
-                  Icon(
-                    selected
-                        ? Icons.check_box
-                        : Icons.check_box_outline_blank,
-                    size: 20,
-                    color: selected
-                        ? AppTheme.accent(context)
-                        : cs.onSurface.withAlpha(80),
-                  ),
-                const SizedBox(width: 8),
+                Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: node.isParent
+                      ? Icon(
+                          isExpanded
+                              ? Icons.expand_more_rounded
+                              : Icons.chevron_right_rounded,
+                          size: 20,
+                          color: cs.onSurface.withAlpha(130),
+                        )
+                      : Icon(
+                          selected
+                              ? Icons.check_circle_rounded
+                              : Icons.radio_button_unchecked_rounded,
+                          size: 20,
+                          color: selected ? accent : cs.onSurface.withAlpha(85),
+                        ),
+                ),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -838,21 +1140,23 @@ class _CatalogPickerState extends State<_CatalogPicker> {
                       Text(
                         node.code,
                         style: TextStyle(
-                          fontSize: 10,
+                          fontSize: 10.5,
                           fontWeight: FontWeight.w600,
                           color: node.isParent
-                              ? cs.primary
-                              : cs.onSurface.withAlpha(150),
+                              ? accent
+                              : cs.onSurface.withAlpha(140),
                         ),
                       ),
+                      const SizedBox(height: 1),
                       Text(
                         node.title,
                         style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: node.isParent
+                          fontSize: 13.5,
+                          height: 1.3,
+                          fontWeight: node.isParent || selected
                               ? FontWeight.w600
-                              : FontWeight.normal,
-                          color: cs.onSurface,
+                              : FontWeight.w400,
+                          color: selected ? accent : cs.onSurface,
                         ),
                       ),
                     ],
@@ -863,10 +1167,8 @@ class _CatalogPickerState extends State<_CatalogPicker> {
           ),
         ),
         if (isExpanded && node.children.isNotEmpty)
-          for (final child in node.children)
-            _buildNode(child, indent + 1),
+          for (final child in node.children) _buildNode(child, indent + 1),
       ],
     );
   }
 }
-
