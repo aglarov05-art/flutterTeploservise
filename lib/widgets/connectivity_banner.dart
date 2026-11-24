@@ -4,7 +4,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/pending_count_provider.dart';
 import '../repositories/offline_outbox_repository.dart';
-import '../screens/sync_queue_screen.dart';
 import '../services/outbox_sync_service.dart';
 import '../services/server_reachability_service.dart';
 import '../services/sync_worker.dart';
@@ -41,11 +40,13 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
     super.dispose();
   }
 
-  void _flashRecovered({int paymentsSent = 0}) {
+  void _flashRecovered({int sentCount = 0}) {
     _recoveredTimer?.cancel();
     setState(() {
       _showRecovered = true;
-      _recoveredPaymentsCount = paymentsSent;
+      _recoveredPaymentsCount = _showRecovered
+          ? _recoveredPaymentsCount + sentCount
+          : sentCount;
     });
     _recoveredTimer = Timer(const Duration(seconds: 3), () {
       if (mounted) {
@@ -57,25 +58,20 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
     });
   }
 
-  void _openQueue(BuildContext context, OutboxSummary outbox) {
-    if (outbox.unsynced > 0) {
-      showSyncCenterSheet(context);
-    } else {
-      Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => const SyncQueueScreen()),
-      );
-    }
+  /// Единая точка входа — «Центр синхронизации» показывает ВСЕ очереди
+  /// (кассу, чаты инцидентов и «догоняющее сохранение»).
+  void _openQueue(BuildContext context) {
+    showSyncCenterSheet(context);
   }
 
   @override
   Widget build(BuildContext context) {
-    // Отправка платежей из outbox завершилась → зелёная плашка на 3 сек.
+    // Отправка операций из offline_outbox завершилась → зелёная плашка на 3 сек.
     ref.listen<AsyncValue<OutboxSyncActivity>>(outboxSyncActivityProvider,
         (prev, next) {
       final act = next.value;
       if (act != null && !act.isSyncing && act.lastSyncedCount > 0) {
-        _flashRecovered(paymentsSent: act.lastSyncedCount);
+        _flashRecovered(sentCount: act.lastSyncedCount);
       }
     });
 
@@ -83,14 +79,14 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
     ref.listen<AsyncValue<SyncActivity>>(syncActivityProvider, (prev, next) {
       final act = next.value;
       if (act != null && !act.isSyncing && act.lastSentCount > 0) {
-        _flashRecovered(paymentsSent: _recoveredPaymentsCount);
+        _flashRecovered(sentCount: act.lastSentCount);
       }
     });
 
     // Переход offline → online → зелёная плашка на 3 сек.
     ref.listen<ConnectionStatus>(effectiveConnectionStatusProvider, (prev, next) {
       if (prev == ConnectionStatus.offline && next == ConnectionStatus.online) {
-        _flashRecovered(paymentsSent: _recoveredPaymentsCount);
+        _flashRecovered();
       }
     });
 
@@ -126,7 +122,7 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
       fgColor = Colors.white;
       icon = Icons.cloud_done_rounded;
       text = _recoveredPaymentsCount > 0
-          ? 'Связь восстановлена · отправлено платежей: $_recoveredPaymentsCount'
+          ? 'Связь восстановлена · отправлено операций: $_recoveredPaymentsCount'
           : 'Связь восстановлена';
     } else if (outboxSyncing || (genericSyncing && totalPending > 0)) {
       bgColor = const Color(0xFF1565C0);
@@ -186,13 +182,13 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
                   ),
                 ],
               ),
-              if (totalPending > 0 && status == ConnectionStatus.offline)
+              if (totalPending > 0 && status != ConnectionStatus.online)
                 _StatusChip(
                   key: const Key('banner_queue_chip'),
                   label: 'В очереди: $totalPending',
                   bg: Colors.black.withAlpha(55),
                   fg: Colors.white,
-                  onTap: () => _openQueue(context, outbox),
+                  onTap: () => _openQueue(context),
                 ),
               if (totalFailed > 0 && status != ConnectionStatus.online ||
                   (totalFailed > 0 && totalQueued > 0 && status == ConnectionStatus.online))
@@ -201,7 +197,7 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
                   label: 'Ошибка отправки: $totalFailed',
                   bg: const Color(0xFFB71C1C),
                   fg: Colors.white,
-                  onTap: () => _openQueue(context, outbox),
+                  onTap: () => _openQueue(context),
                 )
               else if (totalPending > 0 && status == ConnectionStatus.online && !_showRecovered)
                 _StatusChip(
@@ -209,7 +205,7 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
                   label: 'Открыть',
                   bg: Colors.black.withAlpha(50),
                   fg: Colors.white,
-                  onTap: () => _openQueue(context, outbox),
+                  onTap: () => _openQueue(context),
                 ),
             ],
           ),

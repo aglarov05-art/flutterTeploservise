@@ -318,9 +318,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
           : null;
       final pendingOutboxCard =
           pendingOps.isNotEmpty ? _buildPendingOutboxCard(theme, pendingOps) : null;
-      final headerCard = _buildHeader(theme, d, totals, isWide);
+      final headerCard = _buildHeader(theme, d, totals, isWide, pendingPaidSum: pendingPaidSum);
       final residentCard = _buildResidentCard(theme, d);
-      final tableCard = _buildServiceTable(theme, services, totals, isWide);
+      final tableCard = _buildServiceTable(theme, services, totals, isWide, pendingPaidSum: pendingPaidSum);
       final actionsCard = _buildActions(theme, isWide);
       final periodHistoryCard = _buildPeriodHistory(theme, d);
       final xlsCard = _buildXlsDetailsCard(theme);
@@ -459,34 +459,60 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
             const SizedBox(height: 8),
             for (final op in ops)
               Padding(
-                padding: const EdgeInsets.only(top: 4),
+                padding: const EdgeInsets.only(top: 6),
                 child: Row(
                   children: [
                     Icon(
                       op.status == OutboxStatus.failedNeedsReview
                           ? Icons.error_outline_rounded
-                          : Icons.schedule_rounded,
+                          : (op.status == OutboxStatus.syncing
+                              ? Icons.sync_rounded
+                              : Icons.schedule_rounded),
                       size: 14,
                       color: op.status == OutboxStatus.failedNeedsReview
                           ? AppTheme.red(context)
-                          : AppTheme.orange(context),
+                          : (op.status == OutboxStatus.syncing
+                              ? AppTheme.accent(context)
+                              : AppTheme.orange(context)),
                     ),
                     const SizedBox(width: 6),
                     Expanded(
-                      child: Text(
-                        op.title,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
-                          color: cs.onSurface.withAlpha(220),
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            op.title,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: cs.onSurface.withAlpha(220),
+                            ),
+                          ),
+                          Text(
+                            op.status == OutboxStatus.syncing
+                                ? 'Отправляется · ${_formatDateTime(op.clientCreatedAt.toLocal().toIso8601String())}'
+                                : _formatDateTime(op.clientCreatedAt.toLocal().toIso8601String()),
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: cs.onSurface.withAlpha(140),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    Text(
-                      _formatDateTime(op.clientCreatedAt.toLocal().toIso8601String()),
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: cs.onSurface.withAlpha(140),
+                    const SizedBox(width: 6),
+                    TextButton(
+                      key: Key('cancel_pending_outbox_${op.id}'),
+                      onPressed: () => _confirmCancelLocalOutboxOp(op),
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppTheme.red(context),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: const Text(
+                        'Отменить',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                       ),
                     ),
                   ],
@@ -498,9 +524,96 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     );
   }
 
+  /// Локальная отмена ожидающего платежа из `offline_outbox` БЕЗ отправки `/undo`
+  /// на несуществующий ID на сервере.
+  Future<void> _confirmCancelLocalOutboxOp(OfflineOutboxDb op) async {
+    final isSyncing = op.status == OutboxStatus.syncing;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            IosSquircleIcon(
+              icon: isSyncing
+                  ? Icons.warning_amber_rounded
+                  : Icons.delete_outline_rounded,
+              color: isSyncing ? AppTheme.orange(ctx) : AppTheme.red(ctx),
+              size: 32,
+            ),
+            const SizedBox(width: 10),
+            const Expanded(child: Text('Отменить платёж в очереди?')),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              op.title,
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+            ),
+            const SizedBox(height: 8),
+            if (isSyncing) ...[
+              Container(
+                padding: const EdgeInsets.all(8),
+                margin: const EdgeInsets.only(bottom: 8),
+                decoration: BoxDecoration(
+                  color: AppTheme.orange(ctx).withAlpha(25),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppTheme.orange(ctx).withAlpha(90)),
+                ),
+                child: Text(
+                  'Внимание: эта запись сейчас отправляется на сервер. '
+                  'Если сервер уже успел принять платёж, локальное удаление уберёт '
+                  'её только из очереди — проверьте баланс после обновления.',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: AppTheme.orange(ctx),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+            const Text(
+              'Запись ещё не подтверждена сервером и будет удалена локально из очереди отправки.',
+              style: TextStyle(fontSize: 13, height: 1.4),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Назад'),
+          ),
+          FilledButton(
+            key: const Key('confirm_cancel_local_outbox_btn'),
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Удалить из очереди'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await ref.read(offlineOutboxRepositoryProvider).deleteItem(op.id);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text('Платёж удалён из локальной очереди'),
+        backgroundColor: AppTheme.orange(context),
+      ),
+    );
+  }
+
   // ═══════ Шапка документа ═══════
 
-  Widget _buildHeader(ThemeData theme, Map<String, dynamic> d, Map<String, dynamic> totals, bool isWide) {
+  Widget _buildHeader(
+    ThemeData theme,
+    Map<String, dynamic> d,
+    Map<String, dynamic> totals,
+    bool isWide, {
+    double pendingPaidSum = 0.0,
+  }) {
     final totalDebt = (totals['debt_end'] as num?)?.toDouble() ?? 0;
     final debtColor = totalDebt > 0 ? AppTheme.red(context) : AppTheme.green(context);
 
@@ -512,14 +625,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
               Expanded(child: _headerInfo(theme, d)),
               const SizedBox(width: 24),
               Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                _debtBadge(theme, totalDebt, debtColor, isWide),
+                _debtBadge(theme, totalDebt, debtColor, isWide, pendingPaidSum: pendingPaidSum),
                 _advanceBadge(d),
               ]),
             ])
           : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               _headerInfo(theme, d),
               const SizedBox(height: 12),
-              _debtBadge(theme, totalDebt, debtColor, isWide),
+              _debtBadge(theme, totalDebt, debtColor, isWide, pendingPaidSum: pendingPaidSum),
               _advanceBadge(d),
             ]),
     );
@@ -637,7 +750,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     );
   }
 
-  Widget _debtBadge(ThemeData theme, double totalDebt, Color debtColor, bool isWide) {
+  Widget _debtBadge(
+    ThemeData theme,
+    double totalDebt,
+    Color debtColor,
+    bool isWide, {
+    double pendingPaidSum = 0.0,
+  }) {
+    final orange = AppTheme.orange(context);
     return IosGlassCard(
       tintColor: debtColor,
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
@@ -648,8 +768,22 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
           const SizedBox(height: 3),
           Text(
             '${_fmt(totalDebt)} ₽',
+            key: const Key('cashier_debt_badge_amount'),
             style: TextStyle(fontSize: isWide ? 26 : 23, fontWeight: FontWeight.w800, color: debtColor, letterSpacing: -0.4),
           ),
+          if (pendingPaidSum > 0.001) ...[
+            const SizedBox(height: 4),
+            Text(
+              '(с учётом ${_fmt(pendingPaidSum)} ₽ в очереди отправки)',
+              key: const Key('cashier_debt_pending_note'),
+              textAlign: isWide ? TextAlign.right : TextAlign.center,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: orange,
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -686,7 +820,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
 
   // ═══════ Таблица услуг (адаптивная) ═══════
 
-  Widget _buildServiceTable(ThemeData theme, List services, Map<String, dynamic> totals, bool isWide) {
+  Widget _buildServiceTable(
+    ThemeData theme,
+    List services,
+    Map<String, dynamic> totals,
+    bool isWide, {
+    double pendingPaidSum = 0.0,
+  }) {
     final accent = AppTheme.accent(context);
     final orange = AppTheme.orange(context);
     final green = AppTheme.green(context);
@@ -728,18 +868,31 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
             tintColor: accent,
             margin: const EdgeInsets.only(top: 6),
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 11),
-            child: Row(children: [
-              Expanded(flex: isWide ? 3 : 2, child: Text('ИТОГО', style: _cellStyle(bold: true, size: isWide ? 14 : 12))),
-              Expanded(flex: 2, child: Text(_fmt(totals['debt_start']), style: _cellStyle(bold: true, size: isWide ? 14 : 12), textAlign: TextAlign.right)),
-              Expanded(flex: 2, child: Text(_fmt(totals['charged']), style: _cellStyle(bold: true, color: orange, size: isWide ? 14 : 12), textAlign: TextAlign.right)),
-              Expanded(flex: 2, child: Text(_fmt(totals['paid']), style: _cellStyle(bold: true, color: green, size: isWide ? 14 : 12), textAlign: TextAlign.right)),
-              Expanded(flex: 2, child: Text(_fmt(totals['recalc']), style: _cellStyle(bold: true, size: isWide ? 14 : 12), textAlign: TextAlign.right)),
-              Expanded(flex: 2, child: Text(
-                _fmt(totals['debt_end']),
-                style: _cellStyle(bold: true, color: (totals['debt_end'] ?? 0) > 0 ? red : green, size: isWide ? 15 : 13),
-                textAlign: TextAlign.right,
-              )),
-            ]),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(children: [
+                  Expanded(flex: isWide ? 3 : 2, child: Text('ИТОГО', style: _cellStyle(bold: true, size: isWide ? 14 : 12))),
+                  Expanded(flex: 2, child: Text(_fmt(totals['debt_start']), style: _cellStyle(bold: true, size: isWide ? 14 : 12), textAlign: TextAlign.right)),
+                  Expanded(flex: 2, child: Text(_fmt(totals['charged']), style: _cellStyle(bold: true, color: orange, size: isWide ? 14 : 12), textAlign: TextAlign.right)),
+                  Expanded(flex: 2, child: Text(_fmt(totals['paid']), style: _cellStyle(bold: true, color: green, size: isWide ? 14 : 12), textAlign: TextAlign.right)),
+                  Expanded(flex: 2, child: Text(_fmt(totals['recalc']), style: _cellStyle(bold: true, size: isWide ? 14 : 12), textAlign: TextAlign.right)),
+                  Expanded(flex: 2, child: Text(
+                    _fmt(totals['debt_end']),
+                    style: _cellStyle(bold: true, color: (totals['debt_end'] ?? 0) > 0 ? red : green, size: isWide ? 15 : 13),
+                    textAlign: TextAlign.right,
+                  )),
+                ]),
+                if (pendingPaidSum > 0.001) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'Оплаты и остаток указаны с учётом ${_fmt(pendingPaidSum)} ₽ в очереди отправки',
+                    textAlign: TextAlign.right,
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: orange),
+                  ),
+                ],
+              ],
+            ),
           ),
         ],
       ),

@@ -1,17 +1,30 @@
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
 import '../providers/chat_providers.dart';
+import '../providers/connectivity_provider.dart';
+import '../services/comment_service.dart';
 import '../services/permission_service.dart';
+import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/chat_resilience.dart';
+import '../utils/error_message_mapper.dart';
 import '../utils/offline_write.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/resilient_ui.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/user_profile_sheet.dart';
 
-/// Полноэкранный чат для инцидента — iOS 27.2.1 Liquid Glass iMessage-style.
+/// Полноэкранный чат для инцидента — iOS 27.2.1 Liquid Glass iMessage-style
+/// с полной поддержкой Resilient Online-First (SWR-кэш, офлайн-outbox,
+/// постоянное хранение вложений, черновики и WebSocket catch-up).
 class IncidentChatScreen extends ConsumerStatefulWidget {
   final int incidentId;
 
@@ -28,6 +41,43 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
 
   bool _sending = false;
   int _lastCommentCount = -1;
+  String? _pendingAttachmentPath;
+  String? _pendingAttachmentName;
+  bool _restoringDraft = false;
+
+  int get _orgId => ref.read(currentOrganizationProvider) ?? 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_onDraftChanged);
+    _restoreDraft();
+  }
+
+  Future<void> _restoreDraft() async {
+    _restoringDraft = true;
+    try {
+      final draft = await ChatDraftStorage.load(
+        organizationId: _orgId,
+        incidentId: widget.incidentId,
+      );
+      if (mounted && draft.isNotEmpty && _controller.text.isEmpty) {
+        _controller.text = draft;
+        _controller.selection = TextSelection.collapsed(offset: draft.length);
+      }
+    } finally {
+      _restoringDraft = false;
+    }
+  }
+
+  void _onDraftChanged() {
+    if (_restoringDraft) return;
+    ChatDraftStorage.save(
+      organizationId: _orgId,
+      incidentId: widget.incidentId,
+      text: _controller.text,
+    );
+  }
 
   void _scrollToBottom({bool animated = true}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -50,29 +100,166 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.incidentId != widget.incidentId) {
       _lastCommentCount = -1;
+      _pendingAttachmentPath = null;
+      _pendingAttachmentName = null;
+      _controller.clear();
+      _restoreDraft();
     }
   }
 
   @override
   void dispose() {
+    _controller.removeListener(_onDraftChanged);
     _controller.dispose();
     _scrollController.dispose();
     _focusNode.dispose();
     super.dispose();
   }
 
-  /// Свой id — из GET /users/me.
-  ///
-  /// Раньше читался `authProvider.user?.id` из второго провайдера с тем же
-  /// именем (теперь удалён). Он инициализировался только как побочный
-  /// эффект импорта, и при пустом состоянии `_currentUserId` == null — ВСЕ
-  /// свои сообщения показывались как чужие: слева, серым пузырём, с
-  /// аватаркой и именем другого человека.
   int? get _currentUserId => ref.watch(currentUserIdProvider);
+
+  Future<void> _pickAttachment() async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        decoration: BoxDecoration(
+          color: Theme.of(ctx).scaffoldBackgroundColor,
+          borderRadius: const BorderRadius.vertical(
+            top: Radius.circular(AppTheme.sheetCornerRadius),
+          ),
+        ),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          12,
+          16,
+          MediaQuery.of(ctx).padding.bottom + 16,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const IosSheetHeader(
+              title: 'Прикрепить к сообщению',
+              subtitle: 'Файл сохранится локально даже без сети',
+              icon: Icons.attach_file_rounded,
+            ),
+            const SizedBox(height: 8),
+            ListTile(
+              leading: IosSquircleIcon(
+                icon: Icons.photo_library_rounded,
+                color: AppTheme.accent(ctx),
+                size: 34,
+              ),
+              title: const Text('Фото из галереи'),
+              onTap: () => Navigator.pop(ctx, 'gallery'),
+            ),
+            if (Platform.isIOS || Platform.isAndroid)
+              ListTile(
+                leading: IosSquircleIcon(
+                  icon: Icons.photo_camera_rounded,
+                  color: AppTheme.green(ctx),
+                  size: 34,
+                ),
+                title: const Text('Сделать фото'),
+                onTap: () => Navigator.pop(ctx, 'camera'),
+              ),
+            ListTile(
+              leading: IosSquircleIcon(
+                icon: Icons.insert_drive_file_rounded,
+                color: AppTheme.orange(ctx),
+                size: 34,
+              ),
+              title: const Text('Документ или файл'),
+              subtitle: const Text('PDF, DOC, XLS, JPG, PNG, ZIP до 20 МБ'),
+              onTap: () => Navigator.pop(ctx, 'file'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+
+    try {
+      String? pickedPath;
+      String? pickedName;
+      if (choice == 'gallery' || choice == 'camera') {
+        final picker = ImagePicker();
+        final xfile = await picker.pickImage(
+          source: choice == 'camera' ? ImageSource.camera : ImageSource.gallery,
+          imageQuality: 85,
+        );
+        if (xfile != null) {
+          pickedPath = xfile.path;
+          pickedName = xfile.name;
+        }
+      } else if (choice == 'file') {
+        final result = await FilePicker.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: const [
+            'jpg', 'jpeg', 'png', 'webp', 'heic', 'gif',
+            'pdf', 'rtf', 'doc', 'docx', 'xls', 'xlsx', 'txt', 'zip',
+          ],
+        );
+        final file = result?.files.singleOrNull;
+        if (file?.path != null) {
+          pickedPath = file!.path;
+          pickedName = file.name;
+        }
+      }
+      if (pickedPath != null && mounted) {
+        setState(() {
+          _pendingAttachmentPath = pickedPath;
+          _pendingAttachmentName = pickedName ??
+              pickedPath!.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).last;
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Не удалось выбрать файл: ${ErrorMessageMapper.map(e)}'),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+    }
+  }
+
+  Future<void> _openAttachment(IncidentComment comment) async {
+    try {
+      String? pathToShare;
+      if (comment.localAttachmentPath != null &&
+          await File(comment.localAttachmentPath!).exists()) {
+        pathToShare = comment.localAttachmentPath!;
+      } else if (comment.attachmentUrl != null && comment.attachmentUrl!.isNotEmpty) {
+        final tmp = await getTemporaryDirectory();
+        final safeName = (comment.attachmentName ?? 'attachment_${comment.id}')
+            .replaceAll(RegExp(r'[/\\]'), '_');
+        final savePath = '${tmp.path}${Platform.pathSeparator}$safeName';
+        await ref
+            .read(commentServiceProvider)
+            .downloadAttachment(comment.attachmentUrl!, savePath);
+        pathToShare = savePath;
+      }
+      if (pathToShare == null || !mounted) return;
+      await SharePlus.instance.share(
+        ShareParams(files: [XFile(pathToShare)], text: comment.attachmentName),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Не удалось открыть вложение: ${ErrorMessageMapper.map(e)}'),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final chatState = ref.watch(incidentChatProvider(widget.incidentId));
+    final isOffline = ref.watch(isOfflineProvider);
+    final cachedAt = ref.watch(chatFreshnessProvider(widget.incidentId)).value;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
     final myId = _currentUserId;
@@ -103,6 +290,15 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
             ],
           ],
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Догрузить сообщения',
+            icon: const Icon(Icons.refresh_rounded),
+            onPressed: () => ref
+                .read(incidentChatProvider(widget.incidentId).notifier)
+                .catchUp(fullIfEmpty: true),
+          ),
+        ],
         centerTitle: true,
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(0.8),
@@ -111,6 +307,20 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
       ),
       body: Column(
         children: [
+          if (isOffline)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              child: IosAdaptiveBody(
+                maxWidth: 860,
+                addDesktopPadding: false,
+                child: OfflineFreshnessBadge(
+                  cachedAt: cachedAt,
+                  onRefresh: () => ref
+                      .read(incidentChatProvider(widget.incidentId).notifier)
+                      .catchUp(fullIfEmpty: true),
+                ),
+              ),
+            ),
           Expanded(
             child: IosAdaptiveBody(
               maxWidth: 860,
@@ -123,7 +333,9 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                       icon: Icons.chat_bubble_outline_rounded,
                       iconColor: accent,
                       title: 'Нет сообщений',
-                      subtitle: 'Напишите первое сообщение по инциденту',
+                      subtitle: isOffline
+                          ? 'Нет сети · сообщения появятся после загрузки или отправки'
+                          : 'Напишите первое сообщение по инциденту',
                     );
                   }
                   if (comments.length != _lastCommentCount) {
@@ -152,16 +364,12 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                         );
                       }
 
-                      // Пока свой id не загружен — считаем сообщения чужими:
-                      // показать чужое своим (справа, синим) хуже, чем
-                      // наоборот. Раньше сравнение null == null делало
-                      // «своими» все сообщения жильцов.
-                      final isMine = myId != null &&
-                          comment.userId != null &&
-                          comment.userId == myId;
+                      final isMine = (myId != null &&
+                              comment.userId != null &&
+                              comment.userId == myId) ||
+                          comment.localOutboxId != null;
 
                       final prev = index > 0 ? comments[index - 1] : null;
-                      // Show avatar only for first message in group or different user
                       final showAvatar = !isMine &&
                           (prev == null ||
                               showDate ||
@@ -186,25 +394,14 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                   );
                 },
                 loading: () => const Center(child: CircularProgressIndicator()),
-                error: (err, _) => IosEmptyState(
-                  icon: Icons.error_outline_rounded,
-                  iconColor: AppTheme.red(context),
-                  title: 'Не удалось загрузить чат',
-                  subtitle: '$err',
-                  action: FilledButton.icon(
-                    onPressed: () =>
-                        ref.invalidate(incidentChatProvider(widget.incidentId)),
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
-                    label: const Text('Повторить'),
-                  ),
+                error: (err, _) => OfflineEmptyStateCard(
+                  message: ErrorMessageMapper.map(err),
+                  onRetry: () =>
+                      ref.invalidate(incidentChatProvider(widget.incidentId)),
                 ),
               ),
             ),
           ),
-          // Поле ввода — только при праве на добавление комментариев.
-          // Сервер такой POST отклонит с 403, но раньше клиент этого не
-          // знал: пользователь писал сообщение, отправлял и видел, что оно
-          // исчезло без объяснения.
           if (canCreate)
             _buildInputBar(isDark)
           else
@@ -222,7 +419,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     return Container(
       width: double.infinity,
       padding: EdgeInsets.only(
-        left: 12,
+        left: 10,
         right: 10,
         top: 8,
         bottom: MediaQuery.of(context).padding.bottom + 8,
@@ -236,101 +433,163 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
       child: IosAdaptiveBody(
         maxWidth: 860,
         addDesktopPadding: false,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(
-              child: Container(
-                constraints: const BoxConstraints(maxHeight: 120),
+            if (_pendingAttachmentPath != null) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 decoration: BoxDecoration(
-                  color: AppTheme.subtleFill(context),
-                  borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
-                  border: Border.all(
-                    color: AppTheme.glassBorder(context),
-                    width: 0.75,
-                  ),
+                  color: accent.withAlpha(20),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: accent.withAlpha(70)),
                 ),
-                child: TextField(
-                  controller: _controller,
-                  focusNode: _focusNode,
-                  enabled: !_sending,
-                  minLines: 1,
-                  maxLines: 5,
-                  keyboardType: TextInputType.text,
-                  style: TextStyle(
-                    color: onSurface,
-                    fontSize: 15.5,
-                  ),
-                  decoration: InputDecoration(
-                    filled: false,
-                    hintText: 'Сообщение...',
-                    hintStyle: TextStyle(
-                      color: onSurface.withAlpha(95),
-                      fontSize: 15.5,
-                    ),
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    disabledBorder: InputBorder.none,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 10,
-                    ),
-                  ),
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (_) => _send(),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            ValueListenableBuilder<TextEditingValue>(
-              valueListenable: _controller,
-              builder: (context, value, _) {
-                final hasText = value.text.trim().isNotEmpty;
-                final active = hasText && !_sending;
-
-                return AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOutCubic,
-                  width: 38,
-                  height: 38,
-                  margin: const EdgeInsets.only(bottom: 1),
-                  decoration: BoxDecoration(
-                    color: active
-                        ? accent
-                        : (isDark
-                            ? Colors.white.withAlpha(22)
-                            : Colors.black.withAlpha(16)),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Material(
-                    color: Colors.transparent,
-                    shape: const CircleBorder(),
-                    child: InkWell(
-                      onTap: active ? _send : null,
-                      customBorder: const CircleBorder(),
-                      child: Center(
-                        child: _sending
-                            ? SizedBox(
-                                width: 17,
-                                height: 17,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: accent,
-                                ),
-                              )
-                            : Icon(
-                                Icons.arrow_upward_rounded,
-                                color: active
-                                    ? Colors.white
-                                    : onSurface.withAlpha(90),
-                                size: 20,
-                              ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.attach_file_rounded, size: 16, color: accent),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        _pendingAttachmentName ?? 'Файл',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: onSurface,
+                        ),
                       ),
                     ),
+                    const SizedBox(width: 6),
+                    InkWell(
+                      onTap: () => setState(() {
+                        _pendingAttachmentPath = null;
+                        _pendingAttachmentName = null;
+                      }),
+                      child: Icon(Icons.close_rounded, size: 16, color: onSurface.withAlpha(160)),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                if (widget.incidentId > 0)
+                  IconButton(
+                    key: const Key('chat_attach_btn'),
+                    tooltip: 'Прикрепить фото или файл',
+                    onPressed: _sending ? null : _pickAttachment,
+                    icon: Icon(
+                      Icons.attach_file_rounded,
+                      color: _pendingAttachmentPath != null
+                          ? accent
+                          : onSurface.withAlpha(150),
+                    ),
+                    constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+                    padding: EdgeInsets.zero,
                   ),
-                );
-              },
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Container(
+                    constraints: const BoxConstraints(maxHeight: 120),
+                    decoration: BoxDecoration(
+                      color: AppTheme.subtleFill(context),
+                      borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                      border: Border.all(
+                        color: AppTheme.glassBorder(context),
+                        width: 0.75,
+                      ),
+                    ),
+                    child: TextField(
+                      key: const Key('chat_message_input'),
+                      controller: _controller,
+                      focusNode: _focusNode,
+                      enabled: !_sending,
+                      minLines: 1,
+                      maxLines: 5,
+                      keyboardType: TextInputType.text,
+                      style: TextStyle(
+                        color: onSurface,
+                        fontSize: 15.5,
+                      ),
+                      decoration: InputDecoration(
+                        filled: false,
+                        hintText: 'Сообщение...',
+                        hintStyle: TextStyle(
+                          color: onSurface.withAlpha(95),
+                          fontSize: 15.5,
+                        ),
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        disabledBorder: InputBorder.none,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
+                        ),
+                      ),
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _send(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _controller,
+                  builder: (context, value, _) {
+                    final hasPayload = value.text.trim().isNotEmpty ||
+                        _pendingAttachmentPath != null;
+                    final active = hasPayload && !_sending;
+
+                    return AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      width: 38,
+                      height: 38,
+                      margin: const EdgeInsets.only(bottom: 1),
+                      decoration: BoxDecoration(
+                        color: active
+                            ? accent
+                            : (isDark
+                                ? Colors.white.withAlpha(22)
+                                : Colors.black.withAlpha(16)),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Material(
+                        color: Colors.transparent,
+                        shape: const CircleBorder(),
+                        child: InkWell(
+                          key: const Key('chat_send_btn'),
+                          onTap: active ? _send : null,
+                          customBorder: const CircleBorder(),
+                          child: Center(
+                            child: _sending
+                                ? SizedBox(
+                                    width: 17,
+                                    height: 17,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: accent,
+                                    ),
+                                  )
+                                : Icon(
+                                    Icons.arrow_upward_rounded,
+                                    color: active
+                                        ? Colors.white
+                                        : onSurface.withAlpha(90),
+                                    size: 20,
+                                  ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
             ),
           ],
         ),
@@ -338,8 +597,6 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     );
   }
 
-  /// Панель вместо поля ввода, когда права на комментарии нет.
-  /// Объясняет причину: иначе исчезнувшее поле выглядит как поломка.
   Widget _buildReadOnlyBar() {
     final colorScheme = Theme.of(context).colorScheme;
     final onSurface = colorScheme.onSurface;
@@ -483,6 +740,75 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     }
   }
 
+  Widget _buildAttachmentPreview(IncidentComment comment, Color textColor) {
+    final localPath = comment.localAttachmentPath;
+    final hasLocalFile = localPath != null && File(localPath).existsSync();
+    final name = comment.attachmentName ?? 'Вложение';
+
+    if (comment.isImageAttachment && hasLocalFile) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 220, maxHeight: 180),
+            child: Image.file(
+              File(localPath),
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => _attachmentChip(name, textColor, comment),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: _attachmentChip(name, textColor, comment),
+    );
+  }
+
+  Widget _attachmentChip(String name, Color textColor, IncidentComment comment) {
+    return InkWell(
+      onTap: () => _openAttachment(comment),
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+        decoration: BoxDecoration(
+          color: Colors.black.withAlpha(28),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              comment.isImageAttachment
+                  ? Icons.image_rounded
+                  : Icons.insert_drive_file_rounded,
+              size: 16,
+              color: textColor,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: textColor,
+                  decoration: TextDecoration.underline,
+                  decorationColor: textColor.withAlpha(140),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildBubble(
     IncidentComment comment, {
     required bool isMine,
@@ -491,19 +817,28 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
+    final red = AppTheme.red(context);
     final colorScheme = Theme.of(context).colorScheme;
     final onSurface = colorScheme.onSurface;
 
-    final bubbleColor = isMine
-        ? accent
-        : isDark
-            ? colorScheme.surfaceContainerHighest
-            : colorScheme.surface;
+    final isFailed = comment.isFailedLocal;
+    final isPending = comment.isPendingLocal;
 
-    final textColor = isMine ? Colors.white : onSurface;
+    final bubbleColor = isFailed
+        ? red.withAlpha(isDark ? 70 : 35)
+        : (isMine
+            ? accent.withAlpha(isPending ? 210 : 255)
+            : isDark
+                ? colorScheme.surfaceContainerHighest
+                : colorScheme.surface);
+
+    final textColor = isFailed
+        ? onSurface
+        : (isMine ? Colors.white : onSurface);
     final nameColor = isMine ? Colors.white.withAlpha(200) : accent;
-    final timeColor =
-        isMine ? Colors.white.withAlpha(170) : onSurface.withAlpha(110);
+    final timeColor = isFailed
+        ? red
+        : (isMine ? Colors.white.withAlpha(180) : onSurface.withAlpha(110));
     final residentTextColor = isDark
         ? AppTheme.systemMint
         : (Color.lerp(AppTheme.systemMint, onSurface, 0.42) ?? AppTheme.systemMint);
@@ -549,7 +884,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                 onTap: () => _openUserProfile(comment),
               )
             else
-              const SizedBox(width: 32), // Placeholder for avatar alignment
+              const SizedBox(width: 32),
             const SizedBox(width: 6),
           ],
           if (isMine && deleteButton != null) ...[
@@ -558,12 +893,12 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
           ],
           Flexible(
             child: GestureDetector(
-              // Удаление по долгому нажатию. Своё сообщение автор удаляет
-              // всегда, чужое — только с правом incident_comment.delete;
-              // те же правила проверяет сервер.
               onLongPress: canDelete ? () => _confirmDelete(comment) : null,
               onSecondaryTap: canDelete ? () => _confirmDelete(comment) : null,
               child: Container(
+                key: comment.localOutboxId != null
+                    ? Key('chat_outbox_bubble_${comment.localOutboxId}')
+                    : null,
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 decoration: BoxDecoration(
                   color: bubbleColor,
@@ -573,12 +908,14 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                     bottomLeft: Radius.circular(isMine ? 18 : 4),
                     bottomRight: Radius.circular(isMine ? 4 : 18),
                   ),
-                  border: isMine
-                      ? null
-                      : Border.all(
-                          color: AppTheme.glassBorder(context),
-                          width: 0.7,
-                        ),
+                  border: isFailed
+                      ? Border.all(color: red.withAlpha(140), width: 1)
+                      : (isMine
+                          ? null
+                          : Border.all(
+                              color: AppTheme.glassBorder(context),
+                              width: 0.7,
+                            )),
                   boxShadow: isDark || isMine
                       ? null
                       : [
@@ -612,8 +949,6 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                                   ),
                                 ),
                               ),
-                              // Жилец и сотрудник выглядели одинаково — отвечая,
-                              // можно было не понять, кому пишешь.
                               if (comment.isResidentComment) ...[
                                 const SizedBox(width: 6),
                                 Container(
@@ -639,14 +974,17 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                             ],
                           ),
                         ),
-                      Text(
-                        comment.text,
-                        style: TextStyle(
-                          fontSize: 15.5,
-                          color: textColor,
-                          height: 1.32,
+                      if (comment.hasAttachment)
+                        _buildAttachmentPreview(comment, textColor),
+                      if (comment.text.isNotEmpty)
+                        Text(
+                          comment.text,
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            color: textColor,
+                            height: 1.32,
+                          ),
                         ),
-                      ),
                       const SizedBox(height: 3),
                       Align(
                         alignment: Alignment.centerRight,
@@ -660,18 +998,86 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                                 color: timeColor,
                               ),
                             ),
-                            // OFFLINE: написано без сети, ещё не отправлено.
-                            if (comment.id < 0) ...[
+                            if (isPending) ...[
                               const SizedBox(width: 4),
                               Icon(
                                 Icons.schedule_rounded,
+                                key: const Key('chat_pending_clock_icon'),
                                 size: 12,
                                 color: timeColor,
+                              ),
+                              const SizedBox(width: 3),
+                              Text(
+                                'Ожидает отправки',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  color: timeColor,
+                                ),
+                              ),
+                            ] else if (isFailed) ...[
+                              const SizedBox(width: 4),
+                              Icon(
+                                Icons.error_outline_rounded,
+                                key: const Key('chat_failed_error_icon'),
+                                size: 13,
+                                color: red,
+                              ),
+                              const SizedBox(width: 3),
+                              Text(
+                                'Ошибка отправки',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: red,
+                                ),
                               ),
                             ],
                           ],
                         ),
                       ),
+                      if (isFailed && comment.localOutboxId != null) ...[
+                        if (comment.localOutboxError != null &&
+                            comment.localOutboxError!.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            comment.localOutboxError!,
+                            style: TextStyle(fontSize: 11.5, color: red),
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            TextButton.icon(
+                              key: Key('chat_retry_${comment.localOutboxId}'),
+                              onPressed: () => ref
+                                  .read(incidentChatProvider(widget.incidentId).notifier)
+                                  .retryPendingMessage(comment.localOutboxId!),
+                              icon: const Icon(Icons.refresh_rounded, size: 14),
+                              label: const Text('Повторить', style: TextStyle(fontSize: 12)),
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            TextButton.icon(
+                              key: Key('chat_delete_${comment.localOutboxId}'),
+                              onPressed: () => ref
+                                  .read(incidentChatProvider(widget.incidentId).notifier)
+                                  .deletePendingMessage(comment.localOutboxId!),
+                              icon: Icon(Icons.delete_outline_rounded, size: 14, color: red),
+                              label: Text('Удалить', style: TextStyle(fontSize: 12, color: red)),
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -688,10 +1094,13 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   }
 
   Future<void> _confirmDelete(IncidentComment comment) async {
+    final isLocalOnly = comment.isPendingLocal || comment.isFailedLocal;
     final confirmed = await showIosConfirmDialog(
       context,
-      title: 'Удалить сообщение?',
-      message: 'Сообщение будет удалено у всех участников.',
+      title: isLocalOnly ? 'Удалить неотправленное сообщение?' : 'Удалить сообщение?',
+      message: isLocalOnly
+          ? 'Сообщение будет удалено из локальной очереди и не отправится на сервер.'
+          : 'Сообщение будет удалено у всех участников.',
       confirmLabel: 'Удалить',
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
@@ -701,12 +1110,12 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     try {
       await ref
           .read(incidentChatProvider(widget.incidentId).notifier)
-          .deleteComment(comment.id);
+          .deleteComment(comment.id, outboxId: comment.localOutboxId);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Не удалось удалить: $e'),
+          content: Text('Не удалось удалить: ${ErrorMessageMapper.map(e)}'),
           backgroundColor: AppTheme.red(context),
         ),
       );
@@ -716,30 +1125,60 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   Future<void> _send() async {
     if (_sending) return;
     final text = _controller.text.trim();
-    if (text.isEmpty) return;
+    final attPath = _pendingAttachmentPath;
+    final attName = _pendingAttachmentName;
+    if (text.isEmpty && attPath == null) return;
 
-    setState(() => _sending = true);
+    setState(() {
+      _sending = true;
+      _pendingAttachmentPath = null;
+      _pendingAttachmentName = null;
+    });
+    _restoringDraft = true;
     _controller.clear();
+    _restoringDraft = false;
     _focusNode.requestFocus();
 
     try {
-      await ref
+      final outcome = await ref
           .read(incidentChatProvider(widget.incidentId).notifier)
-          .sendComment(text);
+          .sendComment(
+            text,
+            attachmentPath: attPath,
+            attachmentName: attName,
+          );
+      await ChatDraftStorage.clear(
+        organizationId: _orgId,
+        incidentId: widget.incidentId,
+      );
+      if (outcome == WriteOutcome.queued && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Сохранено локально · отправится при появлении сети'),
+            backgroundColor: AppTheme.orange(context),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
     } catch (e) {
-      // Раньше ошибка отправки терялась молча: поле уже очищено, а
-      // сообщения нет. Возвращаем текст, чтобы его можно было отправить снова.
+      // Возвращаем текст и вложение при ошибке, чтобы ничего не пропало.
       if (!mounted) return;
-      if (_controller.text.isEmpty) {
+      if (_controller.text.isEmpty && text.isNotEmpty) {
         _controller.text = text;
         _controller.selection = TextSelection.collapsed(offset: text.length);
+      }
+      if (attPath != null) {
+        setState(() {
+          _pendingAttachmentPath = attPath;
+          _pendingAttachmentName = attName;
+        });
       }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             e is OfflineWriteNotPermitted
                 ? offlineNotPermittedMessage
-                : 'Не удалось отправить: $e',
+                : 'Не удалось отправить: ${ErrorMessageMapper.map(e)}',
           ),
           backgroundColor: AppTheme.red(context),
         ),

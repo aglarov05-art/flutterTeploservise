@@ -546,6 +546,38 @@ class IncidentComment {
   @JsonKey(name: 'is_system_message', defaultValue: false)
   final bool isSystemMessage;
 
+  @JsonKey(name: 'client_message_id')
+  final String? clientMessageId;
+
+  @JsonKey(name: 'attachment_url')
+  final String? attachmentUrl;
+
+  @JsonKey(name: 'attachment_name')
+  final String? attachmentName;
+
+  @JsonKey(name: 'attachment_size')
+  final int? attachmentSize;
+
+  @JsonKey(name: 'attachment_content_type')
+  final String? attachmentContentType;
+
+  /// Локальный статус Optimistic UI для сообщений из `offline_outbox`
+  /// (`pending` | `syncing` | `failed_needs_review`). Null для серверных.
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final String? localOutboxStatus;
+
+  /// ID строки в `offline_outbox` (для «Повторить» / «Удалить»).
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final int? localOutboxId;
+
+  /// Текст ошибки доставки (для красной иконки ❗).
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final String? localOutboxError;
+
+  /// Путь к постоянной локальной копии вложения до отправки на сервер.
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final String? localAttachmentPath;
+
   IncidentComment({
     required this.id,
     required this.incidentId,
@@ -557,7 +589,40 @@ class IncidentComment {
     this.residentId,
     this.senderName,
     this.isSystemMessage = false,
+    this.clientMessageId,
+    this.attachmentUrl,
+    this.attachmentName,
+    this.attachmentSize,
+    this.attachmentContentType,
+    this.localOutboxStatus,
+    this.localOutboxId,
+    this.localOutboxError,
+    this.localAttachmentPath,
   });
+
+  bool get isPendingLocal =>
+      localOutboxStatus == 'pending' ||
+      localOutboxStatus == 'syncing' ||
+      (localOutboxStatus == null && id < 0);
+
+  bool get isFailedLocal => localOutboxStatus == 'failed_needs_review';
+
+  bool get hasAttachment =>
+      (attachmentUrl != null && attachmentUrl!.isNotEmpty) ||
+      (localAttachmentPath != null && localAttachmentPath!.isNotEmpty) ||
+      (attachmentName != null && attachmentName!.isNotEmpty);
+
+  bool get isImageAttachment {
+    final ct = (attachmentContentType ?? '').toLowerCase();
+    if (ct.startsWith('image/')) return true;
+    final name = (attachmentName ?? localAttachmentPath ?? attachmentUrl ?? '').toLowerCase();
+    return name.endsWith('.jpg') ||
+        name.endsWith('.jpeg') ||
+        name.endsWith('.png') ||
+        name.endsWith('.webp') ||
+        name.endsWith('.gif') ||
+        name.endsWith('.heic');
+  }
 
   /// Имя автора для подписи сообщения.
   ///

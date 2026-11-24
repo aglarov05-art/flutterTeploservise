@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
@@ -16,7 +17,7 @@ class OutboxStatus {
   static const failedNeedsReview = 'failed_needs_review';
 }
 
-/// Типы кассовых операций в `offline_outbox`.
+/// Типы операций в `offline_outbox` (касса + чаты инцидентов).
 class OutboxOperationType {
   OutboxOperationType._();
 
@@ -27,6 +28,10 @@ class OutboxOperationType {
   static const cashierCharge = 'cashier_charge';
   static const cashierCorrection = 'cashier_correction';
   static const cashierRedo = 'cashier_redo';
+  static const incidentChatMessage = 'incident_chat_message';
+
+  static bool isCashierOperation(String type) => type.startsWith('cashier_');
+  static bool isChatOperation(String type) => type == incidentChatMessage;
 }
 
 /// Сводка по текущему состоянию `offline_outbox` для пользователя/организации.
@@ -98,6 +103,18 @@ final outboxDocItemsProvider =
     organizationId: scope.organizationId,
     userId: scope.userId,
     docId: docId,
+  );
+});
+
+/// Ожидающие/ошибочные сообщения чата по конкретному инциденту (Optimistic UI).
+final outboxChatItemsProvider =
+    StreamProvider.family<List<OfflineOutboxDb>, int>((ref, incidentId) {
+  final repo = ref.watch(offlineOutboxRepositoryProvider);
+  final scope = ref.watch(outboxActorScopeProvider);
+  return repo.watchActiveChatItemsForIncident(
+    organizationId: scope.organizationId,
+    userId: scope.userId,
+    incidentId: incidentId,
   );
 });
 
@@ -180,7 +197,7 @@ class OfflineOutboxRepository {
     return q.watch();
   }
 
-  /// Активные записи по конкретному платёжному документу (Optimistic UI).
+  /// Активные кассовые записи по конкретному платёжному документу (Optimistic UI).
   Stream<List<OfflineOutboxDb>> watchActiveItemsForDoc({
     required int organizationId,
     required int userId,
@@ -191,6 +208,24 @@ class OfflineOutboxRepository {
           t.organizationId.equals(organizationId) &
           (userId > 0 ? t.userId.equals(userId) : const Constant(true)) &
           t.docId.equals(docId) &
+          t.operationType.like('cashier_%') &
+          t.status.isNotValue(OutboxStatus.synced))
+      ..orderBy([(t) => OrderingTerm.asc(t.clientCreatedAt)]);
+    return q.watch();
+  }
+
+  /// Активные сообщения чата по конкретному инциденту (Optimistic UI).
+  Stream<List<OfflineOutboxDb>> watchActiveChatItemsForIncident({
+    required int organizationId,
+    required int userId,
+    required int incidentId,
+  }) {
+    final q = _db.select(_db.offlineOutbox)
+      ..where((t) =>
+          t.organizationId.equals(organizationId) &
+          (userId > 0 ? t.userId.equals(userId) : const Constant(true)) &
+          t.docId.equals(incidentId) &
+          t.operationType.equals(OutboxOperationType.incidentChatMessage) &
           t.status.isNotValue(OutboxStatus.synced))
       ..orderBy([(t) => OrderingTerm.asc(t.clientCreatedAt)]);
     return q.watch();
@@ -263,6 +298,7 @@ class OfflineOutboxRepository {
   Future<List<OfflineOutboxDb>> getUnsyncedForOrganization(
     int organizationId, {
     int? userId,
+    bool cashierOnly = false,
   }) {
     final q = _db.select(_db.offlineOutbox)
       ..where((t) =>
@@ -270,13 +306,24 @@ class OfflineOutboxRepository {
           (userId != null && userId > 0
               ? t.userId.equals(userId)
               : const Constant(true)) &
+          (cashierOnly
+              ? t.operationType.like('cashier_%')
+              : const Constant(true)) &
           t.status.isNotValue(OutboxStatus.synced))
       ..orderBy([(t) => OrderingTerm.asc(t.clientCreatedAt)]);
     return q.get();
   }
 
-  Future<bool> hasUnsyncedForOrganization(int organizationId, {int? userId}) async {
-    final rows = await getUnsyncedForOrganization(organizationId, userId: userId);
+  Future<bool> hasUnsyncedForOrganization(
+    int organizationId, {
+    int? userId,
+    bool cashierOnly = false,
+  }) async {
+    final rows = await getUnsyncedForOrganization(
+      organizationId,
+      userId: userId,
+      cashierOnly: cashierOnly,
+    );
     return rows.isNotEmpty;
   }
 
@@ -377,9 +424,36 @@ class OfflineOutboxRepository {
     );
   }
 
-  /// Явное удаление записи (только после двойного подтверждения кассиром).
-  Future<int> deleteItem(int id) {
+  /// Явное удаление записи (для кассы — только после двойного подтверждения;
+  /// для сообщений чата также удаляет локальную постоянную копию вложения).
+  Future<int> deleteItem(int id) async {
+    final existing = await getById(id);
+    if (existing != null &&
+        existing.operationType == OutboxOperationType.incidentChatMessage) {
+      final path = decodePayload(existing)['local_file_path'] as String?;
+      if (path != null && path.isNotEmpty) {
+        try {
+          final file = File(path);
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+      }
+    }
     return (_db.delete(_db.offlineOutbox)..where((t) => t.id.equals(id))).go();
+  }
+
+  /// Пути локальных вложений чата, которые всё ещё ждут отправки (для уборки осиротевших).
+  Future<Set<String>> pendingChatAttachmentPaths() async {
+    final rows = await (_db.select(_db.offlineOutbox)
+          ..where((t) =>
+              t.operationType.equals(OutboxOperationType.incidentChatMessage) &
+              t.status.isNotValue(OutboxStatus.synced)))
+        .get();
+    return {
+      for (final r in rows)
+        if (decodePayload(r)['local_file_path'] case final String p
+            when p.isNotEmpty)
+          p,
+    };
   }
 
   /// Декодирует сохранённый JSON тела операции.

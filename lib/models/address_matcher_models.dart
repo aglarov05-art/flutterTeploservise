@@ -766,3 +766,166 @@ class MatcherRulesData {
             .toList(),
       );
 }
+
+/// Быстрые пресеты выбора столбцов при выгрузке Excel на Шаге 3.
+enum ExportPreset {
+  linkWithIds,
+  standard,
+  allData,
+}
+
+class ExportColumnMeta {
+  final String key;
+  final String label;
+  final String excelHeader;
+  final List<String> samples;
+  final bool isIdentifier;
+  final bool defaultSelected;
+
+  const ExportColumnMeta({
+    required this.key,
+    required this.label,
+    String? excelHeader,
+    this.samples = const [],
+    this.isIdentifier = false,
+    this.defaultSelected = true,
+  }) : excelHeader = excelHeader ?? label;
+
+  factory ExportColumnMeta.fromJson(Map<String, dynamic> json) {
+    final key = (json['key'] ?? json['label'] ?? '').toString();
+    final label = (json['label'] ?? key).toString();
+    final excelHeader = (json['excel_header'] ?? label).toString();
+    return ExportColumnMeta(
+      key: key,
+      label: label,
+      excelHeader: excelHeader,
+      samples: ((json['samples'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .where((s) => s.trim().isNotEmpty)
+          .toList(),
+      isIdentifier: json['is_identifier'] as bool? ?? false,
+      defaultSelected: json['default_selected'] as bool? ?? true,
+    );
+  }
+}
+
+class ExportPreviewRow {
+  final int rowIndex;
+  final String effectiveStatus;
+  final Map<String, String> sourceValues;
+  final Map<String, String> resultValues;
+  final Map<String, String> referenceValues;
+
+  const ExportPreviewRow({
+    required this.rowIndex,
+    required this.effectiveStatus,
+    required this.sourceValues,
+    required this.resultValues,
+    required this.referenceValues,
+  });
+
+  factory ExportPreviewRow.fromJson(Map<String, dynamic> json) =>
+      ExportPreviewRow(
+        rowIndex: (json['row_index'] as num?)?.toInt() ?? 0,
+        effectiveStatus: json['effective_status'] as String? ?? 'NOT_FOUND',
+        sourceValues: ((json['source_values'] as Map?) ?? const {}).map(
+          (k, v) => MapEntry(k.toString(), (v ?? '').toString()),
+        ),
+        resultValues: ((json['result_values'] as Map?) ?? const {}).map(
+          (k, v) => MapEntry(k.toString(), (v ?? '').toString()),
+        ),
+        referenceValues: ((json['reference_values'] as Map?) ?? const {}).map(
+          (k, v) => MapEntry(k.toString(), (v ?? '').toString()),
+        ),
+      );
+}
+
+class ExportSchemaData {
+  final String sessionId;
+  final String sourceLabel;
+  final String referenceSourceType; // 'server_db' | 'file'
+  final String referenceSourceLabel;
+  final int totalRows;
+  final List<ExportColumnMeta> sourceColumns;
+  final List<ExportColumnMeta> resultColumns;
+  final List<ExportColumnMeta> referenceColumns;
+  final List<ExportPreviewRow> previewRows;
+
+  const ExportSchemaData({
+    required this.sessionId,
+    required this.sourceLabel,
+    required this.referenceSourceType,
+    required this.referenceSourceLabel,
+    required this.totalRows,
+    required this.sourceColumns,
+    required this.resultColumns,
+    required this.referenceColumns,
+    required this.previewRows,
+  });
+
+  bool get isServerDbReference => referenceSourceType == 'server_db';
+
+  List<ExportColumnMeta> get identifierReferenceColumns =>
+      referenceColumns.where((c) => c.isIdentifier).toList();
+
+  bool get hasReferenceIdentifiers =>
+      referenceColumns.any((c) => c.isIdentifier);
+
+  factory ExportSchemaData.fromJson(Map<String, dynamic> json) =>
+      ExportSchemaData(
+        sessionId: json['session_id'] as String? ?? '',
+        sourceLabel: json['source_label'] as String? ?? 'Проверяемый список',
+        referenceSourceType:
+            json['reference_source_type'] as String? ?? 'file',
+        referenceSourceLabel:
+            json['reference_source_label'] as String? ?? 'Из эталона',
+        totalRows: (json['total_rows'] as num?)?.toInt() ?? 0,
+        sourceColumns: ((json['source_columns'] as List?) ?? const [])
+            .map((e) =>
+                ExportColumnMeta.fromJson((e as Map).cast<String, dynamic>()))
+            .toList(),
+        resultColumns: ((json['result_columns'] as List?) ?? const [])
+            .map((e) =>
+                ExportColumnMeta.fromJson((e as Map).cast<String, dynamic>()))
+            .toList(),
+        referenceColumns: ((json['reference_columns'] as List?) ?? const [])
+            .map((e) =>
+                ExportColumnMeta.fromJson((e as Map).cast<String, dynamic>()))
+            .toList(),
+        previewRows: ((json['preview_rows'] as List?) ?? const [])
+            .map((e) =>
+                ExportPreviewRow.fromJson((e as Map).cast<String, dynamic>()))
+            .toList(),
+      );
+}
+
+class ExportConfigPayload {
+  final List<String> sourceColumns;
+  final List<String> resultColumns;
+  final List<String> referenceColumns;
+  final bool putReferenceFirst;
+  final List<String>? onlyStatuses;
+  final bool highlight;
+  final bool includeSummary;
+
+  const ExportConfigPayload({
+    required this.sourceColumns,
+    required this.resultColumns,
+    required this.referenceColumns,
+    this.putReferenceFirst = false,
+    this.onlyStatuses,
+    this.highlight = true,
+    this.includeSummary = true,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'source_columns': sourceColumns,
+        'result_columns': resultColumns,
+        'reference_columns': referenceColumns,
+        'put_reference_first': putReferenceFirst,
+        if (onlyStatuses != null && onlyStatuses!.isNotEmpty)
+          'only_statuses': onlyStatuses,
+        'highlight': highlight,
+        'include_summary': includeSummary,
+      };
+}

@@ -29,7 +29,9 @@ import 'services/offline_cache_service.dart';
 import 'services/offline_tile_warmer.dart';
 import 'providers/offline_edit_permission.dart';
 import 'providers/connectivity_provider.dart';
+import 'repositories/offline_outbox_repository.dart';
 import 'repositories/sync_repository.dart';
+import 'utils/chat_resilience.dart';
 import 'utils/offline_files.dart';
 import 'providers/incident_providers.dart';
 import 'utils/secure_http.dart';
@@ -141,7 +143,11 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       ref.invalidate(currentUserProvider);
       ref.read(permissionStateProvider.notifier).loadFromServer();
       await ref.read(outboxSyncServiceProvider).syncNow();
-      await ref.read(syncWorkerProvider).syncPending();
+      await ref.read(syncWorkerProvider).syncNow();
+      final realtime = ref.read(realtimeServiceProvider);
+      if (!realtime.isConnected) {
+        realtime.reconnectNow().ignore();
+      }
       await ref.read(syncServiceProvider).incrementalSync();
       try {
         await ref.read(incidentServiceProvider).getAllIncidents();
@@ -175,20 +181,32 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     });
   }
 
-  /// OFFLINE (фаза 9): фото, ждавшие загрузки, чьих записей в очереди
-  /// больше нет (удалены вручную, очередь очищена) — удаляем файлы.
+  /// OFFLINE (фаза 9 + Resilient Chat): фото и вложения чатов, ждавшие загрузки,
+  /// чьих записей в очередях больше нет — удаляем локальные копии.
   Future<void> _cleanupOrphanedOfflinePhotos() async {
     try {
       final dir = await pendingPhotosDirectory();
-      if (!await dir.exists()) return;
-      final keep = await ref.read(syncRepositoryProvider).pendingPhotoPaths();
-      await for (final entity in dir.list()) {
-        if (entity is File && !keep.contains(entity.path)) {
-          await entity.delete();
+      if (await dir.exists()) {
+        final keep = await ref.read(syncRepositoryProvider).pendingPhotoPaths();
+        await for (final entity in dir.list()) {
+          if (entity is File && !keep.contains(entity.path)) {
+            await entity.delete();
+          }
+        }
+      }
+      final chatDir = await pendingChatAttachmentsDirectory();
+      if (await chatDir.exists()) {
+        final keepChat = await ref
+            .read(offlineOutboxRepositoryProvider)
+            .pendingChatAttachmentPaths();
+        await for (final entity in chatDir.list()) {
+          if (entity is File && !keepChat.contains(entity.path)) {
+            await entity.delete();
+          }
         }
       }
     } catch (e) {
-      logDebug('⚠️ [Main] Orphaned photo cleanup failed: $e');
+      logDebug('⚠️ [Main] Orphaned offline attachment cleanup failed: $e');
     }
   }
 
@@ -250,11 +268,11 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
               .read(serverReachabilityProvider.notifier)
               .probeOnAppResume();
           if (reachable) {
-            ref.read(outboxSyncServiceProvider).syncPending().ignore();
+            await ref.read(outboxSyncServiceProvider).syncPending();
+            await ref.read(syncWorkerProvider).syncPending();
+            final realtimeService = ref.read(realtimeServiceProvider);
+            await realtimeService.reconnectNow();
           }
-
-          final realtimeService = ref.read(realtimeServiceProvider);
-          await realtimeService.reconnectNow();
 
           // Обновляем права доступа при возврате из фона
           // (администратор мог изменить права, пока приложение было свёрнуто)

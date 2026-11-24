@@ -15,6 +15,7 @@ import '../services/file_export_helper.dart';
 import '../services/secure_storage_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/constants.dart';
+import '../widgets/address_matcher_export_widgets.dart';
 import '../widgets/address_matcher_review_widgets.dart';
 import '../widgets/address_matcher_setup_widgets.dart';
 import '../widgets/address_matcher_widgets.dart';
@@ -34,7 +35,15 @@ class AddressCompareScreen extends ConsumerStatefulWidget {
   /// Опциональная подмена диалога выбора файла (используется в widget-тестах).
   final Future<PlatformFile?> Function()? filePickerOverride;
 
-  const AddressCompareScreen({super.key, this.filePickerOverride});
+  /// Опциональная подмена системного сохранения файла (используется в widget-тестах).
+  final Future<String?> Function(File sourceFile, String fileName)?
+      fileSaveOverride;
+
+  const AddressCompareScreen({
+    super.key,
+    this.filePickerOverride,
+    this.fileSaveOverride,
+  });
 
   @override
   ConsumerState<AddressCompareScreen> createState() =>
@@ -140,6 +149,15 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
   double? _exportProgress;
   bool _exportColorHighlight = true;
   bool _exportIncludeSummary = true;
+  ExportSchemaData? _exportSchema;
+  String? _exportSchemaSessionId;
+  bool _loadingExportSchema = false;
+  String? _exportSchemaError;
+  ExportPreset? _exportPreset;
+  List<String> _exportSourceCols = [];
+  List<String> _exportResultCols = [];
+  List<String> _exportRefCols = [];
+  bool _exportPutRefFirst = false;
   static const List<String> _allExportCategories = [
     'AUTO',
     'MANUAL',
@@ -671,6 +689,12 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
 
   Future<void> _openExistingSession(MatcherSessionInfo info) async {
     setState(() {
+      if (_session?.sessionId != info.sessionId) {
+        _exportSchema = null;
+        _exportSchemaSessionId = null;
+        _exportSchemaError = null;
+        _exportPutRefFirst = false;
+      }
       _session = info;
       _dismissedPartialBanner = false;
       // Открываем первой вкладку «Нужно проверить», если есть спорные!
@@ -1801,6 +1825,131 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     return sum;
   }
 
+  void _setCurrentStep(int step) {
+    setState(() => _currentStep = step);
+    if (step == 1 && _session?.isCompleted == true) {
+      _workspaceFocusNode.requestFocus();
+    } else if (step == 2 && _session?.isCompleted == true) {
+      _loadExportSchema();
+    }
+  }
+
+  Future<void> _loadExportSchema({bool forceReload = false}) async {
+    final sess = _session;
+    if (sess == null || !sess.isCompleted) return;
+    if (_loadingExportSchema && !forceReload) return;
+
+    final isNewSession =
+        _exportSchemaSessionId != sess.sessionId || _exportSchema == null;
+    setState(() {
+      _loadingExportSchema = true;
+      _exportSchemaError = null;
+    });
+    try {
+      final data = await ref
+          .read(addressMatcherServiceProvider)
+          .getExportSchema(sess.sessionId);
+      if (!mounted || _session?.sessionId != sess.sessionId) return;
+      setState(() {
+        _exportSchema = data;
+        _exportSchemaSessionId = sess.sessionId;
+        _loadingExportSchema = false;
+        if (isNewSession) {
+          _exportPutRefFirst = false;
+          _applyExportPresetState(
+            data,
+            data.hasReferenceIdentifiers
+                ? ExportPreset.linkWithIds
+                : ExportPreset.standard,
+          );
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingExportSchema = false;
+        _exportSchemaError = _errText(e);
+      });
+    }
+  }
+
+  void _applyExportPresetState(ExportSchemaData schema, ExportPreset preset) {
+    final allSrc = schema.sourceColumns.map((c) => c.key).toList();
+    final allRes = schema.resultColumns.map((c) => c.key).toList();
+    final allRef = schema.referenceColumns.map((c) => c.key).toList();
+    final idRef = schema.identifierReferenceColumns.map((c) => c.key).toList();
+
+    _exportPreset = preset;
+    switch (preset) {
+      case ExportPreset.linkWithIds:
+        _exportSourceCols = allSrc;
+        final linkRes = <String>[
+          for (final k in const ['matched_address', 'status'])
+            if (allRes.contains(k)) k,
+        ];
+        _exportResultCols = linkRes.isNotEmpty ? linkRes : allRes;
+        _exportRefCols = idRef.isNotEmpty ? idRef : allRef;
+      case ExportPreset.standard:
+        _exportSourceCols = allSrc;
+        _exportResultCols = allRes;
+        _exportRefCols = <String>[];
+      case ExportPreset.allData:
+        _exportSourceCols = allSrc;
+        _exportResultCols = allRes;
+        _exportRefCols = allRef;
+    }
+  }
+
+  ExportPreset? _detectExportPreset(ExportSchemaData schema) {
+    bool sameSet(List<String> a, List<String> b) =>
+        a.length == b.length && a.toSet().containsAll(b);
+
+    final allSrc = schema.sourceColumns.map((c) => c.key).toList();
+    final allRes = schema.resultColumns.map((c) => c.key).toList();
+    final allRef = schema.referenceColumns.map((c) => c.key).toList();
+    final idRef = schema.identifierReferenceColumns.map((c) => c.key).toList();
+    final linkRes = <String>[
+      for (final k in const ['matched_address', 'status'])
+        if (allRes.contains(k)) k,
+    ];
+    final effLinkRes = linkRes.isNotEmpty ? linkRes : allRes;
+    final effLinkRef = idRef.isNotEmpty ? idRef : allRef;
+
+    if (sameSet(_exportSourceCols, allSrc) &&
+        sameSet(_exportResultCols, effLinkRes) &&
+        sameSet(_exportRefCols, effLinkRef)) {
+      return ExportPreset.linkWithIds;
+    }
+    if (sameSet(_exportSourceCols, allSrc) &&
+        sameSet(_exportResultCols, allRes) &&
+        _exportRefCols.isEmpty) {
+      return ExportPreset.standard;
+    }
+    if (sameSet(_exportSourceCols, allSrc) &&
+        sameSet(_exportResultCols, allRes) &&
+        sameSet(_exportRefCols, allRef)) {
+      return ExportPreset.allData;
+    }
+    return null;
+  }
+
+  List<String> _toggleInOrderedKeys(
+    List<String> current,
+    String key,
+    List<ExportColumnMeta> masterOrder,
+  ) {
+    final next = current.toSet();
+    if (next.contains(key)) {
+      next.remove(key);
+    } else {
+      next.add(key);
+    }
+    return [
+      for (final col in masterOrder)
+        if (next.contains(col.key)) col.key,
+    ];
+  }
+
   Future<void> _exportXlsx() async {
     final sess = _session;
     if (sess == null || !sess.isCompleted) return;
@@ -1837,25 +1986,57 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     try {
       final allSelected =
           _exportSelectedStatuses.length >= _allExportCategories.length;
-      final file = await ref.read(addressMatcherServiceProvider).exportXlsx(
-            sessionId: sess.sessionId,
-            colorHighlight: _exportColorHighlight,
+      final onlyStatuses =
+          allSelected ? null : _exportSelectedStatuses.toList();
+      final svc = ref.read(addressMatcherServiceProvider);
+      final File file;
+      if (_exportSchema != null) {
+        file = await svc.exportXlsxWithConfig(
+          sessionId: sess.sessionId,
+          config: ExportConfigPayload(
+            sourceColumns: List<String>.from(_exportSourceCols),
+            resultColumns: List<String>.from(_exportResultCols),
+            referenceColumns: List<String>.from(_exportRefCols),
+            putReferenceFirst: _exportPutRefFirst,
+            onlyStatuses: onlyStatuses,
+            highlight: _exportColorHighlight,
             includeSummary: _exportIncludeSummary,
-            onlyStatuses: allSelected ? null : _exportSelectedStatuses.toList(),
-            onReceiveProgress: (received, total) {
-              if (!mounted) return;
-              if (total > 0) {
-                setState(() => _exportProgress = (received / total).clamp(0.0, 1.0));
-              }
-            },
-          );
-      final savedPath = await FileExportHelper.exportFile(
-        sourceFile: file,
-        fileName: p.basename(file.path),
-        mimeType:
-            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        subject: 'Результат сравнения адресов',
-      );
+          ),
+          onReceiveProgress: (received, total) {
+            if (!mounted) return;
+            if (total > 0) {
+              setState(
+                () => _exportProgress = (received / total).clamp(0.0, 1.0),
+              );
+            }
+          },
+        );
+      } else {
+        file = await svc.exportXlsx(
+          sessionId: sess.sessionId,
+          colorHighlight: _exportColorHighlight,
+          includeSummary: _exportIncludeSummary,
+          onlyStatuses: onlyStatuses,
+          onReceiveProgress: (received, total) {
+            if (!mounted) return;
+            if (total > 0) {
+              setState(
+                () => _exportProgress = (received / total).clamp(0.0, 1.0),
+              );
+            }
+          },
+        );
+      }
+      final fileName = p.basename(file.path);
+      final savedPath = widget.fileSaveOverride != null
+          ? await widget.fileSaveOverride!(file, fileName)
+          : await FileExportHelper.exportFile(
+              sourceFile: file,
+              fileName: fileName,
+              mimeType:
+                  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+              subject: 'Результат сравнения адресов',
+            );
       if (mounted) {
         final isDesktop =
             Platform.isMacOS || Platform.isWindows || Platform.isLinux;
@@ -2056,12 +2237,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
             currentStep: _currentStep,
             hasSession: hasSession,
             remainingToCheck: disputedRem,
-            onStepSelected: (step) {
-              setState(() => _currentStep = step);
-              if (step == 1 && _session?.isCompleted == true) {
-                _workspaceFocusNode.requestFocus();
-              }
-            },
+            onStepSelected: _setCurrentStep,
           ),
           Expanded(
             child: switch (_currentStep) {
@@ -2641,7 +2817,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
                             backgroundColor: green,
                             foregroundColor: Colors.white,
                           ),
-                          onPressed: () => setState(() => _currentStep = 2),
+                          onPressed: () => _setCurrentStep(2),
                           icon: const Icon(Icons.download_rounded, size: 17),
                           label: const Text('Перейти к скачиванию'),
                         ),
@@ -3236,7 +3412,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
             ),
             const SizedBox(height: 10),
             FilledButton.icon(
-              onPressed: () => setState(() => _currentStep = 2),
+              onPressed: () => _setCurrentStep(2),
               icon: const Icon(Icons.download_rounded),
               label: const Text('Перейти к скачиванию Excel'),
             ),
@@ -3361,16 +3537,22 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
     final selectedRowsCount = _countSelectedExportRows(st);
+    final hasAnySelectedColumn = _exportSchema == null ||
+        _exportSourceCols.isNotEmpty ||
+        _exportResultCols.isNotEmpty ||
+        _exportRefCols.isNotEmpty;
 
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 780),
-        child: ListView(
+        constraints: const BoxConstraints(maxWidth: 920),
+        child: SingleChildScrollView(
           padding: EdgeInsets.symmetric(
             horizontal: AppTheme.pageHorizontalPadding(width),
             vertical: 18,
           ),
-          children: [
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
             // Крупная простая итоговая сводка
             IosGlassCard(
               padding: const EdgeInsets.all(18),
@@ -3429,7 +3611,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
                             ),
                           ),
                           OutlinedButton(
-                            onPressed: () => setState(() => _currentStep = 1),
+                            onPressed: () => _setCurrentStep(1),
                             child: const Text('Вернуться к проверке'),
                           ),
                         ],
@@ -3440,6 +3622,87 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
               ),
             ),
             const SizedBox(height: 14),
+
+            // Настройка столбцов + подтягивание полей из базы / второго файла + живое мини-превью Excel
+            if (sess.isCompleted) ...[
+              ExportColumnsConfigurator(
+                schema: _exportSchema,
+                loading: _loadingExportSchema,
+                errorText: _exportSchemaError,
+                onRetryLoad: () => _loadExportSchema(forceReload: true),
+                activePreset: _exportPreset,
+                selectedSourceColumns: _exportSourceCols,
+                selectedResultColumns: _exportResultCols,
+                selectedReferenceColumns: _exportRefCols,
+                putReferenceFirst: _exportPutRefFirst,
+                selectedRowsCount: selectedRowsCount,
+                totalRowsCount: st.total,
+                onSelectPreset: (preset) {
+                  final sc = _exportSchema;
+                  if (sc == null) return;
+                  setState(() => _applyExportPresetState(sc, preset));
+                },
+                onToggleReferenceColumn: (key) {
+                  final sc = _exportSchema;
+                  if (sc == null) return;
+                  setState(() {
+                    _exportRefCols = _toggleInOrderedKeys(
+                      _exportRefCols,
+                      key,
+                      sc.referenceColumns,
+                    );
+                    _exportPreset = _detectExportPreset(sc);
+                  });
+                },
+                onSetAllReferenceColumns: (selectAll) {
+                  final sc = _exportSchema;
+                  if (sc == null) return;
+                  setState(() {
+                    _exportRefCols = selectAll
+                        ? sc.referenceColumns.map((c) => c.key).toList()
+                        : <String>[];
+                    _exportPreset = _detectExportPreset(sc);
+                  });
+                },
+                onToggleResultColumn: (key) {
+                  final sc = _exportSchema;
+                  if (sc == null) return;
+                  setState(() {
+                    _exportResultCols = _toggleInOrderedKeys(
+                      _exportResultCols,
+                      key,
+                      sc.resultColumns,
+                    );
+                    _exportPreset = _detectExportPreset(sc);
+                  });
+                },
+                onToggleSourceColumn: (key) {
+                  final sc = _exportSchema;
+                  if (sc == null) return;
+                  setState(() {
+                    _exportSourceCols = _toggleInOrderedKeys(
+                      _exportSourceCols,
+                      key,
+                      sc.sourceColumns,
+                    );
+                    _exportPreset = _detectExportPreset(sc);
+                  });
+                },
+                onSetAllSourceColumns: (selectAll) {
+                  final sc = _exportSchema;
+                  if (sc == null) return;
+                  setState(() {
+                    _exportSourceCols = selectAll
+                        ? sc.sourceColumns.map((c) => c.key).toList()
+                        : <String>[];
+                    _exportPreset = _detectExportPreset(sc);
+                  });
+                },
+                onPutReferenceFirstChanged: (v) =>
+                    setState(() => _exportPutRefFirst = v),
+              ),
+              const SizedBox(height: 14),
+            ],
 
             // Что включить в файл
             IosGlassCard(
@@ -3532,7 +3795,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
                       key: const ValueKey('download_excel_btn'),
                       onPressed: (!sess.isCompleted ||
                               _exporting ||
-                              _exportSelectedStatuses.isEmpty)
+                              _exportSelectedStatuses.isEmpty ||
+                              !hasAnySelectedColumn)
                           ? null
                           : _exportXlsx,
                       icon: _exporting
@@ -3556,7 +3820,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
               ),
             ),
             const SizedBox(height: 24),
-          ],
+            ],
+          ),
         ),
       ),
     );

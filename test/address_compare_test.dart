@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -153,12 +155,16 @@ class _FakeAddressMatcherService extends AddressMatcherService {
   final List<String> uploadCalls = [];
   final List<String> estimateCalls = [];
   final List<Map<String, String?>> llmTestCalls = [];
+  final List<String> exportSchemaCalls = [];
+  final List<ExportConfigPayload> exportConfigCalls = [];
+  final ExportSchemaData? exportSchemaOverride;
 
   _FakeAddressMatcherService({
     this.sessions = const [],
     List<MatcherRowItem>? items,
     List<MatcherRowItem>? moderationItems,
     this.streetGroups = const [],
+    this.exportSchemaOverride,
   })  : items = items ?? moderationItems ?? const [],
         super(Dio());
 
@@ -450,6 +456,70 @@ class _FakeAddressMatcherService extends AddressMatcherService {
       maxApiCalls: 200,
       exceedsLimit: false,
     );
+  }
+
+  @override
+  Future<ExportSchemaData> getExportSchema(String sessionId) async {
+    exportSchemaCalls.add(sessionId);
+    if (exportSchemaOverride != null) return exportSchemaOverride!;
+    return ExportSchemaData(
+      sessionId: sessionId,
+      sourceLabel: 'сравнение.xlsx',
+      referenceSourceType: 'server_db',
+      referenceSourceLabel: 'Из базы сервера',
+      totalRows: items.isEmpty ? 3 : items.length,
+      sourceColumns: const [
+        ExportColumnMeta(
+          key: 'Код',
+          label: 'Код',
+          samples: ['101', '102'],
+        ),
+        ExportColumnMeta(
+          key: 'Адрес',
+          label: 'Адрес',
+          samples: ['ул. Ленина 5', 'ул. Гамидова 10'],
+        ),
+      ],
+      resultColumns: const [
+        ExportColumnMeta(
+          key: 'matched_address',
+          label: 'Сопоставленный адрес',
+          excelHeader: 'Сопоставленный адрес (эталон)',
+        ),
+        ExportColumnMeta(
+          key: 'status',
+          label: 'Статус проверки',
+          excelHeader: 'Статус проверки',
+        ),
+        ExportColumnMeta(
+          key: 'confidence',
+          label: 'Уверенность (%)',
+          excelHeader: 'Уверенность (%)',
+        ),
+        ExportColumnMeta(
+          key: 'reason',
+          label: 'Пояснение',
+          excelHeader: 'Пояснение',
+        ),
+        ExportColumnMeta(
+          key: 'collisions',
+          label: 'Несколько строк на один адрес',
+          excelHeader: 'Привязок к этому эталону',
+        ),
+      ],
+      referenceColumns: const [],
+      previewRows: const [],
+    );
+  }
+
+  @override
+  Future<File> exportXlsxWithConfig({
+    required String sessionId,
+    required ExportConfigPayload config,
+    void Function(int received, int total)? onReceiveProgress,
+  }) async {
+    exportConfigCalls.add(config);
+    return File('${Directory.systemTemp.path}/test_export_$sessionId.xlsx');
   }
 
   @override
@@ -999,7 +1069,10 @@ void main() {
     expect(find.byKey(const ValueKey('download_excel_btn')), findsOneWidget);
 
     // Снимаем галочку «Не найдено (1)» — счётчик строк в файле обновляется вживую!
-    await tester.tap(find.text('Не найдено (1)'));
+    final notFoundFilter = find.text('Не найдено (1)');
+    await tester.ensureVisible(notFoundFilter);
+    await tester.pumpAndSettle();
+    await tester.tap(notFoundFilter);
     await tester.pumpAndSettle();
     expect(find.text('В файле будет строк: 2 из 3'), findsOneWidget);
 
@@ -1673,6 +1746,275 @@ void main() {
       find.byKey(const ValueKey('partial_enrichment_banner')),
       findsNothing,
     );
+  });
+
+  testWidgets(
+      'Шаг 3: 3 пресета, поля эталона с примерами, живое мини-превью и POST /export.xlsx',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    const session = MatcherSessionInfo(
+      sessionId: 'sess-step3-vlookup',
+      status: 'completed',
+      stage: 'done',
+      progressCurrent: 3,
+      progressTotal: 3,
+      message: 'Сравнение завершено',
+      sourceMeta: {'label': 'list_gis.xlsx'},
+      referenceMeta: {'label': 'База адресов сервера (все дома)'},
+      config: {'auto_threshold': 95, 'review_threshold': 60, 'min_margin': 8},
+      stats: MatcherStats(
+        total: 3,
+        auto: 2,
+        manual: 0,
+        customText: 0,
+        disputed: 0,
+        disputedInitial: 0,
+        disputedRemaining: 0,
+        notFound: 1,
+      ),
+      createdAt: '2026-11-25T00:00:00Z',
+    );
+
+    const schema = ExportSchemaData(
+      sessionId: 'sess-step3-vlookup',
+      sourceLabel: 'list_gis.xlsx',
+      referenceSourceType: 'server_db',
+      referenceSourceLabel: 'Из базы сервера',
+      totalRows: 3,
+      sourceColumns: [
+        ExportColumnMeta(key: 'Код', label: 'Код', samples: ['L-1', 'L-2']),
+        ExportColumnMeta(
+          key: 'Адрес',
+          label: 'Адрес',
+          samples: ['ул. Тепловая 15', 'ул. Неизвестная 99'],
+        ),
+      ],
+      resultColumns: [
+        ExportColumnMeta(
+          key: 'matched_address',
+          label: 'Сопоставленный адрес',
+          excelHeader: 'Сопоставленный адрес (эталон)',
+        ),
+        ExportColumnMeta(
+          key: 'status',
+          label: 'Статус проверки',
+          excelHeader: 'Статус проверки',
+        ),
+        ExportColumnMeta(
+          key: 'confidence',
+          label: 'Уверенность (%)',
+          excelHeader: 'Уверенность (%)',
+        ),
+        ExportColumnMeta(
+          key: 'reason',
+          label: 'Пояснение',
+          excelHeader: 'Пояснение',
+        ),
+        ExportColumnMeta(
+          key: 'collisions',
+          label: 'Несколько строк на один адрес',
+          excelHeader: 'Привязок к этому эталону',
+        ),
+      ],
+      referenceColumns: [
+        ExportColumnMeta(
+          key: 'ID дома',
+          label: 'ID дома',
+          samples: ['482', '483'],
+          isIdentifier: true,
+        ),
+        ExportColumnMeta(
+          key: 'ФИАС GUID',
+          label: 'ФИАС GUID',
+          samples: ['7a3b1-fias-01'],
+          isIdentifier: true,
+        ),
+        ExportColumnMeta(
+          key: 'Котельная',
+          label: 'Котельная',
+          samples: ['Котельная №3'],
+          isIdentifier: true,
+        ),
+        ExportColumnMeta(
+          key: 'Общая площадь (м²)',
+          label: 'Общая площадь (м²)',
+          samples: ['3250.5'],
+          isIdentifier: false,
+        ),
+      ],
+      previewRows: [
+        ExportPreviewRow(
+          rowIndex: 0,
+          effectiveStatus: 'AUTO',
+          sourceValues: {'Код': 'L-1', 'Адрес': 'ул. Тепловая 15'},
+          resultValues: {
+            'matched_address': 'ул. Тепловая, д. 15',
+            'status': 'Автоматически',
+            'confidence': '99.0',
+            'reason': 'Точное совпадение',
+            'collisions': '',
+          },
+          referenceValues: {
+            'ID дома': '482',
+            'ФИАС GUID': '7a3b1-fias-01',
+            'Котельная': 'Котельная №3',
+            'Общая площадь (м²)': '3250.5',
+          },
+        ),
+        ExportPreviewRow(
+          rowIndex: 2,
+          effectiveStatus: 'NOT_FOUND',
+          sourceValues: {'Код': 'L-3', 'Адрес': 'ул. Неизвестная 99'},
+          resultValues: {
+            'matched_address': '',
+            'status': 'Не найдено',
+            'confidence': '',
+            'reason': 'Нет совпадений',
+            'collisions': '',
+          },
+          referenceValues: {},
+        ),
+      ],
+    );
+
+    final fakeSvc = _FakeAddressMatcherService(
+      sessions: const [session],
+      items: const [],
+      exportSchemaOverride: schema,
+    );
+
+    String? savedExportFileName;
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          addressMatcherServiceProvider.overrideWithValue(fakeSvc),
+          secureStorageServiceProvider
+              .overrideWithValue(_InMemorySecureStorage()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: AddressCompareScreen(
+            fileSaveOverride: (file, name) async {
+              savedExportFileName = name;
+              return '/tmp/$name';
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Открываем завершённую сессию -> переходим на Шаг 3 («Скачать отчёт»)
+    final sessTile =
+        find.text('list_gis.xlsx → База адресов сервера (все дома)');
+    await tester.ensureVisible(sessTile);
+    await tester.pumpAndSettle();
+    await tester.tap(sessTile);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('3. Скачать отчёт'));
+    await tester.pumpAndSettle();
+
+    // 1. Все 3 пресета отображаются, а «Для связки (с ID)» выбран автоматически
+    expect(find.text('Для связки (с ID)'), findsOneWidget);
+    expect(find.text('Стандартный'), findsOneWidget);
+    expect(find.text('Все данные'), findsOneWidget);
+    expect(fakeSvc.exportSchemaCalls, ['sess-step3-vlookup']);
+
+    // Поля из базы сервера показаны с примерами реальных значений
+    expect(find.text('Добавить поля из базы сервера'), findsOneWidget);
+    expect(find.byKey(const ValueKey('export_ref_chip_ID дома')), findsOneWidget);
+    expect(find.text('482'), findsWidgets);
+    expect(find.text('Котельная №3'), findsWidgets);
+    expect(find.text('7a3b1-fias-01'), findsWidgets);
+
+    // Живое мини-превью: в пресете «Для связки (с ID)» = 2 source + 2 result + 3 ID ref = 7 столбцов
+    expect(find.text('Так будет выглядеть ваш файл'), findsOneWidget);
+    expect(
+      find.text('Столбцов в файле: 7 · Строк: 3 из 3'),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('export_live_preview_table')),
+      findsOneWidget,
+    );
+
+    // 2. Переключение на «Стандартный» мгновенно обновляет превью без доп. запросов API:
+    // 2 source + 5 result + 0 ref = 7 столбцов, но без «ID дома» в превью-таблице
+    await tester.tap(find.byKey(const ValueKey('export_preset_standard')));
+    await tester.pumpAndSettle();
+    expect(fakeSvc.exportSchemaCalls.length, 1); // никаких повторных API-вызовов!
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('export_live_preview_table')),
+        matching: find.text('ID дома'),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('export_live_preview_table')),
+        matching: find.text('Уверенность (%)'),
+      ),
+      findsOneWidget,
+    );
+
+    // 3. Переключение на «Все данные» -> 2 source + 5 result + 4 ref = 11 столбцов
+    await tester.tap(find.byKey(const ValueKey('export_preset_all_data')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Столбцов в файле: 11 · Строк: 3 из 3'),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('export_live_preview_table')),
+        matching: find.text('Общая площадь (м²)'),
+      ),
+      findsOneWidget,
+    );
+
+    // 4. Возвращаем «Для связки (с ID)», снимаем «Котельная» и включаем «Поставить поля из базы в начало таблицы»
+    await tester.tap(find.byKey(const ValueKey('export_preset_link_ids')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('export_ref_chip_Котельная')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Столбцов в файле: 6 · Строк: 3 из 3'),
+      findsOneWidget,
+    );
+
+    // Раскрываем «Дополнительные настройки столбцов» и включаем тумблер «В начало таблицы»
+    await tester
+        .tap(find.byKey(const ValueKey('export_advanced_columns_toggle')));
+    await tester.pumpAndSettle();
+    final putFirstSwitch =
+        find.byKey(const ValueKey('export_put_ref_first_switch'));
+    await tester.ensureVisible(putFirstSwitch);
+    await tester.pumpAndSettle();
+    await tester.tap(putFirstSwitch);
+    await tester.pumpAndSettle();
+
+    // 5. Нажимаем «Скачать Excel (.xlsx)» и проверяем точную передачу выбранных колонок в POST /export.xlsx
+    final downloadBtn = find.byKey(const ValueKey('download_excel_btn'));
+    await tester.ensureVisible(downloadBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(downloadBtn);
+    await tester.pumpAndSettle();
+
+    expect(fakeSvc.exportConfigCalls.length, 1);
+    final sent = fakeSvc.exportConfigCalls.single;
+    expect(sent.sourceColumns, ['Код', 'Адрес']);
+    expect(sent.resultColumns, ['matched_address', 'status']);
+    expect(sent.referenceColumns, ['ID дома', 'ФИАС GUID']);
+    expect(sent.putReferenceFirst, isTrue);
+    expect(sent.highlight, isTrue);
+    expect(sent.includeSummary, isTrue);
+    expect(savedExportFileName, isNotNull);
   });
 }
 

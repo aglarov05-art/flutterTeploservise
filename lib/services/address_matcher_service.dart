@@ -364,6 +364,42 @@ class AddressMatcherService {
     );
   }
 
+  Future<ExportSchemaData> getExportSchema(String sessionId) async {
+    final resp = await _dio.get(
+      '/address-matcher/sessions/$sessionId/export-schema',
+    );
+    return ExportSchemaData.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<File> exportXlsxWithConfig({
+    required String sessionId,
+    required ExportConfigPayload config,
+    void Function(int received, int total)? onReceiveProgress,
+  }) async {
+    final resp = await _dio.post<List<int>>(
+      '/address-matcher/sessions/$sessionId/export.xlsx',
+      data: config.toJson(),
+      onReceiveProgress: onReceiveProgress,
+      options: Options(
+        responseType: ResponseType.bytes,
+        sendTimeout: const Duration(minutes: 1),
+        // Минимум 180 сек (300 сек) для генерации и скачивания больших отчётов
+        receiveTimeout: const Duration(minutes: 5),
+      ),
+    );
+    final dir = await getTemporaryDirectory();
+    final name = safeFileName(
+      _fileNameFrom(resp.headers) ??
+          'comparison_result_${fileTimeStamp()}.xlsx',
+      fallback: 'comparison_result_${fileTimeStamp()}.xlsx',
+    );
+    final file = File(p.join(dir.path, name));
+    await file.writeAsBytes(resp.data ?? const []);
+    return file;
+  }
+
   Future<File> exportXlsx({
     required String sessionId,
     required bool colorHighlight,

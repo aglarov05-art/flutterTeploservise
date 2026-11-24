@@ -9,6 +9,7 @@ import 'package:web_socket_channel/io.dart';
 import '../utils/constants.dart';
 import '../utils/secure_http.dart';
 import 'secure_storage_service.dart';
+import 'server_reachability_service.dart';
 import 'tenant_service.dart';
 import 'device_id_service.dart';
 import 'dart:developer' as dev;
@@ -19,12 +20,18 @@ final realtimeServiceProvider = Provider<RealtimeService>((ref) {
   ref.keepAlive();
   final storage = ref.watch(secureStorageServiceProvider);
   final deviceService = ref.watch(deviceIdServiceProvider);
-  return RealtimeService(storage, deviceService);
+  return RealtimeService(
+    storage,
+    deviceService,
+    isServerUnreachable: () =>
+        ref.read(serverReachabilityProvider) == ServerReachability.unreachable,
+  );
 });
 
 class RealtimeService {
   final SecureStorageService _storage;
   final DeviceIdService _deviceService;
+  final bool Function()? _isServerUnreachable;
   
   WebSocketChannel? _channel;
   StreamSubscription? _subscription;
@@ -54,6 +61,7 @@ class RealtimeService {
   bool get isConnected => _isConnected;
   
   bool _isConnecting = false;
+  bool _hadSuccessfulConnection = false;
   int _retryCount = 0;
   Timer? _reconnectTimer;
 
@@ -78,7 +86,11 @@ class RealtimeService {
   /// close») из _connectionStateController.add().
   bool _disposed = false;
 
-  RealtimeService(this._storage, this._deviceService);
+  RealtimeService(
+    this._storage,
+    this._deviceService, {
+    bool Function()? isServerUnreachable,
+  }) : _isServerUnreachable = isServerUnreachable;
 
   /// Все исходящие события идут через это — чтобы проверка «не закрыт ли
   /// контроллер» была в одном месте, а не в девяти местах вызова.
@@ -294,8 +306,10 @@ class RealtimeService {
       _startWatchdog();
       _startHeartbeat();
 
-      // Emit reconnect event if this is a RE-connection (not first connect)
-      final wasConnectedBefore = _retryCount > 0;
+      // Emit reconnect event if this is a RE-connection (not first connect),
+      // включая принудительный reconnectNow() после возврата из офлайна/сна.
+      final wasConnectedBefore = _retryCount > 0 || _hadSuccessfulConnection;
+      _hadSuccessfulConnection = true;
 
       // MODIFIED: Do NOT reset _retryCount = 0 instantly.
       // Schedule a deferred reset after 5 seconds of stable connection.
@@ -421,6 +435,16 @@ class RealtimeService {
     // КРИТИЧНО: Если сервер прислал force_logout — НЕ переподключаемся
     if (_forceLoggedOut) {
       dev.log('RealtimeService: ⛔ Force-logged out, NOT reconnecting', name: 'WS');
+      return;
+    }
+
+    // RESILIENT ONLINE-FIRST: если ConnectivityService уже подтвердил офлайн,
+    // не спамим сокет-попытками — нас разбудит reconnectNow() при переходе в online.
+    if (_isServerUnreachable?.call() == true) {
+      dev.log(
+        'RealtimeService: ⏸️ Server unreachable (offline) — pausing WS reconnect loop until online',
+        name: 'WS',
+      );
       return;
     }
 

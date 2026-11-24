@@ -4,7 +4,6 @@ import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:connectivity_plus/connectivity_plus.dart';
 import '../database/database.dart';
 import '../repositories/sync_repository.dart';
 import '../main.dart';
@@ -81,7 +80,6 @@ class SyncWorker {
   final OfflineCacheStore _cacheStore;
   final Dio _dio;
   final bool Function() _isServerUnreachable;
-  final Future<bool> Function() _probeServer;
 
   /// Не сетевая ошибка (500, сбой разбора), повторяющаяся раз за разом, —
   /// после стольких попыток изменение уходит в 'failed', а не крутится
@@ -96,8 +94,6 @@ class SyncWorker {
   bool _isSyncing = false;
   bool _rerunRequested = false;
   Timer? _timer;
-  Timer? _connectivityDebounce;
-  StreamSubscription? _connectivitySub;
   final _activityController = StreamController<SyncActivity>.broadcast();
 
   SyncWorker({
@@ -110,7 +106,7 @@ class SyncWorker {
     required OfflineCacheStore cacheStore,
     required Dio dio,
     required bool Function() isServerUnreachable,
-    required Future<bool> Function() probeServer,
+    Future<bool> Function()? probeServer,
   })  : _repository = repository,
         _incidentService = incidentService,
         _boilerHouseService = boilerHouseService,
@@ -119,8 +115,7 @@ class SyncWorker {
         _commentService = commentService,
         _cacheStore = cacheStore,
         _dio = dio,
-        _isServerUnreachable = isServerUnreachable,
-        _probeServer = probeServer;
+        _isServerUnreachable = isServerUnreachable;
 
   Stream<SyncActivity> get activity => _activityController.stream;
 
@@ -133,48 +128,41 @@ class SyncWorker {
       logDebug('⚠️ [SyncWorker] reset stuck failed: $e');
     });
 
-    // 1. Сеть появилась — ждём 3 с стабильного соединения (переключения
-    // Wi-Fi/LTE дают серию событий) и проверяем, что отвечает именно
-    // сервер, а не только сетевой интерфейс.
-    _connectivitySub?.cancel();
-    _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
-      final hasConnection = results.any((r) => r != ConnectivityResult.none);
-      _connectivityDebounce?.cancel();
-      if (!hasConnection) return;
-      _connectivityDebounce = Timer(const Duration(seconds: 3), () async {
-        if (await _probeServer()) {
-          logDebug('🌐 [SyncWorker] Network stable and server reachable, triggering sync');
-          syncPending();
-        }
-      });
-    });
-
-    // 2. Fallback periodic timer
+    // События смены сети централизованно обрабатывает ConnectivityService
+    // (/api/v1/health/ping) и main.dart (_onServerBack) — здесь не дублируем
+    // подписку на Connectivity(), чтобы SyncWorker и OutboxSyncService не гонялись.
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 60), (_) {
       if (!_isServerUnreachable()) syncPending();
     });
 
-    // 3. Initial sync on start
-    syncPending();
+    // Initial sync on start (если сервер доступен).
+    if (!_isServerUnreachable()) {
+      syncPending();
+    }
   }
 
   void stop() {
     logDebug('🛑 [SyncWorker] Stopping...');
     _timer?.cancel();
     _timer = null;
-    _connectivityDebounce?.cancel();
-    _connectivityDebounce = null;
-    _connectivitySub?.cancel();
-    _connectivitySub = null;
   }
 
-  Future<void> syncPending() async {
+  /// Немедленная отправка (кнопка «Отправить все сейчас» или возврат связи).
+  Future<int> syncNow() => syncPending(ignoreSchedule: true, bypassOfflineCheck: true);
+
+  Future<int> syncPending({
+    bool ignoreSchedule = false,
+    bool bypassOfflineCheck = false,
+  }) async {
     if (_isSyncing) {
       // Запрос пришёл во время прохода (например, только что сохранили
       // изменение) — повторим сразу после, а не через минуту.
       _rerunRequested = true;
-      return;
+      return 0;
+    }
+    if (!bypassOfflineCheck && _isServerUnreachable()) {
+      return 0;
     }
     _isSyncing = true;
     var sent = 0;
@@ -184,7 +172,7 @@ class SyncWorker {
         _rerunRequested = false;
         final now = DateTime.now();
         final pendingChanges = (await _repository.getPendingChanges())
-            .where((c) => _isDue(c, now))
+            .where((c) => ignoreSchedule || _isDue(c, now))
             .toList();
         if (pendingChanges.isEmpty) break;
 
@@ -213,6 +201,7 @@ class SyncWorker {
       _isSyncing = false;
       _activityController.add(SyncActivity(isSyncing: false, lastSentCount: sent));
     }
+    return sent;
   }
 
   /// Backoff для повторов после ошибки сервера: 1, 2, 4 … 600 с.
@@ -440,7 +429,11 @@ class SyncWorker {
         // стереть finishedAt (поля null не сериализуются).
         var base = _baseVersion;
         if (payload['_resume'] == true) {
-          final resumed = await _incidentService.resumeIncident(id, ifUnmodifiedSince: base);
+          final resumed = await _incidentService.resumeIncident(
+            id,
+            ifUnmodifiedSince: base,
+            idempotencyKey: '$_idemKey-resume',
+          );
           // Возобновление само сменило версию — остаток правки идёт поверх неё.
           base = resumed.updatedAt;
           await _repository.rebasePending('incident', id, base);
@@ -449,14 +442,18 @@ class SyncWorker {
           if (payload.keys.every((k) => k == 'id')) break;
         }
         final updated = await _incidentService.updateIncident(
-            id, IncidentUpdate.fromJson(payload), ifUnmodifiedSince: base);
+          id,
+          IncidentUpdate.fromJson(payload),
+          ifUnmodifiedSince: base,
+          idempotencyKey: _idemKey,
+        );
         await _repository.rebasePending('incident', id, updated.updatedAt);
         break;
       case 'delete':
         final id = change.entityId;
         if (id == null || id == 0) break;
         if (id < 0) break; // создание так и не ушло — удалять на сервере нечего
-        await _incidentService.deleteIncident(id);
+        await _incidentService.deleteIncident(id, idempotencyKey: _idemKey);
         break;
       case 'comment':
         // Старый формат очереди (до incident_comment).
@@ -471,7 +468,12 @@ class SyncWorker {
     if (incidentId < 0) throw const _DependencyNotReady();
     final text = payload['text'] as String? ?? '';
     if (text.trim().isEmpty) return;
-    final real = await _commentService.postComment(incidentId, text, idempotencyKey: _idemKey);
+    final real = await _commentService.postComment(
+      incidentId,
+      text,
+      idempotencyKey: _idemKey,
+      clientMessageId: _idemKey,
+    );
     final tempId = payload['temp_comment_id'] as int?;
     if (tempId != null) {
       await _repository.replaceOfflineComment(tempId, real);
@@ -524,13 +526,20 @@ class SyncWorker {
             siteManagerId: payload['site_manager_id'] as int?,
           );
           final updated = await _boilerHouseService.updateBoilerHouse(
-              change.entityId!, update, ifUnmodifiedSince: _baseVersion);
+            change.entityId!,
+            update,
+            ifUnmodifiedSince: _baseVersion,
+            idempotencyKey: _idemKey,
+          );
           await _repository.rebasePending('boiler_house', change.entityId!, updated.updatedAt);
         }
         break;
       case 'delete':
         if (change.entityId != null) {
-          await _boilerHouseService.deleteBoilerHouse(change.entityId!);
+          await _boilerHouseService.deleteBoilerHouse(
+            change.entityId!,
+            idempotencyKey: _idemKey,
+          );
         }
         break;
     }
@@ -544,13 +553,17 @@ class SyncWorker {
             change.entityId!,
             SavedLocationUpdate.fromJson(payload),
             ifUnmodifiedSince: _baseVersion,
+            idempotencyKey: _idemKey,
           );
           await _repository.rebasePending('saved_location', change.entityId!, updated.updatedAt);
         }
         break;
       case 'delete':
         if (change.entityId != null) {
-          await _locationService.deleteSavedLocation(change.entityId!);
+          await _locationService.deleteSavedLocation(
+            change.entityId!,
+            idempotencyKey: _idemKey,
+          );
         }
         break;
     }
@@ -565,12 +578,19 @@ class SyncWorker {
       case 'update':
         if (change.entityId != null) {
           final update = ManagementCompanyUpdate.fromJson(payload);
-          await _mcService.updateManagementCompany(change.entityId.toString(), update);
+          await _mcService.updateManagementCompany(
+            change.entityId.toString(),
+            update,
+            idempotencyKey: _idemKey,
+          );
         }
         break;
       case 'delete':
         if (change.entityId != null) {
-          await _mcService.deleteManagementCompany(change.entityId.toString());
+          await _mcService.deleteManagementCompany(
+            change.entityId.toString(),
+            idempotencyKey: _idemKey,
+          );
         }
         break;
     }
@@ -600,9 +620,14 @@ class SyncWorker {
       case 'update':
         if (id == null || id == 0) break;
         if (id < 0) throw const _DependencyNotReady();
-        final response = await _dio.put('/accounts/$id',
-            data: AccountUpdate.fromJson(body).toJson(),
-            options: offlineWriteOptions(ifUnmodifiedSince: _baseVersion));
+        final response = await _dio.put(
+          '/accounts/$id',
+          data: AccountUpdate.fromJson(body).toJson(),
+          options: offlineWriteOptions(
+            idempotencyKey: _idemKey,
+            ifUnmodifiedSince: _baseVersion,
+          ),
+        );
         if (response.data is Map<String, dynamic>) {
           await _repository.rebasePending('account', id, (response.data as Map)['updated_at']?.toString());
           await _cacheStore.putRecords(
@@ -611,7 +636,7 @@ class SyncWorker {
         break;
       case 'delete':
         if (id == null || id <= 0) break;
-        await _locationService.deleteAccount(id);
+        await _locationService.deleteAccount(id, idempotencyKey: _idemKey);
         await _cacheStore.deleteRecord(OfflineCollections.account, '$id');
         break;
     }

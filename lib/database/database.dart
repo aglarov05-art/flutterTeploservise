@@ -238,6 +238,12 @@ class IncidentComments extends Table {
   TextColumn get authorName => text().nullable()();
   TextColumn get authorPosition => text().nullable()();
   TextColumn get authorAvatarUrl => text().nullable()();
+  // RESILIENT CHAT: дедупликация по client_message_id и метаданные вложения
+  TextColumn get clientMessageId => text().nullable()();
+  TextColumn get attachmentUrl => text().nullable()();
+  TextColumn get attachmentName => text().nullable()();
+  IntColumn get attachmentSize => integer().nullable()();
+  TextColumn get attachmentContentType => text().nullable()();
   
   // Relationship
   IntColumn get incidentId => integer().nullable().references(Incidents, #backendId)();
@@ -619,7 +625,8 @@ class AppDatabase extends _$AppDatabase {
   // изменений — причина ошибки и время последней попытки.
   // 21: RESILIENT ONLINE-FIRST: таблица offline_outbox для транзакционной
   // очереди кассовых операций.
-  int get schemaVersion => 21;
+  // 22: RESILIENT CHAT: client_message_id и поля вложений в incident_comments.
+  int get schemaVersion => 22;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(

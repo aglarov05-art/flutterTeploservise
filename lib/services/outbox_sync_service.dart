@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
+import '../models/incident_models.dart';
 import '../repositories/offline_outbox_repository.dart';
+import '../repositories/sync_repository.dart';
 import '../utils/app_logger.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/network_errors.dart';
@@ -31,6 +34,7 @@ final outboxSyncServiceProvider = Provider<OutboxSyncService>((ref) {
     actorScope: () => ref.read(outboxActorScopeProvider),
     isServerUnreachable: () =>
         ref.read(serverReachabilityProvider) == ServerReachability.unreachable,
+    syncRepository: ref.watch(syncRepositoryProvider),
   );
   ref.onDispose(service.stop);
   return service;
@@ -54,6 +58,7 @@ class OutboxSyncService {
   final Dio _dio;
   final OutboxActorScope Function() _actorScope;
   final bool Function() _isServerUnreachable;
+  final SyncRepository? _syncRepository;
 
   static const periodicInterval = Duration(seconds: 30);
   static const maxServer500Retries = 10;
@@ -68,10 +73,12 @@ class OutboxSyncService {
     required Dio dio,
     required OutboxActorScope Function() actorScope,
     required bool Function() isServerUnreachable,
+    SyncRepository? syncRepository,
   })  : _repository = repository,
         _dio = dio,
         _actorScope = actorScope,
-        _isServerUnreachable = isServerUnreachable;
+        _isServerUnreachable = isServerUnreachable,
+        _syncRepository = syncRepository;
 
   Stream<OutboxSyncActivity> get activity => _activityController.stream;
 
@@ -173,6 +180,10 @@ class OutboxSyncService {
       await _repository.markSyncing(item.id);
 
       final payload = OfflineOutboxRepository.decodePayload(item);
+      if (item.operationType == OutboxOperationType.incidentChatMessage) {
+        return await _sendChatMessage(item, payload, bypassOffline: bypassOffline);
+      }
+
       await _dio.request<dynamic>(
         item.endpoint,
         data: payload,
@@ -195,6 +206,89 @@ class OutboxSyncService {
     } catch (e) {
       return _handleFailure(item, e);
     }
+  }
+
+  /// Отправка отложенного сообщения чата инцидента (текст или фото/файл).
+  ///
+  /// 1. Передаёт постоянный `Idempotency-Key` и `client_message_id` (0 дублей).
+  /// 2. После ответа сервера сразу кладёт реальный комментарий в Drift,
+  ///    удаляет постоянную локальную копию вложения и помечает запись `synced`.
+  Future<_OutboxOutcome> _sendChatMessage(
+    OfflineOutboxDb item,
+    Map<String, dynamic> payload, {
+    required bool bypassOffline,
+  }) async {
+    final localPath = payload['local_file_path'] as String?;
+    final text = (payload['text'] as String?) ?? '';
+    final clientMsgId =
+        (payload['client_message_id'] as String?) ?? item.idempotencyKey;
+    final attachmentName = payload['attachment_name'] as String?;
+
+    final Response<dynamic> resp;
+    if (localPath != null && localPath.isNotEmpty) {
+      final file = File(localPath);
+      if (!await file.exists()) {
+        await _repository.markFailedNeedsReview(
+          item.id,
+          retryCount: item.retryCount + 1,
+          lastErrorRu: 'Локальный файл вложения не найден на устройстве',
+        );
+        return _OutboxOutcome.failedNeedsReview;
+      }
+      final fileName = attachmentName ??
+          localPath.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).last;
+      final formData = FormData.fromMap({
+        'file': await MultipartFile.fromFile(localPath, filename: fileName),
+        'text': text,
+        'client_message_id': clientMsgId,
+      });
+      resp = await _dio.request<dynamic>(
+        item.endpoint,
+        data: formData,
+        options: Options(
+          method: 'POST',
+          headers: {'Idempotency-Key': item.idempotencyKey},
+          extra: {if (bypassOffline) offlineBypassExtraKey: true},
+        ),
+      );
+    } else {
+      resp = await _dio.request<dynamic>(
+        item.endpoint,
+        data: {
+          'text': text,
+          'client_message_id': clientMsgId,
+        },
+        options: Options(
+          method: 'POST',
+          headers: {'Idempotency-Key': item.idempotencyKey},
+          extra: {if (bypassOffline) offlineBypassExtraKey: true},
+        ),
+      );
+    }
+
+    if (resp.data is Map) {
+      try {
+        final real = IncidentComment.fromJson(
+          Map<String, dynamic>.from(resp.data as Map),
+        );
+        await _syncRepository?.upsertComments(real.incidentId, [real]);
+      } catch (e) {
+        logDebug('⚠️ [OutboxSync] Failed to persist sent chat comment locally: $e');
+      }
+    }
+
+    if (localPath != null && localPath.isNotEmpty) {
+      try {
+        final file = File(localPath);
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+    }
+
+    await _repository.markSynced(item.id);
+    logDebug(
+      '✅ [OutboxSync] Synced chat #${item.id} key=${item.idempotencyKey}',
+    );
+    return _OutboxOutcome.synced;
   }
 
   Future<_OutboxOutcome> _handleFailure(OfflineOutboxDb item, Object error) async {

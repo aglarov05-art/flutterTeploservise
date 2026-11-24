@@ -39,6 +39,7 @@ class CashierFinancialGuard {
     final unsynced = await repository.getUnsyncedForOrganization(
       organizationId,
       userId: userId,
+      cashierOnly: true,
     );
     if (unsynced.isEmpty) {
       return const ShiftCloseCheckResult(allowed: true);

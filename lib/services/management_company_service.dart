@@ -37,12 +37,23 @@ class ManagementCompanyService {
     return ManagementCompanyResponse.fromJson(response.data);
   }
 
-  Future<ManagementCompanyResponse> updateManagementCompany(String id, ManagementCompanyUpdate update) async {
-    final response = await _dio.put('/management-companies/$id', data: update.toJson());
+  Future<ManagementCompanyResponse> updateManagementCompany(
+    String id,
+    ManagementCompanyUpdate update, {
+    String? idempotencyKey,
+  }) async {
+    final response = await _dio.put(
+      '/management-companies/$id',
+      data: update.toJson(),
+      options: offlineWriteOptions(idempotencyKey: idempotencyKey),
+    );
     return ManagementCompanyResponse.fromJson(response.data);
   }
 
-  Future<void> deleteManagementCompany(String id) async {
-    await _dio.delete('/management-companies/$id');
+  Future<void> deleteManagementCompany(String id, {String? idempotencyKey}) async {
+    await _dio.delete(
+      '/management-companies/$id',
+      options: offlineWriteOptions(idempotencyKey: idempotencyKey),
+    );
   }
 }

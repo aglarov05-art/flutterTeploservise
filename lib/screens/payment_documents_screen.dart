@@ -1478,8 +1478,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                   final outbox = ref.watch(outboxSummaryProvider).value ?? const OutboxSummary();
                   if (outbox.isEmpty) return const SizedBox.shrink();
                   final color = outbox.hasProblems ? AppTheme.red(ctx) : AppTheme.orange(ctx);
-                  final sumStr = outbox.pendingAmount > 0
-                      ? ' · ${outbox.pendingAmount.toStringAsFixed(2).replaceAll(RegExp(r'\.?0+$'), '')} ₽'
+                  final amountFormatted = outbox.pendingAmount
+                      .toStringAsFixed(2)
+                      .replaceAll(RegExp(r'\.?0+$'), '');
+                  final sumNote = outbox.pendingAmount > 0
+                      ? ' (с учётом $amountFormatted ₽ в очереди отправки)'
                       : '';
                   return Padding(
                     padding: EdgeInsets.fromLTRB(horizontalPad, 8, horizontalPad, 0),
@@ -1502,8 +1505,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                             Expanded(
                               child: Text(
                                 outbox.hasProblems
-                                    ? 'Очередь кассы: ошибок ${outbox.failedNeedsReview}, всего ${outbox.unsynced}$sumStr'
-                                    : 'Ожидает отправки в кассе: ${outbox.unsynced}$sumStr',
+                                    ? 'Итог смены: ошибок ${outbox.failedNeedsReview}, в очереди ${outbox.unsynced}$sumNote'
+                                    : 'Промежуточный итог смены: ${outbox.unsynced} оп.$sumNote',
+                                key: const Key('shift_outbox_summary_text'),
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w600,
@@ -1812,7 +1816,22 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
     final accent = AppTheme.accent(context);
-    final totalDebtEnd = (doc['total_debt_end'] as num?)?.toDouble() ?? 0.0;
+    final docId = doc['id'] as int?;
+    final outboxItems = ref.watch(outboxActiveItemsProvider).value ?? const [];
+    var pendingDocPaid = 0.0;
+    if (docId != null) {
+      for (final op in outboxItems) {
+        if (op.docId == docId &&
+            (op.operationType == OutboxOperationType.cashierPayment ||
+                op.operationType == OutboxOperationType.cashierPayAuto)) {
+          pendingDocPaid += (op.amount ?? 0.0);
+        }
+      }
+    }
+    final rawDebtEnd = (doc['total_debt_end'] as num?)?.toDouble() ?? 0.0;
+    final rawPaid = (doc['total_paid'] as num?)?.toDouble() ?? 0.0;
+    final totalDebtEnd = rawDebtEnd - pendingDocPaid;
+    final effectivePaid = rawPaid + pendingDocPaid;
     final isDebt = totalDebtEnd > 0.01;
     final isOverpaid = totalDebtEnd < -0.01;
     final debtColor = isDebt ? red : isOverpaid ? green : cs.onSurface.withAlpha(135);
@@ -1858,7 +1877,16 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                   runSpacing: 4,
                   children: [
                     _miniTag('Начисл.', doc['total_charged'], orange),
-                    _miniTag('Оплач.', doc['total_paid'], green),
+                    _miniTag('Оплач.', effectivePaid, green),
+                    if (pendingDocPaid > 0.001)
+                      Text(
+                        'в очереди: ${pendingDocPaid.toStringAsFixed(2).replaceAll(RegExp(r'\.?0+$'), '')} ₽',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: orange,
+                        ),
+                      ),
                     if (isWide) ...[
                       _miniTag('Д.нач', doc['total_debt_start'], cs.onSurface.withAlpha(140)),
                       _miniTag('Перер.', doc['total_recalc'], accent),

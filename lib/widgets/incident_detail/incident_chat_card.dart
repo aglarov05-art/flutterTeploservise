@@ -3,13 +3,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/incident_models.dart';
 import '../../models/permission_key.dart';
 import '../../providers/chat_providers.dart';
+import '../../providers/connectivity_provider.dart';
 import '../../screens/incident_chat_screen.dart';
 import '../../services/permission_service.dart';
+import '../../services/tenant_service.dart';
 import '../../services/user_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/chat_resilience.dart';
+import '../../utils/error_message_mapper.dart';
 import '../../utils/offline_write.dart';
 import '../base_card.dart';
 import '../ios_ui.dart';
+import '../resilient_ui.dart';
 import '../user_avatar_widget.dart';
 import '../user_profile_sheet.dart';
 
@@ -28,17 +33,55 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
 
   bool _sending = false;
   int _lastCommentCount = -1;
+  bool _restoringDraft = false;
+
+  int get _orgId => ref.read(currentOrganizationProvider) ?? 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_onDraftChanged);
+    _restoreDraft();
+  }
+
+  Future<void> _restoreDraft() async {
+    _restoringDraft = true;
+    try {
+      final draft = await ChatDraftStorage.load(
+        organizationId: _orgId,
+        incidentId: widget.incidentId,
+      );
+      if (mounted && draft.isNotEmpty && _controller.text.isEmpty) {
+        _controller.text = draft;
+        _controller.selection = TextSelection.collapsed(offset: draft.length);
+      }
+    } finally {
+      _restoringDraft = false;
+    }
+  }
+
+  void _onDraftChanged() {
+    if (_restoringDraft) return;
+    ChatDraftStorage.save(
+      organizationId: _orgId,
+      incidentId: widget.incidentId,
+      text: _controller.text,
+    );
+  }
 
   @override
   void didUpdateWidget(covariant IncidentChatCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.incidentId != widget.incidentId) {
       _lastCommentCount = -1;
+      _controller.clear();
+      _restoreDraft();
     }
   }
 
   @override
   void dispose() {
+    _controller.removeListener(_onDraftChanged);
     _controller.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -161,6 +204,15 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
             ],
           ),
           const SizedBox(height: 12),
+          if (ref.watch(isOfflineProvider)) ...[
+            OfflineFreshnessBadge(
+              cachedAt: ref.watch(chatFreshnessProvider(widget.incidentId)).value,
+              onRefresh: () => ref
+                  .read(incidentChatProvider(widget.incidentId).notifier)
+                  .catchUp(fullIfEmpty: true),
+            ),
+            const SizedBox(height: 8),
+          ],
 
           // ── Тело чата ──
           chatState.when(
@@ -576,6 +628,29 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                             ],
                           ),
                         ),
+                      if (comment.hasAttachment)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.attach_file_rounded, size: 13, color: textColor),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  comment.attachmentName ?? 'Вложение',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: textColor,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       Text(
                         comment.text,
                         style: TextStyle(
@@ -597,17 +672,59 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                                 color: timeColor,
                               ),
                             ),
-                            if (comment.id < 0) ...[
+                            if (comment.isPendingLocal) ...[
                               const SizedBox(width: 4),
                               Icon(
                                 Icons.schedule_rounded,
                                 size: 12,
                                 color: timeColor,
                               ),
+                            ] else if (comment.isFailedLocal) ...[
+                              const SizedBox(width: 4),
+                              Icon(
+                                Icons.error_outline_rounded,
+                                size: 12,
+                                color: AppTheme.red(context),
+                              ),
                             ],
                           ],
                         ),
                       ),
+                      if (comment.isFailedLocal && comment.localOutboxId != null) ...[
+                        const SizedBox(height: 4),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            InkWell(
+                              onTap: () => ref
+                                  .read(incidentChatProvider(widget.incidentId).notifier)
+                                  .retryPendingMessage(comment.localOutboxId!),
+                              child: Text(
+                                'Повторить',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.accent(context),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            InkWell(
+                              onTap: () => ref
+                                  .read(incidentChatProvider(widget.incidentId).notifier)
+                                  .deletePendingMessage(comment.localOutboxId!),
+                              child: Text(
+                                'Удалить',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.red(context),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -766,12 +883,18 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
     if (text.isEmpty) return;
 
     setState(() => _sending = true);
+    _restoringDraft = true;
     _controller.clear();
+    _restoringDraft = false;
 
     try {
       await ref
           .read(incidentChatProvider(widget.incidentId).notifier)
           .sendComment(text);
+      await ChatDraftStorage.clear(
+        organizationId: _orgId,
+        incidentId: widget.incidentId,
+      );
     } catch (e) {
       if (!mounted) return;
       if (_controller.text.isEmpty) {
@@ -783,7 +906,7 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
           content: Text(
             e is OfflineWriteNotPermitted
                 ? offlineNotPermittedMessage
-                : 'Не удалось отправить: $e',
+                : 'Не удалось отправить: ${ErrorMessageMapper.map(e)}',
           ),
           backgroundColor: AppTheme.red(context),
         ),
@@ -809,12 +932,12 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
     try {
       await ref
           .read(incidentChatProvider(widget.incidentId).notifier)
-          .deleteComment(comment.id);
+          .deleteComment(comment.id, outboxId: comment.localOutboxId);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Не удалось удалить: $e'),
+          content: Text('Не удалось удалить: ${ErrorMessageMapper.map(e)}'),
           backgroundColor: AppTheme.red(context),
         ),
       );

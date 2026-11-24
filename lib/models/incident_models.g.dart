@@ -109,82 +109,80 @@ Map<String, dynamic> _$BoilerHouseSummaryToJson(BoilerHouseSummary instance) =>
       'boiler_house_color_status': instance.boilerHouseColorStatus,
     };
 
-IncidentResponse _$IncidentResponseFromJson(Map<String, dynamic> json) =>
-    IncidentResponse(
-      id: (json['id'] as num).toInt(),
-      boilerHouseId: (json['boiler_house_id'] as num?)?.toInt(),
-      title: json['title'] as String?,
-      description: json['description'] as String?,
-      status: IncidentStatus.fromAny(json['status']),
-      severity: json['severity'] as String?,
-      resourceHotWaterStopped: (json['resource_hot_water_stopped'] as num?)
-          ?.toInt(),
-      resourceHeatingStopped: (json['resource_heating_stopped'] as num?)
-          ?.toInt(),
-      reportedBy: (json['reported_by'] as num?)?.toInt(),
-      assignedTo: (json['assigned_to'] as num?)?.toInt(),
-      createdAt: json['created_at'] as String?,
-      updatedAt: json['updated_at'] as String?,
-      resolvedAt: json['resolved_at'] as String?,
-      startedAt: json['started_at'] as String?,
-      finishedAt: json['finished_at'] as String?,
-      isScheduled: json['is_scheduled'] as bool? ?? false,
-      localUUID: json['local_uuid'] as String?,
-      localPendingAck: json['local_pending_ack'] as bool?,
-      affectedHouseIds: (json['affected_house_ids'] as List<dynamic>?)
-          ?.map((e) => (e as num).toInt())
-          .toList(),
-      affectedHouseDetails: (json['affected_house_details'] as List<dynamic>?)
-          ?.map((e) => AffectedHouseDetail.fromJson(e as Map<String, dynamic>))
-          .toList(),
-      boilerHouse: json['boiler_house'] == null
-          ? null
-          : BoilerHouseSummary.fromJson(
-              json['boiler_house'] as Map<String, dynamic>,
-            ),
-      photos: (json['photos'] as List<dynamic>?)
-          ?.map((e) => PhotoInfo.fromJson(e as Map<String, dynamic>))
-          .toList(),
-      notificationConfig: json['notification_config'] == null
-          ? null
-          : NotificationConfig.fromJson(
-              json['notification_config'] as Map<String, dynamic>,
-            ),
-      inactiveBoilerNumbers: (json['inactive_boiler_numbers'] as List<dynamic>?)
-          ?.map((e) => (e as num).toInt())
-          .toList(),
-      supplyFullyStopped: json['supply_fully_stopped'] as bool?,
-      colorStatus: json['color_status'] as String?,
-      autoResolveOnFinish: json['auto_resolve_on_finish'] as bool? ?? false,
-      lastComment: json['last_comment'] == null
-          ? null
-          : IncidentComment.fromJson(
-              json['last_comment'] as Map<String, dynamic>,
-            ),
-      gisAppealGuid: json['gis_appeal_guid'] as String?,
-      gisAppealNumber: json['gis_appeal_number'] as String?,
-      gisAppealDate: json['gis_appeal_date'] as String?,
-      gisThemeCode: json['gis_theme_code'] as String?,
-      gisThemeName: json['gis_theme_name'] as String?,
-      gisAddress: json['gis_address'] as String?,
-      gisPremisesNumber: json['gis_premises_number'] as String?,
-      gisApplicantLastName: json['gis_applicant_last_name'] as String?,
-      gisApplicantFirstName: json['gis_applicant_first_name'] as String?,
-      gisApplicantMiddleName: json['gis_applicant_middle_name'] as String?,
-      gisApplicantOrg: json['gis_applicant_org'] as String?,
-      gisApplicantEmail: json['gis_applicant_email'] as String?,
-      gisApplicantPhone: json['gis_applicant_phone'] as String?,
-      gisAppealStatus: json['gis_appeal_status'] as String?,
-      gisText: json['gis_text'] as String?,
-      gisDueDate: json['gis_due_date'] as String?,
-      gisCollective: json['gis_collective'] as String?,
-      gisAnswerText: json['gis_answer_text'] as String?,
-      gisAnswerExecutorGuid: json['gis_answer_executor_guid'] as String?,
-      gisAnswerExecutorName: json['gis_answer_executor_name'] as String?,
-      gisAnswerMarkDone: json['gis_answer_mark_done'] as bool?,
-      gisAnswerAutoSend: json['gis_answer_auto_send'] as bool?,
-      gisAnswerAt: json['gis_answer_at'] as String?,
-    );
+IncidentResponse _$IncidentResponseFromJson(
+  Map<String, dynamic> json,
+) => IncidentResponse(
+  id: (json['id'] as num).toInt(),
+  boilerHouseId: (json['boiler_house_id'] as num?)?.toInt(),
+  title: json['title'] as String?,
+  description: json['description'] as String?,
+  status: IncidentStatus.fromAny(json['status']),
+  severity: json['severity'] as String?,
+  resourceHotWaterStopped: (json['resource_hot_water_stopped'] as num?)
+      ?.toInt(),
+  resourceHeatingStopped: (json['resource_heating_stopped'] as num?)?.toInt(),
+  reportedBy: (json['reported_by'] as num?)?.toInt(),
+  assignedTo: (json['assigned_to'] as num?)?.toInt(),
+  createdAt: json['created_at'] as String?,
+  updatedAt: json['updated_at'] as String?,
+  resolvedAt: json['resolved_at'] as String?,
+  startedAt: json['started_at'] as String?,
+  finishedAt: json['finished_at'] as String?,
+  isScheduled: json['is_scheduled'] as bool? ?? false,
+  localUUID: json['local_uuid'] as String?,
+  localPendingAck: json['local_pending_ack'] as bool?,
+  affectedHouseIds: (json['affected_house_ids'] as List<dynamic>?)
+      ?.map((e) => (e as num).toInt())
+      .toList(),
+  affectedHouseDetails: (json['affected_house_details'] as List<dynamic>?)
+      ?.map((e) => AffectedHouseDetail.fromJson(e as Map<String, dynamic>))
+      .toList(),
+  boilerHouse: json['boiler_house'] == null
+      ? null
+      : BoilerHouseSummary.fromJson(
+          json['boiler_house'] as Map<String, dynamic>,
+        ),
+  photos: (json['photos'] as List<dynamic>?)
+      ?.map((e) => PhotoInfo.fromJson(e as Map<String, dynamic>))
+      .toList(),
+  notificationConfig: json['notification_config'] == null
+      ? null
+      : NotificationConfig.fromJson(
+          json['notification_config'] as Map<String, dynamic>,
+        ),
+  inactiveBoilerNumbers: (json['inactive_boiler_numbers'] as List<dynamic>?)
+      ?.map((e) => (e as num).toInt())
+      .toList(),
+  supplyFullyStopped: json['supply_fully_stopped'] as bool?,
+  colorStatus: json['color_status'] as String?,
+  autoResolveOnFinish: json['auto_resolve_on_finish'] as bool? ?? false,
+  lastComment: json['last_comment'] == null
+      ? null
+      : IncidentComment.fromJson(json['last_comment'] as Map<String, dynamic>),
+  gisAppealGuid: json['gis_appeal_guid'] as String?,
+  gisAppealNumber: json['gis_appeal_number'] as String?,
+  gisAppealDate: json['gis_appeal_date'] as String?,
+  gisThemeCode: json['gis_theme_code'] as String?,
+  gisThemeName: json['gis_theme_name'] as String?,
+  gisAddress: json['gis_address'] as String?,
+  gisPremisesNumber: json['gis_premises_number'] as String?,
+  gisApplicantLastName: json['gis_applicant_last_name'] as String?,
+  gisApplicantFirstName: json['gis_applicant_first_name'] as String?,
+  gisApplicantMiddleName: json['gis_applicant_middle_name'] as String?,
+  gisApplicantOrg: json['gis_applicant_org'] as String?,
+  gisApplicantEmail: json['gis_applicant_email'] as String?,
+  gisApplicantPhone: json['gis_applicant_phone'] as String?,
+  gisAppealStatus: json['gis_appeal_status'] as String?,
+  gisText: json['gis_text'] as String?,
+  gisDueDate: json['gis_due_date'] as String?,
+  gisCollective: json['gis_collective'] as String?,
+  gisAnswerText: json['gis_answer_text'] as String?,
+  gisAnswerExecutorGuid: json['gis_answer_executor_guid'] as String?,
+  gisAnswerExecutorName: json['gis_answer_executor_name'] as String?,
+  gisAnswerMarkDone: json['gis_answer_mark_done'] as bool?,
+  gisAnswerAutoSend: json['gis_answer_auto_send'] as bool?,
+  gisAnswerAt: json['gis_answer_at'] as String?,
+);
 
 Map<String, dynamic> _$IncidentResponseToJson(IncidentResponse instance) =>
     <String, dynamic>{
@@ -445,6 +443,11 @@ IncidentComment _$IncidentCommentFromJson(Map<String, dynamic> json) =>
       residentId: (json['resident_id'] as num?)?.toInt(),
       senderName: json['sender_name'] as String?,
       isSystemMessage: json['is_system_message'] as bool? ?? false,
+      clientMessageId: json['client_message_id'] as String?,
+      attachmentUrl: json['attachment_url'] as String?,
+      attachmentName: json['attachment_name'] as String?,
+      attachmentSize: (json['attachment_size'] as num?)?.toInt(),
+      attachmentContentType: json['attachment_content_type'] as String?,
     );
 
 Map<String, dynamic> _$IncidentCommentToJson(IncidentComment instance) =>
@@ -459,4 +462,9 @@ Map<String, dynamic> _$IncidentCommentToJson(IncidentComment instance) =>
       'resident_id': instance.residentId,
       'sender_name': instance.senderName,
       'is_system_message': instance.isSystemMessage,
+      'client_message_id': instance.clientMessageId,
+      'attachment_url': instance.attachmentUrl,
+      'attachment_name': instance.attachmentName,
+      'attachment_size': instance.attachmentSize,
+      'attachment_content_type': instance.attachmentContentType,
     };

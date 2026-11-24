@@ -100,9 +100,20 @@ class LocationService {
     return result;
   }
 
-  Future<SavedLocationResponse> updateSavedLocation(int id, SavedLocationUpdate update, {String? ifUnmodifiedSince}) async {
-    final response = await _dio.put('/locations/$id', data: update.toJson(),
-        options: offlineWriteOptions(ifUnmodifiedSince: ifUnmodifiedSince));
+  Future<SavedLocationResponse> updateSavedLocation(
+    int id,
+    SavedLocationUpdate update, {
+    String? ifUnmodifiedSince,
+    String? idempotencyKey,
+  }) async {
+    final response = await _dio.put(
+      '/locations/$id',
+      data: update.toJson(),
+      options: offlineWriteOptions(
+        idempotencyKey: idempotencyKey,
+        ifUnmodifiedSince: ifUnmodifiedSince,
+      ),
+    );
     final result = SavedLocationResponse.fromJson(response.data);
     
     // Cache to local DB so map UI updates immediately on this device
@@ -111,12 +122,20 @@ class LocationService {
     return result;
   }
 
-  Future<void> deleteSavedLocation(int id, {bool force = false}) async {
+  Future<void> deleteSavedLocation(
+    int id, {
+    bool force = false,
+    String? idempotencyKey,
+  }) async {
     try {
-      await _dio.delete('/locations/$id', queryParameters: {
-        'device_id': 'del-${DateTime.now().millisecondsSinceEpoch}',
-        if (force) 'force': true,
-      });
+      await _dio.delete(
+        '/locations/$id',
+        queryParameters: {
+          'device_id': 'del-${DateTime.now().millisecondsSinceEpoch}',
+          if (force) 'force': true,
+        },
+        options: offlineWriteOptions(idempotencyKey: idempotencyKey),
+      );
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) {
         // Дом уже удалён на сервере (например, другим пользователем).
@@ -295,8 +314,11 @@ class LocationService {
     return AccountResponse.fromJson(response.data);
   }
 
-  Future<void> deleteAccount(int id) async {
-    await _dio.delete('/accounts/$id');
+  Future<void> deleteAccount(int id, {String? idempotencyKey}) async {
+    await _dio.delete(
+      '/accounts/$id',
+      options: offlineWriteOptions(idempotencyKey: idempotencyKey),
+    );
   }
 
   // MARK: - Batch Methods

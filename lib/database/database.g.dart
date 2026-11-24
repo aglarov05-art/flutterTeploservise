@@ -11384,6 +11384,61 @@ class $IncidentCommentsTable extends IncidentComments
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _clientMessageIdMeta = const VerificationMeta(
+    'clientMessageId',
+  );
+  @override
+  late final GeneratedColumn<String> clientMessageId = GeneratedColumn<String>(
+    'client_message_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _attachmentUrlMeta = const VerificationMeta(
+    'attachmentUrl',
+  );
+  @override
+  late final GeneratedColumn<String> attachmentUrl = GeneratedColumn<String>(
+    'attachment_url',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _attachmentNameMeta = const VerificationMeta(
+    'attachmentName',
+  );
+  @override
+  late final GeneratedColumn<String> attachmentName = GeneratedColumn<String>(
+    'attachment_name',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _attachmentSizeMeta = const VerificationMeta(
+    'attachmentSize',
+  );
+  @override
+  late final GeneratedColumn<int> attachmentSize = GeneratedColumn<int>(
+    'attachment_size',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _attachmentContentTypeMeta =
+      const VerificationMeta('attachmentContentType');
+  @override
+  late final GeneratedColumn<String> attachmentContentType =
+      GeneratedColumn<String>(
+        'attachment_content_type',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
   static const VerificationMeta _incidentIdMeta = const VerificationMeta(
     'incidentId',
   );
@@ -11409,6 +11464,11 @@ class $IncidentCommentsTable extends IncidentComments
     authorName,
     authorPosition,
     authorAvatarUrl,
+    clientMessageId,
+    attachmentUrl,
+    attachmentName,
+    attachmentSize,
+    attachmentContentType,
     incidentId,
   ];
   @override
@@ -11492,6 +11552,51 @@ class $IncidentCommentsTable extends IncidentComments
         ),
       );
     }
+    if (data.containsKey('client_message_id')) {
+      context.handle(
+        _clientMessageIdMeta,
+        clientMessageId.isAcceptableOrUnknown(
+          data['client_message_id']!,
+          _clientMessageIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('attachment_url')) {
+      context.handle(
+        _attachmentUrlMeta,
+        attachmentUrl.isAcceptableOrUnknown(
+          data['attachment_url']!,
+          _attachmentUrlMeta,
+        ),
+      );
+    }
+    if (data.containsKey('attachment_name')) {
+      context.handle(
+        _attachmentNameMeta,
+        attachmentName.isAcceptableOrUnknown(
+          data['attachment_name']!,
+          _attachmentNameMeta,
+        ),
+      );
+    }
+    if (data.containsKey('attachment_size')) {
+      context.handle(
+        _attachmentSizeMeta,
+        attachmentSize.isAcceptableOrUnknown(
+          data['attachment_size']!,
+          _attachmentSizeMeta,
+        ),
+      );
+    }
+    if (data.containsKey('attachment_content_type')) {
+      context.handle(
+        _attachmentContentTypeMeta,
+        attachmentContentType.isAcceptableOrUnknown(
+          data['attachment_content_type']!,
+          _attachmentContentTypeMeta,
+        ),
+      );
+    }
     if (data.containsKey('incident_id')) {
       context.handle(
         _incidentIdMeta,
@@ -11543,6 +11648,26 @@ class $IncidentCommentsTable extends IncidentComments
         DriftSqlType.string,
         data['${effectivePrefix}author_avatar_url'],
       ),
+      clientMessageId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}client_message_id'],
+      ),
+      attachmentUrl: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}attachment_url'],
+      ),
+      attachmentName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}attachment_name'],
+      ),
+      attachmentSize: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}attachment_size'],
+      ),
+      attachmentContentType: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}attachment_content_type'],
+      ),
       incidentId: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}incident_id'],
@@ -11567,6 +11692,11 @@ class IncidentCommentDb extends DataClass
   final String? authorName;
   final String? authorPosition;
   final String? authorAvatarUrl;
+  final String? clientMessageId;
+  final String? attachmentUrl;
+  final String? attachmentName;
+  final int? attachmentSize;
+  final String? attachmentContentType;
   final int? incidentId;
   const IncidentCommentDb({
     required this.backendId,
@@ -11578,6 +11708,11 @@ class IncidentCommentDb extends DataClass
     this.authorName,
     this.authorPosition,
     this.authorAvatarUrl,
+    this.clientMessageId,
+    this.attachmentUrl,
+    this.attachmentName,
+    this.attachmentSize,
+    this.attachmentContentType,
     this.incidentId,
   });
   @override
@@ -11599,6 +11734,21 @@ class IncidentCommentDb extends DataClass
     }
     if (!nullToAbsent || authorAvatarUrl != null) {
       map['author_avatar_url'] = Variable<String>(authorAvatarUrl);
+    }
+    if (!nullToAbsent || clientMessageId != null) {
+      map['client_message_id'] = Variable<String>(clientMessageId);
+    }
+    if (!nullToAbsent || attachmentUrl != null) {
+      map['attachment_url'] = Variable<String>(attachmentUrl);
+    }
+    if (!nullToAbsent || attachmentName != null) {
+      map['attachment_name'] = Variable<String>(attachmentName);
+    }
+    if (!nullToAbsent || attachmentSize != null) {
+      map['attachment_size'] = Variable<int>(attachmentSize);
+    }
+    if (!nullToAbsent || attachmentContentType != null) {
+      map['attachment_content_type'] = Variable<String>(attachmentContentType);
     }
     if (!nullToAbsent || incidentId != null) {
       map['incident_id'] = Variable<int>(incidentId);
@@ -11625,6 +11775,21 @@ class IncidentCommentDb extends DataClass
       authorAvatarUrl: authorAvatarUrl == null && nullToAbsent
           ? const Value.absent()
           : Value(authorAvatarUrl),
+      clientMessageId: clientMessageId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(clientMessageId),
+      attachmentUrl: attachmentUrl == null && nullToAbsent
+          ? const Value.absent()
+          : Value(attachmentUrl),
+      attachmentName: attachmentName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(attachmentName),
+      attachmentSize: attachmentSize == null && nullToAbsent
+          ? const Value.absent()
+          : Value(attachmentSize),
+      attachmentContentType: attachmentContentType == null && nullToAbsent
+          ? const Value.absent()
+          : Value(attachmentContentType),
       incidentId: incidentId == null && nullToAbsent
           ? const Value.absent()
           : Value(incidentId),
@@ -11646,6 +11811,13 @@ class IncidentCommentDb extends DataClass
       authorName: serializer.fromJson<String?>(json['authorName']),
       authorPosition: serializer.fromJson<String?>(json['authorPosition']),
       authorAvatarUrl: serializer.fromJson<String?>(json['authorAvatarUrl']),
+      clientMessageId: serializer.fromJson<String?>(json['clientMessageId']),
+      attachmentUrl: serializer.fromJson<String?>(json['attachmentUrl']),
+      attachmentName: serializer.fromJson<String?>(json['attachmentName']),
+      attachmentSize: serializer.fromJson<int?>(json['attachmentSize']),
+      attachmentContentType: serializer.fromJson<String?>(
+        json['attachmentContentType'],
+      ),
       incidentId: serializer.fromJson<int?>(json['incidentId']),
     );
   }
@@ -11662,6 +11834,13 @@ class IncidentCommentDb extends DataClass
       'authorName': serializer.toJson<String?>(authorName),
       'authorPosition': serializer.toJson<String?>(authorPosition),
       'authorAvatarUrl': serializer.toJson<String?>(authorAvatarUrl),
+      'clientMessageId': serializer.toJson<String?>(clientMessageId),
+      'attachmentUrl': serializer.toJson<String?>(attachmentUrl),
+      'attachmentName': serializer.toJson<String?>(attachmentName),
+      'attachmentSize': serializer.toJson<int?>(attachmentSize),
+      'attachmentContentType': serializer.toJson<String?>(
+        attachmentContentType,
+      ),
       'incidentId': serializer.toJson<int?>(incidentId),
     };
   }
@@ -11676,6 +11855,11 @@ class IncidentCommentDb extends DataClass
     Value<String?> authorName = const Value.absent(),
     Value<String?> authorPosition = const Value.absent(),
     Value<String?> authorAvatarUrl = const Value.absent(),
+    Value<String?> clientMessageId = const Value.absent(),
+    Value<String?> attachmentUrl = const Value.absent(),
+    Value<String?> attachmentName = const Value.absent(),
+    Value<int?> attachmentSize = const Value.absent(),
+    Value<String?> attachmentContentType = const Value.absent(),
     Value<int?> incidentId = const Value.absent(),
   }) => IncidentCommentDb(
     backendId: backendId ?? this.backendId,
@@ -11691,6 +11875,21 @@ class IncidentCommentDb extends DataClass
     authorAvatarUrl: authorAvatarUrl.present
         ? authorAvatarUrl.value
         : this.authorAvatarUrl,
+    clientMessageId: clientMessageId.present
+        ? clientMessageId.value
+        : this.clientMessageId,
+    attachmentUrl: attachmentUrl.present
+        ? attachmentUrl.value
+        : this.attachmentUrl,
+    attachmentName: attachmentName.present
+        ? attachmentName.value
+        : this.attachmentName,
+    attachmentSize: attachmentSize.present
+        ? attachmentSize.value
+        : this.attachmentSize,
+    attachmentContentType: attachmentContentType.present
+        ? attachmentContentType.value
+        : this.attachmentContentType,
     incidentId: incidentId.present ? incidentId.value : this.incidentId,
   );
   IncidentCommentDb copyWithCompanion(IncidentCommentsCompanion data) {
@@ -11714,6 +11913,21 @@ class IncidentCommentDb extends DataClass
       authorAvatarUrl: data.authorAvatarUrl.present
           ? data.authorAvatarUrl.value
           : this.authorAvatarUrl,
+      clientMessageId: data.clientMessageId.present
+          ? data.clientMessageId.value
+          : this.clientMessageId,
+      attachmentUrl: data.attachmentUrl.present
+          ? data.attachmentUrl.value
+          : this.attachmentUrl,
+      attachmentName: data.attachmentName.present
+          ? data.attachmentName.value
+          : this.attachmentName,
+      attachmentSize: data.attachmentSize.present
+          ? data.attachmentSize.value
+          : this.attachmentSize,
+      attachmentContentType: data.attachmentContentType.present
+          ? data.attachmentContentType.value
+          : this.attachmentContentType,
       incidentId: data.incidentId.present
           ? data.incidentId.value
           : this.incidentId,
@@ -11732,6 +11946,11 @@ class IncidentCommentDb extends DataClass
           ..write('authorName: $authorName, ')
           ..write('authorPosition: $authorPosition, ')
           ..write('authorAvatarUrl: $authorAvatarUrl, ')
+          ..write('clientMessageId: $clientMessageId, ')
+          ..write('attachmentUrl: $attachmentUrl, ')
+          ..write('attachmentName: $attachmentName, ')
+          ..write('attachmentSize: $attachmentSize, ')
+          ..write('attachmentContentType: $attachmentContentType, ')
           ..write('incidentId: $incidentId')
           ..write(')'))
         .toString();
@@ -11748,6 +11967,11 @@ class IncidentCommentDb extends DataClass
     authorName,
     authorPosition,
     authorAvatarUrl,
+    clientMessageId,
+    attachmentUrl,
+    attachmentName,
+    attachmentSize,
+    attachmentContentType,
     incidentId,
   );
   @override
@@ -11763,6 +11987,11 @@ class IncidentCommentDb extends DataClass
           other.authorName == this.authorName &&
           other.authorPosition == this.authorPosition &&
           other.authorAvatarUrl == this.authorAvatarUrl &&
+          other.clientMessageId == this.clientMessageId &&
+          other.attachmentUrl == this.attachmentUrl &&
+          other.attachmentName == this.attachmentName &&
+          other.attachmentSize == this.attachmentSize &&
+          other.attachmentContentType == this.attachmentContentType &&
           other.incidentId == this.incidentId);
 }
 
@@ -11776,6 +12005,11 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
   final Value<String?> authorName;
   final Value<String?> authorPosition;
   final Value<String?> authorAvatarUrl;
+  final Value<String?> clientMessageId;
+  final Value<String?> attachmentUrl;
+  final Value<String?> attachmentName;
+  final Value<int?> attachmentSize;
+  final Value<String?> attachmentContentType;
   final Value<int?> incidentId;
   const IncidentCommentsCompanion({
     this.backendId = const Value.absent(),
@@ -11787,6 +12021,11 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
     this.authorName = const Value.absent(),
     this.authorPosition = const Value.absent(),
     this.authorAvatarUrl = const Value.absent(),
+    this.clientMessageId = const Value.absent(),
+    this.attachmentUrl = const Value.absent(),
+    this.attachmentName = const Value.absent(),
+    this.attachmentSize = const Value.absent(),
+    this.attachmentContentType = const Value.absent(),
     this.incidentId = const Value.absent(),
   });
   IncidentCommentsCompanion.insert({
@@ -11799,6 +12038,11 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
     this.authorName = const Value.absent(),
     this.authorPosition = const Value.absent(),
     this.authorAvatarUrl = const Value.absent(),
+    this.clientMessageId = const Value.absent(),
+    this.attachmentUrl = const Value.absent(),
+    this.attachmentName = const Value.absent(),
+    this.attachmentSize = const Value.absent(),
+    this.attachmentContentType = const Value.absent(),
     this.incidentId = const Value.absent(),
   }) : createdAt = Value(createdAt),
        id = Value(id),
@@ -11813,6 +12057,11 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
     Expression<String>? authorName,
     Expression<String>? authorPosition,
     Expression<String>? authorAvatarUrl,
+    Expression<String>? clientMessageId,
+    Expression<String>? attachmentUrl,
+    Expression<String>? attachmentName,
+    Expression<int>? attachmentSize,
+    Expression<String>? attachmentContentType,
     Expression<int>? incidentId,
   }) {
     return RawValuesInsertable({
@@ -11825,6 +12074,12 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
       if (authorName != null) 'author_name': authorName,
       if (authorPosition != null) 'author_position': authorPosition,
       if (authorAvatarUrl != null) 'author_avatar_url': authorAvatarUrl,
+      if (clientMessageId != null) 'client_message_id': clientMessageId,
+      if (attachmentUrl != null) 'attachment_url': attachmentUrl,
+      if (attachmentName != null) 'attachment_name': attachmentName,
+      if (attachmentSize != null) 'attachment_size': attachmentSize,
+      if (attachmentContentType != null)
+        'attachment_content_type': attachmentContentType,
       if (incidentId != null) 'incident_id': incidentId,
     });
   }
@@ -11839,6 +12094,11 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
     Value<String?>? authorName,
     Value<String?>? authorPosition,
     Value<String?>? authorAvatarUrl,
+    Value<String?>? clientMessageId,
+    Value<String?>? attachmentUrl,
+    Value<String?>? attachmentName,
+    Value<int?>? attachmentSize,
+    Value<String?>? attachmentContentType,
     Value<int?>? incidentId,
   }) {
     return IncidentCommentsCompanion(
@@ -11851,6 +12111,12 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
       authorName: authorName ?? this.authorName,
       authorPosition: authorPosition ?? this.authorPosition,
       authorAvatarUrl: authorAvatarUrl ?? this.authorAvatarUrl,
+      clientMessageId: clientMessageId ?? this.clientMessageId,
+      attachmentUrl: attachmentUrl ?? this.attachmentUrl,
+      attachmentName: attachmentName ?? this.attachmentName,
+      attachmentSize: attachmentSize ?? this.attachmentSize,
+      attachmentContentType:
+          attachmentContentType ?? this.attachmentContentType,
       incidentId: incidentId ?? this.incidentId,
     );
   }
@@ -11885,6 +12151,23 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
     if (authorAvatarUrl.present) {
       map['author_avatar_url'] = Variable<String>(authorAvatarUrl.value);
     }
+    if (clientMessageId.present) {
+      map['client_message_id'] = Variable<String>(clientMessageId.value);
+    }
+    if (attachmentUrl.present) {
+      map['attachment_url'] = Variable<String>(attachmentUrl.value);
+    }
+    if (attachmentName.present) {
+      map['attachment_name'] = Variable<String>(attachmentName.value);
+    }
+    if (attachmentSize.present) {
+      map['attachment_size'] = Variable<int>(attachmentSize.value);
+    }
+    if (attachmentContentType.present) {
+      map['attachment_content_type'] = Variable<String>(
+        attachmentContentType.value,
+      );
+    }
     if (incidentId.present) {
       map['incident_id'] = Variable<int>(incidentId.value);
     }
@@ -11903,6 +12186,11 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
           ..write('authorName: $authorName, ')
           ..write('authorPosition: $authorPosition, ')
           ..write('authorAvatarUrl: $authorAvatarUrl, ')
+          ..write('clientMessageId: $clientMessageId, ')
+          ..write('attachmentUrl: $attachmentUrl, ')
+          ..write('attachmentName: $attachmentName, ')
+          ..write('attachmentSize: $attachmentSize, ')
+          ..write('attachmentContentType: $attachmentContentType, ')
           ..write('incidentId: $incidentId')
           ..write(')'))
         .toString();
@@ -26971,6 +27259,11 @@ typedef $$IncidentCommentsTableCreateCompanionBuilder =
       Value<String?> authorName,
       Value<String?> authorPosition,
       Value<String?> authorAvatarUrl,
+      Value<String?> clientMessageId,
+      Value<String?> attachmentUrl,
+      Value<String?> attachmentName,
+      Value<int?> attachmentSize,
+      Value<String?> attachmentContentType,
       Value<int?> incidentId,
     });
 typedef $$IncidentCommentsTableUpdateCompanionBuilder =
@@ -26984,6 +27277,11 @@ typedef $$IncidentCommentsTableUpdateCompanionBuilder =
       Value<String?> authorName,
       Value<String?> authorPosition,
       Value<String?> authorAvatarUrl,
+      Value<String?> clientMessageId,
+      Value<String?> attachmentUrl,
+      Value<String?> attachmentName,
+      Value<int?> attachmentSize,
+      Value<String?> attachmentContentType,
       Value<int?> incidentId,
     });
 
@@ -27077,6 +27375,31 @@ class $$IncidentCommentsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnFilters<String> get clientMessageId => $composableBuilder(
+    column: $table.clientMessageId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get attachmentUrl => $composableBuilder(
+    column: $table.attachmentUrl,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get attachmentName => $composableBuilder(
+    column: $table.attachmentName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get attachmentSize => $composableBuilder(
+    column: $table.attachmentSize,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get attachmentContentType => $composableBuilder(
+    column: $table.attachmentContentType,
+    builder: (column) => ColumnFilters(column),
+  );
+
   $$IncidentsTableFilterComposer get incidentId {
     final $$IncidentsTableFilterComposer composer = $composerBuilder(
       composer: this,
@@ -27155,6 +27478,31 @@ class $$IncidentCommentsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get clientMessageId => $composableBuilder(
+    column: $table.clientMessageId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get attachmentUrl => $composableBuilder(
+    column: $table.attachmentUrl,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get attachmentName => $composableBuilder(
+    column: $table.attachmentName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get attachmentSize => $composableBuilder(
+    column: $table.attachmentSize,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get attachmentContentType => $composableBuilder(
+    column: $table.attachmentContentType,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   $$IncidentsTableOrderingComposer get incidentId {
     final $$IncidentsTableOrderingComposer composer = $composerBuilder(
       composer: this,
@@ -27225,6 +27573,31 @@ class $$IncidentCommentsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get clientMessageId => $composableBuilder(
+    column: $table.clientMessageId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get attachmentUrl => $composableBuilder(
+    column: $table.attachmentUrl,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get attachmentName => $composableBuilder(
+    column: $table.attachmentName,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get attachmentSize => $composableBuilder(
+    column: $table.attachmentSize,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get attachmentContentType => $composableBuilder(
+    column: $table.attachmentContentType,
+    builder: (column) => column,
+  );
+
   $$IncidentsTableAnnotationComposer get incidentId {
     final $$IncidentsTableAnnotationComposer composer = $composerBuilder(
       composer: this,
@@ -27288,6 +27661,11 @@ class $$IncidentCommentsTableTableManager
                 Value<String?> authorName = const Value.absent(),
                 Value<String?> authorPosition = const Value.absent(),
                 Value<String?> authorAvatarUrl = const Value.absent(),
+                Value<String?> clientMessageId = const Value.absent(),
+                Value<String?> attachmentUrl = const Value.absent(),
+                Value<String?> attachmentName = const Value.absent(),
+                Value<int?> attachmentSize = const Value.absent(),
+                Value<String?> attachmentContentType = const Value.absent(),
                 Value<int?> incidentId = const Value.absent(),
               }) => IncidentCommentsCompanion(
                 backendId: backendId,
@@ -27299,6 +27677,11 @@ class $$IncidentCommentsTableTableManager
                 authorName: authorName,
                 authorPosition: authorPosition,
                 authorAvatarUrl: authorAvatarUrl,
+                clientMessageId: clientMessageId,
+                attachmentUrl: attachmentUrl,
+                attachmentName: attachmentName,
+                attachmentSize: attachmentSize,
+                attachmentContentType: attachmentContentType,
                 incidentId: incidentId,
               ),
           createCompanionCallback:
@@ -27312,6 +27695,11 @@ class $$IncidentCommentsTableTableManager
                 Value<String?> authorName = const Value.absent(),
                 Value<String?> authorPosition = const Value.absent(),
                 Value<String?> authorAvatarUrl = const Value.absent(),
+                Value<String?> clientMessageId = const Value.absent(),
+                Value<String?> attachmentUrl = const Value.absent(),
+                Value<String?> attachmentName = const Value.absent(),
+                Value<int?> attachmentSize = const Value.absent(),
+                Value<String?> attachmentContentType = const Value.absent(),
                 Value<int?> incidentId = const Value.absent(),
               }) => IncidentCommentsCompanion.insert(
                 backendId: backendId,
@@ -27323,6 +27711,11 @@ class $$IncidentCommentsTableTableManager
                 authorName: authorName,
                 authorPosition: authorPosition,
                 authorAvatarUrl: authorAvatarUrl,
+                clientMessageId: clientMessageId,
+                attachmentUrl: attachmentUrl,
+                attachmentName: attachmentName,
+                attachmentSize: attachmentSize,
+                attachmentContentType: attachmentContentType,
                 incidentId: incidentId,
               ),
           withReferenceMapper: (p0) => p0

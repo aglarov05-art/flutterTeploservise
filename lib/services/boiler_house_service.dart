@@ -95,9 +95,20 @@ class BoilerHouseService {
     return result;
   }
 
-  Future<BoilerHouseResponse> updateBoilerHouse(int id, BoilerHouseUpdate update, {String? ifUnmodifiedSince}) async {
-    final response = await _dio.put('/boiler-houses/$id', data: update.toJson(),
-        options: offlineWriteOptions(ifUnmodifiedSince: ifUnmodifiedSince));
+  Future<BoilerHouseResponse> updateBoilerHouse(
+    int id,
+    BoilerHouseUpdate update, {
+    String? ifUnmodifiedSince,
+    String? idempotencyKey,
+  }) async {
+    final response = await _dio.put(
+      '/boiler-houses/$id',
+      data: update.toJson(),
+      options: offlineWriteOptions(
+        idempotencyKey: idempotencyKey,
+        ifUnmodifiedSince: ifUnmodifiedSince,
+      ),
+    );
     final result = BoilerHouseResponse.fromJson(response.data);
     
     // Cache to local DB so map UI updates immediately on this device
@@ -106,9 +117,12 @@ class BoilerHouseService {
     return result;
   }
 
-  Future<void> deleteBoilerHouse(int id) async {
+  Future<void> deleteBoilerHouse(int id, {String? idempotencyKey}) async {
     try {
-      await _dio.delete('/boiler-houses/$id');
+      await _dio.delete(
+        '/boiler-houses/$id',
+        options: offlineWriteOptions(idempotencyKey: idempotencyKey),
+      );
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) {
         // Котельная уже удалена на сервере (например, с другого устройства)

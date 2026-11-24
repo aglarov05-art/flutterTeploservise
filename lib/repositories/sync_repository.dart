@@ -230,6 +230,11 @@ class SyncRepository {
       // displayName подхватит его.
       senderName: isStaff ? null : row.authorName,
       isSystemMessage: row.isSystemMessage,
+      clientMessageId: row.clientMessageId,
+      attachmentUrl: row.attachmentUrl,
+      attachmentName: row.attachmentName,
+      attachmentSize: row.attachmentSize,
+      attachmentContentType: row.attachmentContentType,
     );
   }
 
@@ -254,12 +259,45 @@ class SyncRepository {
             authorName: Value(_extractCommentAuthorName(comment)),
             authorPosition: Value(null),
             authorAvatarUrl: Value(comment.author?.avatarUrl),
+            clientMessageId: Value(comment.clientMessageId),
+            attachmentUrl: Value(comment.attachmentUrl),
+            attachmentName: Value(comment.attachmentName),
+            attachmentSize: Value(comment.attachmentSize),
+            attachmentContentType: Value(comment.attachmentContentType),
             id: comment.id.toString(),
           ),
           mode: InsertMode.insertOrReplace,
         );
       }
     });
+  }
+
+  /// Максимальный серверный ID комментария в чате инцидента (для catch-up `?after_id=`).
+  Future<int?> getMaxCommentId(int incidentId) async {
+    final row = await (_db.select(_db.incidentComments)
+          ..where((t) => t.incidentId.equals(incidentId) & t.backendId.isBiggerThanValue(0))
+          ..orderBy([(t) => OrderingTerm.desc(t.backendId)])
+          ..limit(1))
+        .getSingleOrNull();
+    return row?.backendId;
+  }
+
+  /// Сохраняет метку времени последней синхронизации чата инцидента (SWR).
+  Future<void> saveChatSyncedAt(int incidentId, DateTime at) async {
+    await _db.into(_db.syncMetadata).insertOnConflictUpdate(
+      SyncMetadataCompanion.insert(
+        syncKey: 'chat_synced_at_$incidentId',
+        lastQueriedAt: Value(at.toUtc()),
+      ),
+    );
+  }
+
+  /// Время последней загрузки/догрузки чата инцидента (для бейджа «данные от HH:mm»).
+  Future<DateTime?> getChatSyncedAt(int incidentId) async {
+    final row = await (_db.select(_db.syncMetadata)
+          ..where((t) => t.syncKey.equals('chat_synced_at_$incidentId')))
+        .getSingleOrNull();
+    return row?.lastQueriedAt;
   }
 
   /// Удаляет комментарий из локальной БД — чтобы он исчез из чата сразу,
