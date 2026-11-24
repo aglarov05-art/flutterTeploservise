@@ -16,7 +16,7 @@ import '../services/user_cache_service.dart';
 import '../services/user_service.dart';
 import '../utils/constants.dart';
 import '../utils/app_logger.dart';
-import '../utils/network_errors.dart';
+import '../utils/error_message_mapper.dart';
 
 part 'auth_providers.g.dart';
 
@@ -140,29 +140,26 @@ class Auth extends _$Auth {
         } catch (e) {
           logDebug('❌ [Auth] Refresh failed: $e');
           final status = e is DioException ? e.response?.statusCode : null;
-          final serverDidNotAnswer =
-              isNetworkError(e) || (status != null && status >= 500);
-          if (serverDidNotAnswer) {
-            // OFFLINE: сервер не ответил — сессия, возможно, жива. Токены
-            // НЕ стираем: при появлении сети AuthInterceptor обновит их сам.
+          // Разлогинивать ТОЛЬКО при подтверждённом 401 от сервера.
+          // Сетевой сбой / таймаут / 5xx оставляют сессию активной в офлайн-режиме!
+          if (status != 401) {
             final cachedUser = await UserCacheService.getCachedUser();
-            if (UserCacheService.hasOfflineAccess(cachedUser)) {
-              // Пользователю разрешена работа без сети — пускаем на
-              // кэшированных данных и правах. Права грузятся из кэша
-              // SharedPreferences (PermissionStateNotifier._loadCached).
-              logDebug('📴 [Auth] Offline start with cached session (${cachedUser!.username})');
+            final canContinueOffline = cachedUser != null &&
+                cachedUser.isActive &&
+                cachedUser.isBlocked != true;
+            if (canContinueOffline) {
+              logDebug('📴 [Auth] Offline start with cached session (${cachedUser.username})');
               state = state.copyWith(status: AuthStatus.authenticated, isLoading: false);
               _onAuthenticated();
               return;
             }
-            // Без offline-права войти нельзя, но и сессию не уничтожаем:
-            // с появлением сети следующий запуск обновит токен без пароля.
-            logDebug('📴 [Auth] Server unreachable, no offline access — login screen, tokens kept');
+            // Даже если кэша профиля ещё нет — токены НЕ стираем!
+            logDebug('📴 [Auth] Server unreachable at startup — keeping tokens');
             state = state.copyWith(
-              status: AuthStatus.unauthenticated,
+              status: AuthStatus.authenticated,
               isLoading: false,
-              errorMessage: 'Нет связи с сервером. Работа без интернета для вашей учётной записи не разрешена.',
             );
+            _onAuthenticated();
             return;
           }
         }
@@ -249,25 +246,11 @@ class Auth extends _$Auth {
       _onAuthenticated();
     } catch (e) {
       logDebug('🔥 [AuthProvider] Caught error: $e, type: ${e.runtimeType}');
-      String errorMessage = 'Произошла непредвиденная ошибка: $e';
-      
-      if (e is DioException) {
-        if (e.type == DioExceptionType.connectionTimeout || 
-            e.type == DioExceptionType.receiveTimeout ||
-            e.type == DioExceptionType.connectionError) {
-          errorMessage = 'Ошибка сети. Проверьте подключение к интернету.';
-        } else if (e.response != null) {
-          final statusCode = e.response!.statusCode;
-          if (statusCode == 401) {
-            errorMessage = 'Неверный логин или пароль.';
-          } else if (statusCode == 400) {
-            errorMessage = e.response?.data['detail'] ?? 'Неверный запрос.';
-          } else if (statusCode != null && statusCode >= 500) {
-            errorMessage = 'Ошибка сервера. Пожалуйста, попробуйте позже.';
-          } else {
-             errorMessage = 'Ошибка: ${e.response?.statusMessage}';
-          }
-        }
+      String errorMessage;
+      if (e is DioException && e.response?.statusCode == 401) {
+        errorMessage = 'Неверный логин или пароль.';
+      } else {
+        errorMessage = ErrorMessageMapper.map(e);
       }
 
       state = state.copyWith(

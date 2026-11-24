@@ -9,13 +9,24 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:path_provider/path_provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:uuid/uuid.dart';
+import '../database/database.dart';
 import '../models/permission_key.dart';
+import '../repositories/offline_outbox_repository.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
+import '../services/offline_cache_interceptor.dart';
+import '../services/offline_cache_store.dart';
+import '../services/outbox_sync_service.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/cp1251.dart';
+import '../utils/error_message_mapper.dart';
+import '../utils/gost_qr_builder.dart';
+import '../utils/network_errors.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/resilient_ui.dart';
+import '../widgets/sync_center_sheet.dart';
 import 'cashier_help_screen.dart';
 import 'pd_extra_screen.dart';
 import '../utils/pdf_qr.dart';
@@ -35,6 +46,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   List<Map<String, dynamic>> _xlsDetails = const [];
   bool _isLoading = true;
   String? _error;
+  bool _isNetworkError = false;
+  bool _servedFromCache = false;
+  DateTime? _cachedAt;
+  ProviderSubscription<AsyncValue<OutboxSyncActivity>>? _outboxSyncSub;
   /// id документов, у которых раскрыта расшифровка баланса в истории
   final Set<int> _expandedPeriods = {};
   /// Вид финансовой истории: true — по событиям (выписка), false — по месяцам.
@@ -46,17 +61,56 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   void initState() {
     super.initState();
     _loadDetails();
+    // Как только офлайн-очередь кассы дослала платежи на сервер, тихо
+    // перечитываем карточку: локальные оптимистичные записи заменяются серверными.
+    _outboxSyncSub = ref.listenManual<AsyncValue<OutboxSyncActivity>>(
+      outboxSyncActivityProvider,
+      (prev, next) {
+        final act = next.value;
+        if (act != null && !act.isSyncing && act.lastSyncedCount > 0 && mounted) {
+          _loadDetails(silent: true);
+        }
+      },
+    );
   }
 
-  Future<void> _loadDetails() async {
-    setState(() { _isLoading = true; _error = null; });
+  @override
+  void dispose() {
+    _outboxSyncSub?.close();
+    super.dispose();
+  }
+
+  Future<void> _loadDetails({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+        _isNetworkError = false;
+      });
+    }
     try {
       final dio = ref.read(dioProvider);
       final resp = await dio.get('/payment-documents/${widget.docId}/details');
-      setState(() { _details = resp.data; _isLoading = false; });
+      if (!mounted) return;
+      final fromCache = resp.extra[offlineCacheExtraKey] == true;
+      final savedAtRaw = resp.extra[offlineCacheSavedAtExtraKey]?.toString();
+      setState(() {
+        _details = Map<String, dynamic>.from(resp.data as Map);
+        _servedFromCache = fromCache;
+        _cachedAt = savedAtRaw != null ? DateTime.tryParse(savedAtRaw) : null;
+        _error = null;
+        _isNetworkError = false;
+        _isLoading = false;
+      });
       _loadXlsDetails();
     } catch (e) {
-      setState(() { _error = e.toString(); _isLoading = false; });
+      if (!mounted) return;
+      if (silent && _details != null) return;
+      setState(() {
+        _error = ErrorMessageMapper.map(e);
+        _isNetworkError = isNetworkError(e);
+        _isLoading = false;
+      });
     }
   }
 
@@ -87,6 +141,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       appBar: AppBar(
         title: const Text('Карточка документа'),
         actions: [
+          const CashierOutboxHeaderChip(),
           IosCircleIconButton(
             icon: Icons.help_outline_rounded,
             tooltip: 'Инструкция',
@@ -121,17 +176,22 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? IosEmptyState(
-                  icon: Icons.error_outline_rounded,
-                  iconColor: AppTheme.red(context),
-                  title: 'Ошибка загрузки',
-                  subtitle: _error!,
-                  action: FilledButton.icon(
-                    onPressed: _loadDetails,
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
-                    label: const Text('Повторить'),
-                  ),
-                )
+              ? (_isNetworkError
+                  ? OfflineEmptyStateCard(
+                      message: _error,
+                      onRetry: _loadDetails,
+                    )
+                  : IosEmptyState(
+                      icon: Icons.error_outline_rounded,
+                      iconColor: AppTheme.red(context),
+                      title: 'Не удалось загрузить документ',
+                      subtitle: _error!,
+                      action: FilledButton.icon(
+                        onPressed: _loadDetails,
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        label: const Text('Повторить'),
+                      ),
+                    ))
               : _buildContent(theme),
     );
   }
@@ -172,7 +232,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('❌ Ошибка формирования квитанции: $e'), backgroundColor: AppTheme.red(context)),
+        SnackBar(
+          content: Text('Не удалось сформировать квитанцию: ${ErrorMessageMapper.map(e)}'),
+          backgroundColor: AppTheme.red(context),
+        ),
       );
     }
   }
@@ -196,7 +259,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     if (!ok || !mounted) return;
 
     try {
-      await ref.read(dioProvider).delete('/payment-documents/${widget.docId}');
+      await ref.read(dioProvider).delete(
+        '/payment-documents/${widget.docId}',
+        options: Options(headers: {'Idempotency-Key': const Uuid().v4()}),
+      );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: const Text('✅ Документ удалён'), backgroundColor: AppTheme.green(context)),
@@ -205,7 +271,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('❌ Ошибка удаления: $e'), backgroundColor: AppTheme.red(context)),
+        SnackBar(
+          content: Text('Не удалось удалить документ: ${ErrorMessageMapper.map(e)}'),
+          backgroundColor: AppTheme.red(context),
+        ),
       );
     }
   }
@@ -229,12 +298,26 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   Widget _buildContent(ThemeData theme) {
     final d = _details!;
     final services = d['services'] as List? ?? [];
-    final totals = d['totals'] as Map<String, dynamic>? ?? {};
+    final totals = Map<String, dynamic>.from(d['totals'] as Map? ?? {});
+    final pendingOps =
+        ref.watch(outboxDocItemsProvider(widget.docId)).value ?? const <OfflineOutboxDb>[];
+
+    // Optimistic UI: учитываем локально принятые офлайн-платежи по этому документу
+    final pendingPaidSum = _pendingPaymentSum(pendingOps);
+    if (pendingPaidSum > 0.001) {
+      totals['paid'] = ((totals['paid'] as num?)?.toDouble() ?? 0.0) + pendingPaidSum;
+      totals['debt_end'] = ((totals['debt_end'] as num?)?.toDouble() ?? 0.0) - pendingPaidSum;
+    }
 
     return LayoutBuilder(builder: (context, constraints) {
       final isWide = constraints.maxWidth > 800;
       final padding = isWide ? 24.0 : 12.0;
 
+      final freshnessCard = _servedFromCache
+          ? OfflineFreshnessBadge(cachedAt: _cachedAt, onRefresh: _loadDetails)
+          : null;
+      final pendingOutboxCard =
+          pendingOps.isNotEmpty ? _buildPendingOutboxCard(theme, pendingOps) : null;
       final headerCard = _buildHeader(theme, d, totals, isWide);
       final residentCard = _buildResidentCard(theme, d);
       final tableCard = _buildServiceTable(theme, services, totals, isWide);
@@ -251,6 +334,11 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
             child: Center(
               child: IosAdaptiveBody(
                 child: Column(children: [
+                  ?freshnessCard,
+                  if (pendingOutboxCard != null) ...[
+                    pendingOutboxCard,
+                    const SizedBox(height: 10),
+                  ],
                   headerCard,
                   residentCard,
                   const SizedBox(height: 16),
@@ -286,6 +374,11 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
               child: ListView(
                 padding: EdgeInsets.all(padding),
                 children: [
+                  ?freshnessCard,
+                  if (pendingOutboxCard != null) ...[
+                    pendingOutboxCard,
+                    const SizedBox(height: 10),
+                  ],
                   headerCard,
                   residentCard,
                   const SizedBox(height: 12),
@@ -306,6 +399,103 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         );
       }
     });
+  }
+
+  double _pendingPaymentSum(List<OfflineOutboxDb> ops) {
+    var sum = 0.0;
+    for (final op in ops) {
+      if (op.operationType == OutboxOperationType.cashierPayment ||
+          op.operationType == OutboxOperationType.cashierPayAuto) {
+        sum += (op.amount ?? 0.0);
+      }
+    }
+    return sum;
+  }
+
+  /// Карточка Optimistic UI: платежи по этому документу, ожидающие отправки на сервер.
+  Widget _buildPendingOutboxCard(ThemeData theme, List<OfflineOutboxDb> ops) {
+    final cs = theme.colorScheme;
+    final hasError = ops.any((o) => o.status == OutboxStatus.failedNeedsReview);
+    final accentColor = hasError ? AppTheme.red(context) : AppTheme.orange(context);
+
+    return InkWell(
+      key: const Key('doc_pending_outbox_card'),
+      onTap: () => showSyncCenterSheet(context),
+      borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius),
+      child: IosGlassCard(
+        tintColor: accentColor,
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                IosSquircleIcon(
+                  icon: hasError
+                      ? Icons.sync_problem_rounded
+                      : Icons.schedule_rounded,
+                  color: accentColor,
+                  size: 30,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    hasError
+                        ? 'Операции требуют внимания (${ops.length})'
+                        : 'Ожидает отправки (${ops.length})',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                ),
+                IosStatusPill(
+                  label: hasError ? 'Ошибка отправки' : 'Ожидает отправки',
+                  color: accentColor,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            for (final op in ops)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Row(
+                  children: [
+                    Icon(
+                      op.status == OutboxStatus.failedNeedsReview
+                          ? Icons.error_outline_rounded
+                          : Icons.schedule_rounded,
+                      size: 14,
+                      color: op.status == OutboxStatus.failedNeedsReview
+                          ? AppTheme.red(context)
+                          : AppTheme.orange(context),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        op.title,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: cs.onSurface.withAlpha(220),
+                        ),
+                      ),
+                    ),
+                    Text(
+                      _formatDateTime(op.clientCreatedAt.toLocal().toIso8601String()),
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: cs.onSurface.withAlpha(140),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   // ═══════ Шапка документа ═══════
@@ -1131,9 +1321,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     required Color color,
     required Widget Function(BuildContext ctx, StateSetter setSheetState) bodyBuilder,
     required String actionLabel,
-    required VoidCallback onAction,
+    required Future<bool> Function() onAction,
     double initialSize = 0.6,
   }) {
+    var submitting = false;
     return showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1158,14 +1349,42 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
               padding: EdgeInsets.fromLTRB(16, 12, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
               child: Row(children: [
                 Expanded(child: OutlinedButton(
-                  onPressed: () => Navigator.pop(ctx),
+                  onPressed: submitting ? null : () => Navigator.pop(ctx),
                   child: const Text('Отмена'),
                 )),
                 const SizedBox(width: 10),
                 Expanded(flex: 2, child: FilledButton.icon(
-                  onPressed: () { Navigator.pop(ctx); onAction(); },
-                  icon: Icon(icon, size: 18),
-                  label: Text(actionLabel),
+                  key: const Key('cashier_sheet_submit_btn'),
+                  onPressed: submitting
+                      ? null
+                      : () async {
+                          // Блокируем повторное нажатие до завершения операции;
+                          // поля формы НЕ очищаются при ошибке — черновик сохраняется!
+                          setSheetState(() => submitting = true);
+                          bool shouldClose = false;
+                          try {
+                            shouldClose = await onAction();
+                          } finally {
+                            if (ctx.mounted) {
+                              if (shouldClose) {
+                                Navigator.pop(ctx);
+                              } else {
+                                setSheetState(() => submitting = false);
+                              }
+                            }
+                          }
+                        },
+                  icon: submitting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : Icon(icon, size: 18),
+                  label: Text(submitting ? 'Выполняется...' : actionLabel),
                   style: FilledButton.styleFrom(backgroundColor: color),
                 )),
               ]),
@@ -1490,7 +1709,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         apply(() {
           plan = null;
           planLoading = false;
-          planError = 'Не удалось рассчитать: $e';
+          planError = isNetworkError(e)
+              ? 'Нет связи для авторасчёта — оплатите в режиме «По услуге» или «Ручной ввод»'
+              : 'Не удалось рассчитать: ${ErrorMessageMapper.map(e)}';
         });
       }
     }
@@ -1540,7 +1761,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         apply(() {
           servicePlan = null;
           servicePlanLoading = false;
-          servicePlanError = 'Не удалось рассчитать: ${_errorDetail(e)}';
+          servicePlanError = isNetworkError(e)
+              ? 'Без сети предпросмотр месяцев недоступен, но оплату можно провести в очередь'
+              : 'Не удалось рассчитать: ${ErrorMessageMapper.map(e)}';
         });
       }
     }
@@ -1563,50 +1786,61 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       actionLabel: 'Оплатить',
       onAction: () async {
         final body = <String, dynamic>{};
+        double totalAmount = 0.0;
         if (payMode == _payModeService) {
-          // Одна услуга: сумма целиком на неё. Период не отправляем по той же
-          // причине, что и в режиме «одной суммой»: месяцы — результат
-          // зачёта внутри услуги, чек посчитает их по актуальным данным.
           final amount = double.tryParse(serviceAmountCtrl.text.replaceAll(',', '.'));
-          if (payService == null || amount == null || amount <= 0) return;
+          if (payService == null || amount == null || amount <= 0) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: const Text('Укажите услугу и сумму оплаты больше 0'),
+                  backgroundColor: AppTheme.orange(context),
+                ),
+              );
+            }
+            return false;
+          }
           body['paid_$payService'] = amount;
+          totalAmount = amount;
         } else if (payMode == _payModeSmart) {
           final dist = plan?['distribution'] as Map<String, dynamic>?;
-          if (dist == null || dist.isEmpty) return;
+          if (dist == null || dist.isEmpty) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: const Text('Дождитесь расчёта суммы или выберите режим «По услуге»'),
+                  backgroundColor: AppTheme.orange(context),
+                ),
+              );
+            }
+            return false;
+          }
           dist.forEach((key, value) {
             final v = (value as num?)?.toDouble() ?? 0;
-            if (v > 0) body[key] = v;
+            if (v > 0) {
+              body[key] = v;
+              totalAmount += v;
+            }
           });
-          // Период НЕ отправляем. Он нужен только как «назначение платежа»
-          // (ст. 319.1 ГК РФ) — осознанное указание жильца зачесть деньги в
-          // конкретный месяц вместо самого старого долга. В умном режиме
-          // такого указания нет: период в preview — это и есть результат
-          // FIFO, рассчитанный сервером.
-          //
-          // Отправлять его вредно по двум причинам:
-          //   * он ограничивает зачёт указанным диапазоном, а между preview
-          //     и нажатием «Оплатить» долг мог измениться (другой кассир,
-          //     импорт XLS) — устаревший диапазон направит деньги не туда;
-          //   * сохранённый период считается заявленным, и чек печатает
-          //     строку «Указано при оплате: …» на каждом обычном платеже.
-          //
-          // Без периода зачёт при чтении сам разложит деньги по FIFO — то
-          // есть ровно так, как показал preview, но уже по актуальным данным.
         } else {
           controllers.forEach((key, ctrl) {
             final val = double.tryParse(ctrl.text.replaceAll(',', '.'));
-            if (val != null && val > 0) body['paid_$key'] = val;
+            if (val != null && val > 0) {
+              body['paid_$key'] = val;
+              totalAmount += val;
+            }
           });
-          if (body.isEmpty) return;
-          // Период отправляем ТОЛЬКО если кассир осознанно включил
-          // «Зачесть строго в этот период». Пикеры выше служат ещё и для
-          // просмотра долга за диапазон, поэтому сами по себе они не
-          // означают назначение платежа.
-          //
-          // Раньше период уходил всегда — и заполненный по умолчанию
-          // («Период от» = оценка по площади и тарифу, «Период до» = период
-          // документа) становился «заявленным». Отсюда и чек «Оплачено за:
-          // Март — Сентябрь 2026», когда 630 ₽ закрыли ровно июнь.
+          if (body.isEmpty) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: const Text('Укажите хотя бы одну сумму оплаты больше 0'),
+                  backgroundColor: AppTheme.orange(context),
+                ),
+              );
+            }
+            return false;
+          }
           if (strictPeriod) {
             body['period_from'] = '${periodFrom.year}-${periodFrom.month.toString().padLeft(2, '0')}-01';
             body['period_to'] = '${periodTo.year}-${periodTo.month.toString().padLeft(2, '0')}-01';
@@ -1614,7 +1848,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         }
         if (noteCtrl.text.isNotEmpty) body['note'] = noteCtrl.text;
         body['payment_date'] = '${paymentDate.year}-${paymentDate.month.toString().padLeft(2, '0')}-${paymentDate.day.toString().padLeft(2, '0')}';
-        await _executeOperation('/payment-documents/${widget.docId}/pay', body, '💰 Оплата');
+        return _executeOperation(
+          '/payment-documents/${widget.docId}/pay',
+          body,
+          'Оплата',
+          operationType: OutboxOperationType.cashierPayment,
+          amount: totalAmount,
+        );
       },
       bodyBuilder: (ctx, setSheetState) {
         // В ручном режиме — подтянуть долг за estimated период, как раньше.
@@ -1854,15 +2094,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     );
   }
 
-  String _errorDetail(Object e) {
-    if (e is DioException) {
-      final data = e.response?.data;
-      if (data is Map && data['detail'] != null) return data['detail'].toString();
-      return e.message ?? e.toString();
-    }
-    return e.toString();
-  }
-
   Widget _advanceHint(BuildContext ctx) {
     final advance = _details?['advance'] as Map<String, dynamic>?;
     final available = (advance?['available'] as num?)?.toDouble() ?? 0;
@@ -2056,15 +2287,23 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       color: color,
       actionLabel: 'Применить',
       onAction: () async {
-        if (selectedService == null) return;
+        if (selectedService == null) return false;
         final amount = double.tryParse(amountCtrl.text.replaceAll(',', '.'));
-        if (amount == null || (!allowNegative && amount <= 0)) return;
-        await _executeOperation(endpoint, {
-          'service': selectedService,
-          'amount': amount,
-          if (noteCtrl.text.isNotEmpty) 'note': noteCtrl.text,
-          'payment_date': '${paymentDate.year}-${paymentDate.month.toString().padLeft(2, '0')}-${paymentDate.day.toString().padLeft(2, '0')}',
-        }, title);
+        if (amount == null || (!allowNegative && amount <= 0)) return false;
+        return _executeOperation(
+          endpoint,
+          {
+            'service': selectedService,
+            'amount': amount,
+            if (noteCtrl.text.isNotEmpty) 'note': noteCtrl.text,
+            'payment_date': '${paymentDate.year}-${paymentDate.month.toString().padLeft(2, '0')}-${paymentDate.day.toString().padLeft(2, '0')}',
+          },
+          title,
+          operationType: opType == 'recalc'
+              ? OutboxOperationType.cashierRecalc
+              : OutboxOperationType.cashierCharge,
+          amount: amount,
+        );
       },
       bodyBuilder: (ctx, setSheetState) => Column(mainAxisSize: MainAxisSize.min, children: [
         _serviceSelector(services, selectedService, (v) => setSheetState(() => selectedService = v)),
@@ -2096,12 +2335,18 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       actionLabel: 'Оплатить',
       onAction: () async {
         final amount = double.tryParse(amountCtrl.text.replaceAll(',', '.'));
-        if (amount == null || amount <= 0) return;
-        await _executeOperation('/payment-documents/${widget.docId}/pay-auto', {
-          'total_amount': amount,
-          if (noteCtrl.text.isNotEmpty) 'note': noteCtrl.text,
-          'payment_date': '${paymentDate.year}-${paymentDate.month.toString().padLeft(2, '0')}-${paymentDate.day.toString().padLeft(2, '0')}',
-        }, '🔄 Авто-оплата');
+        if (amount == null || amount <= 0) return false;
+        return _executeOperation(
+          '/payment-documents/${widget.docId}/pay-auto',
+          {
+            'total_amount': amount,
+            if (noteCtrl.text.isNotEmpty) 'note': noteCtrl.text,
+            'payment_date': '${paymentDate.year}-${paymentDate.month.toString().padLeft(2, '0')}-${paymentDate.day.toString().padLeft(2, '0')}',
+          },
+          'Авто-оплата',
+          operationType: OutboxOperationType.cashierPayAuto,
+          amount: amount,
+        );
       },
       bodyBuilder: (ctx, setSheetState) => Column(mainAxisSize: MainAxisSize.min, children: [
         IosGlassCard(
@@ -2156,22 +2401,28 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       initialSize: 0.85,
       actionLabel: 'Применить',
       onAction: () async {
-        if (selectedService == null || selectedField == null) return;
+        if (selectedService == null || selectedField == null) return false;
         final value = double.tryParse(valueCtrl.text.replaceAll(',', '.'));
-        if (value == null) return;
+        if (value == null) return false;
         if (noteCtrl.text.length < 3) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: const Text('Укажите причину (мин 3 символа)'),
             backgroundColor: AppTheme.red(context),
           ));
-          return;
+          return false;
         }
-        await _executeOperation('/payment-documents/${widget.docId}/correct', {
-          'service': selectedService,
-          'field': selectedField,
-          'value': value,
-          'note': noteCtrl.text,
-        }, '✏️ Корректировка');
+        return _executeOperation(
+          '/payment-documents/${widget.docId}/correct',
+          {
+            'service': selectedService,
+            'field': selectedField,
+            'value': value,
+            'note': noteCtrl.text,
+          },
+          'Корректировка',
+          operationType: OutboxOperationType.cashierCorrection,
+          amount: value,
+        );
       },
       bodyBuilder: (ctx, setSheetState) => Column(mainAxisSize: MainAxisSize.min, children: [
         _serviceSelector(services, selectedService, (v) => setSheetState(() => selectedService = v)),
@@ -2224,9 +2475,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       description: 'Будет отменена последняя операция. Значение вернётся к состоянию до неё.\n\nМаксимум 10 отмен подряд.',
       actionLabel: 'Да, отменить',
       onAction: () async {
+        final idemKey = const Uuid().v4();
         try {
           final dio = ref.read(dioProvider);
-          final resp = await dio.post('/payment-documents/${widget.docId}/undo');
+          final resp = await dio.post(
+            '/payment-documents/${widget.docId}/undo',
+            options: Options(headers: {'Idempotency-Key': idemKey}),
+          );
           final data = resp.data;
           final undone = data['undone_operation'];
           final remaining = data['undos_remaining'];
@@ -2236,7 +2491,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
               backgroundColor: AppTheme.orange(context), duration: const Duration(seconds: 4),
             ));
           }
-          await _loadDetails();
+          await _loadDetails(silent: true);
         } catch (e) {
           _showError(e);
         }
@@ -2252,9 +2507,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       description: 'Последняя отменённая операция будет восстановлена.',
       actionLabel: 'Да, вернуть',
       onAction: () async {
+        final idemKey = const Uuid().v4();
         try {
           final dio = ref.read(dioProvider);
-          final resp = await dio.post('/payment-documents/${widget.docId}/redo');
+          final resp = await dio.post(
+            '/payment-documents/${widget.docId}/redo',
+            options: Options(headers: {'Idempotency-Key': idemKey}),
+          );
           final data = resp.data;
           final restored = data['restored_operation'];
           if (mounted) {
@@ -2263,7 +2522,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
               backgroundColor: AppTheme.accent(context), duration: const Duration(seconds: 4),
             ));
           }
-          await _loadDetails();
+          await _loadDetails(silent: true);
         } catch (e) {
           _showError(e);
         }
@@ -2315,27 +2574,103 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
 
   void _showError(dynamic e) {
     if (!mounted) return;
-    String msg = 'Ошибка';
-    if (e is DioException && e.response?.data != null) {
-      msg = e.response!.data['detail'] ?? e.toString();
-    } else {
-      msg = e.toString();
-    }
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('❌ $msg'), backgroundColor: AppTheme.red(context)));
+    final msg = ErrorMessageMapper.map(e as Object);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), backgroundColor: AppTheme.red(context)),
+    );
   }
 
-  Future<void> _executeOperation(String endpoint, Map<String, dynamic> body, String label) async {
+  Future<bool> _executeOperation(
+    String endpoint,
+    Map<String, dynamic> body,
+    String label, {
+    required String operationType,
+    double? amount,
+  }) async {
+    final idemKey = const Uuid().v4();
+    final clientCreatedAt = DateTime.now().toUtc();
+    final payload = Map<String, dynamic>.from(body)
+      ..['client_tx_id'] = idemKey
+      ..['client_created_at'] = clientCreatedAt.toIso8601String();
+
     try {
       final dio = ref.read(dioProvider);
-      await dio.post(endpoint, data: body);
+      await dio.post(
+        endpoint,
+        data: payload,
+        options: Options(headers: {'Idempotency-Key': idemKey}),
+      );
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('✅ $label выполнена'), backgroundColor: AppTheme.green(context)));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('✅ $label выполнена'),
+            backgroundColor: AppTheme.green(context),
+          ),
+        );
       }
-      await _loadDetails();
+      await _loadDetails(silent: true);
+      return true;
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('❌ Ошибка: $e'), backgroundColor: AppTheme.red(context)));
+      // Если интернета нет или сервер не ответил после быстрых ретраев —
+      // атомарно сохраняем операцию в персистентную очередь offline_outbox
+      // с тем же самым Idempotency-Key.
+      if (isNetworkError(e)) {
+        final scope = ref.read(outboxActorScopeProvider);
+        final accNum = _details?['account_number']?.toString() ?? '';
+        final amountText = amount != null ? '${_fmt(amount)} ₽' : '';
+        final humanTitle = [
+          label,
+          if (amountText.isNotEmpty) amountText,
+          if (accNum.isNotEmpty) 'л/с $accNum',
+        ].join(' · ');
+
+        await ref.read(offlineOutboxRepositoryProvider).enqueue(
+              organizationId: scope.organizationId,
+              userId: scope.userId,
+              idempotencyKey: idemKey,
+              operationType: operationType,
+              title: humanTitle,
+              endpoint: endpoint,
+              method: 'POST',
+              payload: payload,
+              clientCreatedAt: clientCreatedAt,
+              docId: widget.docId,
+              amount: amount,
+              accountNumber: accNum.isNotEmpty ? accNum : null,
+            );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text(
+                'Связи нет — платёж сохранён в очередь на устройстве и '
+                'отправится автоматически, как только появится интернет',
+              ),
+              backgroundColor: AppTheme.orange(context),
+              duration: const Duration(seconds: 5),
+              action: SnackBarAction(
+                label: 'Очередь',
+                textColor: Colors.white,
+                onPressed: () {
+                  if (mounted) showSyncCenterSheet(context);
+                },
+              ),
+            ),
+          );
+        }
+        return true;
       }
+
+      // Бизнес-ошибка сервера (400/403/404/422) — не закрываем лист и не
+      // очищаем поля формы!
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(ErrorMessageMapper.map(e)),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
+      return false;
     }
   }
 
@@ -2345,62 +2680,96 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     final d = _details;
     if (d == null) return;
 
-    // Загружаем данные чека с backend
+    // Учитываем локально принятые офлайн-платежи, ожидающие отправки в очереди.
+    final pendingOps =
+        ref.read(outboxDocItemsProvider(widget.docId)).value ?? const <OfflineOutboxDb>[];
+    final pendingPaidSum = _pendingPaymentSum(pendingOps);
+
+    // Загружаем данные чека с backend; при отсутствии сети — строим офлайн
+    // на базе кэшированных реквизитов организации (включая банковский QR по ГОСТ).
     Map<String, dynamic>? receiptData;
     try {
       final dio = ref.read(dioProvider);
       final resp = await dio.get('/payment-documents/${widget.docId}/receipt-data');
-      receiptData = resp.data as Map<String, dynamic>;
-    } catch (e) {
-      // Fallback — используем локальные данные
+      if (resp.data is Map) {
+        receiptData = Map<String, dynamic>.from(resp.data as Map);
+      }
+    } catch (_) {
       receiptData = null;
     }
 
+    Map<String, dynamic>? cachedOrg;
+    if (receiptData == null) {
+      cachedOrg = await ref.read(offlineCacheStoreProvider).getDefaultOrgRequisites();
+    }
+
     final services = (receiptData?['services'] ?? d['services']) as List? ?? [];
-    final totalPaid = (receiptData?['total_paid'] as num?)?.toDouble() ??
+    final serverTotalPaid = (receiptData?['total_paid'] as num?)?.toDouble() ??
         services.fold<double>(0, (sum, s) => sum + ((s['paid'] as num?)?.toDouble() ?? 0));
+    final totalPaid = serverTotalPaid + pendingPaidSum;
     final totalDebt = (receiptData?['total_debt'] as num?)?.toDouble() ??
         services.fold<double>(0, (sum, s) => sum + ((s['debt_end'] as num?)?.toDouble() ?? 0));
-    final qrString = receiptData?['qr_string'] as String?;
-    // CP1251 байты QR-строки в base64 — передаются в QR-генератор
-    // напрямую, чтобы банки (Сбербанк и др.) читали кириллицу.
-    final qrBytesB64 = receiptData?['qr_bytes'] as String?;
-    // Почему QR не сформирован — текстом кассиру. Локальный fallback убран:
-    // он собирал строку без получателя (Name/PersonalAcc/BankName/BIC/
-    // CorrespAcc по ГОСТ Р 56042-2014), жилец её сканировал, и оплата не
-    // проходила. Лучше честно сказать, что не заполнены реквизиты.
-    final qrError = receiptData?['qr_error'] as String?
-        ?? (receiptData == null ? 'Данные чека недоступны — QR-код не сформирован' : null);
-    // Период оплаты считает бэкенд (_build_payment_period_lines) — единственный
-    // источник правды. Раньше надпись собиралась в трёх местах (этот диалог,
-    // PDF и period_summary), каждое по-своему, и периоды расходились.
+
+    final cardDebt = (d['totals'] as Map?)?['debt_end'] as num? ?? 0;
+    final rawEffectiveDebt = receiptData != null
+        ? totalDebt
+        : (cardDebt > 0.01 ? cardDebt.toDouble() : 0.0);
+    final effectiveDebt = (rawEffectiveDebt - pendingPaidSum).clamp(0.0, double.infinity);
+
+    String? qrString = receiptData?['qr_string'] as String?;
+    String? qrBytesB64 = receiptData?['qr_bytes'] as String?;
+    String? qrError = receiptData?['qr_error'] as String?;
+
+    // Офлайн-сборка банковского QR (ГОСТ Р 56042-2014, ST00011, CP1251)
+    // из кэшированных реквизитов организации.
+    if (receiptData == null || (pendingPaidSum > 0.01 && effectiveDebt > 0.01)) {
+      final orgSource = (receiptData?['org'] as Map<String, dynamic>?) ?? cachedOrg;
+      if (effectiveDebt > 0.01) {
+        final offlineQr = GostQrBuilder.build(
+          orgRequisites: orgSource,
+          accountNumber: (receiptData?['account_number'] ?? d['account_number'] ?? '').toString(),
+          amountRub: effectiveDebt,
+          periodDateIso: (receiptData?['period_date'] ?? d['period_date'])?.toString(),
+        );
+        if (offlineQr.isValid) {
+          qrString = offlineQr.qrString;
+          qrBytesB64 = offlineQr.qrBytesBase64;
+          qrError = null;
+        } else {
+          qrString = null;
+          qrBytesB64 = null;
+          qrError = offlineQr.error;
+        }
+      }
+    }
+
     final periodLines = (receiptData?['payment_period_lines'] as List? ?? [])
         .cast<Map<String, dynamic>>();
-    // Списание перерасчётом — отдельным блоком: оно бывает и БЕЗ оплаты, а
-    // тогда periodLines пусты. Без этой строки долг «уменьшается сам собой».
     final recalcLines = (receiptData?['recalc_lines'] as List? ?? [])
         .cast<Map<String, dynamic>>();
-    // За какие месяцы оплачена КАЖДАЯ услуга — считает бэкенд внутри услуги
-    // (оплата «по услуге»: жилец гасит, например, только техобслуживание).
     final servicePeriods = <String, String>{
       for (final l in (receiptData?['service_payment_lines'] as List? ?? []).cast<Map>())
         if ((l['periods'] as String? ?? '').isNotEmpty) l['key'] as String: l['periods'] as String,
     };
-    // Периоды, за которые долг остался (уже сгруппированы бэкендом).
     final debtPeriodLabel = receiptData?['debt_period_label'] as String? ?? '';
     final overpayment = (receiptData?['overpayment'] as num?)?.toDouble() ?? 0;
-    final org = receiptData?['org'] as Map<String, dynamic>? ?? {};
+    final org = (receiptData?['org'] as Map<String, dynamic>?) ??
+        (cachedOrg != null
+            ? {
+                'name': cachedOrg['org_name'] ?? cachedOrg['name'] ?? '',
+                'bank_name': cachedOrg['bank_name'] ?? '',
+                'bik': cachedOrg['bik'] ?? '',
+                'account_number': cachedOrg['account_number'] ?? '',
+                'corr_account': cachedOrg['corr_account'] ?? '',
+                'inn': cachedOrg['inn'] ?? '',
+                'kpp': cachedOrg['kpp'] ?? '',
+              }
+            : <String, dynamic>{});
     final periodLabel = receiptData?['period_label'] as String? ?? _formatPeriod(d['period_date']);
 
-    // Долг из карточки документа (fallback если receipt-data недоступен)
-    final cardDebt = (d['totals'] as Map?)?['debt_end'] as num? ?? 0;
-    final effectiveDebt = receiptData != null
-        ? totalDebt
-        : (cardDebt > 0.01 ? cardDebt.toDouble() : 0.0);
-    // Сумма в QR — та же, что в строке «Остаток долга»: иначе чек спорит сам
-    // с собой. Раньше QR показывался по totalDebt, а текст по effectiveDebt,
-    // и при расхождении QR просто исчезал при наличии долга.
-    final qrAmount = (receiptData?['qr_amount'] as num?)?.toDouble() ?? effectiveDebt;
+    final qrAmount = pendingPaidSum > 0.01
+        ? effectiveDebt
+        : ((receiptData?['qr_amount'] as num?)?.toDouble() ?? effectiveDebt);
 
     final hasData = totalPaid > 0.01 || effectiveDebt > 0.01 || overpayment > 0.01;
 
@@ -2970,7 +3339,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('❌ Ошибка генерации PDF: $e'), backgroundColor: AppTheme.red(context)),
+          SnackBar(
+            content: Text('Не удалось сформировать PDF: ${ErrorMessageMapper.map(e)}'),
+            backgroundColor: AppTheme.red(context),
+          ),
         );
       }
     }
@@ -2994,99 +3366,162 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   // ═══════ История операций ═══════
 
   void _showHistory() async {
+    List<Map<String, dynamic>> serverOps = [];
     try {
       final dio = ref.read(dioProvider);
       final resp = await dio.get('/payment-documents/${widget.docId}/operations');
-      final ops = resp.data['operations'] as List? ?? [];
-
-      if (!mounted) return;
-      showModalBottomSheet(
-        context: context,
-        isScrollControlled: true,
-        backgroundColor: Colors.transparent,
-        builder: (ctx) => DraggableScrollableSheet(
-          initialChildSize: 0.75,
-          maxChildSize: 0.95,
-          expand: false,
-          builder: (ctx, scroll) => Container(
-            decoration: BoxDecoration(
-              color: Theme.of(ctx).scaffoldBackgroundColor,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
-            ),
-            child: Column(children: [
-              IosSheetHeader(
-                title: 'История операций',
-                subtitle: 'Всего записей: ${ops.length}',
-                icon: Icons.history_rounded,
-                iconColor: AppTheme.systemPurple,
-              ),
-              Expanded(
-                child: ops.isEmpty
-                    ? const IosEmptyState(
-                        icon: Icons.history_rounded,
-                        iconColor: AppTheme.systemPurple,
-                        title: 'Нет операций',
-                        subtitle: 'Все изменения по документу будут отображаться здесь',
-                      )
-                    : ListView.separated(
-                        controller: scroll,
-                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
-                        separatorBuilder: (_, _) => const SizedBox(height: 8),
-                        itemCount: ops.length,
-                        itemBuilder: (ctx, i) => _buildHistoryItem(ops[i] as Map<String, dynamic>),
-                      ),
-              ),
-            ]),
-          ),
-        ),
-      );
+      serverOps = ((resp.data['operations'] as List?) ?? const [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
     } catch (e) {
-      _showError(e);
+      // Если сети нет, но есть локальные операции в очереди — показываем их!
+      final localOnly =
+          ref.read(outboxDocItemsProvider(widget.docId)).value ?? const <OfflineOutboxDb>[];
+      if (!isNetworkError(e) || localOnly.isEmpty) {
+        _showError(e);
+        return;
+      }
     }
+
+    // Мержим локальные ожидающие операции из offline_outbox и убираем дубли
+    // по client_tx_id == idempotencyKey.
+    final serverTxIds = {
+      for (final op in serverOps)
+        if (op['client_tx_id'] != null) op['client_tx_id'].toString(),
+    };
+    final localPending =
+        ref.read(outboxDocItemsProvider(widget.docId)).value ?? const <OfflineOutboxDb>[];
+    final mergedOps = <Map<String, dynamic>>[
+      for (final item in localPending.reversed)
+        if (!serverTxIds.contains(item.idempotencyKey))
+          {
+            'id': -item.id,
+            'operation_type': item.operationType == OutboxOperationType.cashierPayment ||
+                    item.operationType == OutboxOperationType.cashierPayAuto
+                ? 'payment'
+                : item.operationType,
+            'operation_label': item.status == OutboxStatus.failedNeedsReview
+                ? 'Ошибка отправки'
+                : 'Ожидает отправки',
+            'service_label': item.title,
+            'amount': item.amount ?? 0.0,
+            'is_undone': false,
+            'note': item.lastErrorRu ?? 'Сохранено на устройстве до появления сети',
+            'created_at': item.clientCreatedAt.toLocal().toIso8601String(),
+            '_is_local_outbox': true,
+            '_outbox_failed': item.status == OutboxStatus.failedNeedsReview,
+          },
+      ...serverOps,
+    ];
+
+    if (!mounted) return;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => DraggableScrollableSheet(
+        initialChildSize: 0.75,
+        maxChildSize: 0.95,
+        expand: false,
+        builder: (ctx, scroll) => Container(
+          decoration: BoxDecoration(
+            color: Theme.of(ctx).scaffoldBackgroundColor,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
+          ),
+          child: Column(children: [
+            IosSheetHeader(
+              title: 'История операций',
+              subtitle: 'Всего записей: ${mergedOps.length}',
+              icon: Icons.history_rounded,
+              iconColor: AppTheme.systemPurple,
+            ),
+            Expanded(
+              child: mergedOps.isEmpty
+                  ? const IosEmptyState(
+                      icon: Icons.history_rounded,
+                      iconColor: AppTheme.systemPurple,
+                      title: 'Нет операций',
+                      subtitle: 'Все изменения по документу будут отображаться здесь',
+                    )
+                  : ListView.separated(
+                      controller: scroll,
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
+                      separatorBuilder: (_, _) => const SizedBox(height: 8),
+                      itemCount: mergedOps.length,
+                      itemBuilder: (ctx, i) => _buildHistoryItem(mergedOps[i]),
+                    ),
+            ),
+          ]),
+        ),
+      ),
+    );
   }
 
   Widget _buildHistoryItem(Map<String, dynamic> op) {
     final cs = Theme.of(context).colorScheme;
     final red = AppTheme.red(context);
     final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
     final amount = op['amount'] as num? ?? 0;
     final isPositive = amount >= 0;
     final isUndone = op['is_undone'] == true;
-    final color = _opColor(op['operation_type']);
+    final isLocalOutbox = op['_is_local_outbox'] == true;
+    final isLocalFailed = op['_outbox_failed'] == true;
+    final color = isLocalOutbox
+        ? (isLocalFailed ? red : orange)
+        : _opColor(op['operation_type']);
 
     return Opacity(
       opacity: isUndone ? 0.6 : 1.0,
       child: IosGlassCard(
+        tintColor: isLocalOutbox ? color : null,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         child: Row(children: [
           IosSquircleIcon(
-            icon: _opIconData(op['operation_type']),
+            icon: isLocalOutbox
+                ? (isLocalFailed ? Icons.error_outline_rounded : Icons.schedule_rounded)
+                : _opIconData(op['operation_type']),
             color: isUndone ? cs.onSurface.withAlpha(120) : color,
             size: 34,
           ),
           const SizedBox(width: 10),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(
-              '${op['operation_label']} — ${op['service_label']}${isUndone ? ' (ОТМЕНЕНО)' : ''}',
-              style: TextStyle(
-                fontSize: 13.5, fontWeight: FontWeight.w600,
-                decoration: isUndone ? TextDecoration.lineThrough : null,
-                color: isUndone ? cs.onSurface.withAlpha(135) : cs.onSurface,
+            Row(children: [
+              Expanded(
+                child: Text(
+                  isLocalOutbox
+                      ? '${op['service_label']}'
+                      : '${op['operation_label']} — ${op['service_label']}${isUndone ? ' (ОТМЕНЕНО)' : ''}',
+                  style: TextStyle(
+                    fontSize: 13.5, fontWeight: FontWeight.w600,
+                    decoration: isUndone ? TextDecoration.lineThrough : null,
+                    color: isUndone ? cs.onSurface.withAlpha(135) : cs.onSurface,
+                  ),
+                ),
               ),
-            ),
+              if (isLocalOutbox) ...[
+                const SizedBox(width: 6),
+                IosStatusPill(
+                  label: isLocalFailed ? 'Ошибка отправки' : 'Ожидает отправки',
+                  color: color,
+                ),
+              ],
+            ]),
             const SizedBox(height: 2),
             Text(
               '${isPositive ? '+' : ''}${amount.toStringAsFixed(2)} ₽ · ${_formatDateTime(op['created_at'])}${op['note'] != null ? '\n${op['note']}' : ''}',
               style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(140), height: 1.38),
             ),
           ])),
-          const SizedBox(width: 8),
-          Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Text(_fmt(op['old_debt_end']), style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(130))),
-            Icon(Icons.arrow_downward_rounded, size: 11, color: cs.onSurface.withAlpha(100)),
-            Text(_fmt(op['new_debt_end']), style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700,
-              color: isUndone ? cs.onSurface.withAlpha(130) : ((op['new_debt_end'] ?? 0) > 0 ? red : green))),
-          ]),
+          if (!isLocalOutbox) ...[
+            const SizedBox(width: 8),
+            Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Text(_fmt(op['old_debt_end']), style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(130))),
+              Icon(Icons.arrow_downward_rounded, size: 11, color: cs.onSurface.withAlpha(100)),
+              Text(_fmt(op['new_debt_end']), style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700,
+                color: isUndone ? cs.onSurface.withAlpha(130) : ((op['new_debt_end'] ?? 0) > 0 ? red : green))),
+            ]),
+          ],
         ]),
       ),
     );

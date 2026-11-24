@@ -8,11 +8,16 @@ import 'package:file_picker/file_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/permission_key.dart';
+import '../repositories/offline_outbox_repository.dart';
 import '../services/base_api_service.dart';
 import '../services/offline_cache_interceptor.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
+import '../utils/network_errors.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/resilient_ui.dart';
+import '../widgets/sync_center_sheet.dart';
 import 'cashier_detail_screen.dart';
 import 'cashier_help_screen.dart';
 
@@ -232,6 +237,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   List<Map<String, dynamic>> _documents = [];
   bool _isLoading = true;
   String? _error;
+  bool _isNetworkError = false;
+  bool _servedFromCache = false;
+  DateTime? _cachedAt;
   int _totalCount = 0;
 
   // Поиск и фильтры
@@ -328,13 +336,17 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   Future<void> _loadDocuments() async {
-    setState(() { _isLoading = true; _error = null; });
+    setState(() {
+      _isLoading = true;
+      _error = null;
+      _isNetworkError = false;
+    });
 
     try {
       final dio = ref.read(dioProvider);
       final params = _buildQueryParams();
       params['limit'] = 200;
-      
+
       final response = await dio.get(
         '/payment-documents/',
         queryParameters: params,
@@ -343,18 +355,29 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
       if (response.statusCode == 200) {
         final data = response.data as Map<String, dynamic>;
+        final fromCache = response.extra[offlineCacheExtraKey] == true;
+        final savedAtRaw = response.extra[offlineCacheSavedAtExtraKey]?.toString();
         setState(() {
           _documents = (data['items'] as List).cast<Map<String, dynamic>>();
           _totalCount = data['total'] ?? _documents.length;
+          _servedFromCache = fromCache;
+          _cachedAt = savedAtRaw != null ? DateTime.tryParse(savedAtRaw) : null;
           _isLoading = false;
         });
       } else {
-        setState(() { _error = 'Ошибка: ${response.statusCode}'; _isLoading = false; });
+        setState(() {
+          _error = ErrorMessageMapper.genericFallback;
+          _isLoading = false;
+        });
       }
     } catch (e) {
-      setState(() { _error = 'Ошибка: $e'; _isLoading = false; });
+      setState(() {
+        _error = ErrorMessageMapper.map(e);
+        _isNetworkError = isNetworkError(e);
+        _isLoading = false;
+      });
     }
-    
+
     _loadStatistics();
   }
 
@@ -1380,6 +1403,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       appBar: AppBar(
         title: const Text('Платежные документы'),
         actions: [
+          const CashierOutboxHeaderChip(),
           if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountCreate)) ...[
             IosCircleIconButton(
               icon: Icons.add_rounded,
@@ -1441,6 +1465,67 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                // ═══ Плашка актуальности кэша и промежуточный итог офлайн-смены ═══
+                if (_servedFromCache)
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(horizontalPad, 8, horizontalPad, 0),
+                    child: OfflineFreshnessBadge(
+                      cachedAt: _cachedAt,
+                      onRefresh: _loadDocuments,
+                    ),
+                  ),
+                Builder(builder: (ctx) {
+                  final outbox = ref.watch(outboxSummaryProvider).value ?? const OutboxSummary();
+                  if (outbox.isEmpty) return const SizedBox.shrink();
+                  final color = outbox.hasProblems ? AppTheme.red(ctx) : AppTheme.orange(ctx);
+                  final sumStr = outbox.pendingAmount > 0
+                      ? ' · ${outbox.pendingAmount.toStringAsFixed(2).replaceAll(RegExp(r'\.?0+$'), '')} ₽'
+                      : '';
+                  return Padding(
+                    padding: EdgeInsets.fromLTRB(horizontalPad, 8, horizontalPad, 0),
+                    child: InkWell(
+                      onTap: () => showSyncCenterSheet(ctx),
+                      borderRadius: BorderRadius.circular(14),
+                      child: IosGlassCard(
+                        tintColor: color,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                        child: Row(
+                          children: [
+                            Icon(
+                              outbox.hasProblems
+                                  ? Icons.sync_problem_rounded
+                                  : Icons.schedule_rounded,
+                              size: 16,
+                              color: color,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                outbox.hasProblems
+                                    ? 'Очередь кассы: ошибок ${outbox.failedNeedsReview}, всего ${outbox.unsynced}$sumStr'
+                                    : 'Ожидает отправки в кассе: ${outbox.unsynced}$sumStr',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: Theme.of(ctx).colorScheme.onSurface,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              'Открыть',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: color,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+
                 // ═══ Поиск ═══
                 Padding(
                   padding: EdgeInsets.fromLTRB(horizontalPad, 10, horizontalPad, 6),
@@ -1469,17 +1554,22 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                   child: _isLoading
                       ? const Center(child: CircularProgressIndicator())
                       : _error != null
-                          ? IosEmptyState(
-                              icon: Icons.error_outline_rounded,
-                              iconColor: AppTheme.red(context),
-                              title: 'Ошибка загрузки',
-                              subtitle: _error!,
-                              action: FilledButton.icon(
-                                icon: const Icon(Icons.refresh_rounded, size: 18),
-                                label: const Text('Повторить'),
-                                onPressed: _loadDocuments,
-                              ),
-                            )
+                          ? (_isNetworkError
+                              ? OfflineEmptyStateCard(
+                                  message: _error,
+                                  onRetry: _loadDocuments,
+                                )
+                              : IosEmptyState(
+                                  icon: Icons.error_outline_rounded,
+                                  iconColor: AppTheme.red(context),
+                                  title: 'Не удалось загрузить документы',
+                                  subtitle: _error!,
+                                  action: FilledButton.icon(
+                                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                                    label: const Text('Повторить'),
+                                    onPressed: _loadDocuments,
+                                  ),
+                                ))
                           : _documents.isEmpty
                               ? IosEmptyState(
                                   icon: Icons.search_off_rounded,

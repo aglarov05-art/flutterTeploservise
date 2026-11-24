@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/chat_read_service.dart';
 import '../utils/app_theme.dart';
-import '../widgets/connectivity_banner.dart';
 import '../widgets/ios_ui.dart';
 import 'incident_list_screen.dart';
 import 'map_screen.dart';
@@ -39,16 +38,9 @@ class _MainTabsScreenState extends ConsumerState<MainTabsScreen> {
     final accent = AppTheme.accent(context);
 
     return Scaffold(
-      body: Column(
-        children: [
-          const ConnectivityBanner(includeTopPadding: true),
-          Expanded(
-            child: IndexedStack(
-              index: _currentIndex,
-              children: _screens,
-            ),
-          ),
-        ],
+      body: IndexedStack(
+        index: _currentIndex,
+        children: _screens,
       ),
       bottomNavigationBar: Container(
         decoration: BoxDecoration(

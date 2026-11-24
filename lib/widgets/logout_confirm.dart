@@ -1,18 +1,23 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/pending_count_provider.dart';
+import '../repositories/offline_outbox_repository.dart';
 import '../utils/app_theme.dart';
 import 'ios_ui.dart';
+import 'sync_center_sheet.dart';
 
-/// Подтверждение выхода в стиле iOS 27.2.1.
+/// Подтверждение выхода с финансовой защитой очереди кассы (`offline_outbox`).
 ///
-/// OFFLINE: при выходе неотправленные изменения удаляются (иначе они ушли
-/// бы на сервер от имени следующего пользователя). Если такие есть —
-/// предупреждаем, сколько именно пропадёт.
+/// - Обычные `pending_changes` при выходе удаляются (предупреждаем).
+/// - `offline_outbox` кассы НЕ удаляется при выходе (при повторном входе под
+///   тем же пользователем и организацией очередь восстановится), но кассир
+///   получает явное предупреждение, чтобы не оставить платежи неотправленными.
 Future<bool> confirmLogout(BuildContext context, WidgetRef ref) async {
   final unsynced = ref.read(pendingCountsProvider).value?.unsynced ?? 0;
+  final outbox = ref.read(outboxSummaryProvider).value ?? const OutboxSummary();
   final scheme = Theme.of(context).colorScheme;
   final danger = AppTheme.red(context);
+  final orange = AppTheme.orange(context);
 
   final confirmed = await showDialog<bool>(
     context: context,
@@ -36,6 +41,23 @@ Future<bool> confirmLogout(BuildContext context, WidgetRef ref) async {
             'Вы уверены, что хотите выйти из аккаунта?',
             style: TextStyle(color: scheme.onSurface.withAlpha(190), fontSize: 14.5),
           ),
+          if (outbox.unsynced > 0) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: orange.withAlpha(24),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: orange.withAlpha(85)),
+              ),
+              child: Text(
+                'В очереди кассы есть неотправленные платежи: ${outbox.unsynced}. '
+                'Они НЕ будут удалены и восстановятся при повторном входе под вашим '
+                'аккаунтом, но рекомендуем отправить их на сервер до выхода.',
+                style: TextStyle(color: orange, fontSize: 13, height: 1.35),
+              ),
+            ),
+          ],
           if (unsynced > 0) ...[
             const SizedBox(height: 12),
             Container(
@@ -60,6 +82,14 @@ Future<bool> confirmLogout(BuildContext context, WidgetRef ref) async {
           onPressed: () => Navigator.pop(ctx, false),
           child: const Text('Отмена'),
         ),
+        if (outbox.unsynced > 0)
+          FilledButton.tonal(
+            onPressed: () {
+              Navigator.pop(ctx, false);
+              showSyncCenterSheet(context);
+            },
+            child: const Text('Открыть очередь'),
+          ),
         FilledButton(
           style: FilledButton.styleFrom(backgroundColor: danger),
           onPressed: () => Navigator.pop(ctx, true),

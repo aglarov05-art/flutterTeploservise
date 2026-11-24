@@ -2,28 +2,26 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/connectivity_provider.dart';
-import '../providers/offline_edit_permission.dart';
 import '../providers/pending_count_provider.dart';
+import '../repositories/offline_outbox_repository.dart';
 import '../screens/sync_queue_screen.dart';
-import '../services/offline_cache_service.dart';
+import '../services/outbox_sync_service.dart';
+import '../services/server_reachability_service.dart';
 import '../services/sync_worker.dart';
+import 'sync_center_sheet.dart';
 
-/// Баннер статуса подключения, аналогичный iOS WriteAccessController.
+/// Глобальная тонкая панель статуса связи (над контентом, не перекрывает кнопки).
 ///
-/// Варианты:
-/// - **Красный**: «Нет интернета — изменения временно недоступны»
-///   (пользователь НЕ имеет права редактировать оффлайн)
-/// - **Оранжевый**: «Нет интернета — изменения сохраняются локально»
-///   (пользователь ИМЕЕТ право редактировать оффлайн)
-/// - **Синий**: связь есть, очередь отправляется — «Синхронизация…»
-/// - **Зелёный**: очередь только что ушла — «Синхронизировано», 3 с
-/// - **Скрыт**: подключение есть и отправлять нечего.
-///
-/// OFFLINE (фаза 6.2): в offline-варианте — сколько изменений ждут и на
-/// какой момент актуальны данные; по нажатию — экран очереди.
+/// Состояния (Шаг 5.2):
+/// - Стабильная связь и пустые очереди → скрыта (`SizedBox.shrink()`).
+/// - Нестабильная связь (`reconnecting`) → мягкий жёлтый баннер:
+///   `Плохая связь · переподключаемся...`
+/// - Без интернета (`offline`) → мягкий оранжевый баннер:
+///   `Нет интернета · работаем автономно` + кликабельный чип `В очереди: N`
+///   и/или красный `Ошибка отправки: M`.
+/// - Восстановление связи / завершение отправки → короткое зелёное уведомление
+///   на 3 секунды: `Связь восстановлена · отправлено платежей: N`.
 class ConnectivityBanner extends ConsumerStatefulWidget {
-  /// Если true, добавляет отступ сверху равный SafeArea (statusBar).
-  /// Используется когда баннер размещается в Stack поверх карты.
   final bool includeTopPadding;
 
   const ConnectivityBanner({super.key, this.includeTopPadding = false});
@@ -33,144 +31,185 @@ class ConnectivityBanner extends ConsumerStatefulWidget {
 }
 
 class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
-  bool _showSynced = false;
-  Timer? _syncedTimer;
+  bool _showRecovered = false;
+  int _recoveredPaymentsCount = 0;
+  Timer? _recoveredTimer;
 
   @override
   void dispose() {
-    _syncedTimer?.cancel();
+    _recoveredTimer?.cancel();
     super.dispose();
   }
 
-  void _flashSynced() {
-    _syncedTimer?.cancel();
-    setState(() => _showSynced = true);
-    _syncedTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted) setState(() => _showSynced = false);
+  void _flashRecovered({int paymentsSent = 0}) {
+    _recoveredTimer?.cancel();
+    setState(() {
+      _showRecovered = true;
+      _recoveredPaymentsCount = paymentsSent;
     });
+    _recoveredTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) {
+        setState(() {
+          _showRecovered = false;
+          _recoveredPaymentsCount = 0;
+        });
+      }
+    });
+  }
+
+  void _openQueue(BuildContext context, OutboxSummary outbox) {
+    if (outbox.unsynced > 0) {
+      showSyncCenterSheet(context);
+    } else {
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const SyncQueueScreen()),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    // Проход очереди закончился и что-то ушло — коротко сообщаем.
-    ref.listen<AsyncValue<SyncActivity>>(syncActivityProvider, (prev, next) {
-      final activity = next.value;
-      if (activity != null && !activity.isSyncing && activity.lastSentCount > 0) {
-        _flashSynced();
+    // Отправка платежей из outbox завершилась → зелёная плашка на 3 сек.
+    ref.listen<AsyncValue<OutboxSyncActivity>>(outboxSyncActivityProvider,
+        (prev, next) {
+      final act = next.value;
+      if (act != null && !act.isSyncing && act.lastSyncedCount > 0) {
+        _flashRecovered(paymentsSent: act.lastSyncedCount);
       }
     });
 
-    final isOffline = ref.watch(isOfflineProvider);
-    final counts = ref.watch(pendingCountsProvider).value ?? const PendingCounts();
-    final activity = ref.watch(syncActivityProvider).value;
-
-    final Color bannerColor;
-    final String bannerText;
-    final IconData bannerIcon;
-    String? subtitle;
-
-    if (isOffline) {
-      final canEditOffline = ref.watch(canEditOfflineProvider);
-      // Сеть есть, а сервер не отвечает — другая ситуация для
-      // пользователя: «проверьте Wi-Fi» здесь не поможет.
-      final noNetwork = ref.watch(noNetworkInterfaceProvider);
-      final reason = noNetwork ? 'Нет интернета' : 'Нет связи с сервером';
-      if (canEditOffline) {
-        bannerColor = Colors.orange.shade700;
-        bannerText = counts.unsynced > 0
-            ? '$reason — ${pluralChanges(counts.unsynced)} ждут отправки'
-            : '$reason — изменения сохраняются локально';
-        bannerIcon = Icons.cloud_off_rounded;
-        subtitle = _freshnessText(ref.watch(offlineCacheFreshnessProvider).value);
-      } else {
-        bannerColor = Colors.red.shade700;
-        bannerText = '$reason — изменения временно недоступны';
-        bannerIcon = Icons.signal_wifi_off_rounded;
+    // Отправка общей offline-очереди завершилась → зелёная плашка на 3 сек.
+    ref.listen<AsyncValue<SyncActivity>>(syncActivityProvider, (prev, next) {
+      final act = next.value;
+      if (act != null && !act.isSyncing && act.lastSentCount > 0) {
+        _flashRecovered(paymentsSent: _recoveredPaymentsCount);
       }
-    } else if (activity?.isSyncing == true && counts.unsynced > 0) {
-      bannerColor = Colors.blue.shade700;
-      bannerText = 'Синхронизация… осталось ${pluralChanges(counts.pending + counts.syncing)}';
-      bannerIcon = Icons.sync_rounded;
-    } else if (_showSynced) {
-      bannerColor = Colors.green.shade700;
-      bannerText = 'Синхронизировано';
-      bannerIcon = Icons.cloud_done_rounded;
-    } else if (counts.problems > 0) {
-      bannerColor = Colors.red.shade700;
-      bannerText = 'Не отправлено: ${pluralChanges(counts.problems)} — нажмите, чтобы разобрать';
-      bannerIcon = Icons.sync_problem_rounded;
+    });
+
+    // Переход offline → online → зелёная плашка на 3 сек.
+    ref.listen<ConnectionStatus>(effectiveConnectionStatusProvider, (prev, next) {
+      if (prev == ConnectionStatus.offline && next == ConnectionStatus.online) {
+        _flashRecovered(paymentsSent: _recoveredPaymentsCount);
+      }
+    });
+
+    final status = ref.watch(effectiveConnectionStatusProvider);
+    final outbox = ref.watch(outboxSummaryProvider).value ?? const OutboxSummary();
+    final counts = ref.watch(pendingCountsProvider).value ?? const PendingCounts();
+    final outboxSyncing =
+        ref.watch(outboxSyncActivityProvider).value?.isSyncing == true;
+    final genericSyncing =
+        ref.watch(syncActivityProvider).value?.isSyncing == true;
+
+    final totalPending = outbox.pending + outbox.syncing + counts.pending + counts.syncing;
+    final totalFailed = outbox.failedNeedsReview + counts.problems;
+    final totalQueued = outbox.unsynced + counts.unsynced;
+
+    final Color bgColor;
+    final Color fgColor;
+    final IconData icon;
+    final String text;
+
+    if (status == ConnectionStatus.offline) {
+      bgColor = const Color(0xFFEF6C00);
+      fgColor = Colors.white;
+      icon = Icons.cloud_off_rounded;
+      text = 'Нет интернета · работаем автономно';
+    } else if (status == ConnectionStatus.reconnecting) {
+      bgColor = const Color(0xFFF9A825);
+      fgColor = const Color(0xFF212121);
+      icon = Icons.wifi_tethering_error_rounded;
+      text = 'Плохая связь · переподключаемся...';
+    } else if (_showRecovered) {
+      bgColor = const Color(0xFF2E7D32);
+      fgColor = Colors.white;
+      icon = Icons.cloud_done_rounded;
+      text = _recoveredPaymentsCount > 0
+          ? 'Связь восстановлена · отправлено платежей: $_recoveredPaymentsCount'
+          : 'Связь восстановлена';
+    } else if (outboxSyncing || (genericSyncing && totalPending > 0)) {
+      bgColor = const Color(0xFF1565C0);
+      fgColor = Colors.white;
+      icon = Icons.sync_rounded;
+      text = 'Синхронизация очереди...';
+    } else if (totalFailed > 0) {
+      bgColor = const Color(0xFFC62828);
+      fgColor = Colors.white;
+      icon = Icons.sync_problem_rounded;
+      text = 'Ошибка отправки: $totalFailed';
+    } else if (totalPending > 0) {
+      bgColor = const Color(0xFFEF6C00);
+      fgColor = Colors.white;
+      icon = Icons.schedule_rounded;
+      text = 'Ожидают отправки: $totalPending';
     } else {
       return const SizedBox.shrink();
     }
 
-    final topPadding = widget.includeTopPadding ? MediaQuery.of(context).padding.top : 0.0;
-    final canOpenQueue = counts.unsynced > 0;
+    final topPadding =
+        widget.includeTopPadding ? MediaQuery.of(context).padding.top : 0.0;
 
     return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 300),
-      child: GestureDetector(
-        key: ValueKey('$bannerText|$subtitle'),
-        onTap: canOpenQueue
-            ? () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const SyncQueueScreen()),
-                )
-            : null,
+      duration: const Duration(milliseconds: 250),
+      child: Material(
+        key: ValueKey('$text|$totalPending|$totalFailed'),
+        color: bgColor,
         child: Container(
           width: double.infinity,
           padding: EdgeInsets.only(
-            top: topPadding + 7,
-            bottom: 7,
-            left: 16,
-            right: 16,
+            top: topPadding + 6,
+            bottom: 6,
+            left: 14,
+            right: 14,
           ),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Color.lerp(bannerColor, Colors.white, 0.08) ?? bannerColor,
-                bannerColor,
-              ],
-            ),
-            border: Border(
-              bottom: BorderSide(color: Colors.white.withAlpha(35), width: 0.5),
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: bannerColor.withValues(alpha: 0.32),
-                blurRadius: 10,
-                offset: const Offset(0, 3),
-              ),
-            ],
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+          child: Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
             children: [
               Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(bannerIcon, color: Colors.white, size: 14),
+                  Icon(icon, color: fgColor, size: 15),
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
-                      bannerText,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      text,
+                      style: TextStyle(
+                        color: fgColor,
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
-                        letterSpacing: 0.1,
                       ),
                     ),
                   ),
                 ],
               ),
-              if (subtitle != null)
-                Text(
-                  subtitle,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.white, fontSize: 11),
+              if (totalPending > 0 && status == ConnectionStatus.offline)
+                _StatusChip(
+                  key: const Key('banner_queue_chip'),
+                  label: 'В очереди: $totalPending',
+                  bg: Colors.black.withAlpha(55),
+                  fg: Colors.white,
+                  onTap: () => _openQueue(context, outbox),
+                ),
+              if (totalFailed > 0 && status != ConnectionStatus.online ||
+                  (totalFailed > 0 && totalQueued > 0 && status == ConnectionStatus.online))
+                _StatusChip(
+                  key: const Key('banner_failed_chip'),
+                  label: 'Ошибка отправки: $totalFailed',
+                  bg: const Color(0xFFB71C1C),
+                  fg: Colors.white,
+                  onTap: () => _openQueue(context, outbox),
+                )
+              else if (totalPending > 0 && status == ConnectionStatus.online && !_showRecovered)
+                _StatusChip(
+                  key: const Key('banner_queue_chip'),
+                  label: 'Открыть',
+                  bg: Colors.black.withAlpha(50),
+                  fg: Colors.white,
+                  onTap: () => _openQueue(context, outbox),
                 ),
             ],
           ),
@@ -178,17 +217,43 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
       ),
     );
   }
+}
 
-  /// «Данные на 14:30» / «Данные на 12.10 09:15 — устарели».
-  static String? _freshnessText(DateTime? warmedAt) {
-    if (warmedAt == null) return 'Данные для работы без сети ещё не загружались';
-    final local = warmedAt.toLocal();
-    final now = DateTime.now();
-    String two(int v) => v.toString().padLeft(2, '0');
-    final time = '${two(local.hour)}:${two(local.minute)}';
-    final sameDay = local.year == now.year && local.month == now.month && local.day == now.day;
-    final when = sameDay ? time : '${two(local.day)}.${two(local.month)} $time';
-    final stale = now.difference(local) > OfflineCacheService.staleAfter;
-    return stale ? 'Данные на $when — могли устареть' : 'Данные на $when';
+class _StatusChip extends StatelessWidget {
+  final String label;
+  final Color bg;
+  final Color fg;
+  final VoidCallback onTap;
+
+  const _StatusChip({
+    super.key,
+    required this.label,
+    required this.bg,
+    required this.fg,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: Colors.white.withAlpha(80), width: 0.7),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: fg,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
   }
 }

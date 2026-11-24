@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import '../utils/app_logger.dart';
 import '../utils/network_errors.dart';
 import 'offline_cache_store.dart';
+import 'retry_interceptor.dart';
 
 /// Ответ отдан из офлайн-кэша, а не сервером.
 const offlineCacheExtraKey = 'offline_cache';
@@ -50,11 +51,17 @@ class OfflineCacheInterceptor extends Interceptor {
       final cached = await _lookup(options);
       if (cached != null) return handler.resolve(cached);
     }
+    final shortCircuitOpts = options.copyWith(
+      extra: {
+        ...options.extra,
+        offlineShortCircuitExtraKey: true,
+      },
+    );
     handler.reject(DioException(
-      requestOptions: options,
+      requestOptions: shortCircuitOpts,
       type: DioExceptionType.connectionError,
       error: const SocketException('Сервер недоступен (offline)'),
-      message: 'Нет связи с сервером',
+      message: 'Нет подключения к интернету',
     ));
   }
 
@@ -75,6 +82,11 @@ class OfflineCacheInterceptor extends Interceptor {
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) async {
     final options = err.requestOptions;
+    // Во время промежуточных ретраев RetryInterceptor не подменяем сбой
+    // кэшем — даём повторам шанс получить свежие данные с сервера.
+    if (options.extra[offlineSkipFallbackExtraKey] == true) {
+      return handler.next(err);
+    }
     if (options.method.toUpperCase() == 'GET' && isNetworkError(err)) {
       final cached = await _lookup(options);
       if (cached != null) return handler.resolve(cached);
@@ -110,12 +122,26 @@ class OfflineCacheInterceptor extends Interceptor {
       final path = normalizePath(options);
       final query = normalizedQuery(options);
 
+      // Для детальной карточки документа приоритет у точного HTTP-кэша (в нём
+      // полная история и допуслуги), и лишь при его отсутствии собираем карточку
+      // из предзагруженного списка документов.
+      final isDocDetails = OfflineResolver._docDetailsById.hasMatch(path);
+      if (isDocDetails) {
+        final exactEntry = await store.getHttp(cacheKey(options));
+        if (exactEntry != null) {
+          logDebug('📴 [OfflineCache] Served cached details: $path (saved ${exactEntry.savedAt})');
+          return _response(options, jsonDecode(exactEntry.body), exactEntry.savedAt,
+              statusCode: exactEntry.statusCode);
+        }
+      }
+
       // Сначала — собранное из предзагруженных записей: они обновляются
       // и правками без сети, а сохранённый ответ застыл на момент запроса.
       final resolved = await OfflineResolver.resolve(store, path, query);
       if (resolved != null) {
+        final savedAt = await store.warmedAt('all');
         logDebug('📴 [OfflineCache] Resolved offline: $path');
-        return _response(options, resolved, null);
+        return _response(options, resolved, savedAt);
       }
 
       final entry = await store.getHttp(cacheKey(options));
@@ -195,6 +221,7 @@ const offlineBypassExtraKey = 'offline_bypass';
 class OfflineResolver {
   static final _accountById = RegExp(r'^/accounts/(\d+)$');
   static final _docsByAccount = RegExp(r'^/payment-documents/by-account/(\d+)$');
+  static final _docDetailsById = RegExp(r'^/payment-documents/(\d+)/details$');
   static final _mcById = RegExp(r'^/management-companies/([^/]+)$');
   static final _userById = RegExp(r'^/users/(\d+)$');
 
@@ -203,6 +230,29 @@ class OfflineResolver {
     String path,
     Map<String, String> query,
   ) async {
+    if (path == '/org-requisites/default') {
+      return store.getDefaultOrgRequisites();
+    }
+    if (path == '/org-requisites') {
+      if (!await store.hasCollection(OfflineCollections.orgRequisites)) return null;
+      final rows = await store.getRecords(OfflineCollections.orgRequisites);
+      return rows.where((r) => r['id'] != null).toList();
+    }
+    if (path == '/tariffs') {
+      if (!await store.hasCollection(OfflineCollections.tariff)) return null;
+      return store.getRecords(OfflineCollections.tariff);
+    }
+    if (path == '/extra-services') {
+      if (!await store.hasCollection(OfflineCollections.extraService)) return null;
+      return store.getRecords(OfflineCollections.extraService);
+    }
+    if (path == '/payment-documents/reports/cashier-shift') {
+      final dateKey = (query['shift_date'] ?? '').isNotEmpty
+          ? query['shift_date']!
+          : 'today';
+      return store.getRecord(OfflineCollections.cashierShift, dateKey);
+    }
+
     if (path == '/accounts') {
       if (!await store.hasCollection(OfflineCollections.account)) return null;
       final locationId = int.tryParse(query['location_id'] ?? '');
@@ -241,6 +291,13 @@ class OfflineResolver {
           parentId: accountId);
       rows.sort((a, b) => '${b['period_date']}'.compareTo('${a['period_date']}'));
       return rows;
+    }
+
+    if (_docDetailsById.firstMatch(path) case final m?) {
+      final doc = await store.getRecord(OfflineCollections.paymentDocument, m.group(1)!);
+      if (doc != null) {
+        return _buildFallbackDocDetails(doc);
+      }
     }
 
     if (path == '/management-companies') {
@@ -293,7 +350,78 @@ class OfflineResolver {
     } else if (path == '/management-companies' && data is List) {
       await store.replaceRecords(
           OfflineCollections.managementCompany, idRecords(data));
+    } else if (path == '/org-requisites/default' && data is Map<String, dynamic>) {
+      await store.putRecords(
+          OfflineCollections.orgRequisites, [OfflineRecord('default', data)]);
+    } else if (path == '/org-requisites' && data is List) {
+      await store.putRecords(OfflineCollections.orgRequisites, idRecords(data));
+    } else if (path == '/tariffs' && data is List) {
+      await store.replaceRecords(OfflineCollections.tariff, idRecords(data));
+    } else if (path == '/extra-services' && data is List) {
+      await store.replaceRecords(OfflineCollections.extraService, idRecords(data));
+    } else if (path == '/payment-documents/reports/cashier-shift' &&
+        data is Map<String, dynamic>) {
+      final dateKey = (query['shift_date'] ?? '').isNotEmpty
+          ? query['shift_date']!
+          : 'today';
+      await store.putRecords(
+          OfflineCollections.cashierShift, [OfflineRecord(dateKey, data)]);
     }
+  }
+
+  /// Собирает базовую карточку платёжного документа офлайн, если детальный
+  /// эндпоинт `/details` ещё не открывался онлайн, но сам документ предзагружен.
+  static Map<String, dynamic> _buildFallbackDocDetails(Map<String, dynamic> doc) {
+    const baseServices = [
+      ('heating', 'Отопление'),
+      ('hot_water', 'Горячая вода'),
+      ('maintenance', 'Техобслуживание'),
+      ('waste', 'ТБО'),
+      ('odn_electricity', 'ОДН Электричество'),
+      ('odn_water', 'ОДН Вода'),
+    ];
+    final services = <Map<String, dynamic>>[];
+    double sumDebtStart = 0, sumCharged = 0, sumPaid = 0, sumRecalc = 0, sumDebtEnd = 0;
+    for (final (key, label) in baseServices) {
+      final ds = _num(doc['debt_${key}_start']);
+      final ch = _num(doc['charged_$key']);
+      final pd = _num(doc['paid_$key']);
+      final rc = _num(doc['recalc_$key']);
+      final de = _num(doc['debt_${key}_end']);
+      if (ds.abs() > 0.001 ||
+          ch.abs() > 0.001 ||
+          pd.abs() > 0.001 ||
+          rc.abs() > 0.001 ||
+          de.abs() > 0.001) {
+        services.add({
+          'key': key,
+          'label': label,
+          'debt_start': ds,
+          'charged': ch,
+          'paid': pd,
+          'recalc': rc,
+          'debt_end': de,
+        });
+        sumDebtStart += ds;
+        sumCharged += ch;
+        sumPaid += pd;
+        sumRecalc += rc;
+        sumDebtEnd += de;
+      }
+    }
+    return {
+      ...doc,
+      'services': services,
+      'totals': {
+        'debt_start': sumDebtStart,
+        'charged': sumCharged,
+        'paid': sumPaid,
+        'recalc': sumRecalc,
+        'debt_end': doc['total_debt_end'] ?? sumDebtEnd,
+      },
+      'period_history': const [],
+      'ledger': const [],
+    };
   }
 
   static List<OfflineRecord> accountRecords(List<dynamic> data) => [

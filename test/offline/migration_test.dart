@@ -36,10 +36,36 @@ void main() {
     expect(changes, hasLength(1), reason: 'неотправленная правка не должна пропасть');
     expect(changes.single.lastError, isNull);
 
-    // Кэш пересоздан с актуальной схемой.
+    // Кэш пересоздан с актуальной схемой, а таблица offline_outbox создана и готова.
     expect(await db.select(db.incidents).get(), isEmpty);
     expect(await db.select(db.httpCacheEntries).get(), isEmpty);
+    expect(await db.select(db.offlineOutbox).get(), isEmpty);
     await db.close();
+    await dir.delete(recursive: true);
+  });
+
+  test('offline_outbox кассы переживает обновление схемы БД без потери платежей', () async {
+    final dir = await Directory.systemTemp.createTemp('teplo_outbox_mig');
+    final file = File('${dir.path}/db.sqlite');
+
+    final v20 = AppDatabase.forTesting(NativeDatabase(file));
+    await v20.customStatement('''
+      INSERT INTO offline_outbox (
+        organization_id, user_id, idempotency_key, operation_type, title,
+        endpoint, method, payload_json, status, retry_count, client_created_at, updated_at
+      ) VALUES (
+        10, 7, 'tx-survive-001', 'cashier_payment', 'Оплата 1500 ₽',
+        '/payment-documents/1/pay', 'POST', '{"paid_heating":1500}', 'pending', 0, 1700000000, 1700000000
+      )
+    ''');
+    await v20.customStatement('PRAGMA user_version = 20');
+    await v20.close();
+
+    final upgraded = AppDatabase.forTesting(NativeDatabase(file));
+    final items = await upgraded.select(upgraded.offlineOutbox).get();
+    expect(items, hasLength(1), reason: 'очередь кассы не должна удаляться при миграции');
+    expect(items.single.idempotencyKey, 'tx-survive-001');
+    await upgraded.close();
     await dir.delete(recursive: true);
   });
 }

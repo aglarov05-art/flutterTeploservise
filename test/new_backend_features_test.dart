@@ -151,6 +151,8 @@ void main() {
     }
 
     testWidgets('BillingScreen: кнопка закрытия периода видна и вызывает POST /period/close', (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
       final adapter = FakeAdapter();
       adapter.on('GET', '/api/v1/payment-documents/stats', (_) => const FakeReply(200, {'periods': []}));
       adapter.on('POST', '/api/v1/payment-documents/period/close', (_) {
@@ -161,7 +163,13 @@ void main() {
         });
       });
 
-      await tester.pumpWidget(wrapWithDio(adapter, const BillingScreen()));
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          dioProvider.overrideWithValue(fakeDio(adapter)),
+        ],
+        child: const MaterialApp(home: BillingScreen()),
+      ));
       await tester.pumpAndSettle();
 
       final closeBtn = find.text('Закрыть период и перенести остатки');
@@ -352,6 +360,8 @@ void main() {
     });
 
     testWidgets('CashierDetailScreen: кнопка удаления вызывает DELETE /payment-documents/{id}', (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
       final adapter = FakeAdapter();
       adapter.on('GET', '/api/v1/payment-documents/55/details', (_) {
         return const FakeReply(200, {
@@ -373,6 +383,7 @@ void main() {
 
       await tester.pumpWidget(ProviderScope(
         overrides: [
+          databaseProvider.overrideWithValue(db),
           dioProvider.overrideWithValue(fakeDio(adapter)),
           permissionStateProvider.overrideWith(
             () => _FixedPermissionNotifier(const PermissionSnapshot(
@@ -393,6 +404,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(adapter.calls, contains('DELETE /api/v1/payment-documents/55'));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(Duration.zero);
     });
 
     testWidgets('ReportsScreen: оборотная ведомость использует серверный GET /reports/turnover', (tester) async {

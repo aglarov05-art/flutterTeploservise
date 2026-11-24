@@ -28,3 +28,11 @@ final isOfflineProvider = Provider<bool>((ref) {
   return ref.watch(noNetworkInterfaceProvider) ||
       ref.watch(serverUnreachableProvider);
 });
+
+/// Трёхуровневый статус подключения с учётом и системной сети, и ping-пробы.
+final effectiveConnectionStatusProvider = Provider<ConnectionStatus>((ref) {
+  if (ref.watch(noNetworkInterfaceProvider)) {
+    return ConnectionStatus.offline;
+  }
+  return ref.watch(connectionStatusProvider);
+});

@@ -90,6 +90,9 @@ class OfflineCacheService {
     logDebug('📦 [OfflineCache] Warming...');
     final results = await Future.wait([
       _section('profile', _refreshProfile),
+      _section('org_requisites', _warmOrgRequisites),
+      _section('tariffs', _warmTariffs),
+      _section('cashier_shift', _warmCashierShift),
       _section('accounts', _warmAccounts),
       _section('payment_documents', _warmPaymentDocs),
       _section('management_companies', _warmManagementCompanies),
@@ -102,6 +105,21 @@ class OfflineCacheService {
     if (results.every((ok) => ok)) await _store.markWarmed(allKey);
     logDebug('📦 [OfflineCache] Warm finished in ${stopwatch.elapsedMilliseconds} ms '
         '(${results.where((ok) => ok).length}/${results.length} sections)');
+  }
+
+  /// Лёгкий прогрев справочников кассы (реквизиты организации для чеков/QR,
+  /// тарифы, допуслуги и текущая смена) — выполняется для ВСЕХ авторизованных
+  /// пользователей (Resilient Online-First), независимо от `canEditOffline`.
+  Future<void> warmResilientEssentials() async {
+    try {
+      await Future.wait([
+        _section('org_requisites', _warmOrgRequisites),
+        _section('tariffs', _warmTariffs),
+        _section('cashier_shift', _warmCashierShift),
+      ]);
+    } catch (e) {
+      logDebug('⚠️ [OfflineCache] Essentials warm failed: $e');
+    }
   }
 
   /// Сверка с /sync/status (фаза 8): число счетов на сервере не совпадает
@@ -216,6 +234,73 @@ class OfflineCacheService {
     final response = await _dio.get('/users/', options: _noStore);
     await _store.replaceRecords(
         OfflineCollections.user, OfflineResolver.idRecords(response.data as List));
+  }
+
+  Future<void> _warmOrgRequisites() async {
+    if (!_hasPermission(PermissionKey.accountRead)) return;
+    final defResp = await _dio.get('/org-requisites/default', options: _noStore);
+    if (defResp.data is Map<String, dynamic>) {
+      await _store.putRecords(
+        OfflineCollections.orgRequisites,
+        [OfflineRecord('default', defResp.data as Map<String, dynamic>)],
+      );
+    }
+    try {
+      final listResp = await _dio.get('/org-requisites/', options: _noStore);
+      if (listResp.data is List) {
+        await _store.putRecords(
+          OfflineCollections.orgRequisites,
+          OfflineResolver.idRecords(listResp.data as List),
+        );
+      }
+    } catch (_) {
+      // /org-requisites/default уже сохранён
+    }
+  }
+
+  Future<void> _warmTariffs() async {
+    if (!_hasPermission(PermissionKey.accountRead)) return;
+    try {
+      final resp = await _dio.get('/tariffs/', options: _noStore);
+      if (resp.data is List) {
+        await _store.replaceRecords(
+          OfflineCollections.tariff,
+          OfflineResolver.idRecords(resp.data as List),
+        );
+      }
+    } catch (_) {}
+    try {
+      final resp = await _dio.get('/extra-services/', options: _noStore);
+      if (resp.data is List) {
+        await _store.replaceRecords(
+          OfflineCollections.extraService,
+          OfflineResolver.idRecords(resp.data as List),
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _warmCashierShift() async {
+    if (!_hasPermission(PermissionKey.reportRead)) return;
+    try {
+      final resp = await _dio.get(
+        '/payment-documents/reports/cashier-shift',
+        options: _noStore,
+      );
+      if (resp.data is Map<String, dynamic>) {
+        await _store.putRecords(
+          OfflineCollections.cashierShift,
+          [OfflineRecord('today', resp.data as Map<String, dynamic>)],
+        );
+      }
+    } catch (_) {}
+    try {
+      // Последние платежи тоже лягут в HTTP-кэш для офлайн-просмотра.
+      await _dio.get(
+        '/payment-documents/reports/payments-register',
+        queryParameters: {'limit': 100},
+      );
+    } catch (_) {}
   }
 
   Future<Set<int>> _pendingIds(String entityType) async {

@@ -14,6 +14,10 @@ class OfflineCollections {
   static const paymentDocument = 'payment_document';
   static const managementCompany = 'management_company';
   static const user = 'user';
+  static const orgRequisites = 'org_requisites';
+  static const tariff = 'tariff';
+  static const extraService = 'extra_service';
+  static const cashierShift = 'cashier_shift';
 }
 
 /// Запись для [OfflineCacheStore.putRecords].
@@ -206,6 +210,34 @@ class OfflineCacheStore {
           ..limit(1))
         .getSingleOrNull();
     return row != null;
+  }
+
+  /// Возвращает время сохранения записи в коллекции (для бейджа актуальности).
+  Future<DateTime?> collectionSavedAt(String collection, {String? recordId}) async {
+    final q = _db.select(_db.cachedRecords)
+      ..where((t) => t.collection.equals(collection));
+    if (recordId != null) {
+      q.where((t) => t.recordId.equals(recordId));
+    }
+    q
+      ..orderBy([(t) => OrderingTerm.desc(t.savedAt)])
+      ..limit(1);
+    final row = await q.getSingleOrNull();
+    return row?.savedAt;
+  }
+
+  /// Возвращает кэшированные реквизиты организации по умолчанию (для офлайн-чеков и QR).
+  Future<Map<String, dynamic>?> getDefaultOrgRequisites() async {
+    final direct = await getRecord(OfflineCollections.orgRequisites, 'default');
+    if (direct != null && (direct['org_name']?.toString().isNotEmpty ?? false)) {
+      return direct;
+    }
+    final all = await getRecords(OfflineCollections.orgRequisites);
+    if (all.isEmpty) return null;
+    for (final r in all) {
+      if (r['is_default'] == 1 || r['is_default'] == true) return r;
+    }
+    return all.first;
   }
 
   // ---------------------------------------------------------------------

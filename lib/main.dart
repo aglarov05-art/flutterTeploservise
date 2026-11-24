@@ -15,6 +15,7 @@ import 'services/server_manager.dart';
 import 'providers/cached_tile_provider.dart';
 
 import 'services/sync_worker.dart';
+import 'services/outbox_sync_service.dart';
 import 'services/realtime_service.dart';
 import 'services/data_sync_service.dart';
 import 'services/sync_service.dart';
@@ -34,6 +35,7 @@ import 'providers/incident_providers.dart';
 import 'utils/secure_http.dart';
 import 'services/tenant_service.dart';
 import 'utils/app_logger.dart';
+import 'widgets/connectivity_banner.dart';
 
 final GlobalKey<ScaffoldMessengerState> scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
@@ -124,13 +126,13 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   StreamSubscription<Map<String, dynamic>>? _permissionSub;
   ProviderSubscription<ServerReachability>? _reachabilitySub;
   ProviderSubscription<SyncWorker>? _syncWorkerSub;
+  ProviderSubscription<OutboxSyncService>? _outboxSyncSub;
   bool _catchingUp = false;
 
   /// Связь с сервером восстановилась после offline-периода.
   ///
-  /// Порядок важен: сначала отправляем СВОИ накопленные изменения, затем
-  /// забираем чужие — иначе входящий reconcile мог бы на мгновение
-  /// затереть локальные правки до их отправки.
+  /// Порядок важен: сначала отправляем СВОИ накопленные изменения и платежи
+  /// кассы (`offline_outbox`), затем забираем чужие.
   Future<void> _onServerBack() async {
     if (_catchingUp) return;
     _catchingUp = true;
@@ -138,6 +140,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     try {
       ref.invalidate(currentUserProvider);
       ref.read(permissionStateProvider.notifier).loadFromServer();
+      await ref.read(outboxSyncServiceProvider).syncNow();
       await ref.read(syncWorkerProvider).syncPending();
       await ref.read(syncServiceProvider).incrementalSync();
       try {
@@ -154,20 +157,17 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     }
   }
 
-  /// OFFLINE (фаза 2): предзагрузка данных для работы без сети — в фоне,
-  /// не чаще раза в 30 минут (см. OfflineCacheService.minInterval).
-  /// Только тем, кому работа без сети разрешена: остальным кэш не нужен,
-  /// а полная выгрузка счетов — заметная нагрузка на сервер.
+  /// OFFLINE (фаза 2 + Resilient Online-First):
+  /// - реквизиты организации, тарифы и кассовая смена греются для ВСЕХ (лёгкие);
+  /// - полная выгрузка счетов и тайлов карты — для пользователей с offline-правом.
   void _warmOfflineCache() {
     Future.microtask(() async {
       try {
-        // Без связи грузить нечего — попробуем, когда сервер вернётся.
         if (ref.read(isOfflineProvider)) return;
-        // Профиль мог ещё не загрузиться — право берём из него.
         await ref.read(currentUserProvider.future);
+        await ref.read(offlineCacheServiceProvider).warmResilientEssentials();
         if (!ref.read(canEditOfflineProvider)) return;
         await ref.read(offlineCacheServiceProvider).warmCache();
-        // Карта: тайлы вокруг объектов (фаза 7).
         await ref.read(offlineTileWarmerProvider).warmAroundObjects();
       } catch (e) {
         logDebug('⚠️ [Main] Offline cache warming failed: $e');
@@ -208,6 +208,14 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       },
       fireImmediately: true,
     );
+    _outboxSyncSub = ref.listenManual<OutboxSyncService>(
+      outboxSyncServiceProvider,
+      (prev, next) {
+        prev?.stop();
+        next.start();
+      },
+      fireImmediately: true,
+    );
   }
 
   @override
@@ -216,6 +224,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     _permissionSub?.cancel();
     _reachabilitySub?.close();
     _syncWorkerSub?.close();
+    _outboxSyncSub?.close();
     super.dispose();
   }
 
@@ -232,12 +241,18 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     }
 
     if (state == AppLifecycleState.resumed && _syncInitialized) {
-      // Приложение вернулось из фона / экран разблокирован.
-      // WebSocket скорее всего мёртв + JWT токен мог истечь.
-      // reconnectNow() обновит токен и переподключит WS.
-      debugPrint('📱 [Main] App resumed — forcing WebSocket reconnect');
+      // Приложение вернулось из фона / экран разблокирован:
+      // проверяем реальную доступность через /api/v1/health/ping и запускаем outbox.
+      debugPrint('📱 [Main] App resumed — probing health/ping & reconnecting');
       Future.microtask(() async {
         try {
+          final reachable = await ref
+              .read(serverReachabilityProvider.notifier)
+              .probeOnAppResume();
+          if (reachable) {
+            ref.read(outboxSyncServiceProvider).syncPending().ignore();
+          }
+
           final realtimeService = ref.read(realtimeServiceProvider);
           await realtimeService.reconnectNow();
 
@@ -452,6 +467,16 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         Locale('en'),
       ],
       locale: const Locale('ru'),
+      builder: (context, child) {
+        if (child == null) return const SizedBox.shrink();
+        if (authState.status != AuthStatus.authenticated) return child;
+        return Column(
+          children: [
+            const ConnectivityBanner(includeTopPadding: true),
+            Expanded(child: child),
+          ],
+        );
+      },
       home: _getHome(authState),
     );
   }

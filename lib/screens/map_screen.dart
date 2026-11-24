@@ -19,7 +19,6 @@ import 'incident_reports_screen.dart';
 import 'reports_screen.dart';
 import 'custom_report_screen.dart';
 import '../providers/offline_edit_permission.dart';
-import '../widgets/connectivity_banner.dart';
 import '../providers/map_providers.dart';
 import '../providers/incident_providers.dart';
 import '../models/boiler_house_models.dart';
@@ -785,13 +784,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
             }),
           ),
 
-          // Offline Banner
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: ConnectivityBanner(includeTopPadding: true),
-          ),
+          // Глобальный баннер статуса связи монтируется в MaterialApp.builder
+          // (над всеми экранами, не перекрывая элементы управления).
 
           // 2. Info Popup (shows on pin tap)
           if (_tappedItem != null && _tappedPosition != null)

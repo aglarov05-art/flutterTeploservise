@@ -541,6 +541,40 @@ class PaymentDocumentsLocal extends Table {
   Set<Column> get primaryKey => {backendId};
 }
 
+/// OFFLINE OUTBOX: персистентная транзакционная очередь кассовых операций.
+///
+/// Хранит платежи и операции кассы, принятые без интернета, строго изолированно
+/// по `(organization_id, user_id)`. НИКОГДА не удаляется при обновлении схемы БД
+/// и при выходе из аккаунта — при повторном входе под тем же пользователем и
+/// организацией очередь восстанавливается и синхронизируется с тем же Idempotency-Key.
+@TableIndex(
+  name: 'offline_outbox_scope_status',
+  columns: {#organizationId, #userId, #status, #clientCreatedAt},
+)
+@DataClassName('OfflineOutboxDb')
+class OfflineOutbox extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get organizationId => integer().withDefault(const Constant(0))();
+  IntColumn get userId => integer().withDefault(const Constant(0))();
+  TextColumn get idempotencyKey => text().unique()();
+  TextColumn get operationType => text()(); // cashier_payment, cashier_pay_auto, cashier_refund, etc.
+  TextColumn get title => text()(); // «Платёж 1 500 ₽ · л/с 12345»
+  TextColumn get endpoint => text()();
+  TextColumn get method => text().withDefault(const Constant('POST'))();
+  TextColumn get payloadJson => text()();
+  // pending | syncing | synced | failed_needs_review
+  TextColumn get status => text().withDefault(const Constant('pending'))();
+  IntColumn get retryCount => integer().withDefault(const Constant(0))();
+  TextColumn get lastErrorRu => text().nullable()();
+  DateTimeColumn get clientCreatedAt => dateTime()();
+  DateTimeColumn get nextRetryAt => dateTime().nullable()();
+  DateTimeColumn get updatedAt => dateTime()();
+  // Индексные метаданные для быстрого Optimistic UI и промежуточного итога смены
+  IntColumn get docId => integer().nullable()();
+  RealColumn get amount => real().nullable()();
+  TextColumn get accountNumber => text().nullable()();
+}
+
 // ----------------------------------------------------------------------
 // Database Definition
 // ----------------------------------------------------------------------
@@ -562,6 +596,7 @@ class PaymentDocumentsLocal extends Table {
   PaymentDocumentsLocal,
   HttpCacheEntries,
   CachedRecords,
+  OfflineOutbox,
 ])
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(_openConnection());
@@ -582,7 +617,9 @@ class AppDatabase extends _$AppDatabase {
   // 19: ГИС ЖКХ: 23 колонки обращения и ответа оператора в таблице incidents.
   // 20: OFFLINE: кэш GET-ответов, предзагруженные записи, у очереди
   // изменений — причина ошибки и время последней попытки.
-  int get schemaVersion => 20;
+  // 21: RESILIENT ONLINE-FIRST: таблица offline_outbox для транзакционной
+  // очереди кассовых операций.
+  int get schemaVersion => 21;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -592,30 +629,35 @@ class AppDatabase extends _$AppDatabase {
       // This is safe because the local DB is a cache; all data is
       // re-fetched from the server on next sync.
       //
-      // OFFLINE: кроме очереди изменений. Это НЕ кэш — это правки,
-      // сделанные без сети и ещё не отправленные. Раньше обновление
-      // приложения с новой версией схемы молча их уничтожало.
+      // OFFLINE: кроме очередей (pending_changes и offline_outbox). Это НЕ кэш —
+      // это правки и принятые платежи, сделанные без сети и ещё не отправленные.
       for (final table in allTables) {
-        if (table.actualTableName == pendingChanges.actualTableName) continue;
+        if (table.actualTableName == pendingChanges.actualTableName ||
+            table.actualTableName == offlineOutbox.actualTableName) {
+          continue;
+        }
         await m.deleteTable(table.actualTableName);
       }
+      // Пересоздаваемые индексы у сохранённых таблиц очередей убираем до createAll(),
+      // т.к. Drift генерирует CREATE INDEX без IF NOT EXISTS.
+      await customStatement('DROP INDEX IF EXISTS offline_outbox_scope_status');
       // createAll создаёт только отсутствующие таблицы (IF NOT EXISTS),
-      // уцелевшую очередь не трогает.
+      // уцелевшие очереди не трогает.
       await m.createAll();
-      await _upgradePendingChanges(m);
+      await _upgradeTableColumns(m, pendingChanges);
+      await _upgradeTableColumns(m, offlineOutbox);
     },
   );
 
-  /// Досоздаёт колонки очереди, появившиеся после версии, в которой она
-  /// была создана. Таблицу не пересоздаём — в ней неотправленные правки.
-  Future<void> _upgradePendingChanges(Migrator m) async {
+  /// Досоздаёт колонки сохранённой таблицы очереди без её пересоздания.
+  Future<void> _upgradeTableColumns(Migrator m, TableInfo table) async {
     final rows = await customSelect(
-      'PRAGMA table_info(${pendingChanges.actualTableName})',
+      'PRAGMA table_info(${table.actualTableName})',
     ).get();
     final existing = rows.map((r) => r.read<String>('name')).toSet();
-    for (final column in pendingChanges.$columns) {
+    for (final column in table.$columns) {
       if (!existing.contains(column.name)) {
-        await m.addColumn(pendingChanges, column);
+        await m.addColumn(table, column);
       }
     }
   }

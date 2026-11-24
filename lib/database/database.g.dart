@@ -19364,6 +19364,1017 @@ class CachedRecordsCompanion extends UpdateCompanion<CachedRecordDb> {
   }
 }
 
+class $OfflineOutboxTable extends OfflineOutbox
+    with TableInfo<$OfflineOutboxTable, OfflineOutboxDb> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $OfflineOutboxTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    hasAutoIncrement: true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'PRIMARY KEY AUTOINCREMENT',
+    ),
+  );
+  static const VerificationMeta _organizationIdMeta = const VerificationMeta(
+    'organizationId',
+  );
+  @override
+  late final GeneratedColumn<int> organizationId = GeneratedColumn<int>(
+    'organization_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _userIdMeta = const VerificationMeta('userId');
+  @override
+  late final GeneratedColumn<int> userId = GeneratedColumn<int>(
+    'user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _idempotencyKeyMeta = const VerificationMeta(
+    'idempotencyKey',
+  );
+  @override
+  late final GeneratedColumn<String> idempotencyKey = GeneratedColumn<String>(
+    'idempotency_key',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways('UNIQUE'),
+  );
+  static const VerificationMeta _operationTypeMeta = const VerificationMeta(
+    'operationType',
+  );
+  @override
+  late final GeneratedColumn<String> operationType = GeneratedColumn<String>(
+    'operation_type',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _titleMeta = const VerificationMeta('title');
+  @override
+  late final GeneratedColumn<String> title = GeneratedColumn<String>(
+    'title',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _endpointMeta = const VerificationMeta(
+    'endpoint',
+  );
+  @override
+  late final GeneratedColumn<String> endpoint = GeneratedColumn<String>(
+    'endpoint',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _methodMeta = const VerificationMeta('method');
+  @override
+  late final GeneratedColumn<String> method = GeneratedColumn<String>(
+    'method',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('POST'),
+  );
+  static const VerificationMeta _payloadJsonMeta = const VerificationMeta(
+    'payloadJson',
+  );
+  @override
+  late final GeneratedColumn<String> payloadJson = GeneratedColumn<String>(
+    'payload_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _statusMeta = const VerificationMeta('status');
+  @override
+  late final GeneratedColumn<String> status = GeneratedColumn<String>(
+    'status',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('pending'),
+  );
+  static const VerificationMeta _retryCountMeta = const VerificationMeta(
+    'retryCount',
+  );
+  @override
+  late final GeneratedColumn<int> retryCount = GeneratedColumn<int>(
+    'retry_count',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _lastErrorRuMeta = const VerificationMeta(
+    'lastErrorRu',
+  );
+  @override
+  late final GeneratedColumn<String> lastErrorRu = GeneratedColumn<String>(
+    'last_error_ru',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _clientCreatedAtMeta = const VerificationMeta(
+    'clientCreatedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> clientCreatedAt =
+      GeneratedColumn<DateTime>(
+        'client_created_at',
+        aliasedName,
+        false,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: true,
+      );
+  static const VerificationMeta _nextRetryAtMeta = const VerificationMeta(
+    'nextRetryAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> nextRetryAt = GeneratedColumn<DateTime>(
+    'next_retry_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> updatedAt = GeneratedColumn<DateTime>(
+    'updated_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _docIdMeta = const VerificationMeta('docId');
+  @override
+  late final GeneratedColumn<int> docId = GeneratedColumn<int>(
+    'doc_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _amountMeta = const VerificationMeta('amount');
+  @override
+  late final GeneratedColumn<double> amount = GeneratedColumn<double>(
+    'amount',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _accountNumberMeta = const VerificationMeta(
+    'accountNumber',
+  );
+  @override
+  late final GeneratedColumn<String> accountNumber = GeneratedColumn<String>(
+    'account_number',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    organizationId,
+    userId,
+    idempotencyKey,
+    operationType,
+    title,
+    endpoint,
+    method,
+    payloadJson,
+    status,
+    retryCount,
+    lastErrorRu,
+    clientCreatedAt,
+    nextRetryAt,
+    updatedAt,
+    docId,
+    amount,
+    accountNumber,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'offline_outbox';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<OfflineOutboxDb> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('organization_id')) {
+      context.handle(
+        _organizationIdMeta,
+        organizationId.isAcceptableOrUnknown(
+          data['organization_id']!,
+          _organizationIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('user_id')) {
+      context.handle(
+        _userIdMeta,
+        userId.isAcceptableOrUnknown(data['user_id']!, _userIdMeta),
+      );
+    }
+    if (data.containsKey('idempotency_key')) {
+      context.handle(
+        _idempotencyKeyMeta,
+        idempotencyKey.isAcceptableOrUnknown(
+          data['idempotency_key']!,
+          _idempotencyKeyMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_idempotencyKeyMeta);
+    }
+    if (data.containsKey('operation_type')) {
+      context.handle(
+        _operationTypeMeta,
+        operationType.isAcceptableOrUnknown(
+          data['operation_type']!,
+          _operationTypeMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_operationTypeMeta);
+    }
+    if (data.containsKey('title')) {
+      context.handle(
+        _titleMeta,
+        title.isAcceptableOrUnknown(data['title']!, _titleMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_titleMeta);
+    }
+    if (data.containsKey('endpoint')) {
+      context.handle(
+        _endpointMeta,
+        endpoint.isAcceptableOrUnknown(data['endpoint']!, _endpointMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_endpointMeta);
+    }
+    if (data.containsKey('method')) {
+      context.handle(
+        _methodMeta,
+        method.isAcceptableOrUnknown(data['method']!, _methodMeta),
+      );
+    }
+    if (data.containsKey('payload_json')) {
+      context.handle(
+        _payloadJsonMeta,
+        payloadJson.isAcceptableOrUnknown(
+          data['payload_json']!,
+          _payloadJsonMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_payloadJsonMeta);
+    }
+    if (data.containsKey('status')) {
+      context.handle(
+        _statusMeta,
+        status.isAcceptableOrUnknown(data['status']!, _statusMeta),
+      );
+    }
+    if (data.containsKey('retry_count')) {
+      context.handle(
+        _retryCountMeta,
+        retryCount.isAcceptableOrUnknown(data['retry_count']!, _retryCountMeta),
+      );
+    }
+    if (data.containsKey('last_error_ru')) {
+      context.handle(
+        _lastErrorRuMeta,
+        lastErrorRu.isAcceptableOrUnknown(
+          data['last_error_ru']!,
+          _lastErrorRuMeta,
+        ),
+      );
+    }
+    if (data.containsKey('client_created_at')) {
+      context.handle(
+        _clientCreatedAtMeta,
+        clientCreatedAt.isAcceptableOrUnknown(
+          data['client_created_at']!,
+          _clientCreatedAtMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_clientCreatedAtMeta);
+    }
+    if (data.containsKey('next_retry_at')) {
+      context.handle(
+        _nextRetryAtMeta,
+        nextRetryAt.isAcceptableOrUnknown(
+          data['next_retry_at']!,
+          _nextRetryAtMeta,
+        ),
+      );
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_updatedAtMeta);
+    }
+    if (data.containsKey('doc_id')) {
+      context.handle(
+        _docIdMeta,
+        docId.isAcceptableOrUnknown(data['doc_id']!, _docIdMeta),
+      );
+    }
+    if (data.containsKey('amount')) {
+      context.handle(
+        _amountMeta,
+        amount.isAcceptableOrUnknown(data['amount']!, _amountMeta),
+      );
+    }
+    if (data.containsKey('account_number')) {
+      context.handle(
+        _accountNumberMeta,
+        accountNumber.isAcceptableOrUnknown(
+          data['account_number']!,
+          _accountNumberMeta,
+        ),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  OfflineOutboxDb map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return OfflineOutboxDb(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
+      organizationId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}organization_id'],
+      )!,
+      userId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}user_id'],
+      )!,
+      idempotencyKey: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}idempotency_key'],
+      )!,
+      operationType: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}operation_type'],
+      )!,
+      title: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}title'],
+      )!,
+      endpoint: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}endpoint'],
+      )!,
+      method: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}method'],
+      )!,
+      payloadJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}payload_json'],
+      )!,
+      status: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}status'],
+      )!,
+      retryCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}retry_count'],
+      )!,
+      lastErrorRu: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}last_error_ru'],
+      ),
+      clientCreatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}client_created_at'],
+      )!,
+      nextRetryAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}next_retry_at'],
+      ),
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}updated_at'],
+      )!,
+      docId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}doc_id'],
+      ),
+      amount: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}amount'],
+      ),
+      accountNumber: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}account_number'],
+      ),
+    );
+  }
+
+  @override
+  $OfflineOutboxTable createAlias(String alias) {
+    return $OfflineOutboxTable(attachedDatabase, alias);
+  }
+}
+
+class OfflineOutboxDb extends DataClass implements Insertable<OfflineOutboxDb> {
+  final int id;
+  final int organizationId;
+  final int userId;
+  final String idempotencyKey;
+  final String operationType;
+  final String title;
+  final String endpoint;
+  final String method;
+  final String payloadJson;
+  final String status;
+  final int retryCount;
+  final String? lastErrorRu;
+  final DateTime clientCreatedAt;
+  final DateTime? nextRetryAt;
+  final DateTime updatedAt;
+  final int? docId;
+  final double? amount;
+  final String? accountNumber;
+  const OfflineOutboxDb({
+    required this.id,
+    required this.organizationId,
+    required this.userId,
+    required this.idempotencyKey,
+    required this.operationType,
+    required this.title,
+    required this.endpoint,
+    required this.method,
+    required this.payloadJson,
+    required this.status,
+    required this.retryCount,
+    this.lastErrorRu,
+    required this.clientCreatedAt,
+    this.nextRetryAt,
+    required this.updatedAt,
+    this.docId,
+    this.amount,
+    this.accountNumber,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['organization_id'] = Variable<int>(organizationId);
+    map['user_id'] = Variable<int>(userId);
+    map['idempotency_key'] = Variable<String>(idempotencyKey);
+    map['operation_type'] = Variable<String>(operationType);
+    map['title'] = Variable<String>(title);
+    map['endpoint'] = Variable<String>(endpoint);
+    map['method'] = Variable<String>(method);
+    map['payload_json'] = Variable<String>(payloadJson);
+    map['status'] = Variable<String>(status);
+    map['retry_count'] = Variable<int>(retryCount);
+    if (!nullToAbsent || lastErrorRu != null) {
+      map['last_error_ru'] = Variable<String>(lastErrorRu);
+    }
+    map['client_created_at'] = Variable<DateTime>(clientCreatedAt);
+    if (!nullToAbsent || nextRetryAt != null) {
+      map['next_retry_at'] = Variable<DateTime>(nextRetryAt);
+    }
+    map['updated_at'] = Variable<DateTime>(updatedAt);
+    if (!nullToAbsent || docId != null) {
+      map['doc_id'] = Variable<int>(docId);
+    }
+    if (!nullToAbsent || amount != null) {
+      map['amount'] = Variable<double>(amount);
+    }
+    if (!nullToAbsent || accountNumber != null) {
+      map['account_number'] = Variable<String>(accountNumber);
+    }
+    return map;
+  }
+
+  OfflineOutboxCompanion toCompanion(bool nullToAbsent) {
+    return OfflineOutboxCompanion(
+      id: Value(id),
+      organizationId: Value(organizationId),
+      userId: Value(userId),
+      idempotencyKey: Value(idempotencyKey),
+      operationType: Value(operationType),
+      title: Value(title),
+      endpoint: Value(endpoint),
+      method: Value(method),
+      payloadJson: Value(payloadJson),
+      status: Value(status),
+      retryCount: Value(retryCount),
+      lastErrorRu: lastErrorRu == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastErrorRu),
+      clientCreatedAt: Value(clientCreatedAt),
+      nextRetryAt: nextRetryAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(nextRetryAt),
+      updatedAt: Value(updatedAt),
+      docId: docId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(docId),
+      amount: amount == null && nullToAbsent
+          ? const Value.absent()
+          : Value(amount),
+      accountNumber: accountNumber == null && nullToAbsent
+          ? const Value.absent()
+          : Value(accountNumber),
+    );
+  }
+
+  factory OfflineOutboxDb.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return OfflineOutboxDb(
+      id: serializer.fromJson<int>(json['id']),
+      organizationId: serializer.fromJson<int>(json['organizationId']),
+      userId: serializer.fromJson<int>(json['userId']),
+      idempotencyKey: serializer.fromJson<String>(json['idempotencyKey']),
+      operationType: serializer.fromJson<String>(json['operationType']),
+      title: serializer.fromJson<String>(json['title']),
+      endpoint: serializer.fromJson<String>(json['endpoint']),
+      method: serializer.fromJson<String>(json['method']),
+      payloadJson: serializer.fromJson<String>(json['payloadJson']),
+      status: serializer.fromJson<String>(json['status']),
+      retryCount: serializer.fromJson<int>(json['retryCount']),
+      lastErrorRu: serializer.fromJson<String?>(json['lastErrorRu']),
+      clientCreatedAt: serializer.fromJson<DateTime>(json['clientCreatedAt']),
+      nextRetryAt: serializer.fromJson<DateTime?>(json['nextRetryAt']),
+      updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
+      docId: serializer.fromJson<int?>(json['docId']),
+      amount: serializer.fromJson<double?>(json['amount']),
+      accountNumber: serializer.fromJson<String?>(json['accountNumber']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'organizationId': serializer.toJson<int>(organizationId),
+      'userId': serializer.toJson<int>(userId),
+      'idempotencyKey': serializer.toJson<String>(idempotencyKey),
+      'operationType': serializer.toJson<String>(operationType),
+      'title': serializer.toJson<String>(title),
+      'endpoint': serializer.toJson<String>(endpoint),
+      'method': serializer.toJson<String>(method),
+      'payloadJson': serializer.toJson<String>(payloadJson),
+      'status': serializer.toJson<String>(status),
+      'retryCount': serializer.toJson<int>(retryCount),
+      'lastErrorRu': serializer.toJson<String?>(lastErrorRu),
+      'clientCreatedAt': serializer.toJson<DateTime>(clientCreatedAt),
+      'nextRetryAt': serializer.toJson<DateTime?>(nextRetryAt),
+      'updatedAt': serializer.toJson<DateTime>(updatedAt),
+      'docId': serializer.toJson<int?>(docId),
+      'amount': serializer.toJson<double?>(amount),
+      'accountNumber': serializer.toJson<String?>(accountNumber),
+    };
+  }
+
+  OfflineOutboxDb copyWith({
+    int? id,
+    int? organizationId,
+    int? userId,
+    String? idempotencyKey,
+    String? operationType,
+    String? title,
+    String? endpoint,
+    String? method,
+    String? payloadJson,
+    String? status,
+    int? retryCount,
+    Value<String?> lastErrorRu = const Value.absent(),
+    DateTime? clientCreatedAt,
+    Value<DateTime?> nextRetryAt = const Value.absent(),
+    DateTime? updatedAt,
+    Value<int?> docId = const Value.absent(),
+    Value<double?> amount = const Value.absent(),
+    Value<String?> accountNumber = const Value.absent(),
+  }) => OfflineOutboxDb(
+    id: id ?? this.id,
+    organizationId: organizationId ?? this.organizationId,
+    userId: userId ?? this.userId,
+    idempotencyKey: idempotencyKey ?? this.idempotencyKey,
+    operationType: operationType ?? this.operationType,
+    title: title ?? this.title,
+    endpoint: endpoint ?? this.endpoint,
+    method: method ?? this.method,
+    payloadJson: payloadJson ?? this.payloadJson,
+    status: status ?? this.status,
+    retryCount: retryCount ?? this.retryCount,
+    lastErrorRu: lastErrorRu.present ? lastErrorRu.value : this.lastErrorRu,
+    clientCreatedAt: clientCreatedAt ?? this.clientCreatedAt,
+    nextRetryAt: nextRetryAt.present ? nextRetryAt.value : this.nextRetryAt,
+    updatedAt: updatedAt ?? this.updatedAt,
+    docId: docId.present ? docId.value : this.docId,
+    amount: amount.present ? amount.value : this.amount,
+    accountNumber: accountNumber.present
+        ? accountNumber.value
+        : this.accountNumber,
+  );
+  OfflineOutboxDb copyWithCompanion(OfflineOutboxCompanion data) {
+    return OfflineOutboxDb(
+      id: data.id.present ? data.id.value : this.id,
+      organizationId: data.organizationId.present
+          ? data.organizationId.value
+          : this.organizationId,
+      userId: data.userId.present ? data.userId.value : this.userId,
+      idempotencyKey: data.idempotencyKey.present
+          ? data.idempotencyKey.value
+          : this.idempotencyKey,
+      operationType: data.operationType.present
+          ? data.operationType.value
+          : this.operationType,
+      title: data.title.present ? data.title.value : this.title,
+      endpoint: data.endpoint.present ? data.endpoint.value : this.endpoint,
+      method: data.method.present ? data.method.value : this.method,
+      payloadJson: data.payloadJson.present
+          ? data.payloadJson.value
+          : this.payloadJson,
+      status: data.status.present ? data.status.value : this.status,
+      retryCount: data.retryCount.present
+          ? data.retryCount.value
+          : this.retryCount,
+      lastErrorRu: data.lastErrorRu.present
+          ? data.lastErrorRu.value
+          : this.lastErrorRu,
+      clientCreatedAt: data.clientCreatedAt.present
+          ? data.clientCreatedAt.value
+          : this.clientCreatedAt,
+      nextRetryAt: data.nextRetryAt.present
+          ? data.nextRetryAt.value
+          : this.nextRetryAt,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+      docId: data.docId.present ? data.docId.value : this.docId,
+      amount: data.amount.present ? data.amount.value : this.amount,
+      accountNumber: data.accountNumber.present
+          ? data.accountNumber.value
+          : this.accountNumber,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('OfflineOutboxDb(')
+          ..write('id: $id, ')
+          ..write('organizationId: $organizationId, ')
+          ..write('userId: $userId, ')
+          ..write('idempotencyKey: $idempotencyKey, ')
+          ..write('operationType: $operationType, ')
+          ..write('title: $title, ')
+          ..write('endpoint: $endpoint, ')
+          ..write('method: $method, ')
+          ..write('payloadJson: $payloadJson, ')
+          ..write('status: $status, ')
+          ..write('retryCount: $retryCount, ')
+          ..write('lastErrorRu: $lastErrorRu, ')
+          ..write('clientCreatedAt: $clientCreatedAt, ')
+          ..write('nextRetryAt: $nextRetryAt, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('docId: $docId, ')
+          ..write('amount: $amount, ')
+          ..write('accountNumber: $accountNumber')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    organizationId,
+    userId,
+    idempotencyKey,
+    operationType,
+    title,
+    endpoint,
+    method,
+    payloadJson,
+    status,
+    retryCount,
+    lastErrorRu,
+    clientCreatedAt,
+    nextRetryAt,
+    updatedAt,
+    docId,
+    amount,
+    accountNumber,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is OfflineOutboxDb &&
+          other.id == this.id &&
+          other.organizationId == this.organizationId &&
+          other.userId == this.userId &&
+          other.idempotencyKey == this.idempotencyKey &&
+          other.operationType == this.operationType &&
+          other.title == this.title &&
+          other.endpoint == this.endpoint &&
+          other.method == this.method &&
+          other.payloadJson == this.payloadJson &&
+          other.status == this.status &&
+          other.retryCount == this.retryCount &&
+          other.lastErrorRu == this.lastErrorRu &&
+          other.clientCreatedAt == this.clientCreatedAt &&
+          other.nextRetryAt == this.nextRetryAt &&
+          other.updatedAt == this.updatedAt &&
+          other.docId == this.docId &&
+          other.amount == this.amount &&
+          other.accountNumber == this.accountNumber);
+}
+
+class OfflineOutboxCompanion extends UpdateCompanion<OfflineOutboxDb> {
+  final Value<int> id;
+  final Value<int> organizationId;
+  final Value<int> userId;
+  final Value<String> idempotencyKey;
+  final Value<String> operationType;
+  final Value<String> title;
+  final Value<String> endpoint;
+  final Value<String> method;
+  final Value<String> payloadJson;
+  final Value<String> status;
+  final Value<int> retryCount;
+  final Value<String?> lastErrorRu;
+  final Value<DateTime> clientCreatedAt;
+  final Value<DateTime?> nextRetryAt;
+  final Value<DateTime> updatedAt;
+  final Value<int?> docId;
+  final Value<double?> amount;
+  final Value<String?> accountNumber;
+  const OfflineOutboxCompanion({
+    this.id = const Value.absent(),
+    this.organizationId = const Value.absent(),
+    this.userId = const Value.absent(),
+    this.idempotencyKey = const Value.absent(),
+    this.operationType = const Value.absent(),
+    this.title = const Value.absent(),
+    this.endpoint = const Value.absent(),
+    this.method = const Value.absent(),
+    this.payloadJson = const Value.absent(),
+    this.status = const Value.absent(),
+    this.retryCount = const Value.absent(),
+    this.lastErrorRu = const Value.absent(),
+    this.clientCreatedAt = const Value.absent(),
+    this.nextRetryAt = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.docId = const Value.absent(),
+    this.amount = const Value.absent(),
+    this.accountNumber = const Value.absent(),
+  });
+  OfflineOutboxCompanion.insert({
+    this.id = const Value.absent(),
+    this.organizationId = const Value.absent(),
+    this.userId = const Value.absent(),
+    required String idempotencyKey,
+    required String operationType,
+    required String title,
+    required String endpoint,
+    this.method = const Value.absent(),
+    required String payloadJson,
+    this.status = const Value.absent(),
+    this.retryCount = const Value.absent(),
+    this.lastErrorRu = const Value.absent(),
+    required DateTime clientCreatedAt,
+    this.nextRetryAt = const Value.absent(),
+    required DateTime updatedAt,
+    this.docId = const Value.absent(),
+    this.amount = const Value.absent(),
+    this.accountNumber = const Value.absent(),
+  }) : idempotencyKey = Value(idempotencyKey),
+       operationType = Value(operationType),
+       title = Value(title),
+       endpoint = Value(endpoint),
+       payloadJson = Value(payloadJson),
+       clientCreatedAt = Value(clientCreatedAt),
+       updatedAt = Value(updatedAt);
+  static Insertable<OfflineOutboxDb> custom({
+    Expression<int>? id,
+    Expression<int>? organizationId,
+    Expression<int>? userId,
+    Expression<String>? idempotencyKey,
+    Expression<String>? operationType,
+    Expression<String>? title,
+    Expression<String>? endpoint,
+    Expression<String>? method,
+    Expression<String>? payloadJson,
+    Expression<String>? status,
+    Expression<int>? retryCount,
+    Expression<String>? lastErrorRu,
+    Expression<DateTime>? clientCreatedAt,
+    Expression<DateTime>? nextRetryAt,
+    Expression<DateTime>? updatedAt,
+    Expression<int>? docId,
+    Expression<double>? amount,
+    Expression<String>? accountNumber,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (organizationId != null) 'organization_id': organizationId,
+      if (userId != null) 'user_id': userId,
+      if (idempotencyKey != null) 'idempotency_key': idempotencyKey,
+      if (operationType != null) 'operation_type': operationType,
+      if (title != null) 'title': title,
+      if (endpoint != null) 'endpoint': endpoint,
+      if (method != null) 'method': method,
+      if (payloadJson != null) 'payload_json': payloadJson,
+      if (status != null) 'status': status,
+      if (retryCount != null) 'retry_count': retryCount,
+      if (lastErrorRu != null) 'last_error_ru': lastErrorRu,
+      if (clientCreatedAt != null) 'client_created_at': clientCreatedAt,
+      if (nextRetryAt != null) 'next_retry_at': nextRetryAt,
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (docId != null) 'doc_id': docId,
+      if (amount != null) 'amount': amount,
+      if (accountNumber != null) 'account_number': accountNumber,
+    });
+  }
+
+  OfflineOutboxCompanion copyWith({
+    Value<int>? id,
+    Value<int>? organizationId,
+    Value<int>? userId,
+    Value<String>? idempotencyKey,
+    Value<String>? operationType,
+    Value<String>? title,
+    Value<String>? endpoint,
+    Value<String>? method,
+    Value<String>? payloadJson,
+    Value<String>? status,
+    Value<int>? retryCount,
+    Value<String?>? lastErrorRu,
+    Value<DateTime>? clientCreatedAt,
+    Value<DateTime?>? nextRetryAt,
+    Value<DateTime>? updatedAt,
+    Value<int?>? docId,
+    Value<double?>? amount,
+    Value<String?>? accountNumber,
+  }) {
+    return OfflineOutboxCompanion(
+      id: id ?? this.id,
+      organizationId: organizationId ?? this.organizationId,
+      userId: userId ?? this.userId,
+      idempotencyKey: idempotencyKey ?? this.idempotencyKey,
+      operationType: operationType ?? this.operationType,
+      title: title ?? this.title,
+      endpoint: endpoint ?? this.endpoint,
+      method: method ?? this.method,
+      payloadJson: payloadJson ?? this.payloadJson,
+      status: status ?? this.status,
+      retryCount: retryCount ?? this.retryCount,
+      lastErrorRu: lastErrorRu ?? this.lastErrorRu,
+      clientCreatedAt: clientCreatedAt ?? this.clientCreatedAt,
+      nextRetryAt: nextRetryAt ?? this.nextRetryAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+      docId: docId ?? this.docId,
+      amount: amount ?? this.amount,
+      accountNumber: accountNumber ?? this.accountNumber,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (organizationId.present) {
+      map['organization_id'] = Variable<int>(organizationId.value);
+    }
+    if (userId.present) {
+      map['user_id'] = Variable<int>(userId.value);
+    }
+    if (idempotencyKey.present) {
+      map['idempotency_key'] = Variable<String>(idempotencyKey.value);
+    }
+    if (operationType.present) {
+      map['operation_type'] = Variable<String>(operationType.value);
+    }
+    if (title.present) {
+      map['title'] = Variable<String>(title.value);
+    }
+    if (endpoint.present) {
+      map['endpoint'] = Variable<String>(endpoint.value);
+    }
+    if (method.present) {
+      map['method'] = Variable<String>(method.value);
+    }
+    if (payloadJson.present) {
+      map['payload_json'] = Variable<String>(payloadJson.value);
+    }
+    if (status.present) {
+      map['status'] = Variable<String>(status.value);
+    }
+    if (retryCount.present) {
+      map['retry_count'] = Variable<int>(retryCount.value);
+    }
+    if (lastErrorRu.present) {
+      map['last_error_ru'] = Variable<String>(lastErrorRu.value);
+    }
+    if (clientCreatedAt.present) {
+      map['client_created_at'] = Variable<DateTime>(clientCreatedAt.value);
+    }
+    if (nextRetryAt.present) {
+      map['next_retry_at'] = Variable<DateTime>(nextRetryAt.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<DateTime>(updatedAt.value);
+    }
+    if (docId.present) {
+      map['doc_id'] = Variable<int>(docId.value);
+    }
+    if (amount.present) {
+      map['amount'] = Variable<double>(amount.value);
+    }
+    if (accountNumber.present) {
+      map['account_number'] = Variable<String>(accountNumber.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('OfflineOutboxCompanion(')
+          ..write('id: $id, ')
+          ..write('organizationId: $organizationId, ')
+          ..write('userId: $userId, ')
+          ..write('idempotencyKey: $idempotencyKey, ')
+          ..write('operationType: $operationType, ')
+          ..write('title: $title, ')
+          ..write('endpoint: $endpoint, ')
+          ..write('method: $method, ')
+          ..write('payloadJson: $payloadJson, ')
+          ..write('status: $status, ')
+          ..write('retryCount: $retryCount, ')
+          ..write('lastErrorRu: $lastErrorRu, ')
+          ..write('clientCreatedAt: $clientCreatedAt, ')
+          ..write('nextRetryAt: $nextRetryAt, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('docId: $docId, ')
+          ..write('amount: $amount, ')
+          ..write('accountNumber: $accountNumber')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -19390,6 +20401,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     this,
   );
   late final $CachedRecordsTable cachedRecords = $CachedRecordsTable(this);
+  late final $OfflineOutboxTable offlineOutbox = $OfflineOutboxTable(this);
   late final Index affectedHousesIncidentId = Index(
     'affected_houses_incident_id',
     'CREATE INDEX affected_houses_incident_id ON affected_houses (incident_id)',
@@ -19401,6 +20413,10 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final Index cachedRecordsParent = Index(
     'cached_records_parent',
     'CREATE INDEX cached_records_parent ON cached_records (collection, parent_id)',
+  );
+  late final Index offlineOutboxScopeStatus = Index(
+    'offline_outbox_scope_status',
+    'CREATE INDEX offline_outbox_scope_status ON offline_outbox (organization_id, user_id, status, client_created_at)',
   );
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
@@ -19424,9 +20440,11 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     paymentDocumentsLocal,
     httpCacheEntries,
     cachedRecords,
+    offlineOutbox,
     affectedHousesIncidentId,
     incidentPhotosIncidentId,
     cachedRecordsParent,
+    offlineOutboxScopeStatus,
   ];
 }
 
@@ -29773,6 +30791,465 @@ typedef $$CachedRecordsTableProcessedTableManager =
       CachedRecordDb,
       PrefetchHooks Function()
     >;
+typedef $$OfflineOutboxTableCreateCompanionBuilder =
+    OfflineOutboxCompanion Function({
+      Value<int> id,
+      Value<int> organizationId,
+      Value<int> userId,
+      required String idempotencyKey,
+      required String operationType,
+      required String title,
+      required String endpoint,
+      Value<String> method,
+      required String payloadJson,
+      Value<String> status,
+      Value<int> retryCount,
+      Value<String?> lastErrorRu,
+      required DateTime clientCreatedAt,
+      Value<DateTime?> nextRetryAt,
+      required DateTime updatedAt,
+      Value<int?> docId,
+      Value<double?> amount,
+      Value<String?> accountNumber,
+    });
+typedef $$OfflineOutboxTableUpdateCompanionBuilder =
+    OfflineOutboxCompanion Function({
+      Value<int> id,
+      Value<int> organizationId,
+      Value<int> userId,
+      Value<String> idempotencyKey,
+      Value<String> operationType,
+      Value<String> title,
+      Value<String> endpoint,
+      Value<String> method,
+      Value<String> payloadJson,
+      Value<String> status,
+      Value<int> retryCount,
+      Value<String?> lastErrorRu,
+      Value<DateTime> clientCreatedAt,
+      Value<DateTime?> nextRetryAt,
+      Value<DateTime> updatedAt,
+      Value<int?> docId,
+      Value<double?> amount,
+      Value<String?> accountNumber,
+    });
+
+class $$OfflineOutboxTableFilterComposer
+    extends Composer<_$AppDatabase, $OfflineOutboxTable> {
+  $$OfflineOutboxTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get organizationId => $composableBuilder(
+    column: $table.organizationId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get idempotencyKey => $composableBuilder(
+    column: $table.idempotencyKey,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get operationType => $composableBuilder(
+    column: $table.operationType,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get endpoint => $composableBuilder(
+    column: $table.endpoint,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get method => $composableBuilder(
+    column: $table.method,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get payloadJson => $composableBuilder(
+    column: $table.payloadJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get retryCount => $composableBuilder(
+    column: $table.retryCount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get lastErrorRu => $composableBuilder(
+    column: $table.lastErrorRu,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get clientCreatedAt => $composableBuilder(
+    column: $table.clientCreatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get nextRetryAt => $composableBuilder(
+    column: $table.nextRetryAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get docId => $composableBuilder(
+    column: $table.docId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get amount => $composableBuilder(
+    column: $table.amount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get accountNumber => $composableBuilder(
+    column: $table.accountNumber,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$OfflineOutboxTableOrderingComposer
+    extends Composer<_$AppDatabase, $OfflineOutboxTable> {
+  $$OfflineOutboxTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get organizationId => $composableBuilder(
+    column: $table.organizationId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get idempotencyKey => $composableBuilder(
+    column: $table.idempotencyKey,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get operationType => $composableBuilder(
+    column: $table.operationType,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get endpoint => $composableBuilder(
+    column: $table.endpoint,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get method => $composableBuilder(
+    column: $table.method,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get payloadJson => $composableBuilder(
+    column: $table.payloadJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get retryCount => $composableBuilder(
+    column: $table.retryCount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get lastErrorRu => $composableBuilder(
+    column: $table.lastErrorRu,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get clientCreatedAt => $composableBuilder(
+    column: $table.clientCreatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get nextRetryAt => $composableBuilder(
+    column: $table.nextRetryAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get docId => $composableBuilder(
+    column: $table.docId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get amount => $composableBuilder(
+    column: $table.amount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get accountNumber => $composableBuilder(
+    column: $table.accountNumber,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$OfflineOutboxTableAnnotationComposer
+    extends Composer<_$AppDatabase, $OfflineOutboxTable> {
+  $$OfflineOutboxTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<int> get organizationId => $composableBuilder(
+    column: $table.organizationId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get userId =>
+      $composableBuilder(column: $table.userId, builder: (column) => column);
+
+  GeneratedColumn<String> get idempotencyKey => $composableBuilder(
+    column: $table.idempotencyKey,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get operationType => $composableBuilder(
+    column: $table.operationType,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get title =>
+      $composableBuilder(column: $table.title, builder: (column) => column);
+
+  GeneratedColumn<String> get endpoint =>
+      $composableBuilder(column: $table.endpoint, builder: (column) => column);
+
+  GeneratedColumn<String> get method =>
+      $composableBuilder(column: $table.method, builder: (column) => column);
+
+  GeneratedColumn<String> get payloadJson => $composableBuilder(
+    column: $table.payloadJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get status =>
+      $composableBuilder(column: $table.status, builder: (column) => column);
+
+  GeneratedColumn<int> get retryCount => $composableBuilder(
+    column: $table.retryCount,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get lastErrorRu => $composableBuilder(
+    column: $table.lastErrorRu,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get clientCreatedAt => $composableBuilder(
+    column: $table.clientCreatedAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get nextRetryAt => $composableBuilder(
+    column: $table.nextRetryAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+
+  GeneratedColumn<int> get docId =>
+      $composableBuilder(column: $table.docId, builder: (column) => column);
+
+  GeneratedColumn<double> get amount =>
+      $composableBuilder(column: $table.amount, builder: (column) => column);
+
+  GeneratedColumn<String> get accountNumber => $composableBuilder(
+    column: $table.accountNumber,
+    builder: (column) => column,
+  );
+}
+
+class $$OfflineOutboxTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $OfflineOutboxTable,
+          OfflineOutboxDb,
+          $$OfflineOutboxTableFilterComposer,
+          $$OfflineOutboxTableOrderingComposer,
+          $$OfflineOutboxTableAnnotationComposer,
+          $$OfflineOutboxTableCreateCompanionBuilder,
+          $$OfflineOutboxTableUpdateCompanionBuilder,
+          (
+            OfflineOutboxDb,
+            BaseReferences<_$AppDatabase, $OfflineOutboxTable, OfflineOutboxDb>,
+          ),
+          OfflineOutboxDb,
+          PrefetchHooks Function()
+        > {
+  $$OfflineOutboxTableTableManager(_$AppDatabase db, $OfflineOutboxTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$OfflineOutboxTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$OfflineOutboxTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$OfflineOutboxTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<int> organizationId = const Value.absent(),
+                Value<int> userId = const Value.absent(),
+                Value<String> idempotencyKey = const Value.absent(),
+                Value<String> operationType = const Value.absent(),
+                Value<String> title = const Value.absent(),
+                Value<String> endpoint = const Value.absent(),
+                Value<String> method = const Value.absent(),
+                Value<String> payloadJson = const Value.absent(),
+                Value<String> status = const Value.absent(),
+                Value<int> retryCount = const Value.absent(),
+                Value<String?> lastErrorRu = const Value.absent(),
+                Value<DateTime> clientCreatedAt = const Value.absent(),
+                Value<DateTime?> nextRetryAt = const Value.absent(),
+                Value<DateTime> updatedAt = const Value.absent(),
+                Value<int?> docId = const Value.absent(),
+                Value<double?> amount = const Value.absent(),
+                Value<String?> accountNumber = const Value.absent(),
+              }) => OfflineOutboxCompanion(
+                id: id,
+                organizationId: organizationId,
+                userId: userId,
+                idempotencyKey: idempotencyKey,
+                operationType: operationType,
+                title: title,
+                endpoint: endpoint,
+                method: method,
+                payloadJson: payloadJson,
+                status: status,
+                retryCount: retryCount,
+                lastErrorRu: lastErrorRu,
+                clientCreatedAt: clientCreatedAt,
+                nextRetryAt: nextRetryAt,
+                updatedAt: updatedAt,
+                docId: docId,
+                amount: amount,
+                accountNumber: accountNumber,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<int> organizationId = const Value.absent(),
+                Value<int> userId = const Value.absent(),
+                required String idempotencyKey,
+                required String operationType,
+                required String title,
+                required String endpoint,
+                Value<String> method = const Value.absent(),
+                required String payloadJson,
+                Value<String> status = const Value.absent(),
+                Value<int> retryCount = const Value.absent(),
+                Value<String?> lastErrorRu = const Value.absent(),
+                required DateTime clientCreatedAt,
+                Value<DateTime?> nextRetryAt = const Value.absent(),
+                required DateTime updatedAt,
+                Value<int?> docId = const Value.absent(),
+                Value<double?> amount = const Value.absent(),
+                Value<String?> accountNumber = const Value.absent(),
+              }) => OfflineOutboxCompanion.insert(
+                id: id,
+                organizationId: organizationId,
+                userId: userId,
+                idempotencyKey: idempotencyKey,
+                operationType: operationType,
+                title: title,
+                endpoint: endpoint,
+                method: method,
+                payloadJson: payloadJson,
+                status: status,
+                retryCount: retryCount,
+                lastErrorRu: lastErrorRu,
+                clientCreatedAt: clientCreatedAt,
+                nextRetryAt: nextRetryAt,
+                updatedAt: updatedAt,
+                docId: docId,
+                amount: amount,
+                accountNumber: accountNumber,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$OfflineOutboxTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $OfflineOutboxTable,
+      OfflineOutboxDb,
+      $$OfflineOutboxTableFilterComposer,
+      $$OfflineOutboxTableOrderingComposer,
+      $$OfflineOutboxTableAnnotationComposer,
+      $$OfflineOutboxTableCreateCompanionBuilder,
+      $$OfflineOutboxTableUpdateCompanionBuilder,
+      (
+        OfflineOutboxDb,
+        BaseReferences<_$AppDatabase, $OfflineOutboxTable, OfflineOutboxDb>,
+      ),
+      OfflineOutboxDb,
+      PrefetchHooks Function()
+    >;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -29811,4 +31288,6 @@ class $AppDatabaseManager {
       $$HttpCacheEntriesTableTableManager(_db, _db.httpCacheEntries);
   $$CachedRecordsTableTableManager get cachedRecords =>
       $$CachedRecordsTableTableManager(_db, _db.cachedRecords);
+  $$OfflineOutboxTableTableManager get offlineOutbox =>
+      $$OfflineOutboxTableTableManager(_db, _db.offlineOutbox);
 }

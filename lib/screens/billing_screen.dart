@@ -2,8 +2,11 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
+import '../widgets/cashier_financial_guard.dart';
 import '../widgets/ios_ui.dart';
 
 /// Экран массового начисления — аналог nachtm.prg / NACHIK.PRG из FoxPro.
@@ -291,6 +294,11 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
   /// Закрытие текущего периода (POST /payment-documents/period/close):
   /// создаёт платёжные документы следующего месяца, перенося долг конца → долг начала.
   Future<void> _closePeriod() async {
+    // Финансовый предохранитель кассы: нельзя закрывать смену/период, пока
+    // в локальной очереди есть неотправленные платежи.
+    final allowed = await CashierFinancialGuard.checkBeforeShiftClose(context, ref);
+    if (!allowed || !mounted) return;
+
     final nextMonth = DateTime(_selectedDate.year, _selectedDate.month + 1, 1);
     final confirmed = await showDialog<bool>(
       context: context,
@@ -354,6 +362,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
         '/payment-documents/period/close',
         data: body,
         options: Options(
+          headers: {'Idempotency-Key': const Uuid().v4()},
           sendTimeout: const Duration(seconds: 180),
           receiveTimeout: const Duration(seconds: 180),
         ),
@@ -363,16 +372,8 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
             _closePeriodResult = Map<String, dynamic>.from(resp.data as Map));
         _loadRecentPeriods();
       }
-    } on DioException catch (e) {
-      final detail = e.response?.data;
-      final msg = detail is Map && detail.containsKey('detail')
-          ? detail['detail'].toString()
-          : (detail is String && detail.isNotEmpty
-              ? detail
-              : 'Ошибка сервера: ${e.response?.statusCode ?? "нет ответа"}');
-      if (mounted) setState(() => _error = msg);
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = ErrorMessageMapper.map(e));
     }
     if (mounted) setState(() => _isClosingPeriod = false);
   }

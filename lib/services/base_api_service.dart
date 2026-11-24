@@ -8,26 +8,26 @@ import 'server_manager.dart';
 import 'server_reachability_service.dart';
 import 'offline_cache_interceptor.dart';
 import 'offline_cache_store.dart';
+import 'retry_interceptor.dart';
 import '../utils/constants.dart';
 import '../utils/app_logger.dart';
 import '../utils/network_errors.dart';
 
 final dioProvider = Provider<Dio>((ref) {
   // КРИТИЧНО: Наблюдаем за serverStateProvider, чтобы Dio пересоздавался при смене сервера
-  final serverState = ref.watch(serverStateProvider).value ?? ref.read(serverManagerProvider).state;
+  final serverState =
+      ref.watch(serverStateProvider).value ?? ref.read(serverManagerProvider).state;
   final currentBaseUrl = serverState.currentBaseUrl;
-  
+
   final dio = Dio(
     BaseOptions(
       baseUrl: currentBaseUrl,
-      // OFFLINE: было 60 с. При плохой связи пользователь минуту смотрел
-      // на спиннер, прежде чем запрос падал и включалась offline-очередь.
-      // Установка соединения на живом сервере занимает доли секунды —
-      // 15 с с запасом хватает даже на медленный мобильный интернет.
-      // receiveTimeout оставлен большим: тяжёлые выгрузки (Excel, отчёты)
-      // законно отвечают долго.
-      connectTimeout: const Duration(seconds: 15),
-      receiveTimeout: const Duration(seconds: 60),
+      // Дифференцированные таймауты (Resilient Online-First):
+      // тяжёлые выгрузки (Excel/PDF) и загрузка файлов передают увеличенные
+      // Options(sendTimeout/receiveTimeout) на уровне конкретного вызова.
+      connectTimeout: const Duration(seconds: 8),
+      sendTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(seconds: 25),
     ),
   );
 
@@ -38,14 +38,28 @@ final dioProvider = Provider<Dio>((ref) {
   // доступности сервера — нужен только канал для отчёта.
   final reachability = ref.read(serverReachabilityProvider.notifier);
 
+  // Порядок важен:
+  // 1. AuthInterceptor — добавляет токен/device_id и обрабатывает 401 refresh.
+  // 2. RetryInterceptor — тихие ретраи (до 3 попыток) для GET и запросов с Idempotency-Key.
+  // 3. ReachabilityInterceptor — фиксирует подтверждённый успех/сбой после ретраев.
+  // 4. OfflineCacheInterceptor — кэширует GET и отдаёт кэш при confirmed offline / финальном сбое.
+  dio.interceptors.add(
+    AuthInterceptor(storageService, eventService, deviceIdService),
+  );
+  dio.interceptors.add(
+    RetryInterceptor(
+      dio: dio,
+      onRetrying: (_) => reachability.reportReconnecting(),
+      onRecovered: reachability.reportSuccess,
+    ),
+  );
   dio.interceptors.add(ReachabilityInterceptor(reachability));
-  dio.interceptors.add(AuthInterceptor(storageService, eventService, deviceIdService));
-  // OFFLINE: последним — см. OfflineCacheInterceptor. Хранилище читается
-  // при каждом запросе: БД пересоздаётся при смене организации, а Dio — нет.
-  dio.interceptors.add(OfflineCacheInterceptor(
-    () => ref.read(offlineCacheStoreProvider),
-    () => ref.read(serverReachabilityProvider) == ServerReachability.unreachable,
-  ));
+  dio.interceptors.add(
+    OfflineCacheInterceptor(
+      () => ref.read(offlineCacheStoreProvider),
+      () => ref.read(serverReachabilityProvider) == ServerReachability.unreachable,
+    ),
+  );
 
   return dio;
 });
@@ -60,12 +74,18 @@ class ReachabilityInterceptor extends Interceptor {
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
-    _reachability.reportSuccess();
+    if (response.extra[offlineCacheExtraKey] != true) {
+      _reachability.reportSuccess();
+    }
     handler.next(response);
   }
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
+    if (err.requestOptions.extra[offlineSkipFallbackExtraKey] == true) {
+      handler.next(err);
+      return;
+    }
     if (isNetworkError(err)) {
       _reachability.reportFailure();
     } else if (err.response != null) {
@@ -80,23 +100,31 @@ class ReachabilityInterceptor extends Interceptor {
 enum _RefreshResult {
   success,
 
-  /// Сервер отказал (refresh-токен истёк/отозван) — сессия закончена.
+  /// Сервер подтвердил 401 (refresh-токен истёк/отозван) — сессия закончена.
   rejected,
 
-  /// Сервер не ответил — сессия, возможно, жива. Выходить НЕЛЬЗЯ.
+  /// Сервер не ответил / 5xx / таймаут — сессия жива. Выходить НЕЛЬЗЯ.
   networkError,
 }
-
 
 class AuthInterceptor extends Interceptor {
   final SecureStorageService _storageService;
   final EventService _eventService;
   final DeviceIdService _deviceIdService;
+  final Dio? _refreshDio;
+  final Dio? _retryDio;
 
   /// Mutex: if a refresh is already in progress, other 401 handlers wait for it.
   Completer<_RefreshResult>? _refreshCompleter;
 
-  AuthInterceptor(this._storageService, this._eventService, this._deviceIdService);
+  AuthInterceptor(
+    this._storageService,
+    this._eventService,
+    this._deviceIdService, {
+    Dio? refreshDio,
+    Dio? retryDio,
+  })  : _refreshDio = refreshDio,
+        _retryDio = retryDio;
 
   @override
   Future<void> onRequest(
@@ -110,7 +138,7 @@ class AuthInterceptor extends Interceptor {
 
     final deviceId = await _deviceIdService.getDeviceId();
     options.headers['X-Device-Id'] = deviceId;
-    
+
     // Many backend endpoints require device_id as a query parameter
     final queryParams = Map<String, dynamic>.from(options.queryParameters);
     queryParams['device_id'] = deviceId;
@@ -124,20 +152,16 @@ class AuthInterceptor extends Interceptor {
     DioException err,
     ErrorInterceptorHandler handler,
   ) async {
-    // 403 permission_denied — сервер отказал по правам. Это значит, что
-    // локальный снэпшот прав устарел: клиент показал кнопку, которой уже
-    // нет. Перечитываем права, чтобы UI пришёл в соответствие с сервером.
-    //
-    // Нужно потому, что единственным механизмом обновления был WebSocket
-    // permission_update: если он не дошёл (сеть, спящий сокет, выход из
-    // фона), клиент жил со старыми правами до перелогина.
+    // 403 permission_denied — сервер отказал по правам. Перечитываем права.
     if (err.response?.statusCode == 403) {
       final detail = err.response?.data;
       final isPermissionDenied = detail is Map &&
           detail['detail'] is String &&
           (detail['detail'] as String).startsWith('permission_denied');
       if (isPermissionDenied) {
-        logDebug('🔐 [AuthInterceptor] 403 ${detail['detail']} — refreshing permissions');
+        logDebug(
+          '🔐 [AuthInterceptor] 403 ${detail['detail']} — refreshing permissions',
+        );
         _eventService.fire(AppEvent.permissionsStale);
       }
       return handler.next(err);
@@ -157,30 +181,37 @@ class AuthInterceptor extends Interceptor {
         return handler.next(err);
       }
 
-      // Try silent refresh
-      final refreshResult = await _tryRefreshToken();
+      // Try silent refresh (единая очередь через Completer)
+      final baseUrl = err.requestOptions.baseUrl.isNotEmpty
+          ? err.requestOptions.baseUrl
+          : AppConstants.baseUrl;
+      final refreshResult = await _tryRefreshToken(baseUrl);
       if (refreshResult == _RefreshResult.success) {
-        // Retry the original request with the NEW token
+        // Retry the original request with the NEW token, сохраняя ВСЕ заголовки
+        // (включая Idempotency-Key и If-Unmodified-Since!).
         try {
           final newToken = await _storageService.getAccessToken();
           final deviceId = await _deviceIdService.getDeviceId();
           final opts = err.requestOptions;
-          
-          // SECURITY: не логируем содержимое токена
-          logDebug('🔄 [AuthInterceptor] Retrying ${opts.method} ${opts.path} with new token');
 
-          final retryBaseUrl = opts.baseUrl.isNotEmpty
-              ? opts.baseUrl
-              : AppConstants.baseUrl;
-          final retryDio = Dio(BaseOptions(
-            baseUrl: retryBaseUrl,
-            connectTimeout: opts.connectTimeout,
-            receiveTimeout: opts.receiveTimeout,
-          ));
-          
-          // Собираем query parameters
+          logDebug(
+            '🔄 [AuthInterceptor] Retrying ${opts.method} ${opts.path} with new token',
+          );
+
+          final retryDio = _retryDio ??
+              Dio(BaseOptions(
+                baseUrl: baseUrl,
+                connectTimeout: opts.connectTimeout,
+                sendTimeout: opts.sendTimeout,
+                receiveTimeout: opts.receiveTimeout,
+              ));
+
           final queryParams = Map<String, dynamic>.from(opts.queryParameters);
           queryParams['device_id'] = deviceId;
+
+          final retryHeaders = Map<String, dynamic>.from(opts.headers);
+          retryHeaders['Authorization'] = 'Bearer $newToken';
+          retryHeaders['X-Device-Id'] = deviceId;
 
           final response = await retryDio.request(
             opts.path,
@@ -189,35 +220,30 @@ class AuthInterceptor extends Interceptor {
             options: Options(
               method: opts.method,
               responseType: opts.responseType,
+              contentType: opts.contentType,
               extra: opts.extra,
-              headers: {
-                'Authorization': 'Bearer $newToken',
-                'X-Device-Id': deviceId,
-                'Content-Type': opts.contentType,
-              },
+              headers: retryHeaders,
             ),
           );
           return handler.resolve(response);
         } catch (retryError) {
-          // Retry also failed — log detail for debugging
           if (retryError is DioException) {
             final path = err.requestOptions.path;
             final detail = retryError.response?.data;
-            logDebug('❌ [AuthInterceptor] Retry STILL ${retryError.response?.statusCode} on $path — server says: $detail');
+            logDebug(
+              '❌ [AuthInterceptor] Retry STILL ${retryError.response?.statusCode} on $path — server says: $detail',
+            );
             return handler.next(retryError);
           }
           return handler.next(err);
         }
       } else if (refreshResult == _RefreshResult.networkError) {
-        // OFFLINE: сервер не ответил на refresh — это НЕ истёкшая сессия.
-        // Раньше любой сбой refresh стирал токены и выкидывал на логин:
-        // пропал Wi-Fi в момент обновления токена → пользователь без сети
-        // терял сессию и не мог войти обратно, пока сеть не вернётся.
-        // Токены оставляем — refresh повторится при следующем запросе.
+        // КРИТИЧНО: пропадание сети / таймаут / 5xx при refresh НЕ разлогинивает!
+        // Токены остаются, сессия продолжает работать в офлайн-режиме.
         logDebug('⚠️ [AuthInterceptor] Refresh unreachable — keeping session');
         return handler.next(err);
       } else {
-        // Refresh failed — session is truly expired, log out
+        // Подтверждённый 401 от сервера на refresh — сессия действительно отозвана.
         await _storageService.clearAuthData();
         _eventService.fire(AppEvent.logout);
         return handler.next(err);
@@ -227,17 +253,15 @@ class AuthInterceptor extends Interceptor {
   }
 
   /// Attempts to refresh the access token using the stored refresh token.
-  /// Различает отказ сервера и недоступность сервера — см. [_RefreshResult].
   /// Uses a Completer mutex so concurrent 401s trigger only one refresh call.
-  Future<_RefreshResult> _tryRefreshToken() async {
-    // If another request is already refreshing, wait for it
+  Future<_RefreshResult> _tryRefreshToken(String baseUrl) async {
     if (_refreshCompleter != null) {
       return _refreshCompleter!.future;
     }
 
     final completer = Completer<_RefreshResult>();
     _refreshCompleter = completer;
-    var result = _RefreshResult.rejected;
+    var result = _RefreshResult.networkError;
 
     try {
       final refreshToken = await _storageService.getRefreshToken();
@@ -246,14 +270,15 @@ class AuthInterceptor extends Interceptor {
         return result;
       }
 
-      final refreshUrl = AppConstants.baseUrl;
-      logDebug('🔄 [AuthInterceptor] Refreshing at: $refreshUrl${AppConstants.refresh}');
-      
-      final dio = Dio(BaseOptions(
-        baseUrl: refreshUrl,
-        connectTimeout: const Duration(seconds: 15),
-        receiveTimeout: const Duration(seconds: 15),
-      ));
+      logDebug('🔄 [AuthInterceptor] Refreshing at: $baseUrl${AppConstants.refresh}');
+
+      final dio = _refreshDio ??
+          Dio(BaseOptions(
+            baseUrl: baseUrl,
+            connectTimeout: const Duration(seconds: 8),
+            sendTimeout: const Duration(seconds: 15),
+            receiveTimeout: const Duration(seconds: 15),
+          ));
 
       final response = await dio.post(
         AppConstants.refresh,
@@ -266,8 +291,6 @@ class AuthInterceptor extends Interceptor {
 
         if (newAccessToken != null) {
           await _storageService.saveAccessToken(newAccessToken);
-          // SECURITY: payload токена больше не логируется — содержит
-          // session id и claims, по которым можно восстановить сессию.
         }
         if (newRefreshToken != null) {
           await _storageService.saveRefreshToken(newRefreshToken);
@@ -278,15 +301,18 @@ class AuthInterceptor extends Interceptor {
         return result;
       }
 
-      result = _RefreshResult.rejected;
+      result = response.statusCode == 401
+          ? _RefreshResult.rejected
+          : _RefreshResult.networkError;
       return result;
     } catch (e) {
       logDebug('❌ [AuthInterceptor] Token refresh failed: $e');
-      // 5xx при refresh — сбой сервера, а не отзыв сессии.
       final status = e is DioException ? e.response?.statusCode : null;
-      result = (isNetworkError(e) || (status != null && status >= 500))
-          ? _RefreshResult.networkError
-          : _RefreshResult.rejected;
+      // Разлогинивать ТОЛЬКО при подтверждённом ответе сервера 401 Unauthorized.
+      // Любая сетевая ошибка, таймаут или 5xx сохраняет сессию!
+      result = (status == 401)
+          ? _RefreshResult.rejected
+          : _RefreshResult.networkError;
       return result;
     } finally {
       completer.complete(result);

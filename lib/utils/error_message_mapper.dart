@@ -1,0 +1,155 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:dio/dio.dart';
+import 'network_errors.dart';
+import 'offline_write.dart';
+
+/// Единый переводчик ошибок в спокойные понятные сообщения на русском языке.
+///
+/// Гарантирует, что пользователю никогда не показываются сырые тексты
+/// исключений (`DioException`, `SocketException`, `HandshakeException`,
+/// `FormatException`, URL, стектрейсы) и безликий «Сбой».
+class ErrorMessageMapper {
+  ErrorMessageMapper._();
+
+  static const String noInternet = 'Нет подключения к интернету';
+  static const String timeout = 'Сервер долго отвечает. Попробуем ещё раз';
+  static const String serverUnavailable =
+      'Сервер временно недоступен, идёт восстановление связи';
+  static const String authOrForbidden = 'Нет доступа или истекла сессия';
+  static const String secureConnectionError =
+      'Ошибка защищённого соединения с сервером';
+  static const String badFormat = 'Получен некорректный ответ от сервера';
+  static const String serverInternalError =
+      'Временная ошибка сервера. Попробуйте ещё раз';
+  static const String genericFallback =
+      'Не удалось выполнить операцию. Попробуйте ещё раз';
+
+  static final RegExp _rawExceptionPattern = RegExp(
+    r'(DioException|SocketException|HandshakeException|FormatException|'
+    r'HttpException|TimeoutException|ClientException|TlsException|'
+    r'OS Error|errno\s*=|https?://|Exception:|Error:)',
+    caseSensitive: false,
+  );
+
+  /// Преобразует любую ошибку в понятное русское сообщение для UI.
+  static String map(Object error, {String? fallback}) {
+    if (error is OfflineWriteNotPermitted) {
+      return offlineNotPermittedMessage;
+    }
+    if (error is SocketException) {
+      return noInternet;
+    }
+    if (error is TimeoutException) {
+      return timeout;
+    }
+    if (error is HandshakeException) {
+      return secureConnectionError;
+    }
+    if (error is FormatException) {
+      return badFormat;
+    }
+    if (error is HttpException) {
+      return serverUnavailable;
+    }
+
+    if (error is DioException) {
+      return _mapDio(error, fallback: fallback);
+    }
+
+    final raw = error.toString().trim();
+    if (raw.isEmpty || _looksTechnical(raw)) {
+      return fallback ?? genericFallback;
+    }
+    return raw;
+  }
+
+  static String _mapDio(DioException err, {String? fallback}) {
+    switch (err.type) {
+      case DioExceptionType.connectionTimeout:
+      case DioExceptionType.sendTimeout:
+      case DioExceptionType.receiveTimeout:
+        return timeout;
+      case DioExceptionType.connectionError:
+        return noInternet;
+      case DioExceptionType.badCertificate:
+        return secureConnectionError;
+      case DioExceptionType.cancel:
+        return 'Операция отменена';
+      case DioExceptionType.unknown:
+        final inner = err.error;
+        if (inner is SocketException) return noInternet;
+        if (inner is TimeoutException) return timeout;
+        if (inner is HandshakeException) return secureConnectionError;
+        if (inner is FormatException) return badFormat;
+        if (inner is HttpException) return serverUnavailable;
+        if (isNetworkError(err)) return noInternet;
+        return fallback ?? genericFallback;
+      case DioExceptionType.badResponse:
+        return _mapHttpStatus(err, fallback: fallback);
+    }
+  }
+
+  static String _mapHttpStatus(DioException err, {String? fallback}) {
+    final status = err.response?.statusCode;
+    final detail = _extractServerDetail(err.response?.data);
+
+    if (status == 408) return timeout;
+    if (status == 502 || status == 503 || status == 504) {
+      return serverUnavailable;
+    }
+    if (status == 401) {
+      return authOrForbidden;
+    }
+    if (status == 403) {
+      if (detail != null &&
+          !detail.toLowerCase().startsWith('permission_denied') &&
+          !_looksTechnical(detail)) {
+        return detail;
+      }
+      return authOrForbidden;
+    }
+    if (status == 400 || status == 404 || status == 409 || status == 422) {
+      if (detail != null && !_looksTechnical(detail)) {
+        return detail;
+      }
+      if (status == 404) return 'Запись не найдена на сервере';
+      if (status == 409) {
+        return 'Данные были изменены на сервере. Обновите экран и повторите';
+      }
+      return 'Проверьте введённые данные и попробуйте ещё раз';
+    }
+    if (status != null && status >= 500) {
+      return serverInternalError;
+    }
+    if (detail != null && !_looksTechnical(detail)) {
+      return detail;
+    }
+    return fallback ?? genericFallback;
+  }
+
+  static String? _extractServerDetail(Object? data) {
+    if (data is Map) {
+      final detail = data['detail'] ?? data['message'] ?? data['error'];
+      if (detail is String && detail.trim().isNotEmpty) {
+        return detail.trim();
+      }
+      if (detail is List && detail.isNotEmpty) {
+        final first = detail.first;
+        if (first is Map && first['msg'] != null) {
+          return first['msg'].toString().trim();
+        }
+        return first.toString().trim();
+      }
+    }
+    return null;
+  }
+
+  static bool _looksTechnical(String text) {
+    if (_rawExceptionPattern.hasMatch(text)) return true;
+    // Односложный «Сбой» или сырые стектрейсы
+    final lower = text.toLowerCase().trim();
+    if (lower == 'сбой' || lower == 'error' || lower == 'null') return true;
+    return false;
+  }
+}
