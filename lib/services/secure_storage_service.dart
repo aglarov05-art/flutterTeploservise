@@ -28,13 +28,15 @@ class AddressMatcherApiCredentials {
     this.dadataSecretKey = '',
     this.dadataMode = 'clean',
     this.llmApiKey = '',
-    this.llmBaseUrl = 'https://openrouter.ai/api/v1',
-    this.llmModel = 'openai/gpt-4o-mini',
+    this.llmBaseUrl = '',
+    this.llmModel = '',
     this.maxApiCalls = '200',
   });
 
   bool get hasDaDataKey => dadataApiKey.trim().isNotEmpty;
   bool get hasLlmKey => llmApiKey.trim().isNotEmpty;
+  bool get hasLlmBaseUrl => llmBaseUrl.trim().isNotEmpty;
+  bool get hasLlmModel => llmModel.trim().isNotEmpty;
 }
 
 final secureStorageServiceProvider = Provider<SecureStorageService>((ref) {
@@ -53,6 +55,8 @@ class SecureStorageService {
       await _storage.write(key: key, value: value);
     } on PlatformException catch (e) {
       logDebug('⚠️ [SecureStorageService] Write failed ($key): ${e.message}.');
+    } on MissingPluginException catch (e) {
+      logDebug('⚠️ [SecureStorageService] Plugin missing on write ($key): $e');
     }
   }
 
@@ -62,6 +66,9 @@ class SecureStorageService {
     } on PlatformException catch (e) {
       logDebug('⚠️ [SecureStorageService] Read failed ($key): ${e.message}.');
       return null;
+    } on MissingPluginException catch (e) {
+      logDebug('⚠️ [SecureStorageService] Plugin missing on read ($key): $e');
+      return null;
     }
   }
 
@@ -70,6 +77,8 @@ class SecureStorageService {
       await _storage.delete(key: key);
     } on PlatformException catch (e) {
       logDebug('⚠️ [SecureStorageService] Delete failed ($key): ${e.message}.');
+    } on MissingPluginException catch (e) {
+      logDebug('⚠️ [SecureStorageService] Plugin missing on delete ($key): $e');
     }
   }
 
@@ -165,12 +174,37 @@ class SecureStorageService {
       dadataSecretKey: values[1] ?? '',
       dadataMode: (mode == 'clean' || mode == 'suggest') ? mode! : 'clean',
       llmApiKey: values[3] ?? '',
-      llmBaseUrl:
-          (values[4]?.isNotEmpty ?? false) ? values[4]! : 'https://openrouter.ai/api/v1',
-      llmModel:
-          (values[5]?.isNotEmpty ?? false) ? values[5]! : 'openai/gpt-4o-mini',
+      llmBaseUrl: values[4] ?? '',
+      llmModel: values[5] ?? '',
       maxApiCalls: (values[6]?.isNotEmpty ?? false) ? values[6]! : '200',
     );
+  }
+
+  /// Сохраняет только LLM-настройки (API-ключ, URL и модель) в Keychain/Keystore.
+  Future<void> saveAddressMatcherLlmCredentials({
+    required String llmApiKey,
+    required String llmBaseUrl,
+    required String llmModel,
+  }) async {
+    Future<void> writeOrDelete(String key, String value) async {
+      final v = value.trim();
+      if (v.isEmpty) {
+        await _safeDelete(key);
+      } else {
+        await _safeWrite(key, v);
+      }
+    }
+
+    await Future.wait([
+      writeOrDelete(_matcherLlmApiKey, llmApiKey),
+      writeOrDelete(_matcherLlmBaseUrlKey, llmBaseUrl),
+      writeOrDelete(_matcherLlmModelKey, llmModel),
+    ]);
+  }
+
+  /// Удаляет только сохранённый LLM API-ключ с устройства (не трогая DaData).
+  Future<void> clearAddressMatcherLlmKey() async {
+    await _safeDelete(_matcherLlmApiKey);
   }
 
   Future<void> clearAddressMatcherCredentials() async {

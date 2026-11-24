@@ -268,6 +268,7 @@ class AddressMatcherService {
     required String sessionId,
     required String provider, // 'llm' | 'dadata'
     String dadataMode = 'clean',
+    String? llmBaseUrl,
     String? llmModel,
     int? llmBatchSize,
     int? maxApiCalls,
@@ -277,6 +278,8 @@ class AddressMatcherService {
       queryParameters: {
         'provider': provider,
         'dadata_mode': dadataMode,
+        if (llmBaseUrl != null && llmBaseUrl.isNotEmpty)
+          'llm_base_url': llmBaseUrl,
         if (llmModel != null && llmModel.isNotEmpty) 'llm_model': llmModel,
         if (llmBatchSize != null) 'llm_batch_size': llmBatchSize,
         if (maxApiCalls != null) 'max_api_calls': maxApiCalls,
@@ -285,6 +288,28 @@ class AddressMatcherService {
     return EnrichmentEstimate.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
     );
+  }
+
+  Future<Map<String, dynamic>> getLlmStatus() async {
+    final resp = await _dio.get('/address-matcher/llm/status');
+    return (resp.data as Map).cast<String, dynamic>();
+  }
+
+  Future<Map<String, dynamic>> testLlmConnection({
+    String? llmBaseUrl,
+    String? llmApiKey,
+    String? llmModel,
+  }) async {
+    final resp = await _dio.post(
+      '/address-matcher/llm/test',
+      data: {
+        if (llmBaseUrl != null && llmBaseUrl.isNotEmpty)
+          'llm_base_url': llmBaseUrl,
+        if (llmApiKey != null && llmApiKey.isNotEmpty) 'llm_api_key': llmApiKey,
+        if (llmModel != null && llmModel.isNotEmpty) 'llm_model': llmModel,
+      },
+    );
+    return (resp.data as Map).cast<String, dynamic>();
   }
 
   Future<Map<String, dynamic>> testDaDataConnection({

@@ -64,14 +64,20 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   bool _useDadata = false;
   bool _showApiSettings = false;
   bool _credentialsSavedLocally = false;
+  bool _llmKeySavedLocally = false;
+  bool _llmServerConfigured = false;
   bool _testingDaData = false;
+  bool _testingLlm = false;
+  bool? _llmTestOk;
+  String? _llmTestMessage;
+  List<String> _llmAvailableModels = [];
   bool _showLlmKey = false;
   bool _showDaDataKey = false;
   bool _showDaDataSecret = false;
   final TextEditingController _llmUrlCtrl =
-      TextEditingController(text: 'https://openrouter.ai/api/v1');
+      TextEditingController(text: 'http://127.0.0.1:11435/ollama/v1');
   final TextEditingController _llmModelCtrl =
-      TextEditingController(text: 'openai/gpt-4o-mini');
+      TextEditingController(text: 'qwen2.5:7b');
   final TextEditingController _llmKeyCtrl = TextEditingController();
   final TextEditingController _dadataKeyCtrl = TextEditingController();
   final TextEditingController _dadataSecretCtrl = TextEditingController();
@@ -167,18 +173,31 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         svc.listSessions(limit: 10),
         svc.getRules(),
         secureStorage.getAddressMatcherCredentials(),
+        svc.getLlmStatus().catchError((_) => <String, dynamic>{}),
       ]);
       if (!mounted) return;
       final summary = results[0] as MatcherTemplatesSummary;
       final sessions = results[1] as List<MatcherSessionInfo>;
       final rules = results[2] as MatcherRulesData;
       final creds = results[3] as AddressMatcherApiCredentials;
+      final llmStatus = results[4] as Map<String, dynamic>;
+
+      final serverDefaultUrl =
+          (llmStatus['default_base_url'] as String?)?.trim() ?? '';
+      final serverDefaultModel =
+          (llmStatus['default_model'] as String?)?.trim() ?? '';
 
       _dadataKeyCtrl.text = creds.dadataApiKey;
       _dadataSecretCtrl.text = creds.dadataSecretKey;
       _llmKeyCtrl.text = creds.llmApiKey;
-      _llmUrlCtrl.text = creds.llmBaseUrl;
-      _llmModelCtrl.text = creds.llmModel;
+      _llmUrlCtrl.text = creds.hasLlmBaseUrl
+          ? creds.llmBaseUrl
+          : (serverDefaultUrl.isNotEmpty
+              ? serverDefaultUrl
+              : 'http://127.0.0.1:11435/ollama/v1');
+      _llmModelCtrl.text = creds.hasLlmModel
+          ? creds.llmModel
+          : (serverDefaultModel.isNotEmpty ? serverDefaultModel : 'qwen2.5:7b');
       _maxCallsCtrl.text = creds.maxApiCalls;
 
       setState(() {
@@ -186,6 +205,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         _recentSessions = sessions;
         _rulesData = rules;
         _dadataMode = creds.dadataMode;
+        _llmKeySavedLocally = creds.hasLlmKey;
+        _llmServerConfigured = llmStatus['server_configured'] == true;
         _credentialsSavedLocally = creds.hasDaDataKey || creds.hasLlmKey;
         if (creds.hasDaDataKey) _useDadata = true;
         if (creds.hasLlmKey) _useLlm = true;
@@ -1018,10 +1039,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       dadataSecretKey: cleanDdSecret,
       dadataMode: _dadataMode,
       llmApiKey: cleanLlmKey,
-      llmBaseUrl:
-          cleanLlmUrl.isNotEmpty ? cleanLlmUrl : 'https://openrouter.ai/api/v1',
-      llmModel:
-          cleanLlmModel.isNotEmpty ? cleanLlmModel : 'openai/gpt-4o-mini',
+      llmBaseUrl: cleanLlmUrl.isNotEmpty
+          ? cleanLlmUrl
+          : 'http://127.0.0.1:11435/ollama/v1',
+      llmModel: cleanLlmModel.isNotEmpty ? cleanLlmModel : 'qwen2.5:7b',
       maxApiCalls: cleanMaxCalls,
     );
 
@@ -1030,10 +1051,96 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         .saveAddressMatcherCredentials(creds);
     if (!mounted) return;
     setState(() {
+      _llmKeySavedLocally = creds.hasLlmKey;
       _credentialsSavedLocally = creds.hasDaDataKey || creds.hasLlmKey;
     });
     if (!silent) {
       _showSnack('Ключи сохранены в защищённом хранилище устройства');
+    }
+  }
+
+  Future<void> _saveLlmCredentialsLocally() async {
+    final cleanLlmKey = _cleanKeyInput(_llmKeyCtrl.text);
+    final cleanLlmUrl = _llmUrlCtrl.text.trim();
+    final cleanLlmModel = _llmModelCtrl.text.trim();
+    _llmKeyCtrl.text = cleanLlmKey;
+
+    await ref.read(secureStorageServiceProvider).saveAddressMatcherLlmCredentials(
+          llmApiKey: cleanLlmKey,
+          llmBaseUrl: cleanLlmUrl.isNotEmpty
+              ? cleanLlmUrl
+              : 'http://127.0.0.1:11435/ollama/v1',
+          llmModel: cleanLlmModel.isNotEmpty ? cleanLlmModel : 'qwen2.5:7b',
+        );
+    if (!mounted) return;
+    setState(() {
+      _llmKeySavedLocally = cleanLlmKey.isNotEmpty;
+      _credentialsSavedLocally =
+          _llmKeySavedLocally || _dadataKeyCtrl.text.trim().isNotEmpty;
+    });
+    _showSnack('Ключ LLM сохранён в защищённом хранилище устройства');
+  }
+
+  Future<void> _deleteLlmKeyLocally() async {
+    await ref.read(secureStorageServiceProvider).clearAddressMatcherLlmKey();
+    if (!mounted) return;
+    _llmKeyCtrl.clear();
+    setState(() {
+      _llmKeySavedLocally = false;
+      _llmTestOk = null;
+      _llmTestMessage = null;
+      _llmAvailableModels = [];
+      _credentialsSavedLocally = _dadataKeyCtrl.text.trim().isNotEmpty;
+    });
+    _showSnack('Ключ LLM удалён с устройства');
+  }
+
+  Future<void> _testLlmCredentials() async {
+    if (_testingLlm) return;
+    final cleanKey = _cleanKeyInput(_llmKeyCtrl.text);
+    _llmKeyCtrl.text = cleanKey;
+    setState(() {
+      _testingLlm = true;
+      _llmTestOk = null;
+      _llmTestMessage = null;
+    });
+    try {
+      final res = await ref
+          .read(addressMatcherServiceProvider)
+          .testLlmConnection(
+            llmBaseUrl: _llmUrlCtrl.text.trim(),
+            llmApiKey: cleanKey,
+            llmModel: _llmModelCtrl.text.trim(),
+          );
+      if (!mounted) return;
+      final ok = res['ok'] == true;
+      final models = ((res['available_models'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      final err = (res['error'] as String?)?.trim();
+      setState(() {
+        _llmTestOk = ok;
+        _llmAvailableModels = models;
+        _llmTestMessage = ok
+            ? 'Подключение успешно · моделей на сервере: ${models.length}'
+            : (err?.isNotEmpty == true ? err : 'Не удалось подключиться к LLM');
+      });
+      _showSnack(
+        _llmTestMessage!,
+        isError: !ok,
+      );
+    } catch (e) {
+      if (mounted) {
+        final msg = 'Ошибка проверки LLM: ${_errText(e)}';
+        setState(() {
+          _llmTestOk = false;
+          _llmTestMessage = msg;
+        });
+        _showSnack(msg, isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _testingLlm = false);
     }
   }
 
@@ -1047,6 +1154,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     _llmKeyCtrl.clear();
     setState(() {
       _credentialsSavedLocally = false;
+      _llmKeySavedLocally = false;
+      _llmTestOk = null;
+      _llmTestMessage = null;
+      _llmAvailableModels = [];
       _useDadata = false;
       _useLlm = false;
     });
@@ -1088,6 +1199,15 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     if (sid == null) return;
 
     final maxCalls = int.tryParse(_maxCallsCtrl.text.trim()) ?? 200;
+    // Автоматически подставляем сохранённый ключ из защищённого хранилища, если поле пустое
+    if (provider == 'llm' && _llmKeyCtrl.text.trim().isEmpty) {
+      final stored = await ref
+          .read(secureStorageServiceProvider)
+          .getAddressMatcherCredentials();
+      if (stored.hasLlmKey) {
+        _llmKeyCtrl.text = stored.llmApiKey;
+      }
+    }
     try {
       final est = await ref
           .read(addressMatcherServiceProvider)
@@ -1095,6 +1215,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             sessionId: sid,
             provider: provider,
             dadataMode: _dadataMode,
+            llmBaseUrl: _llmUrlCtrl.text.trim(),
             llmModel: _llmModelCtrl.text.trim(),
             maxApiCalls: maxCalls,
           );
@@ -1150,12 +1271,14 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                     ),
                   ),
                 const SizedBox(height: 12),
-                if (provider == 'llm' && _llmKeyCtrl.text.trim().isEmpty)
+                if (provider == 'llm' &&
+                    _llmKeyCtrl.text.trim().isEmpty &&
+                    !_llmServerConfigured)
                   TextField(
                     controller: _llmKeyCtrl,
                     obscureText: true,
                     decoration: const InputDecoration(
-                      labelText: 'API-ключ LLM (OpenRouter / OpenAI)',
+                      labelText: 'API-ключ LLM (Ollama / OpenRouter / OpenAI)',
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
@@ -1929,11 +2052,59 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
+                const Divider(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Text(
+                      'Настройки LLM (Ollama / OpenAI-compatible)',
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                    ),
+                    if (_llmKeySavedLocally)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: AppTheme.green(context).withAlpha(28),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          'Ключ сохранён в защищённом хранилище устройства',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.green(context),
+                          ),
+                        ),
+                      )
+                    else if (_llmServerConfigured)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: AppTheme.accent(context).withAlpha(28),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          'Ключ задан на сервере',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: AppTheme.accent(context),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
                 TextField(
                   controller: _llmUrlCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'LLM Base URL (OpenRouter / OpenAI-compatible)',
+                    labelText: 'URL сервера LLM',
+                    hintText: 'http://127.0.0.1:11435/ollama/v1 или https://.../ollama/v1',
                     border: OutlineInputBorder(),
                     isDense: true,
                   ),
@@ -1946,6 +2117,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                         controller: _llmModelCtrl,
                         decoration: const InputDecoration(
                           labelText: 'Модель LLM',
+                          hintText: 'qwen2.5:7b',
                           border: OutlineInputBorder(),
                           isDense: true,
                         ),
@@ -1957,7 +2129,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                         controller: _llmKeyCtrl,
                         obscureText: !_showLlmKey,
                         decoration: InputDecoration(
-                          labelText: 'LLM API-ключ',
+                          labelText: 'API-ключ LLM',
+                          hintText: 'sk-ollama-...',
                           border: const OutlineInputBorder(),
                           isDense: true,
                           suffixIcon: IconButton(
@@ -1975,7 +2148,120 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                     ),
                   ],
                 ),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: _testingLlm ? null : _testLlmCredentials,
+                        icon: _testingLlm
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.wifi_tethering_rounded,
+                                size: 17),
+                        label: const Text('Проверить подключение'),
+                      ),
+                      FilledButton.tonalIcon(
+                        onPressed: _saveLlmCredentialsLocally,
+                        icon: const Icon(Icons.key_rounded, size: 17),
+                        label: const Text('Сохранить ключ'),
+                      ),
+                      TextButton.icon(
+                        onPressed: _deleteLlmKeyLocally,
+                        icon: Icon(
+                          Icons.delete_outline_rounded,
+                          size: 17,
+                          color: AppTheme.red(context),
+                        ),
+                        label: Text(
+                          'Удалить ключ',
+                          style: TextStyle(color: AppTheme.red(context)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_llmTestMessage != null) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: (_llmTestOk == true
+                              ? AppTheme.green(context)
+                              : AppTheme.red(context))
+                          .withAlpha(22),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: (_llmTestOk == true
+                                ? AppTheme.green(context)
+                                : AppTheme.red(context))
+                            .withAlpha(90),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              _llmTestOk == true
+                                  ? Icons.check_circle_outline_rounded
+                                  : Icons.error_outline_rounded,
+                              size: 18,
+                              color: _llmTestOk == true
+                                  ? AppTheme.green(context)
+                                  : AppTheme.red(context),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                _llmTestMessage!,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: _llmTestOk == true
+                                      ? AppTheme.green(context)
+                                      : AppTheme.red(context),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (_llmAvailableModels.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              for (final m in _llmAvailableModels.take(12))
+                                ActionChip(
+                                  visualDensity: VisualDensity.compact,
+                                  label: Text(
+                                    m,
+                                    style: const TextStyle(fontSize: 11.5),
+                                  ),
+                                  onPressed: () {
+                                    setState(() => _llmModelCtrl.text = m);
+                                    _showSnack('Выбрана модель: $m');
+                                  },
+                                ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 10),
+                const Divider(height: 12),
                 Align(
                   alignment: Alignment.centerLeft,
                   child: Wrap(

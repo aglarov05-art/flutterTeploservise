@@ -75,6 +75,36 @@ class _InMemorySecureStorage extends SecureStorageService {
   }
 
   @override
+  Future<void> saveAddressMatcherLlmCredentials({
+    required String llmApiKey,
+    required String llmBaseUrl,
+    required String llmModel,
+  }) async {
+    saved = AddressMatcherApiCredentials(
+      dadataApiKey: saved.dadataApiKey,
+      dadataSecretKey: saved.dadataSecretKey,
+      dadataMode: saved.dadataMode,
+      llmApiKey: llmApiKey.trim(),
+      llmBaseUrl: llmBaseUrl.trim(),
+      llmModel: llmModel.trim(),
+      maxApiCalls: saved.maxApiCalls,
+    );
+  }
+
+  @override
+  Future<void> clearAddressMatcherLlmKey() async {
+    saved = AddressMatcherApiCredentials(
+      dadataApiKey: saved.dadataApiKey,
+      dadataSecretKey: saved.dadataSecretKey,
+      dadataMode: saved.dadataMode,
+      llmApiKey: '',
+      llmBaseUrl: saved.llmBaseUrl,
+      llmModel: saved.llmModel,
+      maxApiCalls: saved.maxApiCalls,
+    );
+  }
+
+  @override
   Future<void> clearAddressMatcherCredentials() async {
     saved = const AddressMatcherApiCredentials();
   }
@@ -84,11 +114,48 @@ class _FakeAddressMatcherService extends AddressMatcherService {
   final List<MatcherSessionInfo> sessions;
   final List<MatcherRowItem> moderationItems;
   final List<String> decisionCalls = [];
+  final List<Map<String, String?>> llmTestCalls = [];
 
   _FakeAddressMatcherService({
     this.sessions = const [],
     this.moderationItems = const [],
   }) : super(Dio());
+
+  @override
+  Future<Map<String, dynamic>> getLlmStatus() async => const {
+        'server_configured': false,
+        'default_base_url': 'http://127.0.0.1:11435/ollama/v1',
+        'default_model': 'qwen2.5:7b',
+        'default_timeout_seconds': 180,
+        'default_batch_size': 5,
+      };
+
+  @override
+  Future<Map<String, dynamic>> testLlmConnection({
+    String? llmBaseUrl,
+    String? llmApiKey,
+    String? llmModel,
+  }) async {
+    llmTestCalls.add({
+      'url': llmBaseUrl,
+      'key': llmApiKey,
+      'model': llmModel,
+    });
+    if (llmApiKey == 'sk-ollama-valid-key') {
+      return const {
+        'ok': true,
+        'available_models': ['qwen2.5:7b', 'qwen2.5:3b'],
+        'model_found': true,
+        'error': null,
+      };
+    }
+    return const {
+      'ok': false,
+      'available_models': <String>[],
+      'model_found': false,
+      'error': 'Неверный API-ключ LLM (401 Unauthorized)',
+    };
+  }
 
   @override
   Future<MatcherTemplatesSummary> getTemplatesAndServerSummary() async =>
@@ -698,6 +765,133 @@ void main() {
       tester.widget<TextField>(secretField).controller?.text,
       'demo-secret-key-456',
     );
+  });
+
+  testWidgets(
+      'LLM ключ сохраняется в SecureStorage, подгружается повторно, проверяется и удаляется',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final memStorage = _InMemorySecureStorage();
+    final fakeSvc = _FakeAddressMatcherService();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          addressMatcherServiceProvider.overrideWithValue(fakeSvc),
+          secureStorageServiceProvider.overrideWithValue(memStorage),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const AddressCompareScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Включаем LLM — секция настроек раскрывается
+    final llmToggle = find.text('Использовать LLM для спорных строк');
+    await tester.ensureVisible(llmToggle);
+    await tester.pumpAndSettle();
+    await tester.tap(llmToggle);
+    await tester.pumpAndSettle();
+
+    final urlField = find.widgetWithText(TextField, 'URL сервера LLM');
+    final keyField = find.widgetWithText(TextField, 'API-ключ LLM');
+    final modelField = find.widgetWithText(TextField, 'Модель LLM');
+    await tester.ensureVisible(urlField);
+    await tester.pumpAndSettle();
+
+    // Подставлен дефолт с бэкенда
+    expect(
+      tester.widget<TextField>(urlField).controller?.text,
+      'http://127.0.0.1:11435/ollama/v1',
+    );
+    expect(
+      tester.widget<TextField>(modelField).controller?.text,
+      'qwen2.5:7b',
+    );
+
+    // Вводим ключ (с префиксом ENV) и сохраняем
+    await tester.enterText(
+      keyField,
+      'ADDRESS_MATCHER_LLM_API_KEY=sk-ollama-valid-key',
+    );
+    final saveKeyBtn = find.text('Сохранить ключ');
+    await tester.ensureVisible(saveKeyBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(saveKeyBtn);
+    await tester.pumpAndSettle();
+
+    expect(memStorage.saved.llmApiKey, 'sk-ollama-valid-key');
+    expect(
+      find.text('Ключ сохранён в защищённом хранилище устройства'),
+      findsOneWidget,
+    );
+
+    // Проверяем подключение к LLM и выбор модели из списка доступных
+    final testBtn = find.text('Проверить подключение');
+    await tester.ensureVisible(testBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(testBtn);
+    await tester.pumpAndSettle();
+
+    expect(fakeSvc.llmTestCalls.length, 1);
+    expect(fakeSvc.llmTestCalls.first['key'], 'sk-ollama-valid-key');
+    expect(find.textContaining('Подключение успешно'), findsOneWidget);
+    expect(find.text('qwen2.5:3b'), findsOneWidget);
+
+    await tester.tap(find.text('qwen2.5:3b'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(modelField).controller?.text,
+      'qwen2.5:3b',
+    );
+
+    // Повторное открытие экрана подгружает ключ из SecureStorage
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          addressMatcherServiceProvider.overrideWithValue(fakeSvc),
+          secureStorageServiceProvider.overrideWithValue(memStorage),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const AddressCompareScreen(key: ValueKey('llm_reloaded')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final header = find.text('Ключи DaData и LLM (сохраняются на устройстве)');
+    await tester.ensureVisible(header);
+    await tester.pumpAndSettle();
+    await tester.tap(header);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(keyField);
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.widget<TextField>(keyField).controller?.text,
+      'sk-ollama-valid-key',
+    );
+    expect(
+      find.text('Ключ сохранён в защищённом хранилище устройства'),
+      findsOneWidget,
+    );
+
+    // Удаление ключа полностью стирает его с устройства
+    final delBtn = find.text('Удалить ключ');
+    await tester.ensureVisible(delBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(delBtn);
+    await tester.pumpAndSettle();
+
+    expect(memStorage.saved.llmApiKey, isEmpty);
+    expect(tester.widget<TextField>(keyField).controller?.text, isEmpty);
   });
 }
 
