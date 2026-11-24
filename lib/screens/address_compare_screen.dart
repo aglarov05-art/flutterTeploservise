@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/address_matcher_models.dart';
+import '../providers/connectivity_provider.dart';
 import '../services/address_matcher_service.dart';
 import '../services/file_export_helper.dart';
 import '../services/secure_storage_service.dart';
@@ -152,6 +153,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
   ExportSchemaData? _exportSchema;
   String? _exportSchemaSessionId;
   bool _loadingExportSchema = false;
+  bool _attachingServerDb = false;
   String? _exportSchemaError;
   ExportPreset? _exportPreset;
   List<String> _exportSourceCols = [];
@@ -628,12 +630,23 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     bool jumpToStep2OnDone = false,
   }) {
     _pollTimer?.cancel();
+    bool inFlight = false;
+    int transientErrors = 0;
+    int backoffTicksToSkip = 0;
+
     Future<void> pollOnce() async {
+      if (inFlight) return;
+      if (backoffTicksToSkip > 0) {
+        backoffTicksToSkip--;
+        return;
+      }
+      inFlight = true;
       try {
         final info = await ref
             .read(addressMatcherServiceProvider)
             .getSessionStatus(sessionId);
         if (!mounted) return;
+        transientErrors = 0;
         setState(() {
           _session = info;
           final cfg = info.config;
@@ -674,10 +687,23 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
           }
         }
       } catch (e) {
-        _pollTimer?.cancel();
-        if (mounted) {
-          _showSnack('Ошибка проверки статуса: ${_errText(e)}', isError: true);
+        if (!mounted) return;
+        if (_isTransientNetworkError(e) && transientErrors < 30) {
+          transientErrors++;
+          // При мелком сбое сети НЕ отменяем опрос и НЕ сбрасываем сессию:
+          // делаем мягкую паузу (1–3 тика) и продолжаем проверять статус.
+          backoffTicksToSkip = transientErrors.clamp(1, 3);
+        } else {
+          _pollTimer?.cancel();
+          _showSnack(
+            _isTransientNetworkError(e)
+                ? 'Связь с сервером прервалась — обработка продолжается на сервере, статус обновится при восстановлении сети'
+                : 'Ошибка проверки статуса: ${_errText(e)}',
+            isError: true,
+          );
         }
+      } finally {
+        inFlight = false;
       }
     }
 
@@ -685,6 +711,26 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     _pollTimer = Timer.periodic(const Duration(milliseconds: 700), (_) {
       pollOnce();
     });
+  }
+
+  bool _isTransientNetworkError(Object e) {
+    if (e is DioException) {
+      switch (e.type) {
+        case DioExceptionType.connectionTimeout:
+        case DioExceptionType.sendTimeout:
+        case DioExceptionType.receiveTimeout:
+        case DioExceptionType.connectionError:
+        case DioExceptionType.unknown:
+          return true;
+        case DioExceptionType.badResponse:
+          final code = e.response?.statusCode ?? 0;
+          return code == 408 || code == 502 || code == 503 || code == 504;
+        case DioExceptionType.badCertificate:
+        case DioExceptionType.cancel:
+          return false;
+      }
+    }
+    return false;
   }
 
   Future<void> _openExistingSession(MatcherSessionInfo info) async {
@@ -1873,6 +1919,37 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     }
   }
 
+  Future<void> _attachServerDbForExport() async {
+    final sess = _session;
+    if (sess == null || !sess.isCompleted || _attachingServerDb) return;
+    setState(() => _attachingServerDb = true);
+    try {
+      final updated = await ref
+          .read(addressMatcherServiceProvider)
+          .attachServerDbToSession(sess.sessionId);
+      if (!mounted || _session?.sessionId != sess.sessionId) return;
+      setState(() {
+        _exportSchema = updated;
+        _exportSchemaSessionId = sess.sessionId;
+        _attachingServerDb = false;
+        _applyExportPresetState(
+          updated,
+          updated.hasReferenceIdentifiers
+              ? ExportPreset.linkWithIds
+              : ExportPreset.standard,
+        );
+      });
+      _showSnack(
+        'Подтянуто из базы сервера: найдено соответствий — ${updated.serverDbMatchedCount}',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _attachingServerDb = false);
+      _showSnack('Не удалось подтянуть данные из базы: ${_errText(e)}',
+          isError: true);
+    }
+  }
+
   void _applyExportPresetState(ExportSchemaData schema, ExportPreset preset) {
     final allSrc = schema.sourceColumns.map((c) => c.key).toList();
     final allRes = schema.resultColumns.map((c) => c.key).toList();
@@ -2192,6 +2269,31 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // При восстановлении сети автоматически докачиваем метаданные / возобновляем опрос
+    // без сброса текущего шага и выбранных настроек пользователя.
+    ref.listen<bool>(isOfflineProvider, (prev, next) {
+      if (prev == true && next == false && mounted) {
+        if (_summary == null && !_loadingMeta) {
+          _initLoad();
+        }
+        final activeSess = _session;
+        if (activeSess != null &&
+            activeSess.isRunning &&
+            (_pollTimer == null || !_pollTimer!.isActive)) {
+          _beginPollingSession(
+            activeSess.sessionId,
+            jumpToStep2OnDone: _currentStep == 0,
+          );
+        }
+        if (_currentStep == 2 &&
+            activeSess?.isCompleted == true &&
+            _exportSchema == null &&
+            !_loadingExportSchema) {
+          _loadExportSchema();
+        }
+      }
+    });
+
     final hasSession = _session != null;
     final disputedRem = _session?.stats.disputedRemaining ?? 0;
 
@@ -3637,6 +3739,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
                 putReferenceFirst: _exportPutRefFirst,
                 selectedRowsCount: selectedRowsCount,
                 totalRowsCount: st.total,
+                attachingServerDb: _attachingServerDb,
+                onAttachServerDb: _attachServerDbForExport,
+                onGoToStep1: () => _setCurrentStep(0),
                 onSelectPreset: (preset) {
                   final sc = _exportSchema;
                   if (sc == null) return;

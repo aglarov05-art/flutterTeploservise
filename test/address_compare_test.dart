@@ -10,6 +10,7 @@ import 'package:teploservice_flutter/models/address_matcher_models.dart';
 import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/user_role.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/pending_count_provider.dart';
 import 'package:teploservice_flutter/providers/theme_provider.dart';
 import 'package:teploservice_flutter/screens/address_compare_screen.dart';
@@ -21,6 +22,7 @@ import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 import 'package:teploservice_flutter/widgets/address_matcher_widgets.dart';
+import 'package:teploservice_flutter/widgets/offline_guard.dart';
 
 class _FakeAuthService extends AuthService {
   _FakeAuthService()
@@ -156,8 +158,10 @@ class _FakeAddressMatcherService extends AddressMatcherService {
   final List<String> estimateCalls = [];
   final List<Map<String, String?>> llmTestCalls = [];
   final List<String> exportSchemaCalls = [];
+  final List<String> attachServerDbCalls = [];
   final List<ExportConfigPayload> exportConfigCalls = [];
   final ExportSchemaData? exportSchemaOverride;
+  final ExportSchemaData? attachedSchemaOverride;
 
   _FakeAddressMatcherService({
     this.sessions = const [],
@@ -165,6 +169,7 @@ class _FakeAddressMatcherService extends AddressMatcherService {
     List<MatcherRowItem>? moderationItems,
     this.streetGroups = const [],
     this.exportSchemaOverride,
+    this.attachedSchemaOverride,
   })  : items = items ?? moderationItems ?? const [],
         super(Dio());
 
@@ -510,6 +515,13 @@ class _FakeAddressMatcherService extends AddressMatcherService {
       referenceColumns: const [],
       previewRows: const [],
     );
+  }
+
+  @override
+  Future<ExportSchemaData> attachServerDbToSession(String sessionId) async {
+    attachServerDbCalls.add(sessionId);
+    if (attachedSchemaOverride != null) return attachedSchemaOverride!;
+    return getExportSchema(sessionId);
   }
 
   @override
@@ -1925,8 +1937,10 @@ void main() {
     expect(find.text('Все данные'), findsOneWidget);
     expect(fakeSvc.exportSchemaCalls, ['sess-step3-vlookup']);
 
-    // Поля из базы сервера показаны с примерами реальных значений
-    expect(find.text('Добавить поля из базы сервера'), findsOneWidget);
+    // Поля из базы сервера показаны всегда с понятным счётчиком и примерами реальных значений
+    expect(find.text('Поля из базы сервера'), findsOneWidget);
+    expect(find.text('Выбрано 3 из 4 доступных'), findsOneWidget);
+    expect(find.text('Из вашего файла: выбрано 2 из 2'), findsOneWidget);
     expect(find.byKey(const ValueKey('export_ref_chip_ID дома')), findsOneWidget);
     expect(find.text('482'), findsWidgets);
     expect(find.text('Котельная №3'), findsWidgets);
@@ -2015,6 +2029,328 @@ void main() {
     expect(sent.highlight, isTrue);
     expect(sent.includeSummary, isTrue);
     expect(savedExportFileName, isNotNull);
+  });
+
+  testWidgets(
+      'OfflineGuard: мелкий обрыв сети не мигает и НЕ сбрасывает работу в «Сравнении адресов»',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final offlineCtrl = ValueNotifier<bool>(false);
+    addTearDown(offlineCtrl.dispose);
+
+    const session = MatcherSessionInfo(
+      sessionId: 'sess-offline-keep-state',
+      status: 'completed',
+      stage: 'done',
+      progressCurrent: 2,
+      progressTotal: 2,
+      message: 'Сравнение завершено',
+      sourceMeta: {'label': 'src.xlsx'},
+      referenceMeta: {'label': 'ref.xlsx'},
+      config: {'auto_threshold': 95, 'review_threshold': 60, 'min_margin': 8},
+      stats: MatcherStats(
+        total: 2,
+        auto: 2,
+        disputedRemaining: 0,
+      ),
+      createdAt: '2026-11-25T00:00:00Z',
+    );
+    final fakeSvc = _FakeAddressMatcherService(
+      sessions: const [session],
+      items: const [],
+    );
+
+    await tester.pumpWidget(
+      ValueListenableBuilder<bool>(
+        valueListenable: offlineCtrl,
+        builder: (context, isOff, _) => ProviderScope(
+          overrides: [
+            isOfflineProvider.overrideWithValue(isOff),
+            addressMatcherServiceProvider.overrideWithValue(fakeSvc),
+            secureStorageServiceProvider
+                .overrideWithValue(_InMemorySecureStorage()),
+          ],
+          child: const MaterialApp(
+            home: OfflineGuard(
+              feature: 'Сравнение адресов',
+              offlineBannerDelay: Duration(seconds: 3),
+              child: AddressCompareScreen(),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Открываем сессию и переходим на Шаг 3 («Скачать отчёт»)
+    final sessTile = find.text('src.xlsx → ref.xlsx');
+    await tester.ensureVisible(sessTile);
+    await tester.pumpAndSettle();
+    await tester.tap(sessTile);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('3. Скачать отчёт'));
+    await tester.pumpAndSettle();
+    expect(find.text('Итоги сверки'), findsOneWidget);
+
+    // 1. Мелкий сбой интернета на 1 секунду (< 3с):
+    // НЕТ заглушки «Недоступно без интернета», НЕТ мигания баннера, состояние Шага 3 цело!
+    offlineCtrl.value = true;
+    await tester.pump(); // запускает 3-секундный grace-таймер
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Недоступно без интернета'), findsNothing);
+    expect(find.byKey(const ValueKey('offline_guard_banner')), findsNothing);
+    expect(find.text('Итоги сверки'), findsOneWidget);
+
+    // Связь вернулась через 1 секунду — работа НЕ сбросилась на Шаг 1!
+    offlineCtrl.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text('Итоги сверки'), findsOneWidget);
+    expect(find.text('Что проверяем'), findsNothing);
+
+    // 2. Длительный обрыв (> 3с): появляется неблокирующий баннер,
+    // но экран НЕ размонтируется и Шаг 3 по-прежнему открыт!
+    offlineCtrl.value = true;
+    await tester.pump(); // запускает 3-секундный grace-таймер
+    await tester.pump(const Duration(seconds: 4)); // таймер сработал -> setState
+    await tester.pump(); // отрисовка баннера
+    expect(find.text('Недоступно без интернета'), findsNothing);
+    expect(find.byKey(const ValueKey('offline_guard_banner')), findsOneWidget);
+    expect(find.text('Итоги сверки'), findsOneWidget);
+
+    // Связь вернулась — баннер исчез, пользователь остался ровно на Шаге 3!
+    offlineCtrl.value = false;
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('offline_guard_banner')), findsNothing);
+    expect(find.text('Итоги сверки'), findsOneWidget);
+  });
+
+  testWidgets(
+      'OfflineGuard: при открытии уже без интернета показывает заглушку и открывает экран после возврата сети',
+      (tester) async {
+    final offlineCtrl = ValueNotifier<bool>(true);
+    addTearDown(offlineCtrl.dispose);
+
+    final fakeSvc = _FakeAddressMatcherService();
+
+    await tester.pumpWidget(
+      ValueListenableBuilder<bool>(
+        valueListenable: offlineCtrl,
+        builder: (context, isOff, _) => ProviderScope(
+          overrides: [
+            isOfflineProvider.overrideWithValue(isOff),
+            addressMatcherServiceProvider.overrideWithValue(fakeSvc),
+            secureStorageServiceProvider
+                .overrideWithValue(_InMemorySecureStorage()),
+          ],
+          child: const MaterialApp(
+            home: OfflineGuard(
+              feature: 'Сравнение адресов',
+              child: AddressCompareScreen(),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Недоступно без интернета'), findsOneWidget);
+    expect(find.byKey(const ValueKey('offline_guard_retry_btn')), findsOneWidget);
+
+    // Связь появилась -> экран сравнения открылся автоматически
+    offlineCtrl.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text('Недоступно без интернета'), findsNothing);
+    expect(find.text('Что проверяем'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Шаг 3: Файл ↔ Файл с 1 колонкой эталона показывает объяснение и подтягивает базу сервера в 1 клик',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    const session = MatcherSessionInfo(
+      sessionId: 'sess-1col-ref',
+      status: 'completed',
+      stage: 'done',
+      progressCurrent: 2,
+      progressTotal: 2,
+      message: 'Сравнение завершено',
+      sourceMeta: {'label': 'сравнение.xlsx'},
+      referenceMeta: {'label': 'адреса для сравнения.xlsx'},
+      config: {'auto_threshold': 95, 'review_threshold': 60, 'min_margin': 8},
+      stats: MatcherStats(total: 2, auto: 2, disputedRemaining: 0),
+      createdAt: '2026-11-25T00:00:00Z',
+    );
+
+    const initialSchema = ExportSchemaData(
+      sessionId: 'sess-1col-ref',
+      sourceLabel: 'сравнение.xlsx',
+      referenceSourceType: 'file',
+      referenceSourceLabel: 'Из файла адреса для сравнения.xlsx',
+      referenceFilename: 'адреса для сравнения.xlsx',
+      referenceAddressColumn: 'новый адрес',
+      referenceTotalColumns: 1,
+      needsRecreateForExtraColumns: false,
+      canAttachServerDb: true,
+      serverDbAttached: false,
+      totalRows: 2,
+      sourceColumns: [
+        ExportColumnMeta(key: 'Код', label: 'Код', samples: ['1']),
+        ExportColumnMeta(key: 'Абонент', label: 'Абонент', samples: ['Иванов']),
+        ExportColumnMeta(
+            key: 'Адрес', label: 'Адрес', samples: ['ул. Керимова 33']),
+      ],
+      resultColumns: [
+        ExportColumnMeta(
+          key: 'matched_address',
+          label: 'Сопоставленный адрес',
+          excelHeader: 'Сопоставленный адрес (эталон)',
+        ),
+        ExportColumnMeta(
+          key: 'status',
+          label: 'Статус проверки',
+          excelHeader: 'Статус проверки',
+        ),
+      ],
+      referenceColumns: [],
+      previewRows: [
+        ExportPreviewRow(
+          rowIndex: 0,
+          effectiveStatus: 'AUTO',
+          sourceValues: {
+            'Код': '1',
+            'Абонент': 'Иванов',
+            'Адрес': 'ул. Керимова 33',
+          },
+          resultValues: {
+            'matched_address': 'ул. Керимова 33',
+            'status': 'Автоматически',
+          },
+          referenceValues: {},
+        ),
+      ],
+    );
+
+    final enrichedSchema = ExportSchemaData(
+      sessionId: 'sess-1col-ref',
+      sourceLabel: 'сравнение.xlsx',
+      referenceSourceType: 'file',
+      referenceSourceLabel: 'Из файла адреса для сравнения.xlsx',
+      referenceFilename: 'адреса для сравнения.xlsx',
+      referenceAddressColumn: 'новый адрес',
+      referenceTotalColumns: 1,
+      canAttachServerDb: true,
+      serverDbAttached: true,
+      serverDbMatchedCount: 2,
+      totalRows: 2,
+      sourceColumns: initialSchema.sourceColumns,
+      resultColumns: initialSchema.resultColumns,
+      referenceColumns: [
+        ExportColumnMeta(
+          key: 'ID дома',
+          label: 'ID дома',
+          samples: ['512'],
+          isIdentifier: true,
+        ),
+        ExportColumnMeta(
+          key: 'Котельная',
+          label: 'Котельная',
+          samples: ['Котельная №5'],
+          isIdentifier: true,
+        ),
+      ],
+      previewRows: [
+        ExportPreviewRow(
+          rowIndex: 0,
+          effectiveStatus: 'AUTO',
+          sourceValues: {
+            'Код': '1',
+            'Абонент': 'Иванов',
+            'Адрес': 'ул. Керимова 33',
+          },
+          resultValues: {
+            'matched_address': 'ул. Керимова 33',
+            'status': 'Автоматически',
+          },
+          referenceValues: {
+            'ID дома': '512',
+            'Котельная': 'Котельная №5',
+          },
+        ),
+      ],
+    );
+
+    final fakeSvc = _FakeAddressMatcherService(
+      sessions: const [session],
+      exportSchemaOverride: initialSchema,
+      attachedSchemaOverride: enrichedSchema,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          addressMatcherServiceProvider.overrideWithValue(fakeSvc),
+          secureStorageServiceProvider
+              .overrideWithValue(_InMemorySecureStorage()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const AddressCompareScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final sessTile = find.text('сравнение.xlsx → адреса для сравнения.xlsx');
+    await tester.ensureVisible(sessTile);
+    await tester.pumpAndSettle();
+    await tester.tap(sessTile);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('3. Скачать отчёт'));
+    await tester.pumpAndSettle();
+
+    // 1. Секция эталона ВИДНА, счётчик честный, объясняет про 1 столбец, пресет = Стандартный (0 ID)
+    expect(find.byKey(const ValueKey('export_reference_section')), findsOneWidget);
+    expect(find.text('Поля из файла «адреса для сравнения.xlsx»'), findsOneWidget);
+    expect(find.text('Выбрано 0 из 0 доступных'), findsOneWidget);
+    expect(find.text('0 ID'), findsOneWidget);
+    expect(
+      find.textContaining(
+        'В файле «адреса для сравнения.xlsx» только 1 столбец («новый адрес»), других столбцов в нём нет',
+      ),
+      findsOneWidget,
+    );
+
+    // Быстрый выбор столбцов 1-го файла (3 колонки) виден прямо под блоком эталона
+    expect(find.text('Из вашего файла: выбрано 3 из 3'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('export_source_quick_toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('export_src_chip_Абонент')), findsOneWidget);
+
+    // 2. Клик в 1 клик по «Подтянуть ID и данные из базы сервера» -> появляются ID дома и Котельная!
+    final attachBtn = find.byKey(const ValueKey('export_attach_server_db_btn'));
+    await tester.ensureVisible(attachBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(attachBtn);
+    await tester.pumpAndSettle();
+
+    expect(fakeSvc.attachServerDbCalls, ['sess-1col-ref']);
+    expect(find.text('Выбрано 2 из 2 доступных'), findsOneWidget);
+    expect(find.text('2 ID'), findsOneWidget);
+    expect(find.byKey(const ValueKey('export_ref_chip_ID дома')), findsOneWidget);
+    expect(find.text('512'), findsWidgets);
+    expect(find.text('Котельная №5'), findsWidgets);
+    expect(
+      find.text('Столбцов в файле: 7 · Строк: 2 из 2'),
+      findsOneWidget,
+    );
   });
 }
 

@@ -845,6 +845,14 @@ class ExportSchemaData {
   final String sourceLabel;
   final String referenceSourceType; // 'server_db' | 'file'
   final String referenceSourceLabel;
+  final String referenceFilename;
+  final String referenceAddressColumn;
+  final int referenceTotalColumns;
+  final bool needsRecreateForExtraColumns;
+  final bool canAttachServerDb;
+  final bool serverDbAttached;
+  final int serverDbMatchedCount;
+  final int serverDbTotalLocations;
   final int totalRows;
   final List<ExportColumnMeta> sourceColumns;
   final List<ExportColumnMeta> resultColumns;
@@ -856,6 +864,14 @@ class ExportSchemaData {
     required this.sourceLabel,
     required this.referenceSourceType,
     required this.referenceSourceLabel,
+    this.referenceFilename = '',
+    this.referenceAddressColumn = '',
+    this.referenceTotalColumns = 0,
+    this.needsRecreateForExtraColumns = false,
+    this.canAttachServerDb = false,
+    this.serverDbAttached = false,
+    this.serverDbMatchedCount = 0,
+    this.serverDbTotalLocations = 0,
     required this.totalRows,
     required this.sourceColumns,
     required this.resultColumns,
@@ -868,6 +884,8 @@ class ExportSchemaData {
   List<ExportColumnMeta> get identifierReferenceColumns =>
       referenceColumns.where((c) => c.isIdentifier).toList();
 
+  int get identifierCount => identifierReferenceColumns.length;
+
   bool get hasReferenceIdentifiers =>
       referenceColumns.any((c) => c.isIdentifier);
 
@@ -879,6 +897,19 @@ class ExportSchemaData {
             json['reference_source_type'] as String? ?? 'file',
         referenceSourceLabel:
             json['reference_source_label'] as String? ?? 'Из эталона',
+        referenceFilename: json['reference_filename'] as String? ?? '',
+        referenceAddressColumn:
+            json['reference_address_column'] as String? ?? '',
+        referenceTotalColumns:
+            (json['reference_total_columns'] as num?)?.toInt() ?? 0,
+        needsRecreateForExtraColumns:
+            json['needs_recreate_for_extra_columns'] as bool? ?? false,
+        canAttachServerDb: json['can_attach_server_db'] as bool? ?? false,
+        serverDbAttached: json['server_db_attached'] as bool? ?? false,
+        serverDbMatchedCount:
+            (json['server_db_matched_count'] as num?)?.toInt() ?? 0,
+        serverDbTotalLocations:
+            (json['server_db_total_locations'] as num?)?.toInt() ?? 0,
         totalRows: (json['total_rows'] as num?)?.toInt() ?? 0,
         sourceColumns: ((json['source_columns'] as List?) ?? const [])
             .map((e) =>

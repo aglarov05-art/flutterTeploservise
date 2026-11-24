@@ -92,9 +92,11 @@ List<ResolvedExportColumn> resolveExportPreviewColumns({
   return [...srcSpecs, ...resSpecs, ...refSpecs];
 }
 
-/// Простой и наглядный блок Шага 3:
-///   1) Карточка «Какие столбцы выгрузить в Excel» (3 пресета в 1 клик +
-///      видимые поля из базы/эталона с примерами значений + свёрнутые доп. настройки)
+/// Простой и полностью прозрачный блок Шага 3:
+///   1) Карточка «Столбцы для выгрузки» (3 пресета в 1 клик +
+///      ВСЕГДА видимая секция «Поля из базы сервера» / «Поля из файла ...» с понятной
+///      подсказкой и кнопкой «Подтянуть ID и данные из базы сервера» +
+///      удобный выбор столбцов первого файла + свёрнутые доп. настройки)
 ///   2) Живое мини-превью будущего Excel («Так будет выглядеть ваш файл»)
 class ExportColumnsConfigurator extends StatefulWidget {
   final ExportSchemaData? schema;
@@ -109,6 +111,10 @@ class ExportColumnsConfigurator extends StatefulWidget {
   final bool putReferenceFirst;
   final int selectedRowsCount;
   final int totalRowsCount;
+
+  final bool attachingServerDb;
+  final VoidCallback? onAttachServerDb;
+  final VoidCallback? onGoToStep1;
 
   final ValueChanged<ExportPreset> onSelectPreset;
   final ValueChanged<String> onToggleReferenceColumn;
@@ -131,6 +137,9 @@ class ExportColumnsConfigurator extends StatefulWidget {
     required this.putReferenceFirst,
     required this.selectedRowsCount,
     required this.totalRowsCount,
+    this.attachingServerDb = false,
+    this.onAttachServerDb,
+    this.onGoToStep1,
     required this.onSelectPreset,
     required this.onToggleReferenceColumn,
     required this.onSetAllReferenceColumns,
@@ -146,6 +155,7 @@ class ExportColumnsConfigurator extends StatefulWidget {
 }
 
 class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
+  bool _sourceColsExpanded = false;
   bool _advancedExpanded = false;
   final ScrollController _previewHScroll = ScrollController();
 
@@ -229,20 +239,27 @@ class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
   Widget _buildColumnsCard(BuildContext context, ExportSchemaData schema) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final accent = AppTheme.accent(context);
+    final green = AppTheme.green(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     final hasRefCols = schema.referenceColumns.isNotEmpty;
+    final idCount = schema.identifierCount;
     final allRefSelected = hasRefCols &&
         widget.selectedReferenceColumns.length >=
             schema.referenceColumns.length;
     final allSrcSelected = schema.sourceColumns.isNotEmpty &&
         widget.selectedSourceColumns.length >= schema.sourceColumns.length;
+    final hasMultiSourceCols = schema.sourceColumns.length > 1;
 
     final refBlockTitle = schema.isServerDbReference
-        ? 'Добавить поля из базы сервера'
-        : 'Добавить поля из второго файла';
+        ? 'Поля из базы сервера'
+        : schema.serverDbAttached
+            ? 'Поля из файла и базы сервера'
+            : schema.referenceFilename.isNotEmpty
+                ? 'Поля из файла «${schema.referenceFilename}»'
+                : 'Поля из второго файла';
 
-    final putFirstLabel = schema.isServerDbReference
+    final putFirstLabel = (schema.isServerDbReference || schema.serverDbAttached)
         ? 'Поставить поля из базы в начало таблицы'
         : 'Поставить поля из эталона в начало таблицы';
 
@@ -252,7 +269,7 @@ class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Какие столбцы выгрузить в Excel',
+            'Столбцы для выгрузки',
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 10),
@@ -268,6 +285,7 @@ class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
                 preset: ExportPreset.linkWithIds,
                 icon: Icons.link_rounded,
                 label: 'Для связки (с ID)',
+                badgeText: idCount > 0 ? '$idCount ID' : '0 ID',
                 selected: widget.activePreset == ExportPreset.linkWithIds,
               ),
               _presetChip(
@@ -297,66 +315,271 @@ class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
             ),
           ),
 
-          // ── Главный видимый блок: поля из базы сервера или второго файла ──
-          if (hasRefCols) ...[
-            const SizedBox(height: 16),
-            Row(
+          // ── ВСЕГДА видимая секция: Поля из базы сервера / второго файла ──
+          const SizedBox(height: 14),
+          Container(
+            key: const ValueKey('export_reference_section'),
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: isDark
+                  ? const Color(0xFF1F4E78).withAlpha(28)
+                  : const Color(0xFFDDEBF7).withAlpha(75),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: isDark
+                    ? const Color(0xFF60A5FA).withAlpha(55)
+                    : const Color(0xFF9BC2E6).withAlpha(135),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        refBlockTitle,
-                        style: const TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w700,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          schema.isServerDbReference || schema.serverDbAttached
+                              ? Icons.storage_rounded
+                              : Icons.table_chart_outlined,
+                          size: 17,
+                          color: accent,
                         ),
-                      ),
-                      if (!schema.isServerDbReference &&
-                          schema.referenceSourceLabel.isNotEmpty)
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            refBlockTitle,
+                            style: const TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
                         Text(
-                          schema.referenceSourceLabel,
+                          'Выбрано ${widget.selectedReferenceColumns.length} из ${schema.referenceColumns.length} доступных',
+                          key: const ValueKey('export_ref_counter'),
                           style: TextStyle(
                             fontSize: 12,
-                            color: onSurface.withAlpha(140),
+                            fontWeight: FontWeight.w600,
+                            color: onSurface.withAlpha(165),
                           ),
+                        ),
+                        if (hasRefCols) ...[
+                          const SizedBox(width: 6),
+                          TextButton(
+                            key: const ValueKey('export_ref_toggle_all_btn'),
+                            onPressed: () =>
+                                widget.onSetAllReferenceColumns(!allRefSelected),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                            ),
+                            child: Text(
+                              allRefSelected ? 'Снять все' : 'Выбрать все',
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (hasRefCols) ...[
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final col in schema.referenceColumns)
+                        _referenceFieldChip(
+                          context: context,
+                          col: col,
+                          selected:
+                              widget.selectedReferenceColumns.contains(col.key),
+                          isDark: isDark,
+                          accent: accent,
                         ),
                     ],
                   ),
-                ),
-                TextButton(
-                  key: const ValueKey('export_ref_toggle_all_btn'),
-                  onPressed: () =>
-                      widget.onSetAllReferenceColumns(!allRefSelected),
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  ),
-                  child: Text(allRefSelected ? 'Снять все' : 'Выбрать все'),
-                ),
+                  if (schema.serverDbAttached) ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Icon(Icons.check_circle_rounded, size: 16, color: green),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'База сервера подключена: найдено соответствий — ${schema.serverDbMatchedCount}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: green,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ] else if (!schema.isServerDbReference &&
+                      schema.canAttachServerDb &&
+                      widget.onAttachServerDb != null) ...[
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      key: const ValueKey('export_attach_server_db_btn'),
+                      onPressed: widget.attachingServerDb
+                          ? null
+                          : widget.onAttachServerDb,
+                      icon: widget.attachingServerDb
+                          ? const SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.storage_rounded, size: 17),
+                      label: Text(
+                        widget.attachingServerDb
+                            ? 'Подтягиваем ID и данные из базы сервера...'
+                            : 'Подтянуть ID и данные из базы сервера',
+                      ),
+                    ),
+                  ],
+                ] else
+                  _buildEmptyReferenceHint(context, schema),
               ],
             ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final col in schema.referenceColumns)
-                  _referenceFieldChip(
-                    context: context,
-                    col: col,
-                    selected: widget.selectedReferenceColumns.contains(col.key),
-                    isDark: isDark,
-                    accent: accent,
+          ),
+
+          // ── Удобный быстрый блок столбцов 1-го (проверяемого) файла (если > 1 столбца) ──
+          if (hasMultiSourceCols) ...[
+            const SizedBox(height: 12),
+            Container(
+              decoration: BoxDecoration(
+                color: onSurface.withAlpha(isDark ? 12 : 8),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: onSurface.withAlpha(24)),
+              ),
+              child: Column(
+                children: [
+                  InkWell(
+                    key: const ValueKey('export_source_quick_toggle'),
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => setState(
+                      () => _sourceColsExpanded = !_sourceColsExpanded,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.description_outlined,
+                            size: 17,
+                            color: onSurface.withAlpha(175),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Из вашего файла: выбрано ${widget.selectedSourceColumns.length} из ${schema.sourceColumns.length}',
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            _sourceColsExpanded ? 'Свернуть' : 'Выбрать столбцы',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: accent,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            _sourceColsExpanded
+                                ? Icons.keyboard_arrow_up_rounded
+                                : Icons.keyboard_arrow_down_rounded,
+                            size: 20,
+                            color: accent,
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-              ],
+                  if (_sourceColsExpanded) ...[
+                    Divider(height: 1, color: onSurface.withAlpha(22)),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              TextButton(
+                                key: const ValueKey('export_src_toggle_all_btn'),
+                                onPressed: () => widget
+                                    .onSetAllSourceColumns(!allSrcSelected),
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                ),
+                                child: Text(
+                                  allSrcSelected ? 'Снять все' : 'Выбрать все',
+                                ),
+                              ),
+                            ],
+                          ),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              for (final col in schema.sourceColumns)
+                                FilterChip(
+                                  key: ValueKey('export_src_chip_${col.key}'),
+                                  label: Text(
+                                    col.samples.isNotEmpty
+                                        ? '${col.label} · ${col.samples.first}'
+                                        : col.label,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 12.5),
+                                  ),
+                                  selected: widget.selectedSourceColumns
+                                      .contains(col.key),
+                                  onSelected: (_) =>
+                                      widget.onToggleSourceColumn(col.key),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ],
 
-          // ── Компактный аккордеон (свёрнут по умолчанию): Дополнительные настройки столбцов ──
-          const SizedBox(height: 14),
+          // ── Компактный аккордеон (свёрнут по умолчанию): Дополнительные настройки ──
+          const SizedBox(height: 12),
           Container(
             decoration: BoxDecoration(
               color: onSurface.withAlpha(isDark ? 12 : 8),
@@ -385,7 +608,7 @@ class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
                         const SizedBox(width: 8),
                         const Expanded(
                           child: Text(
-                            'Дополнительные настройки столбцов',
+                            'Дополнительные настройки',
                             style: TextStyle(
                               fontSize: 13.5,
                               fontWeight: FontWeight.w600,
@@ -393,7 +616,7 @@ class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
                           ),
                         ),
                         Text(
-                          'Файл: ${widget.selectedSourceColumns.length}/${schema.sourceColumns.length} · Итог: ${widget.selectedResultColumns.length}/${schema.resultColumns.length}',
+                          'Итог: ${widget.selectedResultColumns.length}/${schema.resultColumns.length}${widget.putReferenceFirst ? ' · ID в начале' : ''}',
                           style: TextStyle(
                             fontSize: 11.5,
                             color: onSurface.withAlpha(145),
@@ -472,37 +695,16 @@ class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
                           ],
                         ),
 
-                        // Столбцы проверяемого файла
-                        if (schema.sourceColumns.isNotEmpty) ...[
+                        // Если в проверяемом файле 1 столбец — оставляем его тут
+                        if (!hasMultiSourceCols &&
+                            schema.sourceColumns.isNotEmpty) ...[
                           const SizedBox(height: 12),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  'Из проверяемого файла (выбрано ${widget.selectedSourceColumns.length} из ${schema.sourceColumns.length})',
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                              TextButton(
-                                key:
-                                    const ValueKey('export_src_toggle_all_btn'),
-                                onPressed: () => widget
-                                    .onSetAllSourceColumns(!allSrcSelected),
-                                style: TextButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 2,
-                                  ),
-                                ),
-                                child: Text(
-                                  allSrcSelected ? 'Снять все' : 'Выбрать все',
-                                ),
-                              ),
-                            ],
+                          Text(
+                            'Из проверяемого файла (выбрано ${widget.selectedSourceColumns.length} из ${schema.sourceColumns.length})',
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                           const SizedBox(height: 6),
                           Wrap(
@@ -540,15 +742,87 @@ class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
     );
   }
 
+  Widget _buildEmptyReferenceHint(
+    BuildContext context,
+    ExportSchemaData schema,
+  ) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final String message;
+    if (schema.needsRecreateForExtraColumns) {
+      message =
+          'Эта сверка создана до обновления — перезапустите её, чтобы появились столбцы из файла/базы.';
+    } else if (!schema.isServerDbReference &&
+        schema.referenceTotalColumns <= 1) {
+      final fname = schema.referenceFilename.isNotEmpty
+          ? '«${schema.referenceFilename}»'
+          : 'эталона';
+      final colPart = schema.referenceAddressColumn.isNotEmpty
+          ? ' («${schema.referenceAddressColumn}»)'
+          : '';
+      message =
+          'В файле $fname только 1 столбец$colPart, других столбцов в нём нет.';
+    } else {
+      message = 'В выбранном эталоне нет дополнительных столбцов.';
+    }
+
+    return Column(
+      key: const ValueKey('export_ref_empty_hint'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          message,
+          style: TextStyle(
+            fontSize: 13,
+            color: onSurface.withAlpha(185),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            if (schema.canAttachServerDb && widget.onAttachServerDb != null)
+              FilledButton.tonalIcon(
+                key: const ValueKey('export_attach_server_db_btn'),
+                onPressed:
+                    widget.attachingServerDb ? null : widget.onAttachServerDb,
+                icon: widget.attachingServerDb
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.storage_rounded, size: 17),
+                label: Text(
+                  widget.attachingServerDb
+                      ? 'Подтягиваем данные из базы сервера...'
+                      : 'Подтянуть ID и данные из базы сервера',
+                ),
+              ),
+            if (schema.needsRecreateForExtraColumns &&
+                widget.onGoToStep1 != null)
+              OutlinedButton.icon(
+                onPressed: widget.onGoToStep1,
+                icon: const Icon(Icons.restart_alt_rounded, size: 17),
+                label: const Text('Перезапустить на Шаге 1'),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
   Widget _presetChip({
     required BuildContext context,
     required Key key,
     required ExportPreset preset,
     required IconData icon,
     required String label,
+    String? badgeText,
     required bool selected,
   }) {
     final accent = AppTheme.accent(context);
+    final onSurface = Theme.of(context).colorScheme.onSurface;
     return ChoiceChip(
       key: key,
       avatar: Icon(
@@ -556,11 +830,36 @@ class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
         size: 17,
         color: selected ? accent : null,
       ),
-      label: Text(
-        label,
-        style: TextStyle(
-          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-        ),
+      label: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            ),
+          ),
+          if (badgeText != null) ...[
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              decoration: BoxDecoration(
+                color: selected
+                    ? accent.withAlpha(32)
+                    : onSurface.withAlpha(20),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                badgeText,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: selected ? accent : onSurface.withAlpha(155),
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
       selected: selected,
       onSelected: (_) => widget.onSelectPreset(preset),
@@ -568,10 +867,13 @@ class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
   }
 
   String _presetHintText(ExportSchemaData schema) {
-    final refWord = schema.isServerDbReference ? 'базы сервера' : 'второго файла';
+    final refWord = (schema.isServerDbReference || schema.serverDbAttached)
+        ? 'базы сервера'
+        : 'второго файла';
     return switch (widget.activePreset) {
-      ExportPreset.linkWithIds =>
-        'Ваш файл + найденный адрес и статус + ключевые ID и коды из $refWord.',
+      ExportPreset.linkWithIds => schema.identifierCount > 0
+          ? 'Ваш файл + найденный адрес и статус + ключевые ID и коды из $refWord.'
+          : 'Ключевых ID-столбцов пока нет — подтяните поля из базы сервера ниже или выберите столбцы вручную.',
       ExportPreset.standard =>
         'Ваш файл и 5 итоговых столбцов сверки (без дополнительных полей $refWord).',
       ExportPreset.allData =>
@@ -591,12 +893,13 @@ class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final sample = col.samples.isNotEmpty ? col.samples.first : '';
     final activeBg = isDark
-        ? const Color(0xFF1F4E78).withAlpha(110)
+        ? const Color(0xFF1F4E78).withAlpha(125)
         : const Color(0xFFDDEBF7);
     final activeBorder = isDark
-        ? const Color(0xFF60A5FA).withAlpha(180)
+        ? const Color(0xFF60A5FA).withAlpha(190)
         : const Color(0xFF2B6CB0);
-    final activeText = isDark ? const Color(0xFFE0F2FE) : const Color(0xFF1F4E78);
+    final activeText =
+        isDark ? const Color(0xFFE0F2FE) : const Color(0xFF1F4E78);
 
     return Material(
       color: Colors.transparent,
@@ -675,7 +978,9 @@ class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final accent = AppTheme.accent(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final refLegend = schema.isServerDbReference ? 'Из базы' : 'Из эталона';
+    final refLegend = (schema.isServerDbReference || schema.serverDbAttached)
+        ? 'Из базы'
+        : 'Из эталона';
 
     return IosGlassCard(
       padding: const EdgeInsets.all(16),

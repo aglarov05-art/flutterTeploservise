@@ -373,6 +373,15 @@ class AddressMatcherService {
     );
   }
 
+  Future<ExportSchemaData> attachServerDbToSession(String sessionId) async {
+    final resp = await _dio.post(
+      '/address-matcher/sessions/$sessionId/attach-server-db',
+    );
+    return ExportSchemaData.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
   Future<File> exportXlsxWithConfig({
     required String sessionId,
     required ExportConfigPayload config,
