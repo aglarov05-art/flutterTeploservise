@@ -1,0 +1,388 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../utils/app_legal_config.dart';
+import '../utils/app_theme.dart';
+import '../widgets/ios_ui.dart';
+
+enum LegalInfoMode { privacy, support, terms }
+
+/// Встроенный экран «Политика конфиденциальности» / «Условия использования» / «Поддержка».
+/// Работает полностью автономно (офлайн) и предоставляет ссылки на внешние
+/// HTTPS-страницы и почту службы поддержки (Guidelines 1.2, 1.5, 5.1.1(i)).
+class LegalInfoScreen extends StatelessWidget {
+  final LegalInfoMode mode;
+
+  const LegalInfoScreen({
+    super.key,
+    required this.mode,
+  });
+
+  String get _appBarTitle => switch (mode) {
+        LegalInfoMode.privacy => 'Политика конфиденциальности',
+        LegalInfoMode.support => 'Поддержка',
+        LegalInfoMode.terms => 'Условия использования',
+      };
+
+  Future<void> _openExternalUrl(BuildContext context, String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return;
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Не удалось открыть ссылку: $url')),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Не удалось открыть ссылку: $url')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = AppTheme.accent(context);
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final muted = onSurface.withAlpha(165);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(_appBarTitle),
+        centerTitle: true,
+      ),
+      body: Align(
+        alignment: Alignment.topCenter,
+        child: IosAdaptiveBody(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
+            child: switch (mode) {
+              LegalInfoMode.privacy =>
+                _buildPrivacyContent(context, accent, onSurface, muted),
+              LegalInfoMode.support =>
+                _buildSupportContent(context, accent, onSurface, muted),
+              LegalInfoMode.terms =>
+                _buildTermsContent(context, accent, onSurface, muted),
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTermsContent(
+    BuildContext context,
+    Color accent,
+    Color onSurface,
+    Color muted,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        IosGlassCard(
+          padding: const EdgeInsets.all(18),
+          child: Row(
+            children: [
+              IosSquircleIcon(
+                icon: Icons.gavel_rounded,
+                color: accent,
+                size: 46,
+                iconSize: 24,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Условия использования ${AppLegalConfig.appName}',
+                      style: TextStyle(
+                        color: onSurface,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      'Правила корпоративного использования и модерации контента (EULA).',
+                      style: TextStyle(color: muted, fontSize: 13, height: 1.3),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        const _LegalSectionCard(
+          title: '1. Назначение и корпоративный доступ',
+          body:
+              'Приложение предназначено для служебной работы сотрудников управляющих и теплоснабжающих компаний. '
+              'Учётные записи создаются и управляются администратором вашей организации.',
+        ),
+        const SizedBox(height: 12),
+        const _LegalSectionCard(
+          title: '2. Нулевая терпимость к неприемлемому контенту',
+          body:
+              'В корпоративных чатах инцидентов и при загрузке файлов действует политика нулевой терпимости к оскорбительному, '
+              'непристойному, дискриминационному, спам- и противоправному контенту. Запрещены угрозы, травля, нецензурная брань '
+              'и распространение персональных данных третьих лиц без законных оснований.',
+        ),
+        const SizedBox(height: 12),
+        const _LegalSectionCard(
+          title: '3. Жалобы, скрытие пользователей и модерация',
+          body:
+              'Любой пользователь может пожаловаться на сообщение в чате администратору организации (долгое нажатие → «Пожаловаться администратору») '
+              'и локально скрыть сообщения выбранного собеседника («Скрыть сообщения пользователя»). '
+              'Администратор организации вправе немедленно удалять нарушающие сообщения и блокировать аккаунты нарушителей.',
+        ),
+        const SizedBox(height: 12),
+        const _LegalSectionCard(
+          title: '4. Обязательства пользователя',
+          body:
+              'Пользователь обязуется хранить пароль в тайне, использовать приложение в рамках служебных полномочий '
+              'и соблюдать требования законодательства и настоящих Условий использования.',
+        ),
+        const SizedBox(height: 18),
+        FilledButton.tonalIcon(
+          key: const ValueKey('open_terms_web_btn'),
+          onPressed: () =>
+              _openExternalUrl(context, AppLegalConfig.termsOfUseUrl),
+          icon: const Icon(Icons.open_in_new_rounded, size: 18),
+          label: const Text('Открыть полную версию на сайте'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPrivacyContent(
+    BuildContext context,
+    Color accent,
+    Color onSurface,
+    Color muted,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        IosGlassCard(
+          padding: const EdgeInsets.all(18),
+          child: Row(
+            children: [
+              IosSquircleIcon(
+                icon: Icons.shield_outlined,
+                color: accent,
+                size: 46,
+                iconSize: 24,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Конфиденциальность в ${AppLegalConfig.appName}',
+                      style: TextStyle(
+                        color: onSurface,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      'Мы не отслеживаем пользователей и не передаём данные рекламным сетям.',
+                      style: TextStyle(color: muted, fontSize: 13, height: 1.3),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        _LegalSectionCard(
+          title: '1. Какие данные обрабатываются',
+          body:
+              'Для работы сотрудников управляющих и теплоснабжающих компаний приложение обрабатывает:\n'
+              '• учётные данные профиля (ФИО, логин, email, телефон, должность);\n'
+              '• идентификатор устройства (Device ID) для синхронизации и защиты сессий;\n'
+              '• геолокацию (только при использовании приложения) для отображения на карте объектов и передачи координат выезда диспетчеру;\n'
+              '• фотографии и документы, прикрепляемые пользователем к заявкам, объектам и чату инцидентов.',
+        ),
+        const SizedBox(height: 12),
+        _LegalSectionCard(
+          title: '2. Как используются и защищаются данные',
+          body:
+              'Данные используются исключительно для функционирования корпоративной системы управления ЖКХ на сервере вашей организации. '
+              'Передача данных осуществляется по защищённому протоколу HTTPS/TLS. '
+              'Токены доступа и пользовательские API-ключи хранятся в защищённом хранилище устройства (iOS Keychain).',
+        ),
+        const SizedBox(height: 12),
+        _LegalSectionCard(
+          title: '3. Передача в сторонние ИИ-сервисы и DaData',
+          body:
+              'Отправка спорных адресов во внешнюю нейросеть (LLM) или сервис DaData в модуле «Сравнение адресов» является необязательной '
+              'и выполняется только после вашего явного согласия. Передаётся только текст спорного адреса — без паролей и платёжных реквизитов. '
+              'Согласие можно отозвать в любой момент в настройках модуля.',
+        ),
+        const SizedBox(height: 12),
+        _LegalSectionCard(
+          title: '4. Удаление аккаунта и управление данными',
+          body:
+              'Вы можете самостоятельно удалить (деактивировать) свою учётную запись в разделе «Профиль → Удаление аккаунта» или «Настройки → О приложении и правовая информация». '
+              'По вопросам обработки данных также можно обратиться к администратору вашей УК или в службу поддержки.',
+        ),
+        const SizedBox(height: 18),
+        FilledButton.tonalIcon(
+          key: const ValueKey('open_privacy_web_btn'),
+          onPressed: () =>
+              _openExternalUrl(context, AppLegalConfig.privacyPolicyUrl),
+          icon: const Icon(Icons.open_in_new_rounded, size: 18),
+          label: const Text('Открыть полную версию на сайте'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSupportContent(
+    BuildContext context,
+    Color accent,
+    Color onSurface,
+    Color muted,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        IosGlassCard(
+          padding: const EdgeInsets.all(18),
+          child: Row(
+            children: [
+              IosSquircleIcon(
+                icon: Icons.support_agent_rounded,
+                color: accent,
+                size: 46,
+                iconSize: 24,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Служба поддержки ${AppLegalConfig.appName}',
+                      style: TextStyle(
+                        color: onSurface,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      'Помощь по подключению сервера УК, авторизации и работе приложения.',
+                      style: TextStyle(color: muted, fontSize: 13, height: 1.3),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        IosGroupedSection(
+          header: 'Контакты',
+          dividerIndent: 52,
+          children: [
+            IosNavTile(
+              icon: Icons.mail_outline_rounded,
+              iconColor: accent,
+              title: 'Написать на почту',
+              subtitle: AppLegalConfig.supportEmail,
+              onTap: () => _openExternalUrl(
+                context,
+                'mailto:${AppLegalConfig.supportEmail}?subject=${Uri.encodeComponent('Поддержка Pulse (${AppLegalConfig.appVersion})')}',
+              ),
+            ),
+            IosNavTile(
+              icon: Icons.copy_rounded,
+              iconColor: Colors.teal,
+              title: 'Скопировать email поддержки',
+              subtitle: AppLegalConfig.supportEmail,
+              showChevron: false,
+              onTap: () {
+                Clipboard.setData(
+                  const ClipboardData(text: AppLegalConfig.supportEmail),
+                );
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Email поддержки скопирован')),
+                );
+              },
+            ),
+            IosNavTile(
+              icon: Icons.language_rounded,
+              iconColor: Colors.indigo,
+              title: 'Портал поддержки',
+              subtitle: AppLegalConfig.supportUrl,
+              onTap: () => _openExternalUrl(context, AppLegalConfig.supportUrl),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        _LegalSectionCard(
+          title: 'Выдача и восстановление доступа',
+          body:
+              '${AppLegalConfig.b2bAccessNote}. Если вы забыли логин, пароль или адрес сервера организации — '
+              'обратитесь к администратору вашей управляющей компании или напишите в службу поддержки.',
+        ),
+        const SizedBox(height: 12),
+        _LegalSectionCard(
+          title: 'О приложении',
+          body:
+              '${AppLegalConfig.appName} — ${AppLegalConfig.appSubtitle}\n'
+              'Версия: ${AppLegalConfig.appVersion}',
+        ),
+      ],
+    );
+  }
+}
+
+class _LegalSectionCard extends StatelessWidget {
+  final String title;
+  final String body;
+
+  const _LegalSectionCard({
+    required this.title,
+    required this.body,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return IosGlassCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              color: onSurface,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            body,
+            style: TextStyle(
+              color: onSurface.withAlpha(185),
+              fontSize: 13.5,
+              height: 1.42,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

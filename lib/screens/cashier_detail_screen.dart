@@ -3111,7 +3111,11 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                     const Text('Оплата по QR-коду', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87)),
                     const SizedBox(height: 4),
                     if (qrString != null && qrString.isNotEmpty) ...[
-                      Text('Отсканируйте для оплаты', style: TextStyle(fontSize: 10, color: Colors.grey.shade600)),
+                      Text(
+                        'Банковский QR-код (ГОСТ Р 56042-2014) для оплаты жилищно-коммунальных услуг (ЖКХ) на расчётный счёт УК',
+                        style: TextStyle(fontSize: 9.5, color: Colors.grey.shade600),
+                        textAlign: TextAlign.center,
+                      ),
                       const SizedBox(height: 8),
                       Center(
                         child: _buildQrWidget(qrBytesB64, qrString, 160),

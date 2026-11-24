@@ -104,4 +104,17 @@ class CommentService {
   Future<void> deleteComment(int incidentId, int commentId) async {
     await _dio.delete('/incidents/$incidentId/comments/$commentId');
   }
+
+  /// Отправка жалобы на сообщение в чате инцидента администратору организации
+  /// (App Store Review Guideline 1.2 — модерация пользовательского контента).
+  Future<void> reportComment(
+    int incidentId,
+    int commentId, {
+    required String reason,
+  }) async {
+    await _dio.post(
+      '/incidents/$incidentId/comments/$commentId/report',
+      data: {'reason': reason.trim()},
+    );
+  }
 }

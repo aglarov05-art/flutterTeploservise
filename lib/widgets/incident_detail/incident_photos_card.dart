@@ -13,6 +13,7 @@ import '../../repositories/sync_repository.dart';
 import '../../services/incident_service.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/media_permission_helper.dart';
 import '../../utils/offline_files.dart';
 import '../../utils/offline_write.dart';
 import '../fullscreen_image_viewer.dart';
@@ -145,12 +146,7 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
     } catch (e, stack) {
       debugPrint('[Photos] Error: $e\n$stack');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Ошибка загрузки фото: $e'),
-            backgroundColor: AppTheme.red(context),
-          ),
-        );
+        handleMediaPickerError(context, e, fallbackPrefix: 'Ошибка загрузки фото');
       }
     } finally {
       if (mounted) setState(() => _isUploading = false);

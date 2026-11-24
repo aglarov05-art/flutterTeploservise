@@ -3,7 +3,8 @@ import 'dart:io' show File, Platform;
 
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb, kReleaseMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,6 +21,7 @@ import '../widgets/address_matcher_export_widgets.dart';
 import '../widgets/address_matcher_review_widgets.dart';
 import '../widgets/address_matcher_setup_widgets.dart';
 import '../widgets/address_matcher_widgets.dart';
+import '../widgets/ai_data_consent_dialog.dart';
 import '../widgets/ios_ui.dart';
 
 /// Экран «Сравнение адресов» — спокойный 3-шаговый сценарий:
@@ -84,6 +86,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
   bool _dadataKeysSavedLocally = false;
   bool _llmKeySavedLocally = false;
   bool _llmServerConfigured = false;
+  bool _llmConsentGranted = false;
+  bool _dadataConsentGranted = false;
   bool _testingDaData = false;
   bool? _dadataTestOk;
   String? _dadataTestMessage;
@@ -92,16 +96,31 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
   String? _llmTestMessage;
   List<String> _llmAvailableModels = [];
 
+  static bool get _hideLocalLoopbackLlm =>
+      defaultTargetPlatform == TargetPlatform.iOS || kReleaseMode;
+
+  static String _defaultLlmUrl() {
+    if (!_hideLocalLoopbackLlm) {
+      return 'http://127.0.0.1:11435/ollama/v1';
+    }
+    final uri = Uri.tryParse(AppConstants.baseUrl);
+    final host = (uri?.host ?? '').toLowerCase();
+    if (host.isNotEmpty && host != '127.0.0.1' && host != 'localhost') {
+      return 'https://$host/ollama/v1';
+    }
+    return '';
+  }
+
   String _savedDadataKey = '';
   String _savedDadataSecret = '';
   String _savedDadataMode = 'clean';
   String _savedMaxCalls = '200';
   String _savedLlmKey = '';
-  String _savedLlmUrl = 'http://127.0.0.1:11435/ollama/v1';
+  late String _savedLlmUrl = _defaultLlmUrl();
   String _savedLlmModel = 'qwen2.5:7b';
 
-  final TextEditingController _llmUrlCtrl =
-      TextEditingController(text: 'http://127.0.0.1:11435/ollama/v1');
+  late final TextEditingController _llmUrlCtrl =
+      TextEditingController(text: _defaultLlmUrl());
   final TextEditingController _llmModelCtrl =
       TextEditingController(text: 'qwen2.5:7b');
   final TextEditingController _llmKeyCtrl = TextEditingController();
@@ -231,6 +250,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
         svc.getRules(),
         secureStorage.getAddressMatcherCredentials(),
         svc.getLlmStatus().catchError((_) => <String, dynamic>{}),
+        secureStorage.getAiDataConsent('llm').catchError((_) => false),
+        secureStorage.getAiDataConsent('dadata').catchError((_) => false),
       ]);
       if (!mounted) return;
       final summary = results[0] as MatcherTemplatesSummary;
@@ -238,6 +259,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
       final rules = results[2] as MatcherRulesData;
       final creds = results[3] as AddressMatcherApiCredentials;
       final llmStatus = results[4] as Map<String, dynamic>;
+      final llmConsent = results[5] as bool;
+      final dadataConsent = results[6] as bool;
 
       final serverDefaultUrl =
           (llmStatus['default_base_url'] as String?)?.trim() ?? '';
@@ -251,7 +274,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
           ? creds.llmBaseUrl
           : (serverDefaultUrl.isNotEmpty
               ? serverDefaultUrl
-              : 'http://127.0.0.1:11435/ollama/v1');
+              : _defaultLlmUrl());
       _llmModelCtrl.text = creds.hasLlmModel
           ? creds.llmModel
           : (serverDefaultModel.isNotEmpty ? serverDefaultModel : 'qwen2.5:7b');
@@ -273,6 +296,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
         _savedLlmModel = _llmModelCtrl.text.trim();
         _dadataKeysSavedLocally = creds.hasDaDataKey;
         _llmKeySavedLocally = creds.hasLlmKey;
+        _llmConsentGranted = llmConsent;
+        _dadataConsentGranted = dadataConsent;
         _llmServerConfigured = llmStatus['server_configured'] == true;
         if (creds.hasDaDataKey) _useDadata = true;
         if (creds.hasLlmKey) _useLlm = true;
@@ -305,7 +330,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
         title: const Text('Файл слишком большой'),
         content: Text(
           'Файл «$filename» весит $sizeMb МБ (максимум 60 МБ).\n\n'
-          'Для больших таблиц сохраните файл в формате CSV (UTF-8 или Windows-1251) и загрузите снова.',
+          'Для больших таблиц сохраните файл в формате CSV (UTF-8 или CP1251) и загрузите снова.',
         ),
         actions: [
           FilledButton(
@@ -1379,9 +1404,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     final cleanLlmKey = _cleanKeyInput(_llmKeyCtrl.text);
     final cleanLlmUrl = _llmUrlCtrl.text.trim();
     final cleanLlmModel = _llmModelCtrl.text.trim();
-    final effectiveUrl = cleanLlmUrl.isNotEmpty
-        ? cleanLlmUrl
-        : 'http://127.0.0.1:11435/ollama/v1';
+    final effectiveUrl =
+        cleanLlmUrl.isNotEmpty ? cleanLlmUrl : _defaultLlmUrl();
     final effectiveModel =
         cleanLlmModel.isNotEmpty ? cleanLlmModel : 'qwen2.5:7b';
     _llmKeyCtrl.text = cleanLlmKey;
@@ -1506,6 +1530,23 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     }
   }
 
+  Future<void> _revokeAiConsent(String provider) async {
+    await ref.read(secureStorageServiceProvider).setAiDataConsent(provider, false);
+    if (!mounted) return;
+    setState(() {
+      if (provider == 'dadata') {
+        _dadataConsentGranted = false;
+      } else {
+        _llmConsentGranted = false;
+      }
+    });
+    _showSnack(
+      provider == 'dadata'
+          ? 'Согласие на передачу адресов в DaData отозвано'
+          : 'Согласие на передачу адресов в ИИ отозвано',
+    );
+  }
+
   void _openSettingsSheet() {
     showModalBottomSheet<void>(
       context: context,
@@ -1571,6 +1612,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
               onSaveLlm: () => wrap(_saveLlmCredentialsLocally),
               onTestLlm: () => wrap(_testLlmCredentials),
               onDeleteLlm: () => wrap(_deleteLlmKeyLocally),
+              llmConsentGranted: _llmConsentGranted,
+              dadataConsentGranted: _dadataConsentGranted,
+              onRevokeAiConsent: (p) => wrap(() => _revokeAiConsent(p)),
               useLearnedRules: _useLearnedRules,
               onUseLearnedRulesChanged: (v) {
                 setState(() => _useLearnedRules = v);
@@ -1660,6 +1704,36 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
   Future<void> _openLaunchConfirmDialog(String provider) async {
     final sid = _session?.sessionId;
     if (sid == null) return;
+
+    // App Store Review Guideline 5.1.2(i): перед первой передачей спорных адресов
+    // внешнему ИИ / DaData запрашиваем явное согласие пользователя.
+    final storage = ref.read(secureStorageServiceProvider);
+    final hasConsent = await storage.getAiDataConsent(provider);
+    if (!mounted) return;
+    if (!hasConsent) {
+      final allowed = await showAiDataConsentDialog(
+        context,
+        provider: provider,
+        endpointDisplay: _llmUrlCtrl.text.trim(),
+        modelName: _llmModelCtrl.text.trim(),
+      );
+      if (!mounted) return;
+      if (!allowed) {
+        _showSnack(
+          'Передача данных отменена. Локальная сверка адресов работает без ограничений.',
+        );
+        return;
+      }
+      await storage.setAiDataConsent(provider, true);
+      if (!mounted) return;
+      setState(() {
+        if (provider == 'dadata') {
+          _dadataConsentGranted = true;
+        } else {
+          _llmConsentGranted = true;
+        }
+      });
+    }
 
     final maxCalls = int.tryParse(_maxCallsCtrl.text.trim()) ?? 200;
     if (provider == 'llm' && _llmKeyCtrl.text.trim().isEmpty) {

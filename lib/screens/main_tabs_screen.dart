@@ -94,9 +94,9 @@ class PlaceholderScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: Text(title)),
       body: IosEmptyState(
-        icon: Icons.construction_rounded,
+        icon: Icons.dashboard_outlined,
         title: title,
-        subtitle: 'Раздел находится в разработке',
+        subtitle: 'Выберите нужный раздел в меню',
       ),
     );
   }

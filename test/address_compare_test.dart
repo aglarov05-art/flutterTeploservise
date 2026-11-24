@@ -140,9 +140,25 @@ class _InMemorySecureStorage extends SecureStorageService {
     );
   }
 
+  final Map<String, bool> aiConsents = {};
+
   @override
   Future<void> clearAddressMatcherCredentials() async {
     saved = const AddressMatcherApiCredentials();
+  }
+
+  @override
+  Future<bool> getAiDataConsent(String provider) async =>
+      aiConsents[provider] == true;
+
+  @override
+  Future<void> setAiDataConsent(String provider, bool granted) async {
+    aiConsents[provider] = granted;
+  }
+
+  @override
+  Future<void> clearAiDataConsents() async {
+    aiConsents.clear();
   }
 }
 
@@ -1742,8 +1758,12 @@ void main() {
     expect(find.text('Продолжить оставшиеся (80)'), findsOneWidget);
     expect(find.text('Разобрать вручную'), findsOneWidget);
 
-    // Кнопка «Продолжить оставшиеся (80)» запускает смету/подтверждение для оставшихся строк
+    // Кнопка «Продолжить оставшиеся (80)» сначала запрашивает согласие 5.1.2(i),
+    // затем запускает смету/подтверждение для оставшихся строк
     await tester.tap(find.byKey(const ValueKey('resume_enrichment_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ai_data_consent_dialog')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('ai_consent_allow_btn')));
     await tester.pumpAndSettle();
     expect(fakeSvc.estimateCalls, ['sess-partial-402:llm']);
     expect(find.text('Подтверждение запуска нейросети'), findsOneWidget);

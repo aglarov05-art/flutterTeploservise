@@ -11,6 +11,7 @@ import '../providers/incident_form_controller.dart';
 import '../providers/map_providers.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/media_permission_helper.dart';
 import '../utils/incident_types.dart';
 import 'incident_type_picker.dart';
 import 'ios_ui.dart';
@@ -1648,9 +1649,7 @@ class _HouseIncidentFormDialogState
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Ошибка выбора фото: $e')),
-        );
+        handleMediaPickerError(context, e, fallbackPrefix: 'Ошибка выбора фото');
       }
     }
   }

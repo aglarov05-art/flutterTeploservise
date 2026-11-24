@@ -22,7 +22,9 @@ import '../services/base_api_service.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../repositories/sync_repository.dart';
+import '../utils/app_legal_config.dart';
 import '../utils/app_theme.dart';
+import '../utils/media_permission_helper.dart';
 import '../utils/time_formatter.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/create_user_sheet.dart';
@@ -54,6 +56,9 @@ import 'custom_report_screen.dart';
 import 'audit_finance_screen.dart';
 import 'address_book_screen.dart';
 import 'address_compare_screen.dart';
+import 'account_deletion_screen.dart';
+import 'hidden_users_screen.dart';
+import 'legal_info_screen.dart';
 import 'management_company_list_screen.dart';
 import '../widgets/logout_confirm.dart';
 import '../providers/pending_count_provider.dart';
@@ -1063,37 +1068,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ],
           ),
-          SettingsSubgroup(
-            title: 'Интерфейс и журнал',
-            entries: [
-              SettingsEntry(
-                id: 'buttons_setup',
-                title: 'Настройка кнопок и меню',
-                subtitle: 'Выберите быстрые действия и порядок элементов',
-                icon: Icons.tune_rounded,
-                iconColor: Colors.purpleAccent,
-                keywords: const ['кнопки', 'меню', 'быстрые действия', 'панель'],
-                onTap: () {
-                  ScaffoldMessenger.of(hostContext).showSnackBar(
-                    const SnackBar(content: Text('Настройка кнопок скоро появится')),
-                  );
-                },
-              ),
-              SettingsEntry(
-                id: 'tracking_setup',
-                title: 'Настройка отслеживаний действий',
-                subtitle: 'Управляйте типами событий журнала',
-                icon: Icons.power_settings_new_rounded,
-                iconColor: AppTheme.accent(hostContext),
-                keywords: const ['отслеживание', 'журнал', 'события', 'логи'],
-                onTap: () {
-                  ScaffoldMessenger.of(hostContext).showSnackBar(
-                    const SnackBar(content: Text('Настройка отслеживаний скоро появится')),
-                  );
-                },
-              ),
-            ],
-          ),
         ],
       ),
 
@@ -1170,6 +1144,102 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
               ],
             ),
+        ],
+      ),
+
+      SettingsCategory(
+        id: 'about_legal',
+        title: 'О приложении и приватность',
+        shortSummary: 'Политика, поддержка, удаление аккаунта',
+        introDescription:
+            'Политика конфиденциальности, контакты службы поддержки и управление учётной записью ${AppLegalConfig.appName}.',
+        icon: Icons.shield_outlined,
+        color: const Color(0xFF0A84FF),
+        secondaryColor: const Color(0xFF005BBB),
+        groupIndex: 2,
+        trailingLabel: 'v${AppLegalConfig.appVersion}',
+        subgroups: [
+          SettingsSubgroup(
+            title: 'Правовая информация и помощь',
+            entries: [
+              SettingsEntry(
+                id: 'privacy_policy',
+                title: 'Политика конфиденциальности',
+                subtitle: 'Обработка и защита данных в ${AppLegalConfig.appName}',
+                icon: Icons.privacy_tip_outlined,
+                iconColor: AppTheme.accent(hostContext),
+                keywords: const [
+                  'политика', 'конфиденциальность', 'приватность', 'данные', 'privacy',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const LegalInfoScreen(mode: LegalInfoMode.privacy),
+                ),
+              ),
+              SettingsEntry(
+                id: 'terms_of_use',
+                title: 'Условия использования',
+                subtitle: 'Правила корпоративных чатов и модерации (EULA)',
+                icon: Icons.gavel_rounded,
+                iconColor: Colors.indigo,
+                keywords: const [
+                  'условия', 'правила', 'eula', 'terms', 'соглашение', 'модерация',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const LegalInfoScreen(mode: LegalInfoMode.terms),
+                ),
+              ),
+              SettingsEntry(
+                id: 'hidden_chat_users',
+                title: 'Скрытые пользователи',
+                subtitle: 'Управление скрытыми собеседниками в чатах',
+                icon: Icons.visibility_off_outlined,
+                iconColor: AppTheme.orange(hostContext),
+                keywords: const [
+                  'скрытые', 'блокировка', 'чат', 'пользователи', 'скрыть', 'модерация',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const HiddenUsersScreen(),
+                ),
+              ),
+              SettingsEntry(
+                id: 'app_support',
+                title: 'Поддержка',
+                subtitle: AppLegalConfig.supportEmail,
+                icon: Icons.support_agent_rounded,
+                iconColor: Colors.teal,
+                keywords: const [
+                  'поддержка', 'помощь', 'support', 'контакты', 'почта', 'email',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const LegalInfoScreen(mode: LegalInfoMode.support),
+                ),
+              ),
+            ],
+          ),
+          SettingsSubgroup(
+            title: 'Учётная запись',
+            footer: 'Версия приложения: ${AppLegalConfig.appName} ${AppLegalConfig.appVersion}',
+            entries: [
+              SettingsEntry(
+                id: 'delete_my_account',
+                title: 'Удаление аккаунта',
+                subtitle: 'Деактивировать и удалить собственную учётную запись',
+                icon: Icons.person_remove_outlined,
+                iconColor: AppTheme.red(hostContext),
+                keywords: const [
+                  'удалить аккаунт', 'удаление', 'учетная запись', 'деактивация', 'delete account',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const AccountDeletionScreen(),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     ];
@@ -2651,16 +2721,16 @@ class UserProfileScreen extends ConsumerWidget {
   }
 
   Future<void> _pickAndUploadAvatar(BuildContext context, WidgetRef ref) async {
-    final picker = ImagePicker();
-    final picked = await picker.pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 512,
-      maxHeight: 512,
-      imageQuality: 80,
-    );
-    if (picked == null) return;
-
     try {
+      final picker = ImagePicker();
+      final picked = await picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 512,
+        maxHeight: 512,
+        imageQuality: 80,
+      );
+      if (picked == null) return;
+
       final dio = ref.read(dioProvider);
       final userService = UserService(dio);
       await userService.uploadAvatar(user.id, File(picked.path));
@@ -2673,9 +2743,7 @@ class UserProfileScreen extends ConsumerWidget {
       }
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Ошибка загрузки: $e')),
-        );
+        handleMediaPickerError(context, e, fallbackPrefix: 'Ошибка загрузки');
       }
     }
   }

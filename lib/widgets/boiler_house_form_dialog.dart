@@ -11,6 +11,7 @@ import '../repositories/sync_repository.dart';
 import '../services/boiler_house_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/media_permission_helper.dart';
 import '../utils/network_errors.dart';
 import 'fullscreen_image_viewer.dart';
 import 'ios_ui.dart';
@@ -146,9 +147,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
     } catch (e) {
       if (mounted) {
         setState(() => _uploadingPhoto = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Ошибка загрузки фото: $e'), backgroundColor: AppTheme.red(context)),
-        );
+        handleMediaPickerError(context, e, fallbackPrefix: 'Ошибка загрузки фото');
       }
     }
   }

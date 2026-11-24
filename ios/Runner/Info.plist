@@ -14,6 +14,11 @@
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>ru</string>
+		<string>en</string>
+	</array>
 	<key>CFBundleName</key>
 	<string>Pulse</string>
 	<key>CFBundlePackageType</key>
@@ -24,18 +29,20 @@
 	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Доступ к медиатеке требуется системным модулем выбора файлов для прикрепления документов и вложений к заявкам.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>This app requires access to the camera to take incident photos.</string>
-	<key>NSLocationAlwaysUsageDescription</key>
-	<string>Приложение использует местоположение в фоновом режиме для отслеживания вашей позиции на маршруте.</string>
-	<key>NSLocationUsageDescription</key>
-	<string>Приложение использует местоположение для отображения вашей позиции на карте.</string>
+	<string>Камера используется для фотофиксации аварий и инцидентов ЖКХ (например, порыв трубы, протечка или показания счётчика) и прикрепления снимков к заявкам и чату.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Приложение использует местоположение для отображения вашей позиции на карте и отправки координат диспетчеру.</string>
+	<string>Геолокация используется во время работы приложения для отображения вашего положения на карте объектов, котельных и аварийных заявок, а также передачи координат выезда диспетчеру.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Разрешение необходимо для сохранения квитанций, актов и фотографий из карточек инцидентов в фотогалерею устройства.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>This app requires access to the photo library to upload incident photos.</string>
+	<string>Доступ к фотогалерее нужен для выбора фотографий объектов ЖКХ и аварийных ситуаций, а также для загрузки аватара профиля сотрудника.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

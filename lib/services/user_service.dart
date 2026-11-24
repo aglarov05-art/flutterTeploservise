@@ -137,6 +137,18 @@ class UserService {
     });
   }
 
+  /// Самостоятельное удаление (деактивация) аккаунта текущим пользователем
+  /// (POST /users/me/delete, App Store Review Guideline 5.1.1(v)).
+  Future<void> deleteMyAccount({
+    required String password,
+    String? reason,
+  }) async {
+    await _dio.post('/users/me/delete', data: {
+      'password': password,
+      if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+    });
+  }
+
   /// Деактивация пользователя (POST /users/{id}/deactivate)
   Future<void> deactivateUser(int userId) async {
     await _dio.post('/users/$userId/deactivate');

@@ -5,6 +5,8 @@ import '../../models/permission_key.dart';
 import '../../providers/chat_providers.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../screens/incident_chat_screen.dart';
+import '../../services/chat_hidden_users_service.dart';
+import '../../services/comment_service.dart';
 import '../../services/permission_service.dart';
 import '../../services/tenant_service.dart';
 import '../../services/user_service.dart';
@@ -13,6 +15,7 @@ import '../../utils/chat_resilience.dart';
 import '../../utils/error_message_mapper.dart';
 import '../../utils/offline_write.dart';
 import '../base_card.dart';
+import '../chat_report_dialog.dart';
 import '../ios_ui.dart';
 import '../resilient_ui.dart';
 import '../user_avatar_widget.dart';
@@ -33,6 +36,7 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
 
   bool _sending = false;
   int _lastCommentCount = -1;
+  final Set<int> _temporarilyRevealedIds = {};
   bool _restoringDraft = false;
 
   int get _orgId => ref.read(currentOrganizationProvider) ?? 0;
@@ -492,6 +496,61 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
     final colorScheme = Theme.of(context).colorScheme;
     final onSurface = colorScheme.onSurface;
 
+    final hiddenUsers = ref.watch(chatHiddenUsersProvider);
+    final authorKey = ChatHiddenUsersNotifier.authorKeyForComment(comment);
+    final isHiddenAuthor = !isMine &&
+        authorKey != null &&
+        hiddenUsers.containsKey(authorKey) &&
+        !_temporarilyRevealedIds.contains(comment.id);
+
+    if (isHiddenAuthor) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 4, bottom: 2, right: 40),
+        child: Container(
+          key: Key('chat_card_hidden_placeholder_${comment.id}'),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: AppTheme.subtleFill(context),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppTheme.glassBorder(context), width: 0.7),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.visibility_off_outlined,
+                size: 14,
+                color: onSurface.withAlpha(125),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  'Сообщение скрыто',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: onSurface.withAlpha(140),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              InkWell(
+                key: Key('chat_card_reveal_btn_${comment.id}'),
+                onTap: () => setState(() => _temporarilyRevealedIds.add(comment.id)),
+                child: Text(
+                  'Показать',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: accent,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     final bubbleColor = isMine
         ? accent
         : isDark
@@ -520,6 +579,38 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
               ),
             ),
           )
+        : null;
+
+    final canReport = !isMine &&
+        !comment.isPendingLocal &&
+        !comment.isFailedLocal &&
+        comment.id > 0;
+
+    final reportButton = canReport && AppTheme.isDesktopPlatform
+        ? Tooltip(
+            message: 'Пожаловаться администратору',
+            child: InkWell(
+              key: Key('chat_card_report_btn_${comment.id}'),
+              onTap: () => _reportComment(comment),
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(
+                  Icons.flag_outlined,
+                  size: 15,
+                  color: onSurface.withAlpha(105),
+                ),
+              ),
+            ),
+          )
+        : null;
+
+    final VoidCallback? onBubbleContextMenu = (canDelete || canReport)
+        ? () => _showMessageActions(
+              comment,
+              canDelete: canDelete,
+              canReport: canReport,
+            )
         : null;
 
     return Padding(
@@ -552,8 +643,8 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
           ],
           Flexible(
             child: GestureDetector(
-              onLongPress: canDelete ? () => _confirmDelete(comment) : null,
-              onSecondaryTap: canDelete ? () => _confirmDelete(comment) : null,
+              onLongPress: onBubbleContextMenu,
+              onSecondaryTap: onBubbleContextMenu,
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
@@ -731,6 +822,10 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
               ),
             ),
           ),
+          if (!isMine && reportButton != null) ...[
+            const SizedBox(width: 4),
+            reportButton,
+          ],
           if (!isMine && deleteButton != null) ...[
             const SizedBox(width: 4),
             deleteButton,
@@ -738,6 +833,129 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
         ],
       ),
     );
+  }
+
+  Future<void> _showMessageActions(
+    IncidentComment comment, {
+    required bool canDelete,
+    required bool canReport,
+  }) async {
+    final authorKey = canReport
+        ? ChatHiddenUsersNotifier.authorKeyForComment(comment)
+        : null;
+    if (canDelete && !canReport) {
+      await _confirmDelete(comment);
+      return;
+    }
+
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (canReport)
+              ListTile(
+                key: const ValueKey('chat_card_action_report'),
+                leading: Icon(Icons.flag_outlined, color: AppTheme.orange(ctx)),
+                title: const Text('Пожаловаться администратору'),
+                onTap: () => Navigator.pop(ctx, 'report'),
+              ),
+            if (authorKey != null)
+              ListTile(
+                key: const ValueKey('chat_card_action_hide_user'),
+                leading: Icon(
+                  Icons.visibility_off_outlined,
+                  color: Theme.of(ctx).colorScheme.onSurface.withAlpha(175),
+                ),
+                title: const Text('Скрыть сообщения пользователя'),
+                subtitle: Text(comment.displayName),
+                onTap: () => Navigator.pop(ctx, 'hide_user'),
+              ),
+            if (canDelete)
+              ListTile(
+                key: const ValueKey('chat_card_action_delete'),
+                leading: Icon(Icons.delete_outline_rounded, color: AppTheme.red(ctx)),
+                title: Text(
+                  'Удалить сообщение',
+                  style: TextStyle(color: AppTheme.red(ctx)),
+                ),
+                onTap: () => Navigator.pop(ctx, 'delete'),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'report') {
+      await _reportComment(comment);
+    } else if (action == 'hide_user' && authorKey != null) {
+      await _hideUserMessages(comment, authorKey);
+    } else if (action == 'delete') {
+      await _confirmDelete(comment);
+    }
+  }
+
+  Future<void> _hideUserMessages(
+    IncidentComment comment,
+    String authorKey,
+  ) async {
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: 'Скрыть сообщения пользователя?',
+      message:
+          'Сообщения пользователя «${comment.displayName}» будут скрыты только на вашем устройстве. Вернуть их можно в «Настройки → О приложении и приватность → Скрытые пользователи».',
+      confirmLabel: 'Скрыть',
+      icon: Icons.visibility_off_outlined,
+    );
+    if (!confirmed || !mounted) return;
+    await ref.read(chatHiddenUsersProvider.notifier).hideAuthor(
+          authorKey: authorKey,
+          displayName: comment.displayName,
+        );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Сообщения «${comment.displayName}» скрыты'),
+        action: SnackBarAction(
+          label: 'Отменить',
+          onPressed: () {
+            ref.read(chatHiddenUsersProvider.notifier).unhideAuthor(authorKey);
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _reportComment(IncidentComment comment) async {
+    final reason = await showChatReportDialog(
+      context,
+      authorName: comment.displayName,
+    );
+    if (reason == null || !mounted) return;
+
+    try {
+      await ref.read(commentServiceProvider).reportComment(
+            widget.incidentId,
+            comment.id,
+            reason: reason,
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Жалоба отправлена администратору организации'),
+          backgroundColor: AppTheme.green(context),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Не удалось отправить жалобу: ${ErrorMessageMapper.map(e)}'),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+    }
   }
 
   Widget _buildInputRow(

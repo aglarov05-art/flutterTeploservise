@@ -3,8 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/auth_providers.dart';
 import '../services/server_manager.dart';
 import '../services/saved_credentials_service.dart';
+import '../utils/app_legal_config.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
+import 'legal_info_screen.dart';
 import 'server_list_screen.dart';
 import 'add_server_screen.dart';
 
@@ -319,7 +321,121 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
 
                         // ── Login button ──
                         _buildLoginButton(authState, isDark, accentCyan),
-                        const SizedBox(height: 20),
+                        const SizedBox(height: 16),
+
+                        // ── B2B access note & legal links (Guidelines 1.5, 5.1.1(i)) ──
+                        Text(
+                          AppLegalConfig.b2bAccessNote,
+                          key: const ValueKey('login_b2b_access_note'),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: colorScheme.onSurface.withValues(alpha: 0.55),
+                            fontSize: 12,
+                            height: 1.35,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 4,
+                          children: [
+                            TextButton(
+                              key: const ValueKey('login_privacy_link'),
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => const LegalInfoScreen(
+                                      mode: LegalInfoMode.privacy,
+                                    ),
+                                  ),
+                                );
+                              },
+                              child: Text(
+                                'Политика конфиденциальности',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: accentCyan,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              '·',
+                              style: TextStyle(
+                                color: colorScheme.onSurface.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            TextButton(
+                              key: const ValueKey('login_terms_link'),
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => const LegalInfoScreen(
+                                      mode: LegalInfoMode.terms,
+                                    ),
+                                  ),
+                                );
+                              },
+                              child: Text(
+                                'Условия использования',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: accentCyan,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              '·',
+                              style: TextStyle(
+                                color: colorScheme.onSurface.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            TextButton(
+                              key: const ValueKey('login_support_link'),
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => const LegalInfoScreen(
+                                      mode: LegalInfoMode.support,
+                                    ),
+                                  ),
+                                );
+                              },
+                              child: Text(
+                                'Поддержка',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: accentCyan,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
 
                         // ── Сохранённые аккаунты ──
                         if (_savedCredentials.isNotEmpty)

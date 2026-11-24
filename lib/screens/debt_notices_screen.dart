@@ -965,11 +965,28 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
   //  МАССОВЫЕ ДЕЙСТВИЯ
   // ═══════════════════════════════════════════════════════════════════
 
+  Rect _shareOrigin() {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box != null && box.hasSize) {
+      final size = box.size;
+      return Rect.fromCenter(
+        center: box.localToGlobal(Offset(size.width / 2, size.height / 2)),
+        width: 1,
+        height: 1,
+      );
+    }
+    return const Rect.fromLTWH(0, 0, 1, 1);
+  }
+
   Future<void> _exportSinglePdf(Map<String, dynamic> n) async {
     try {
       final file = await _generatePdfForNotices([n]);
       await SharePlus.instance.share(
-        ShareParams(files: [XFile(file.path)], subject: 'Уведомление — ${n['fio'] ?? ''}'),
+        ShareParams(
+          files: [XFile(file.path)],
+          subject: 'Уведомление — ${n['fio'] ?? ''}',
+          sharePositionOrigin: _shareOrigin(),
+        ),
       );
     } catch (e) {
       if (mounted) _showSnack('❌ Ошибка PDF: $e', AppTheme.red(context));
@@ -981,7 +998,11 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
     try {
       final file = await _generatePdfForNotices(_selectedNotices);
       await SharePlus.instance.share(
-        ShareParams(files: [XFile(file.path)], subject: 'Уведомления о задолженности (${_selectedIds.length})'),
+        ShareParams(
+          files: [XFile(file.path)],
+          subject: 'Уведомления о задолженности (${_selectedIds.length})',
+          sharePositionOrigin: _shareOrigin(),
+        ),
       );
     } catch (e) {
       if (mounted) _showSnack('❌ Ошибка PDF: $e', AppTheme.red(context));
@@ -993,7 +1014,11 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
     try {
       final file = await _generatePdfForNotices(_selectedNotices);
       await SharePlus.instance.share(
-        ShareParams(files: [XFile(file.path)], subject: 'Уведомления (${_selectedIds.length})'),
+        ShareParams(
+          files: [XFile(file.path)],
+          subject: 'Уведомления (${_selectedIds.length})',
+          sharePositionOrigin: _shareOrigin(),
+        ),
       );
     } catch (e) {
       if (mounted) _showSnack('❌ Ошибка: $e', AppTheme.red(context));
@@ -1017,6 +1042,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
             files: [XFile(file.path)],
             subject: 'Уведомление о задолженности',
             text: text,
+            sharePositionOrigin: _shareOrigin(),
           ),
         );
         
@@ -1027,7 +1053,11 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
       } else {
         // Без номера — просто шарим PDF через системный диалог
         await SharePlus.instance.share(
-          ShareParams(files: [XFile(file.path)], subject: 'Уведомление — ${n['fio'] ?? ''}'),
+          ShareParams(
+            files: [XFile(file.path)],
+            subject: 'Уведомление — ${n['fio'] ?? ''}',
+            sharePositionOrigin: _shareOrigin(),
+          ),
         );
       }
     } catch (e) {
@@ -1047,6 +1077,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
           files: [XFile(file.path)],
           subject: 'Уведомления о задолженности',
           text: text,
+          sharePositionOrigin: _shareOrigin(),
         ),
       );
     } catch (e) {

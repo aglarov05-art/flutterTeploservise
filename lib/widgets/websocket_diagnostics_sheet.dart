@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -122,15 +123,16 @@ String formatWsDeviceLabel({
   if (o.isNotEmpty) parts.add(o);
   if (parts.isNotEmpty) return parts.join(' · ');
 
+  final isIosClient = defaultTargetPlatform == TargetPlatform.iOS;
   switch (t.toLowerCase()) {
     case 'ios':
       return 'iPhone / iPad';
     case 'android':
-      return 'Android-устройство';
+      return isIosClient ? 'Мобильное устройство' : 'Android-устройство';
     case 'windows':
-      return 'Windows ПК';
+      return isIosClient ? 'Настольный клиент' : 'Windows ПК';
     case 'macos':
-      return 'macOS';
+      return isIosClient ? 'Настольный клиент' : 'macOS';
     case 'phone':
       return 'Смартфон';
     case 'tablet':

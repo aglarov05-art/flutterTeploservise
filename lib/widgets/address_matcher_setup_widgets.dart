@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kReleaseMode;
 import 'package:flutter/material.dart';
 
 import '../models/address_matcher_models.dart';
@@ -672,6 +674,10 @@ class AlgorithmSettingsSheet extends StatefulWidget {
   final Future<void> Function() onTestLlm;
   final Future<void> Function() onDeleteLlm;
 
+  final bool llmConsentGranted;
+  final bool dadataConsentGranted;
+  final Future<void> Function(String provider)? onRevokeAiConsent;
+
   final bool useLearnedRules;
   final ValueChanged<bool> onUseLearnedRulesChanged;
   final MatcherRulesData? rulesData;
@@ -716,6 +722,9 @@ class AlgorithmSettingsSheet extends StatefulWidget {
     required this.onSaveLlm,
     required this.onTestLlm,
     required this.onDeleteLlm,
+    this.llmConsentGranted = false,
+    this.dadataConsentGranted = false,
+    this.onRevokeAiConsent,
     required this.useLearnedRules,
     required this.onUseLearnedRulesChanged,
     required this.rulesData,
@@ -1065,19 +1074,20 @@ class _AlgorithmSettingsSheetState extends State<AlgorithmSettingsSheet> {
                       setState(() {});
                     },
                   ),
-                ActionChip(
-                  visualDensity: VisualDensity.compact,
-                  avatar: const Icon(Icons.computer_rounded, size: 15),
-                  label: const Text(
-                    'Локальная Ollama (127.0.0.1)',
-                    style: TextStyle(fontSize: 12),
+                if (defaultTargetPlatform != TargetPlatform.iOS && !kReleaseMode)
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    avatar: const Icon(Icons.computer_rounded, size: 15),
+                    label: const Text(
+                      'Локальная Ollama (127.0.0.1)',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    onPressed: () {
+                      widget.llmUrlCtrl.text = 'http://127.0.0.1:11435/ollama/v1';
+                      widget.llmModelCtrl.text = 'qwen2.5:7b';
+                      setState(() {});
+                    },
                   ),
-                  onPressed: () {
-                    widget.llmUrlCtrl.text = 'http://127.0.0.1:11435/ollama/v1';
-                    widget.llmModelCtrl.text = 'qwen2.5:7b';
-                    setState(() {});
-                  },
-                ),
                 ActionChip(
                   visualDensity: VisualDensity.compact,
                   avatar: const Icon(Icons.cloud_outlined, size: 15),
@@ -1234,6 +1244,119 @@ class _AlgorithmSettingsSheetState extends State<AlgorithmSettingsSheet> {
             ],
           ],
         ),
+        const SizedBox(height: 12),
+        _buildPrivacyConsentCard(context),
+      ],
+    );
+  }
+
+  Widget _buildPrivacyConsentCard(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final red = AppTheme.red(context);
+    final green = AppTheme.green(context);
+    final accent = AppTheme.accent(context);
+
+    return IosGlassCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.privacy_tip_outlined, size: 18, color: accent),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Согласие на передачу данных (ИИ и DaData)',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Передаются только спорные адреса при ручном запуске проверки. Согласие можно отозвать в любой момент.',
+            style: TextStyle(
+              fontSize: 12,
+              color: onSurface.withAlpha(160),
+              height: 1.35,
+            ),
+          ),
+          const SizedBox(height: 10),
+          _buildConsentStatusRow(
+            context,
+            key: const ValueKey('revoke_llm_consent_btn'),
+            label: 'Нейросеть (LLM)',
+            granted: widget.llmConsentGranted,
+            green: green,
+            red: red,
+            onRevoke: widget.onRevokeAiConsent == null
+                ? null
+                : () async {
+                    await widget.onRevokeAiConsent!('llm');
+                    if (mounted) setState(() {});
+                  },
+          ),
+          const SizedBox(height: 6),
+          _buildConsentStatusRow(
+            context,
+            key: const ValueKey('revoke_dadata_consent_btn'),
+            label: 'DaData API',
+            granted: widget.dadataConsentGranted,
+            green: green,
+            red: red,
+            onRevoke: widget.onRevokeAiConsent == null
+                ? null
+                : () async {
+                    await widget.onRevokeAiConsent!('dadata');
+                    if (mounted) setState(() {});
+                  },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildConsentStatusRow(
+    BuildContext context, {
+    required Key key,
+    required String label,
+    required bool granted,
+    required Color green,
+    required Color red,
+    required Future<void> Function()? onRevoke,
+  }) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return Row(
+      children: [
+        Icon(
+          granted ? Icons.check_circle_outline_rounded : Icons.block_rounded,
+          size: 16,
+          color: granted ? green : onSurface.withAlpha(120),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            '$label: ${granted ? 'разрешено' : 'не выдано'}',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: onSurface,
+            ),
+          ),
+        ),
+        if (granted && onRevoke != null)
+          TextButton(
+            key: key,
+            onPressed: onRevoke,
+            style: TextButton.styleFrom(
+              foregroundColor: red,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('Отозвать', style: TextStyle(fontSize: 12.5)),
+          ),
       ],
     );
   }

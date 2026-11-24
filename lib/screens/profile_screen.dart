@@ -16,9 +16,11 @@ import '../services/user_service.dart';
 import '../services/avatar_cache_service.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/media_permission_helper.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/logout_confirm.dart';
+import 'account_deletion_screen.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
   const ProfileScreen({super.key});
@@ -267,16 +269,16 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Future<void> _pickAndUploadAvatar(APIUserResponse user) async {
-    final picker = ImagePicker();
-    final picked = await picker.pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 512,
-      maxHeight: 512,
-      imageQuality: 80,
-    );
-    if (picked == null) return;
-
     try {
+      final picker = ImagePicker();
+      final picked = await picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 512,
+        maxHeight: 512,
+        imageQuality: 80,
+      );
+      if (picked == null) return;
+
       final userService = ref.read(userServiceProvider);
       final avatarService = ref.read(avatarCacheServiceProvider);
 
@@ -308,12 +310,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Ошибка загрузки аватара: $e'),
-            backgroundColor: AppTheme.red(context),
-          ),
-        );
+        handleMediaPickerError(context, e, fallbackPrefix: 'Ошибка загрузки аватара');
       }
     }
   }
@@ -572,6 +569,19 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     title: 'Сменить пароль',
                     subtitle: 'Обновить пароль входа в систему',
                     onTap: _showChangePasswordDialog,
+                  ),
+                  IosNavTile(
+                    icon: Icons.person_remove_outlined,
+                    iconColor: AppTheme.red(context),
+                    title: 'Удаление аккаунта',
+                    subtitle: 'Деактивировать и удалить учётную запись',
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const AccountDeletionScreen(),
+                        ),
+                      );
+                    },
                   ),
                   IosNavTile(
                     icon: Icons.logout_rounded,

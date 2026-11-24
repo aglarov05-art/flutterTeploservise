@@ -313,6 +313,13 @@ class _MapScreenState extends ConsumerState<MapScreen>
             SnackBar(
               content: const Text('Нет разрешения на определение местоположения'),
               backgroundColor: AppTheme.orange(context),
+              action: SnackBarAction(
+                label: 'Настройки',
+                textColor: Colors.white,
+                onPressed: () {
+                  Geolocator.openAppSettings();
+                },
+              ),
             ),
           );
         }

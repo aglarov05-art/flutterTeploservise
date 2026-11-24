@@ -12,6 +12,8 @@ const String _matcherLlmApiKey = 'address_matcher_llm_api_key';
 const String _matcherLlmBaseUrlKey = 'address_matcher_llm_base_url';
 const String _matcherLlmModelKey = 'address_matcher_llm_model';
 const String _matcherMaxCallsKey = 'address_matcher_max_api_calls';
+const String _matcherAiConsentLlmKey = 'address_matcher_ai_consent_llm_v1';
+const String _matcherAiConsentDadataKey = 'address_matcher_ai_consent_dadata_v1';
 
 /// Локально сохранённые в Keychain/Keystore ключи и параметры API для модуля «Сравнение адресов».
 class AddressMatcherApiCredentials {
@@ -248,6 +250,35 @@ class SecureStorageService {
       _safeDelete(_matcherLlmBaseUrlKey),
       _safeDelete(_matcherLlmModelKey),
       _safeDelete(_matcherMaxCallsKey),
+    ]);
+  }
+
+  String _aiConsentStorageKey(String provider) {
+    return provider == 'dadata'
+        ? _matcherAiConsentDadataKey
+        : _matcherAiConsentLlmKey;
+  }
+
+  /// Явное согласие пользователя на передачу спорных адресов внешнему ИИ / DaData
+  /// (App Store Review Guideline 5.1.2(i)).
+  Future<bool> getAiDataConsent(String provider) async {
+    final v = await _safeRead(_aiConsentStorageKey(provider));
+    return v == 'granted';
+  }
+
+  Future<void> setAiDataConsent(String provider, bool granted) async {
+    final key = _aiConsentStorageKey(provider);
+    if (granted) {
+      await _safeWrite(key, 'granted');
+    } else {
+      await _safeDelete(key);
+    }
+  }
+
+  Future<void> clearAiDataConsents() async {
+    await Future.wait([
+      _safeDelete(_matcherAiConsentLlmKey),
+      _safeDelete(_matcherAiConsentDadataKey),
     ]);
   }
 }

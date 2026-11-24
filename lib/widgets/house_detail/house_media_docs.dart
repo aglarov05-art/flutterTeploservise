@@ -17,6 +17,7 @@ import '../../services/base_api_service.dart';
 import '../../services/location_service.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/media_permission_helper.dart';
 import '../base_card.dart';
 import '../fullscreen_image_viewer.dart';
 import '../house_document_upload_dialog.dart';
@@ -123,12 +124,7 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Ошибка загрузки фото: $e'),
-            backgroundColor: AppTheme.red(context),
-          ),
-        );
+        handleMediaPickerError(context, e, fallbackPrefix: 'Ошибка загрузки фото');
       }
     } finally {
       if (mounted) setState(() => _uploading = false);
