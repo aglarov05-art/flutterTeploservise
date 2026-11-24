@@ -242,6 +242,7 @@ List<String> availableQuickSearches(List<SettingsCategory> categories) {
     'Отчёты',
     'Долги',
     'Импорт XLS',
+    'Сравнение адресов',
     'ГИС ЖКХ',
     'Пользователи',
     'Тема',

@@ -37,14 +37,27 @@ class FileExportHelper {
   static Future<String?> _saveFileDesktop(File sourceFile, String fileName) async {
     // Имя чистим и здесь: оно попадает в диалог «Сохранить как», и
     // Windows отклоняет запрещённые символы \ / : * ? " < > |.
+    final cleanName = safeFileName(fileName);
+    final dotIdx = cleanName.lastIndexOf('.');
+    final ext = (dotIdx > 0 && dotIdx < cleanName.length - 1)
+        ? cleanName.substring(dotIdx + 1).toLowerCase()
+        : null;
+
     final outputPath = await FilePicker.saveFile(
       dialogTitle: 'Сохранить отчёт',
-      fileName: safeFileName(fileName),
+      fileName: cleanName,
+      type: ext != null ? FileType.custom : FileType.any,
+      allowedExtensions: ext != null ? [ext] : null,
     );
 
     if (outputPath == null) return null; // Пользователь отменил
 
-    final outputFile = File(outputPath);
+    var finalPath = outputPath;
+    if (ext != null && !finalPath.toLowerCase().endsWith('.$ext')) {
+      finalPath = '$finalPath.$ext';
+    }
+
+    final outputFile = File(finalPath);
     await sourceFile.copy(outputFile.path);
 
     // На Windows — открываем проводник с выделением файла

@@ -53,6 +53,7 @@ import 'archives_screen.dart';
 import 'custom_report_screen.dart';
 import 'audit_finance_screen.dart';
 import 'address_book_screen.dart';
+import 'address_compare_screen.dart';
 import 'management_company_list_screen.dart';
 import '../widgets/logout_confirm.dart';
 import '../providers/pending_count_provider.dart';
@@ -937,6 +938,25 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         'адреса', 'дома', 'улицы', 'справочник', 'база', 'мкд',
                       ],
                       onTap: () => _pushScreen(hostContext, const AddressBookScreen()),
+                    ),
+                  if (canLocationRead && canDataExport)
+                    SettingsEntry(
+                      id: 'address_compare',
+                      title: 'Сравнение адресов',
+                      subtitle: 'Сверка двух файлов или файла с базой адресов сервера (.xlsx, .csv)',
+                      icon: Icons.compare_arrows_rounded,
+                      iconColor: Colors.indigo,
+                      keywords: const [
+                        'сравнение', 'адресов', 'сверка', 'адреса', 'сопоставление',
+                        'excel', 'xlsx', 'csv', 'фиас', 'дубли', 'база', 'файлы',
+                      ],
+                      onTap: () => _pushScreen(
+                        hostContext,
+                        const OfflineGuard(
+                          feature: 'Сравнение адресов',
+                          child: AddressCompareScreen(),
+                        ),
+                      ),
                     ),
                   if (canMcRead)
                     SettingsEntry(

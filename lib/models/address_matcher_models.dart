@@ -1,0 +1,731 @@
+/// Модели данных для модуля «Сравнение адресов».
+
+class MatcherSheetInfo {
+  final String name;
+  final List<String> columns;
+  final int rowCount;
+  final List<Map<String, dynamic>> previewRows;
+
+  const MatcherSheetInfo({
+    required this.name,
+    required this.columns,
+    required this.rowCount,
+    required this.previewRows,
+  });
+
+  factory MatcherSheetInfo.fromJson(Map<String, dynamic> json) =>
+      MatcherSheetInfo(
+        name: json['name'] as String? ?? '',
+        columns: ((json['columns'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        rowCount: (json['row_count'] as num?)?.toInt() ?? 0,
+        previewRows: ((json['preview_rows'] as List?) ?? const [])
+            .map((e) => (e as Map).cast<String, dynamic>())
+            .toList(),
+      );
+}
+
+class InspectedFileInfo {
+  final String? fileId;
+  final String? templateKey;
+  final String filename;
+  final String fileType;
+  final String? encoding;
+  final String? delimiter;
+  final List<MatcherSheetInfo> sheets;
+
+  const InspectedFileInfo({
+    this.fileId,
+    this.templateKey,
+    required this.filename,
+    required this.fileType,
+    this.encoding,
+    this.delimiter,
+    required this.sheets,
+  });
+
+  factory InspectedFileInfo.fromJson(Map<String, dynamic> json) =>
+      InspectedFileInfo(
+        fileId: json['file_id'] as String?,
+        templateKey: json['template_key'] as String?,
+        filename: json['filename'] as String? ?? '',
+        fileType: json['file_type'] as String? ?? 'xlsx',
+        encoding: json['encoding'] as String?,
+        delimiter: json['delimiter'] as String?,
+        sheets: ((json['sheets'] as List?) ?? const [])
+            .map((e) =>
+                MatcherSheetInfo.fromJson((e as Map).cast<String, dynamic>()))
+            .toList(),
+      );
+}
+
+class ServerDbBoilerHouse {
+  final int id;
+  final String name;
+
+  const ServerDbBoilerHouse({required this.id, required this.name});
+
+  factory ServerDbBoilerHouse.fromJson(Map<String, dynamic> json) =>
+      ServerDbBoilerHouse(
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        name: json['name'] as String? ?? '',
+      );
+}
+
+class ServerDbSummary {
+  final int totalLocations;
+  final int unlinkedLocations;
+  final int linkedLocations;
+  final List<ServerDbBoilerHouse> boilerHouses;
+
+  const ServerDbSummary({
+    required this.totalLocations,
+    required this.unlinkedLocations,
+    required this.linkedLocations,
+    required this.boilerHouses,
+  });
+
+  factory ServerDbSummary.fromJson(Map<String, dynamic> json) =>
+      ServerDbSummary(
+        totalLocations: (json['total_locations'] as num?)?.toInt() ?? 0,
+        unlinkedLocations: (json['unlinked_locations'] as num?)?.toInt() ?? 0,
+        linkedLocations: (json['linked_locations'] as num?)?.toInt() ?? 0,
+        boilerHouses: ((json['boiler_houses'] as List?) ?? const [])
+            .map((e) => ServerDbBoilerHouse.fromJson(
+                (e as Map).cast<String, dynamic>()))
+            .toList(),
+      );
+}
+
+class MatcherTemplatesSummary {
+  final bool templatesAvailable;
+  final bool referenceTemplateAvailable;
+  final bool compareTemplateAvailable;
+  final ServerDbSummary serverDb;
+
+  const MatcherTemplatesSummary({
+    required this.templatesAvailable,
+    required this.referenceTemplateAvailable,
+    required this.compareTemplateAvailable,
+    required this.serverDb,
+  });
+
+  factory MatcherTemplatesSummary.fromJson(Map<String, dynamic> json) {
+    final tpls = (json['templates'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final refMap = (tpls['reference'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final cmpMap = (tpls['compare'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final sdb = (json['server_db'] as Map?)?.cast<String, dynamic>() ?? const {};
+    return MatcherTemplatesSummary(
+      templatesAvailable: json['templates_available'] as bool? ?? false,
+      referenceTemplateAvailable: refMap['available'] as bool? ?? false,
+      compareTemplateAvailable: cmpMap['available'] as bool? ?? false,
+      serverDb: ServerDbSummary.fromJson(sdb),
+    );
+  }
+}
+
+class ServerDbPreview {
+  final String label;
+  final int totalCount;
+  final List<String> columns;
+  final List<Map<String, dynamic>> previewRows;
+
+  const ServerDbPreview({
+    required this.label,
+    required this.totalCount,
+    required this.columns,
+    required this.previewRows,
+  });
+
+  factory ServerDbPreview.fromJson(Map<String, dynamic> json) => ServerDbPreview(
+        label: json['label'] as String? ?? 'База адресов сервера',
+        totalCount: (json['total_count'] as num?)?.toInt() ?? 0,
+        columns: ((json['columns'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        previewRows: ((json['preview_rows'] as List?) ?? const [])
+            .map((e) => (e as Map).cast<String, dynamic>())
+            .toList(),
+      );
+}
+
+/// Конфигурация одной стороны сравнения (Проверяемый или Эталон).
+class MatcherSideState {
+  /// 'upload' | 'server_db' | 'template'
+  final String kind;
+  final InspectedFileInfo? fileInfo;
+  final String? sheetName;
+  /// 'single' | 'multi'
+  final String columnMode;
+  final String? addressColumn;
+  final String? localityColumn;
+  final String? streetColumn;
+  final String? houseColumn;
+  final String? fiasColumn;
+  /// Для kind == 'server_db': 'all' | 'unlinked' | 'linked'
+  final String serverScope;
+  final int? boilerHouseId;
+  final ServerDbPreview? serverPreview;
+
+  const MatcherSideState({
+    this.kind = 'upload',
+    this.fileInfo,
+    this.sheetName,
+    this.columnMode = 'single',
+    this.addressColumn,
+    this.localityColumn,
+    this.streetColumn,
+    this.houseColumn,
+    this.fiasColumn,
+    this.serverScope = 'all',
+    this.boilerHouseId,
+    this.serverPreview,
+  });
+
+  MatcherSheetInfo? get currentSheet {
+    final sheets = fileInfo?.sheets ?? const [];
+    if (sheets.isEmpty) return null;
+    if (sheetName != null) {
+      for (final s in sheets) {
+        if (s.name == sheetName) return s;
+      }
+    }
+    return sheets.first;
+  }
+
+  bool get isReady {
+    if (kind == 'server_db') {
+      return (serverPreview?.totalCount ?? 1) > 0;
+    }
+    if (kind == 'template') {
+      return fileInfo?.templateKey != null;
+    }
+    return fileInfo?.fileId != null;
+  }
+
+  String get displayLabel {
+    if (kind == 'server_db') {
+      return serverPreview?.label ?? 'База адресов сервера';
+    }
+    if (fileInfo != null) {
+      return fileInfo!.filename;
+    }
+    return 'Файл не выбран';
+  }
+
+  Map<String, dynamic> toApiJson() => {
+        'kind': kind,
+        if (fileInfo?.fileId != null) 'file_id': fileInfo!.fileId,
+        if (fileInfo?.templateKey != null) 'template_key': fileInfo!.templateKey,
+        if (sheetName != null) 'sheet_name': sheetName,
+        'column_mode': columnMode,
+        if (addressColumn != null) 'address_column': addressColumn,
+        if (localityColumn != null) 'locality_column': localityColumn,
+        if (streetColumn != null) 'street_column': streetColumn,
+        if (houseColumn != null) 'house_column': houseColumn,
+        if (fiasColumn != null) 'fias_column': fiasColumn,
+        'server_scope': serverScope,
+        if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+      };
+
+  MatcherSideState copyWith({
+    String? kind,
+    InspectedFileInfo? fileInfo,
+    bool clearFileInfo = false,
+    String? sheetName,
+    bool clearSheetName = false,
+    String? columnMode,
+    String? addressColumn,
+    bool clearAddressColumn = false,
+    String? localityColumn,
+    bool clearLocalityColumn = false,
+    String? streetColumn,
+    bool clearStreetColumn = false,
+    String? houseColumn,
+    bool clearHouseColumn = false,
+    String? fiasColumn,
+    bool clearFiasColumn = false,
+    String? serverScope,
+    int? boilerHouseId,
+    bool clearBoilerHouseId = false,
+    ServerDbPreview? serverPreview,
+  }) {
+    return MatcherSideState(
+      kind: kind ?? this.kind,
+      fileInfo: clearFileInfo ? null : (fileInfo ?? this.fileInfo),
+      sheetName: clearSheetName ? null : (sheetName ?? this.sheetName),
+      columnMode: columnMode ?? this.columnMode,
+      addressColumn:
+          clearAddressColumn ? null : (addressColumn ?? this.addressColumn),
+      localityColumn:
+          clearLocalityColumn ? null : (localityColumn ?? this.localityColumn),
+      streetColumn:
+          clearStreetColumn ? null : (streetColumn ?? this.streetColumn),
+      houseColumn: clearHouseColumn ? null : (houseColumn ?? this.houseColumn),
+      fiasColumn: clearFiasColumn ? null : (fiasColumn ?? this.fiasColumn),
+      serverScope: serverScope ?? this.serverScope,
+      boilerHouseId:
+          clearBoilerHouseId ? null : (boilerHouseId ?? this.boilerHouseId),
+      serverPreview: serverPreview ?? this.serverPreview,
+    );
+  }
+}
+
+class ScoreHistogramBucket {
+  final String bucket;
+  final int min;
+  final int max;
+  final int count;
+
+  const ScoreHistogramBucket({
+    required this.bucket,
+    required this.min,
+    required this.max,
+    required this.count,
+  });
+
+  factory ScoreHistogramBucket.fromJson(Map<String, dynamic> json) =>
+      ScoreHistogramBucket(
+        bucket: json['bucket'] as String? ?? '',
+        min: (json['min'] as num?)?.toInt() ?? 0,
+        max: (json['max'] as num?)?.toInt() ?? 100,
+        count: (json['count'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class MatcherStats {
+  final int total;
+  final int auto;
+  final int disputed;
+  final int disputedInitial;
+  final int disputedRemaining;
+  final int manual;
+  final int customText;
+  final int notFound;
+  final int noAddressData;
+  final int skipped;
+  final int collisionRefsCount;
+  final int collisionRowsCount;
+  final bool canUndo;
+  final bool canRedo;
+  final List<ScoreHistogramBucket> scoreHistogram;
+
+  const MatcherStats({
+    this.total = 0,
+    this.auto = 0,
+    this.disputed = 0,
+    this.disputedInitial = 0,
+    this.disputedRemaining = 0,
+    this.manual = 0,
+    this.customText = 0,
+    this.notFound = 0,
+    this.noAddressData = 0,
+    this.skipped = 0,
+    this.collisionRefsCount = 0,
+    this.collisionRowsCount = 0,
+    this.canUndo = false,
+    this.canRedo = false,
+    this.scoreHistogram = const [],
+  });
+
+  factory MatcherStats.fromJson(Map<String, dynamic> json) => MatcherStats(
+        total: (json['total'] as num?)?.toInt() ?? 0,
+        auto: (json['auto'] as num?)?.toInt() ?? 0,
+        disputed: (json['disputed'] as num?)?.toInt() ?? 0,
+        disputedInitial: (json['disputed_initial'] as num?)?.toInt() ?? 0,
+        disputedRemaining: (json['disputed_remaining'] as num?)?.toInt() ?? 0,
+        manual: (json['manual'] as num?)?.toInt() ?? 0,
+        customText: (json['custom_text'] as num?)?.toInt() ?? 0,
+        notFound: (json['not_found'] as num?)?.toInt() ?? 0,
+        noAddressData: (json['no_address_data'] as num?)?.toInt() ?? 0,
+        skipped: (json['skipped'] as num?)?.toInt() ?? 0,
+        collisionRefsCount: (json['collision_refs_count'] as num?)?.toInt() ?? 0,
+        collisionRowsCount: (json['collision_rows_count'] as num?)?.toInt() ?? 0,
+        canUndo: json['can_undo'] as bool? ?? false,
+        canRedo: json['can_redo'] as bool? ?? false,
+        scoreHistogram: ((json['score_histogram'] as List?) ?? const [])
+            .map((e) => ScoreHistogramBucket.fromJson(
+                (e as Map).cast<String, dynamic>()))
+            .toList(),
+      );
+}
+
+class MatcherSessionInfo {
+  final String sessionId;
+  final String status; // pending | running | completed | cancelled | failed
+  final String stage;
+  final int progressCurrent;
+  final int progressTotal;
+  final String message;
+  final Map<String, dynamic> sourceMeta;
+  final Map<String, dynamic> referenceMeta;
+  final Map<String, dynamic> config;
+  final MatcherStats stats;
+  final String createdAt;
+
+  const MatcherSessionInfo({
+    required this.sessionId,
+    required this.status,
+    required this.stage,
+    required this.progressCurrent,
+    required this.progressTotal,
+    required this.message,
+    required this.sourceMeta,
+    required this.referenceMeta,
+    required this.config,
+    required this.stats,
+    required this.createdAt,
+  });
+
+  bool get isRunning => status == 'running' || status == 'pending';
+  bool get isCompleted => status == 'completed';
+
+  double get progressFraction {
+    if (progressTotal <= 0) return 0;
+    return (progressCurrent / progressTotal).clamp(0.0, 1.0);
+  }
+
+  String get sourceLabel =>
+      (sourceMeta['label'] ?? sourceMeta['filename'] ?? 'Источник').toString();
+
+  String get referenceLabel =>
+      (referenceMeta['label'] ?? referenceMeta['filename'] ?? 'Эталон')
+          .toString();
+
+  factory MatcherSessionInfo.fromJson(Map<String, dynamic> json) =>
+      MatcherSessionInfo(
+        sessionId: json['session_id'] as String? ?? '',
+        status: json['status'] as String? ?? 'pending',
+        stage: json['stage'] as String? ?? '',
+        progressCurrent: (json['progress_current'] as num?)?.toInt() ?? 0,
+        progressTotal: (json['progress_total'] as num?)?.toInt() ?? 0,
+        message: json['message'] as String? ?? '',
+        sourceMeta:
+            (json['source_meta'] as Map?)?.cast<String, dynamic>() ?? const {},
+        referenceMeta:
+            (json['reference_meta'] as Map?)?.cast<String, dynamic>() ??
+                const {},
+        config: (json['config'] as Map?)?.cast<String, dynamic>() ?? const {},
+        stats: MatcherStats.fromJson(
+          (json['stats'] as Map?)?.cast<String, dynamic>() ?? const {},
+        ),
+        createdAt: json['created_at'] as String? ?? '',
+      );
+}
+
+class MatcherCandidate {
+  final int refIndex;
+  final String refRaw;
+  final double score;
+  final double streetSim;
+  final String matchedVia;
+  final List<String> diffReasons;
+  final bool autoBlocked;
+  final int collisionCount;
+  final Map<String, String> structDiffs;
+
+  const MatcherCandidate({
+    required this.refIndex,
+    required this.refRaw,
+    required this.score,
+    required this.streetSim,
+    required this.matchedVia,
+    required this.diffReasons,
+    required this.autoBlocked,
+    required this.collisionCount,
+    this.structDiffs = const {},
+  });
+
+  factory MatcherCandidate.fromJson(Map<String, dynamic> json) =>
+      MatcherCandidate(
+        refIndex: (json['ref_index'] as num?)?.toInt() ?? 0,
+        refRaw: json['ref_raw'] as String? ?? '',
+        score: (json['score'] as num?)?.toDouble() ?? 0,
+        streetSim: (json['street_sim'] as num?)?.toDouble() ?? 0,
+        matchedVia: json['matched_via'] as String? ?? 'local',
+        diffReasons: ((json['diff_reasons'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        autoBlocked: json['auto_blocked'] as bool? ?? false,
+        collisionCount: (json['collision_count'] as num?)?.toInt() ?? 0,
+        structDiffs: ((json['struct_diffs'] as Map?) ?? const {}).map(
+          (k, v) => MapEntry(k.toString(), v.toString()),
+        ),
+      );
+}
+
+class MatcherRowItem {
+  final int rowIndex;
+  final String rawAddress;
+  final String? workingQuery;
+  final Map<String, dynamic> parsed;
+  final List<MatcherCandidate> topCandidates;
+  final double margin;
+  final bool autoBlocked;
+  final String? llmRelation;
+  final String computedStatus;
+  final int? autoRefIndex;
+  final String? autoRefRaw;
+  final String? manualAction;
+  final String? manualStatus;
+  final String? manualText;
+  final String manualComment;
+  final String effectiveStatus;
+  final int? effectiveRefIndex;
+  final String? effectiveRefRaw;
+  final double confidence;
+  final String method;
+  final String reason;
+  final int collisionCount;
+
+  const MatcherRowItem({
+    required this.rowIndex,
+    required this.rawAddress,
+    this.workingQuery,
+    required this.parsed,
+    required this.topCandidates,
+    required this.margin,
+    required this.autoBlocked,
+    this.llmRelation,
+    required this.computedStatus,
+    this.autoRefIndex,
+    this.autoRefRaw,
+    this.manualAction,
+    this.manualStatus,
+    this.manualText,
+    this.manualComment = '',
+    required this.effectiveStatus,
+    this.effectiveRefIndex,
+    this.effectiveRefRaw,
+    required this.confidence,
+    required this.method,
+    required this.reason,
+    required this.collisionCount,
+  });
+
+  bool get hasManualOverride =>
+      (manualAction != null && manualAction!.isNotEmpty) ||
+      (manualStatus != null && manualStatus!.isNotEmpty);
+
+  factory MatcherRowItem.fromJson(Map<String, dynamic> json) => MatcherRowItem(
+        rowIndex: (json['row_index'] as num?)?.toInt() ?? 0,
+        rawAddress: json['raw_address'] as String? ?? '',
+        workingQuery: json['working_query'] as String?,
+        parsed: (json['parsed'] as Map?)?.cast<String, dynamic>() ?? const {},
+        topCandidates: ((json['top_candidates'] as List?) ?? const [])
+            .map((e) =>
+                MatcherCandidate.fromJson((e as Map).cast<String, dynamic>()))
+            .toList(),
+        margin: (json['margin'] as num?)?.toDouble() ?? 0,
+        autoBlocked: json['auto_blocked'] as bool? ?? false,
+        llmRelation: json['llm_relation'] as String?,
+        computedStatus: json['computed_status'] as String? ?? 'NOT_FOUND',
+        autoRefIndex: (json['auto_ref_index'] as num?)?.toInt(),
+        autoRefRaw: json['auto_ref_raw'] as String?,
+        manualAction: json['manual_action'] as String?,
+        manualStatus: json['manual_status'] as String?,
+        manualText: json['manual_text'] as String?,
+        manualComment: json['manual_comment'] as String? ?? '',
+        effectiveStatus: json['effective_status'] as String? ?? 'NOT_FOUND',
+        effectiveRefIndex: (json['effective_ref_index'] as num?)?.toInt(),
+        effectiveRefRaw: json['effective_ref_raw'] as String?,
+        confidence: (json['confidence'] as num?)?.toDouble() ?? 0,
+        method: json['method'] as String? ?? '',
+        reason: json['reason'] as String? ?? '',
+        collisionCount: (json['collision_count'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class MatcherStreetGroup {
+  final String groupKey;
+  final String srcStreet;
+  final String refStreet;
+  final int count;
+  final bool hasConflicts;
+  final List<int> recommendedRowIds;
+  final List<MatcherRowItem> items;
+
+  const MatcherStreetGroup({
+    required this.groupKey,
+    required this.srcStreet,
+    required this.refStreet,
+    required this.count,
+    required this.hasConflicts,
+    required this.recommendedRowIds,
+    required this.items,
+  });
+
+  factory MatcherStreetGroup.fromJson(Map<String, dynamic> json) =>
+      MatcherStreetGroup(
+        groupKey: json['group_key'] as String? ?? '',
+        srcStreet: json['src_street'] as String? ?? '',
+        refStreet: json['ref_street'] as String? ?? '',
+        count: (json['count'] as num?)?.toInt() ?? 0,
+        hasConflicts: json['has_conflicts'] as bool? ?? false,
+        recommendedRowIds: ((json['recommended_row_ids'] as List?) ?? const [])
+            .map((e) => (e as num).toInt())
+            .toList(),
+        items: ((json['items'] as List?) ?? const [])
+            .map((e) =>
+                MatcherRowItem.fromJson((e as Map).cast<String, dynamic>()))
+            .toList(),
+      );
+}
+
+class MatcherItemsPage {
+  final int total;
+  final int offset;
+  final int limit;
+  final List<MatcherRowItem> items;
+  final List<MatcherStreetGroup> streetGroups;
+
+  const MatcherItemsPage({
+    required this.total,
+    required this.offset,
+    required this.limit,
+    required this.items,
+    this.streetGroups = const [],
+  });
+
+  factory MatcherItemsPage.fromJson(Map<String, dynamic> json) =>
+      MatcherItemsPage(
+        total: (json['total'] as num?)?.toInt() ?? 0,
+        offset: (json['offset'] as num?)?.toInt() ?? 0,
+        limit: (json['limit'] as num?)?.toInt() ?? 50,
+        items: ((json['items'] as List?) ?? const [])
+            .map((e) =>
+                MatcherRowItem.fromJson((e as Map).cast<String, dynamic>()))
+            .toList(),
+        streetGroups: ((json['street_groups'] as List?) ?? const [])
+            .map((e) =>
+                MatcherStreetGroup.fromJson((e as Map).cast<String, dynamic>()))
+            .toList(),
+      );
+}
+
+class MatcherReferenceItem {
+  final int refIndex;
+  final String refRaw;
+  final Map<String, dynamic> meta;
+
+  const MatcherReferenceItem({
+    required this.refIndex,
+    required this.refRaw,
+    required this.meta,
+  });
+
+  factory MatcherReferenceItem.fromJson(Map<String, dynamic> json) =>
+      MatcherReferenceItem(
+        refIndex: (json['ref_index'] as num?)?.toInt() ?? 0,
+        refRaw: json['ref_raw'] as String? ?? '',
+        meta: (json['meta'] as Map?)?.cast<String, dynamic>() ?? const {},
+      );
+}
+
+class EnrichmentEstimate {
+  final String provider;
+  final int grayZoneTotal;
+  final int cachedCount;
+  final int uncachedCount;
+  final int batchSize;
+  final int estimatedRequests;
+  final double estimatedCostRub;
+  final int maxApiCalls;
+  final bool exceedsLimit;
+
+  const EnrichmentEstimate({
+    required this.provider,
+    required this.grayZoneTotal,
+    required this.cachedCount,
+    required this.uncachedCount,
+    required this.batchSize,
+    required this.estimatedRequests,
+    required this.estimatedCostRub,
+    required this.maxApiCalls,
+    required this.exceedsLimit,
+  });
+
+  factory EnrichmentEstimate.fromJson(Map<String, dynamic> json) =>
+      EnrichmentEstimate(
+        provider: json['provider'] as String? ?? 'llm',
+        grayZoneTotal: (json['gray_zone_total'] as num?)?.toInt() ?? 0,
+        cachedCount: (json['cached_count'] as num?)?.toInt() ?? 0,
+        uncachedCount: (json['uncached_count'] as num?)?.toInt() ?? 0,
+        batchSize: (json['batch_size'] as num?)?.toInt() ?? 1,
+        estimatedRequests: (json['estimated_requests'] as num?)?.toInt() ?? 0,
+        estimatedCostRub:
+            (json['estimated_cost_rub'] as num?)?.toDouble() ?? 0.0,
+        maxApiCalls: (json['max_api_calls'] as num?)?.toInt() ?? 200,
+        exceedsLimit: json['exceeds_limit'] as bool? ?? false,
+      );
+}
+
+class LearnedStreetRule {
+  final int id;
+  final String srcStreetKey;
+  final String refStreetKey;
+  final String createdAt;
+
+  const LearnedStreetRule({
+    required this.id,
+    required this.srcStreetKey,
+    required this.refStreetKey,
+    required this.createdAt,
+  });
+
+  factory LearnedStreetRule.fromJson(Map<String, dynamic> json) =>
+      LearnedStreetRule(
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        srcStreetKey: json['src_street_key'] as String? ?? '',
+        refStreetKey: json['ref_street_key'] as String? ?? '',
+        createdAt: json['created_at'] as String? ?? '',
+      );
+}
+
+class CustomAbbreviation {
+  final int id;
+  final String abbr;
+  final String expansion;
+
+  const CustomAbbreviation({
+    required this.id,
+    required this.abbr,
+    required this.expansion,
+  });
+
+  factory CustomAbbreviation.fromJson(Map<String, dynamic> json) =>
+      CustomAbbreviation(
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        abbr: json['abbr'] as String? ?? '',
+        expansion: json['expansion'] as String? ?? '',
+      );
+}
+
+class MatcherRulesData {
+  final Map<String, String> defaultAbbreviations;
+  final List<CustomAbbreviation> customAbbreviations;
+  final List<LearnedStreetRule> streetRules;
+
+  const MatcherRulesData({
+    required this.defaultAbbreviations,
+    required this.customAbbreviations,
+    required this.streetRules,
+  });
+
+  factory MatcherRulesData.fromJson(Map<String, dynamic> json) =>
+      MatcherRulesData(
+        defaultAbbreviations:
+            ((json['default_abbreviations'] as Map?) ?? const {}).map(
+          (k, v) => MapEntry(k.toString(), v.toString()),
+        ),
+        customAbbreviations: ((json['custom_abbreviations'] as List?) ?? const [])
+            .map((e) =>
+                CustomAbbreviation.fromJson((e as Map).cast<String, dynamic>()))
+            .toList(),
+        streetRules: ((json['street_rules'] as List?) ?? const [])
+            .map((e) =>
+                LearnedStreetRule.fromJson((e as Map).cast<String, dynamic>()))
+            .toList(),
+      );
+}

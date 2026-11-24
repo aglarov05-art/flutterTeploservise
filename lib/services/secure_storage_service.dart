@@ -5,6 +5,37 @@ import '../utils/constants.dart';
 import '../utils/app_logger.dart';
 
 const String _deviceIdKey = 'device_unique_id';
+const String _matcherDadataApiKey = 'address_matcher_dadata_api_key';
+const String _matcherDadataSecretKey = 'address_matcher_dadata_secret_key';
+const String _matcherDadataModeKey = 'address_matcher_dadata_mode';
+const String _matcherLlmApiKey = 'address_matcher_llm_api_key';
+const String _matcherLlmBaseUrlKey = 'address_matcher_llm_base_url';
+const String _matcherLlmModelKey = 'address_matcher_llm_model';
+const String _matcherMaxCallsKey = 'address_matcher_max_api_calls';
+
+/// Локально сохранённые в Keychain/Keystore ключи и параметры API для модуля «Сравнение адресов».
+class AddressMatcherApiCredentials {
+  final String dadataApiKey;
+  final String dadataSecretKey;
+  final String dadataMode; // 'clean' | 'suggest'
+  final String llmApiKey;
+  final String llmBaseUrl;
+  final String llmModel;
+  final String maxApiCalls;
+
+  const AddressMatcherApiCredentials({
+    this.dadataApiKey = '',
+    this.dadataSecretKey = '',
+    this.dadataMode = 'clean',
+    this.llmApiKey = '',
+    this.llmBaseUrl = 'https://openrouter.ai/api/v1',
+    this.llmModel = 'openai/gpt-4o-mini',
+    this.maxApiCalls = '200',
+  });
+
+  bool get hasDaDataKey => dadataApiKey.trim().isNotEmpty;
+  bool get hasLlmKey => llmApiKey.trim().isNotEmpty;
+}
 
 final secureStorageServiceProvider = Provider<SecureStorageService>((ref) {
   return SecureStorageService();
@@ -91,5 +122,66 @@ class SecureStorageService {
 
   Future<String?> getDeviceId() async {
     return await _safeRead(_deviceIdKey);
+  }
+
+  /// Сохраняет ключи DaData / LLM в защищённое хранилище устройства (Keychain/Keystore).
+  /// Переживают закрытие экрана и logout (clearAuthData их не затрагивает).
+  Future<void> saveAddressMatcherCredentials(
+    AddressMatcherApiCredentials creds,
+  ) async {
+    Future<void> writeOrDelete(String key, String value) async {
+      final v = value.trim();
+      if (v.isEmpty) {
+        await _safeDelete(key);
+      } else {
+        await _safeWrite(key, v);
+      }
+    }
+
+    await Future.wait([
+      writeOrDelete(_matcherDadataApiKey, creds.dadataApiKey),
+      writeOrDelete(_matcherDadataSecretKey, creds.dadataSecretKey),
+      writeOrDelete(_matcherDadataModeKey, creds.dadataMode),
+      writeOrDelete(_matcherLlmApiKey, creds.llmApiKey),
+      writeOrDelete(_matcherLlmBaseUrlKey, creds.llmBaseUrl),
+      writeOrDelete(_matcherLlmModelKey, creds.llmModel),
+      writeOrDelete(_matcherMaxCallsKey, creds.maxApiCalls),
+    ]);
+  }
+
+  Future<AddressMatcherApiCredentials> getAddressMatcherCredentials() async {
+    final values = await Future.wait([
+      _safeRead(_matcherDadataApiKey),
+      _safeRead(_matcherDadataSecretKey),
+      _safeRead(_matcherDadataModeKey),
+      _safeRead(_matcherLlmApiKey),
+      _safeRead(_matcherLlmBaseUrlKey),
+      _safeRead(_matcherLlmModelKey),
+      _safeRead(_matcherMaxCallsKey),
+    ]);
+    final mode = values[2];
+    return AddressMatcherApiCredentials(
+      dadataApiKey: values[0] ?? '',
+      dadataSecretKey: values[1] ?? '',
+      dadataMode: (mode == 'clean' || mode == 'suggest') ? mode! : 'clean',
+      llmApiKey: values[3] ?? '',
+      llmBaseUrl:
+          (values[4]?.isNotEmpty ?? false) ? values[4]! : 'https://openrouter.ai/api/v1',
+      llmModel:
+          (values[5]?.isNotEmpty ?? false) ? values[5]! : 'openai/gpt-4o-mini',
+      maxApiCalls: (values[6]?.isNotEmpty ?? false) ? values[6]! : '200',
+    );
+  }
+
+  Future<void> clearAddressMatcherCredentials() async {
+    await Future.wait([
+      _safeDelete(_matcherDadataApiKey),
+      _safeDelete(_matcherDadataSecretKey),
+      _safeDelete(_matcherDadataModeKey),
+      _safeDelete(_matcherLlmApiKey),
+      _safeDelete(_matcherLlmBaseUrlKey),
+      _safeDelete(_matcherLlmModelKey),
+      _safeDelete(_matcherMaxCallsKey),
+    ]);
   }
 }

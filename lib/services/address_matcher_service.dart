@@ -1,0 +1,406 @@
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../models/address_matcher_models.dart';
+import '../utils/safe_filename.dart';
+import 'base_api_service.dart';
+
+final addressMatcherServiceProvider = Provider<AddressMatcherService>((ref) {
+  return AddressMatcherService(ref.watch(dioProvider));
+});
+
+/// Клиент REST API модуля «Сравнение адресов» (/api/v1/address-matcher).
+class AddressMatcherService {
+  final Dio _dio;
+
+  AddressMatcherService(this._dio);
+
+  Future<MatcherTemplatesSummary> getTemplatesAndServerSummary() async {
+    final resp = await _dio.get('/address-matcher/templates');
+    return MatcherTemplatesSummary.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<InspectedFileInfo> uploadFile({
+    String? filePath,
+    List<int>? bytes,
+    required String filename,
+    void Function(int sent, int total)? onProgress,
+  }) async {
+    final MultipartFile multipart;
+    if (filePath != null && filePath.isNotEmpty) {
+      multipart = await MultipartFile.fromFile(filePath, filename: filename);
+    } else if (bytes != null) {
+      multipart = MultipartFile.fromBytes(bytes, filename: filename);
+    } else {
+      throw ArgumentError('Не передан файл для загрузки');
+    }
+
+    final form = FormData.fromMap({'file': multipart});
+    final resp = await _dio.post(
+      '/address-matcher/files/upload',
+      data: form,
+      onSendProgress: onProgress,
+      options: Options(receiveTimeout: const Duration(minutes: 5)),
+    );
+    return InspectedFileInfo.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<InspectedFileInfo> inspectTemplate(String templateKey) async {
+    final resp = await _dio.post(
+      '/address-matcher/files/inspect-template',
+      data: {'template_key': templateKey},
+    );
+    return InspectedFileInfo.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<ServerDbPreview> previewServerDb({
+    String scope = 'all',
+    int? boilerHouseId,
+  }) async {
+    final resp = await _dio.get(
+      '/address-matcher/server-db/preview',
+      queryParameters: {
+        'scope': scope,
+        if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+      },
+    );
+    return ServerDbPreview.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<String> startComparison({
+    required MatcherSideState source,
+    required MatcherSideState reference,
+    required Map<String, dynamic> config,
+  }) async {
+    final resp = await _dio.post(
+      '/address-matcher/sessions/start',
+      data: {
+        'source': source.toApiJson(),
+        'reference': reference.toApiJson(),
+        'config': config,
+      },
+      options: Options(receiveTimeout: const Duration(minutes: 2)),
+    );
+    final data = (resp.data as Map).cast<String, dynamic>();
+    return data['session_id'] as String;
+  }
+
+  Future<List<MatcherSessionInfo>> listSessions({int limit = 15}) async {
+    final resp = await _dio.get(
+      '/address-matcher/sessions',
+      queryParameters: {'limit': limit},
+    );
+    final data = (resp.data as Map).cast<String, dynamic>();
+    return ((data['sessions'] as List?) ?? const [])
+        .map((e) =>
+            MatcherSessionInfo.fromJson((e as Map).cast<String, dynamic>()))
+        .toList();
+  }
+
+  Future<MatcherSessionInfo> getSessionStatus(String sessionId) async {
+    final resp = await _dio.get('/address-matcher/sessions/$sessionId/status');
+    return MatcherSessionInfo.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<void> cancelSession(String sessionId) async {
+    await _dio.post('/address-matcher/sessions/$sessionId/cancel');
+  }
+
+  Future<MatcherStats> reclassify({
+    required String sessionId,
+    required double autoThreshold,
+    required double reviewThreshold,
+    required double minMargin,
+  }) async {
+    final resp = await _dio.post(
+      '/address-matcher/sessions/$sessionId/reclassify',
+      data: {
+        'auto_threshold': autoThreshold,
+        'review_threshold': reviewThreshold,
+        'min_margin': minMargin,
+      },
+    );
+    final data = (resp.data as Map).cast<String, dynamic>();
+    return MatcherStats.fromJson(
+      (data['stats'] as Map?)?.cast<String, dynamic>() ?? const {},
+    );
+  }
+
+  Future<MatcherItemsPage> getItems({
+    required String sessionId,
+    String status = 'all',
+    String query = '',
+    int offset = 0,
+    int limit = 50,
+    bool groupByStreet = false,
+  }) async {
+    final resp = await _dio.get(
+      '/address-matcher/sessions/$sessionId/rows',
+      queryParameters: {
+        'status': status,
+        if (query.isNotEmpty) 'q': query,
+        'offset': offset,
+        'limit': limit,
+        if (groupByStreet) 'group_by_street': true,
+      },
+    );
+    return MatcherItemsPage.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<Map<String, dynamic>> patchRow({
+    required String sessionId,
+    required int rowIndex,
+    required String action,
+    int? refIndex,
+    String? customText,
+    String? comment,
+    bool applyToStreet = false,
+  }) async {
+    final resp = await _dio.patch(
+      '/address-matcher/sessions/$sessionId/rows/$rowIndex',
+      data: {
+        'action': action,
+        if (refIndex != null) 'ref_index': refIndex,
+        if (customText != null) 'custom_text': customText,
+        if (comment != null) 'comment': comment,
+        'apply_to_street': applyToStreet,
+      },
+    );
+    return (resp.data as Map).cast<String, dynamic>();
+  }
+
+  Future<Map<String, dynamic>> bulkUpdateRows({
+    required String sessionId,
+    required List<int> rowIds,
+    required String action,
+    String? comment,
+    bool saveStreetRule = true,
+  }) async {
+    final resp = await _dio.post(
+      '/address-matcher/sessions/$sessionId/rows/bulk',
+      data: {
+        'row_ids': rowIds,
+        'action': action,
+        if (comment != null && comment.isNotEmpty) 'comment': comment,
+        'save_street_rule': saveStreetRule,
+      },
+    );
+    return (resp.data as Map).cast<String, dynamic>();
+  }
+
+  Future<Map<String, dynamic>> requeryRow({
+    required String sessionId,
+    required int rowIndex,
+    required String queryText,
+  }) async {
+    final resp = await _dio.post(
+      '/address-matcher/sessions/$sessionId/rows/$rowIndex/requery',
+      data: {'query_text': queryText},
+    );
+    return (resp.data as Map).cast<String, dynamic>();
+  }
+
+  Future<Map<String, dynamic>> decideItem({
+    required String sessionId,
+    required int rowIndex,
+    required String action, // 'select' | 'not_found' | 'skip'
+    int? refIndex,
+    bool applyToStreet = false,
+  }) async {
+    final mappedAction = const {
+          'select': 'PICK_CANDIDATE',
+          'not_found': 'MARK_NOT_FOUND',
+          'skip': 'SKIPPED',
+        }[action] ??
+        action;
+    return patchRow(
+      sessionId: sessionId,
+      rowIndex: rowIndex,
+      action: mappedAction,
+      refIndex: refIndex,
+      applyToStreet: applyToStreet,
+    );
+  }
+
+  Future<Map<String, dynamic>> undoDecision(String sessionId) async {
+    final resp = await _dio.post('/address-matcher/sessions/$sessionId/undo');
+    return (resp.data as Map).cast<String, dynamic>();
+  }
+
+  Future<Map<String, dynamic>> redoDecision(String sessionId) async {
+    final resp = await _dio.post('/address-matcher/sessions/$sessionId/redo');
+    return (resp.data as Map).cast<String, dynamic>();
+  }
+
+  Future<List<MatcherReferenceItem>> searchReference({
+    required String sessionId,
+    required String query,
+    int limit = 30,
+  }) async {
+    final resp = await _dio.get(
+      '/address-matcher/sessions/$sessionId/reference-search',
+      queryParameters: {'q': query, 'limit': limit},
+    );
+    final data = (resp.data as Map).cast<String, dynamic>();
+    return ((data['items'] as List?) ?? const [])
+        .map((e) =>
+            MatcherReferenceItem.fromJson((e as Map).cast<String, dynamic>()))
+        .toList();
+  }
+
+  Future<EnrichmentEstimate> estimateEnrichment({
+    required String sessionId,
+    required String provider, // 'llm' | 'dadata'
+    String dadataMode = 'clean',
+    String? llmModel,
+    int? llmBatchSize,
+    int? maxApiCalls,
+  }) async {
+    final resp = await _dio.get(
+      '/address-matcher/sessions/$sessionId/enrichment-estimate',
+      queryParameters: {
+        'provider': provider,
+        'dadata_mode': dadataMode,
+        if (llmModel != null && llmModel.isNotEmpty) 'llm_model': llmModel,
+        if (llmBatchSize != null) 'llm_batch_size': llmBatchSize,
+        if (maxApiCalls != null) 'max_api_calls': maxApiCalls,
+      },
+    );
+    return EnrichmentEstimate.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<Map<String, dynamic>> testDaDataConnection({
+    String? dadataApiKey,
+    String? dadataSecretKey,
+    String dadataMode = 'clean',
+  }) async {
+    final resp = await _dio.post(
+      '/address-matcher/dadata/test',
+      data: {
+        if (dadataApiKey != null && dadataApiKey.isNotEmpty)
+          'dadata_api_key': dadataApiKey,
+        if (dadataSecretKey != null && dadataSecretKey.isNotEmpty)
+          'dadata_secret_key': dadataSecretKey,
+        'dadata_mode': dadataMode,
+      },
+    );
+    return (resp.data as Map).cast<String, dynamic>();
+  }
+
+  Future<void> startEnrichment({
+    required String sessionId,
+    required String provider,
+    String? llmApiKey,
+    String? llmBaseUrl,
+    String? llmModel,
+    int? llmBatchSize,
+    String? dadataApiKey,
+    String? dadataSecretKey,
+    String? dadataMode,
+    int? maxApiCalls,
+  }) async {
+    await _dio.post(
+      '/address-matcher/sessions/$sessionId/enrich',
+      data: {
+        'provider': provider,
+        'confirmed': true,
+        if (llmApiKey != null && llmApiKey.isNotEmpty) 'llm_api_key': llmApiKey,
+        if (llmBaseUrl != null && llmBaseUrl.isNotEmpty)
+          'llm_base_url': llmBaseUrl,
+        if (llmModel != null && llmModel.isNotEmpty) 'llm_model': llmModel,
+        if (llmBatchSize != null) 'llm_batch_size': llmBatchSize,
+        if (dadataApiKey != null && dadataApiKey.isNotEmpty)
+          'dadata_api_key': dadataApiKey,
+        if (dadataSecretKey != null) 'dadata_secret_key': dadataSecretKey,
+        if (dadataMode != null) 'dadata_mode': dadataMode,
+        if (maxApiCalls != null) 'max_api_calls': maxApiCalls,
+      },
+    );
+  }
+
+  Future<File> exportXlsx({
+    required String sessionId,
+    required bool colorHighlight,
+    required bool includeSummary,
+    List<String>? onlyStatuses,
+  }) async {
+    final resp = await _dio.get<List<int>>(
+      '/address-matcher/sessions/$sessionId/export.xlsx',
+      queryParameters: {
+        'color_highlight': colorHighlight,
+        'include_summary': includeSummary,
+        if (onlyStatuses != null && onlyStatuses.isNotEmpty)
+          'only_statuses': onlyStatuses.join(','),
+      },
+      options: Options(
+        responseType: ResponseType.bytes,
+        receiveTimeout: const Duration(minutes: 5),
+      ),
+    );
+    final dir = await getTemporaryDirectory();
+    final name = safeFileName(
+      _fileNameFrom(resp.headers) ??
+          'comparison_result_${fileTimeStamp()}.xlsx',
+      fallback: 'comparison_result_${fileTimeStamp()}.xlsx',
+    );
+    final file = File(p.join(dir.path, name));
+    await file.writeAsBytes(resp.data ?? const []);
+    return file;
+  }
+
+  Future<MatcherRulesData> getRules() async {
+    final resp = await _dio.get('/address-matcher/rules');
+    return MatcherRulesData.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<void> upsertAbbreviation(String abbr, String expansion) async {
+    await _dio.put(
+      '/address-matcher/rules/abbreviations',
+      data: {'abbr': abbr, 'expansion': expansion},
+    );
+  }
+
+  Future<void> deleteAbbreviation(String abbr) async {
+    await _dio.delete(
+      '/address-matcher/rules/abbreviations/${Uri.encodeComponent(abbr)}',
+    );
+  }
+
+  Future<void> deleteStreetRule(int ruleId) async {
+    await _dio.delete('/address-matcher/rules/streets/$ruleId');
+  }
+
+  String? _fileNameFrom(Headers headers) {
+    final raw = headers.value('content-disposition');
+    if (raw == null) return null;
+    final ext = RegExp(r"filename\*=UTF-8''([^;]+)", caseSensitive: false)
+        .firstMatch(raw);
+    if (ext != null) {
+      try {
+        return Uri.decodeComponent(ext.group(1)!.trim());
+      } catch (_) {}
+    }
+    final plain = RegExp(r'filename="?([^";]+)"?').firstMatch(raw);
+    return plain?.group(1)?.trim();
+  }
+}
