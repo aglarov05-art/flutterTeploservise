@@ -46,7 +46,10 @@ class AddressMatcherService {
       '/address-matcher/files/upload',
       data: form,
       onSendProgress: onProgress,
-      options: Options(receiveTimeout: const Duration(minutes: 5)),
+      options: Options(
+        sendTimeout: const Duration(minutes: 5),
+        receiveTimeout: const Duration(minutes: 5),
+      ),
     );
     return InspectedFileInfo.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
@@ -71,7 +74,7 @@ class AddressMatcherService {
       '/address-matcher/server-db/preview',
       queryParameters: {
         'scope': scope,
-        if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+        'boiler_house_id': ?boilerHouseId,
       },
     );
     return ServerDbPreview.fromJson(
@@ -176,9 +179,9 @@ class AddressMatcherService {
       '/address-matcher/sessions/$sessionId/rows/$rowIndex',
       data: {
         'action': action,
-        if (refIndex != null) 'ref_index': refIndex,
-        if (customText != null) 'custom_text': customText,
-        if (comment != null) 'comment': comment,
+        'ref_index': ?refIndex,
+        'custom_text': ?customText,
+        'comment': ?comment,
         'apply_to_street': applyToStreet,
       },
     );
@@ -281,8 +284,8 @@ class AddressMatcherService {
         if (llmBaseUrl != null && llmBaseUrl.isNotEmpty)
           'llm_base_url': llmBaseUrl,
         if (llmModel != null && llmModel.isNotEmpty) 'llm_model': llmModel,
-        if (llmBatchSize != null) 'llm_batch_size': llmBatchSize,
-        if (maxApiCalls != null) 'max_api_calls': maxApiCalls,
+        'llm_batch_size': ?llmBatchSize,
+        'max_api_calls': ?maxApiCalls,
       },
     );
     return EnrichmentEstimate.fromJson(
@@ -351,12 +354,12 @@ class AddressMatcherService {
         if (llmBaseUrl != null && llmBaseUrl.isNotEmpty)
           'llm_base_url': llmBaseUrl,
         if (llmModel != null && llmModel.isNotEmpty) 'llm_model': llmModel,
-        if (llmBatchSize != null) 'llm_batch_size': llmBatchSize,
+        'llm_batch_size': ?llmBatchSize,
         if (dadataApiKey != null && dadataApiKey.isNotEmpty)
           'dadata_api_key': dadataApiKey,
-        if (dadataSecretKey != null) 'dadata_secret_key': dadataSecretKey,
-        if (dadataMode != null) 'dadata_mode': dadataMode,
-        if (maxApiCalls != null) 'max_api_calls': maxApiCalls,
+        'dadata_secret_key': ?dadataSecretKey,
+        'dadata_mode': ?dadataMode,
+        'max_api_calls': ?maxApiCalls,
       },
     );
   }
@@ -366,6 +369,7 @@ class AddressMatcherService {
     required bool colorHighlight,
     required bool includeSummary,
     List<String>? onlyStatuses,
+    void Function(int received, int total)? onReceiveProgress,
   }) async {
     final resp = await _dio.get<List<int>>(
       '/address-matcher/sessions/$sessionId/export.xlsx',
@@ -375,8 +379,11 @@ class AddressMatcherService {
         if (onlyStatuses != null && onlyStatuses.isNotEmpty)
           'only_statuses': onlyStatuses.join(','),
       },
+      onReceiveProgress: onReceiveProgress,
       options: Options(
         responseType: ResponseType.bytes,
+        sendTimeout: const Duration(minutes: 1),
+        // Минимум 180 сек (300 сек) для генерации и скачивания больших отчётов
         receiveTimeout: const Duration(minutes: 5),
       ),
     );

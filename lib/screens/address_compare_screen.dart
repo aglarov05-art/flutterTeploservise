@@ -1,8 +1,9 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,67 +14,82 @@ import '../services/address_matcher_service.dart';
 import '../services/file_export_helper.dart';
 import '../services/secure_storage_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/constants.dart';
+import '../widgets/address_matcher_review_widgets.dart';
+import '../widgets/address_matcher_setup_widgets.dart';
 import '../widgets/address_matcher_widgets.dart';
 import '../widgets/ios_ui.dart';
 
-/// Экран «Сравнение адресов» (Настройки → Справочники → Сравнение адресов).
+/// Экран «Сравнение адресов» — спокойный 3-шаговый сценарий:
+///   Шаг 1. Выбор списков (файл ↔ база сервера / два файла / шаблоны + недавние проверки)
+///   Шаг 2. Проверка и редактирование (единое пространство: Таблица / Карточки / По улицам + Split View)
+///   Шаг 3. Скачать отчёт (.xlsx)
 ///
-/// Поддерживает:
-///   • Сравнение 2 внешних файлов (.xlsx / .xls / .csv) друг с другом
-///   • Сравнение внешнего файла с базой адресов сервера (в любую сторону)
-///   • Быстрый запуск на шаблонах из папки Шаблоны/ (строго на чтение)
-///   • Поменять местами (Эталон ↔ Проверяемый)
-///   • Динамический пересчёт порогов из SQLite без перезапуска парсера/LLM
-///   • Очередь HITL-модерации с горячими клавишами (1/2/3, 0, →, Ctrl+Z),
-///     Active Learning («Применить ко всем похожим строкам») и живым поиском по эталону
-///   • Cost Guard для LLM / DaData, редактор словаря ABBREV_MAP и экспорт .xlsx
+/// Все сложные настройки (ИИ / Ollama, DaData, словарь сокращений и правила улиц)
+/// вынесены в кнопку AppBar «Настройки и словарь».
 class AddressCompareScreen extends ConsumerStatefulWidget {
-  const AddressCompareScreen({super.key});
+  static const int maxUploadBytes = 60 * 1024 * 1024; // 60 МБ
+  static const int uploadProgressThresholdBytes = 15 * 1024 * 1024; // 15 МБ
+
+  /// Опциональная подмена диалога выбора файла (используется в widget-тестах).
+  final Future<PlatformFile?> Function()? filePickerOverride;
+
+  const AddressCompareScreen({super.key, this.filePickerOverride});
 
   @override
   ConsumerState<AddressCompareScreen> createState() =>
       _AddressCompareScreenState();
 }
 
-class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabController;
-  final FocusNode _hitlFocusNode = FocusNode();
+class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
+  final FocusNode _workspaceFocusNode = FocusNode();
 
-  // ── Состояние вкладки 1: Настройка источников и параметров ──
+  /// Текущий шаг: 0 = Выбор списков, 1 = Проверка и редактирование, 2 = Скачать отчёт.
+  int _currentStep = 0;
+
+  // ── Шаг 1: Источники и недавние проверки ──────────────────────────────────
   MatcherTemplatesSummary? _summary;
   List<MatcherSessionInfo> _recentSessions = [];
   bool _loadingMeta = true;
   bool _uploadingSource = false;
   bool _uploadingRef = false;
+  double? _uploadSourceProgress;
+  double? _uploadRefProgress;
   bool _starting = false;
+  bool _dismissedPartialBanner = false;
 
   MatcherSideState _source = const MatcherSideState(kind: 'upload');
   MatcherSideState _reference = const MatcherSideState(kind: 'server_db');
 
-  // Пороги и опции алгоритма
+  // Пороги алгоритма (динамически пересчитываются из SQLite)
   double _autoThreshold = 95;
   double _reviewThreshold = 60;
   double _minMargin = 8;
   bool _useLearnedRules = true;
-  bool _exportColorHighlight = true;
-  bool _exportIncludeSummary = true;
+  bool _showThresholdPanel = false;
 
-  // Опциональные LLM / DaData поля (сохраняются локально в SecureStorage / Keychain)
+  // Настройки ИИ / DaData (ключи хранятся только в Keychain/Keystore устройства)
   bool _useLlm = false;
   bool _useDadata = false;
-  bool _showApiSettings = false;
-  bool _credentialsSavedLocally = false;
+  bool _dadataKeysSavedLocally = false;
   bool _llmKeySavedLocally = false;
   bool _llmServerConfigured = false;
   bool _testingDaData = false;
+  bool? _dadataTestOk;
+  String? _dadataTestMessage;
   bool _testingLlm = false;
   bool? _llmTestOk;
   String? _llmTestMessage;
   List<String> _llmAvailableModels = [];
-  bool _showLlmKey = false;
-  bool _showDaDataKey = false;
-  bool _showDaDataSecret = false;
+
+  String _savedDadataKey = '';
+  String _savedDadataSecret = '';
+  String _savedDadataMode = 'clean';
+  String _savedMaxCalls = '200';
+  String _savedLlmKey = '';
+  String _savedLlmUrl = 'http://127.0.0.1:11435/ollama/v1';
+  String _savedLlmModel = 'qwen2.5:7b';
+
   final TextEditingController _llmUrlCtrl =
       TextEditingController(text: 'http://127.0.0.1:11435/ollama/v1');
   final TextEditingController _llmModelCtrl =
@@ -85,15 +101,14 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       TextEditingController(text: '200');
   String _dadataMode = 'clean';
 
-  // ── Состояние активной сессии (вкладки 2, 3, 4) ──
+  // ── Шаг 2: Активная сессия, фильтры, виды и Split View редактирование ────
   MatcherSessionInfo? _session;
   Timer? _pollTimer;
   Timer? _reclassifyDebounce;
 
-  // Вкладка 2: таблица результатов + мультивыбор + Quick-Edit Drawer + пагинация
   static const int _resultsPageSize = 150;
   final ScrollController _resultsScrollCtrl = ScrollController();
-  String _resultsFilter = 'all';
+  String _resultsFilter = 'DISPUTED';
   String _resultsQuery = '';
   int _resultsPage = 0;
   final TextEditingController _resultsSearchCtrl = TextEditingController();
@@ -103,8 +118,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   final Set<int> _selectedRowIds = {};
   MatcherRowItem? _quickEditItem;
 
-  // Вкладка 3: HITL модерация (card | table | groups)
-  String _hitlViewMode = 'card';
+  /// Режим просмотра на Шаге 2: 'table' | 'card' | 'groups'.
+  String _reviewViewMode = 'table';
   List<MatcherRowItem> _moderationQueue = [];
   List<MatcherStreetGroup> _streetGroups = [];
   final Map<String, Set<int>> _groupCheckedIds = {};
@@ -117,38 +132,62 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   bool _searchingRef = false;
   Timer? _refSearchDebounce;
 
-  // Вкладка 4: Словарь и правила + экспорт
+  // ── Словарь, правила и Шаг 3 (Экспорт) ───────────────────────────────────
   MatcherRulesData? _rulesData;
   bool _loadingRules = false;
+  VoidCallback? _activeSettingsSheetRefresh;
   bool _exporting = false;
-  final Set<String> _exportOnlyStatuses = {};
-  final TextEditingController _abbrCtrl = TextEditingController();
-  final TextEditingController _expansionCtrl = TextEditingController();
+  double? _exportProgress;
+  bool _exportColorHighlight = true;
+  bool _exportIncludeSummary = true;
+  static const List<String> _allExportCategories = [
+    'AUTO',
+    'MANUAL',
+    'CUSTOM_TEXT',
+    'DISPUTED',
+    'NOT_FOUND',
+    'NO_ADDRESS_DATA',
+  ];
+  final Set<String> _exportSelectedStatuses = Set<String>.from(
+    _allExportCategories,
+  );
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
-    _tabController.addListener(() {
-      if (!_tabController.indexIsChanging) {
-        if (_tabController.index == 2 && _session?.isCompleted == true) {
-          _hitlFocusNode.requestFocus();
-          _loadModerationQueue();
-        } else if (_tabController.index == 3) {
-          _loadRules();
-        }
-      }
-    });
+    for (final c in [
+      _dadataKeyCtrl,
+      _dadataSecretCtrl,
+      _maxCallsCtrl,
+      _llmKeyCtrl,
+      _llmUrlCtrl,
+      _llmModelCtrl,
+    ]) {
+      c.addListener(_onCredentialFieldChanged);
+    }
     _initLoad();
+  }
+
+  void _onCredentialFieldChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    for (final c in [
+      _dadataKeyCtrl,
+      _dadataSecretCtrl,
+      _maxCallsCtrl,
+      _llmKeyCtrl,
+      _llmUrlCtrl,
+      _llmModelCtrl,
+    ]) {
+      c.removeListener(_onCredentialFieldChanged);
+    }
     _pollTimer?.cancel();
     _reclassifyDebounce?.cancel();
     _refSearchDebounce?.cancel();
-    _tabController.dispose();
-    _hitlFocusNode.dispose();
+    _workspaceFocusNode.dispose();
     _resultsScrollCtrl.dispose();
     _llmUrlCtrl.dispose();
     _llmModelCtrl.dispose();
@@ -158,8 +197,6 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     _maxCallsCtrl.dispose();
     _resultsSearchCtrl.dispose();
     _manualRefSearchCtrl.dispose();
-    _abbrCtrl.dispose();
-    _expansionCtrl.dispose();
     super.dispose();
   }
 
@@ -205,15 +242,23 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         _recentSessions = sessions;
         _rulesData = rules;
         _dadataMode = creds.dadataMode;
+        _savedDadataKey = _cleanKeyInput(_dadataKeyCtrl.text);
+        _savedDadataSecret = _cleanKeyInput(_dadataSecretCtrl.text);
+        _savedDadataMode = creds.dadataMode;
+        _savedMaxCalls = _maxCallsCtrl.text.trim().isEmpty
+            ? '200'
+            : _maxCallsCtrl.text.trim();
+        _savedLlmKey = _cleanKeyInput(_llmKeyCtrl.text);
+        _savedLlmUrl = _llmUrlCtrl.text.trim();
+        _savedLlmModel = _llmModelCtrl.text.trim();
+        _dadataKeysSavedLocally = creds.hasDaDataKey;
         _llmKeySavedLocally = creds.hasLlmKey;
         _llmServerConfigured = llmStatus['server_configured'] == true;
-        _credentialsSavedLocally = creds.hasDaDataKey || creds.hasLlmKey;
         if (creds.hasDaDataKey) _useDadata = true;
         if (creds.hasLlmKey) _useLlm = true;
         _loadingMeta = false;
       });
 
-      // Подгружаем превью базы сервера, если она выбрана по умолчанию
       if (_reference.kind == 'server_db') {
         await _refreshServerPreview(isSource: false);
       }
@@ -224,22 +269,74 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     }
   }
 
-  // ── Работа с источниками (файлы / база сервера / шаблоны / swap) ─────────
+  // ── Шаг 1: работа с файлами, базой сервера, шаблонами и обменом сторон ───
+
+  Future<void> _showOversizedFileDialog(String filename, String sizeMb) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const ValueKey('oversized_file_dialog'),
+        icon: Icon(
+          Icons.warning_amber_rounded,
+          color: AppTheme.orange(ctx),
+          size: 32,
+        ),
+        title: const Text('Файл слишком большой'),
+        content: Text(
+          'Файл «$filename» весит $sizeMb МБ (максимум 60 МБ).\n\n'
+          'Для больших таблиц сохраните файл в формате CSV (UTF-8 или Windows-1251) и загрузите снова.',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Понятно'),
+          ),
+        ],
+      ),
+    );
+  }
 
   Future<void> _pickAndUploadFile({required bool isSource}) async {
-    final picked = await FilePicker.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: const ['xlsx', 'xls', 'csv'],
-      withData: true,
-    );
-    final f = picked?.files.singleOrNull;
+    final PlatformFile? f;
+    if (widget.filePickerOverride != null) {
+      f = await widget.filePickerOverride!();
+    } else {
+      final picked = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['xlsx', 'xls', 'csv'],
+        withData: kIsWeb,
+      );
+      f = picked?.files.singleOrNull;
+    }
     if (f == null) return;
+
+    // Проверка размера ДО отправки на сервер (защита от бессмысленной загрузки > 60 МБ)
+    int fileSizeBytes = f.size;
+    if (f.path != null && f.path!.isNotEmpty) {
+      try {
+        fileSizeBytes = await File(f.path!).length();
+      } catch (_) {}
+    } else if (f.bytes != null) {
+      fileSizeBytes = f.bytes!.length;
+    }
+
+    if (fileSizeBytes > AddressCompareScreen.maxUploadBytes) {
+      final mb = (fileSizeBytes / (1024 * 1024)).toStringAsFixed(1);
+      await _showOversizedFileDialog(f.name, mb);
+      return;
+    }
+
+    final showProgress =
+        fileSizeBytes > AddressCompareScreen.uploadProgressThresholdBytes;
 
     setState(() {
       if (isSource) {
         _uploadingSource = true;
+        _uploadSourceProgress = showProgress ? 0.0 : null;
       } else {
         _uploadingRef = true;
+        _uploadRefProgress = showProgress ? 0.0 : null;
       }
     });
 
@@ -249,6 +346,20 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         filePath: f.path,
         bytes: f.path == null ? f.bytes : null,
         filename: f.name,
+        onProgress: (sent, total) {
+          if (!mounted) return;
+          final denom = total > 0 ? total : fileSizeBytes;
+          if (showProgress || denom > AddressCompareScreen.uploadProgressThresholdBytes) {
+            final frac = denom > 0 ? (sent / denom).clamp(0.0, 1.0) : 0.0;
+            setState(() {
+              if (isSource) {
+                _uploadSourceProgress = frac;
+              } else {
+                _uploadRefProgress = frac;
+              }
+            });
+          }
+        },
       );
       if (!mounted) return;
       final updated = _buildSideFromFile(info, kind: 'upload');
@@ -268,8 +379,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         setState(() {
           if (isSource) {
             _uploadingSource = false;
+            _uploadSourceProgress = null;
           } else {
             _uploadingRef = false;
+            _uploadRefProgress = null;
           }
         });
       }
@@ -292,7 +405,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         _source = _buildSideFromFile(res[0], kind: 'template');
         _reference = _buildSideFromFile(res[1], kind: 'template');
       });
-      _showSnack('Загружены шаблоны: сравнение.xlsx ↔ адреса для сравнения.xlsx');
+      _showSnack('Открыты шаблоны: сравнение.xlsx ↔ адреса для сравнения.xlsx');
     } catch (e) {
       if (mounted) {
         _showSnack('Не удалось открыть шаблоны: ${_errText(e)}', isError: true);
@@ -319,9 +432,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     final guessedCity = _guessColumn(cols, ['город', 'н.п', 'locality']);
     final guessedStreet = _guessColumn(cols, ['улица', 'street']);
     final guessedHouse = _guessColumn(cols, ['дом', 'house']);
-    final isMulti = guessedStreet != null &&
-        guessedHouse != null &&
-        guessedAddr == null;
+    final isMulti =
+        guessedStreet != null && guessedHouse != null && guessedAddr == null;
 
     return MatcherSideState(
       kind: kind,
@@ -371,10 +483,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       _source = _reference;
       _reference = tmp;
     });
-    _showSnack('Проверяемый список и Эталон поменяны местами');
+    _showSnack('Списки поменяны местами');
   }
 
-  void _applyPreset(String preset) async {
+  Future<void> _applyPreset(String preset) async {
     if (preset == 'two_files') {
       setState(() {
         _source = _source.kind == 'upload'
@@ -399,12 +511,56 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     }
   }
 
-  // ── Запуск сессии, опрос прогресса, отмена ────────────────────────────────
+  Future<void> _selectSideKind({
+    required bool isSource,
+    required String nextKind,
+  }) async {
+    if (nextKind == 'server_db') {
+      setState(() {
+        const next = MatcherSideState(kind: 'server_db', serverScope: 'all');
+        if (isSource) {
+          _source = next;
+        } else {
+          _reference = next;
+        }
+      });
+      await _refreshServerPreview(isSource: isSource);
+    } else if (nextKind == 'template') {
+      final key = isSource ? 'compare' : 'reference';
+      try {
+        final info = await ref
+            .read(addressMatcherServiceProvider)
+            .inspectTemplate(key);
+        if (!mounted) return;
+        final built = _buildSideFromFile(info, kind: 'template');
+        setState(() {
+          if (isSource) {
+            _source = built;
+          } else {
+            _reference = built;
+          }
+        });
+      } catch (e) {
+        _showSnack('Ошибка шаблона: ${_errText(e)}', isError: true);
+      }
+    } else {
+      setState(() {
+        const next = MatcherSideState(kind: 'upload');
+        if (isSource) {
+          _source = next;
+        } else {
+          _reference = next;
+        }
+      });
+    }
+  }
+
+  // ── Запуск, опрос прогресса и открытие существующей сессии ───────────────
 
   Future<void> _startComparison() async {
     if (!_source.isReady || !_reference.isReady) {
       _showSnack(
-        'Выберите оба источника (файлы или базу адресов сервера)',
+        'Выберите оба списка (файлы или базу адресов сервера)',
         isError: true,
       );
       return;
@@ -429,17 +585,17 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           'llm_base_url': _llmUrlCtrl.text.trim(),
           'llm_model': _llmModelCtrl.text.trim(),
           if (_llmKeyCtrl.text.trim().isNotEmpty)
-            'llm_api_key': _llmKeyCtrl.text.trim(),
+            'llm_api_key': _cleanKeyInput(_llmKeyCtrl.text),
           if (_dadataKeyCtrl.text.trim().isNotEmpty)
-            'dadata_api_key': _dadataKeyCtrl.text.trim(),
+            'dadata_api_key': _cleanKeyInput(_dadataKeyCtrl.text),
           if (_dadataSecretCtrl.text.trim().isNotEmpty)
-            'dadata_secret_key': _dadataSecretCtrl.text.trim(),
+            'dadata_secret_key': _cleanKeyInput(_dadataSecretCtrl.text),
           'dadata_mode': _dadataMode,
           'max_api_calls': maxCalls.clamp(1, 10000),
         },
       );
       if (!mounted) return;
-      _beginPollingSession(sessionId, jumpToResultsOnDone: true);
+      _beginPollingSession(sessionId, jumpToStep2OnDone: true);
     } catch (e) {
       if (mounted) {
         _showSnack('Ошибка запуска: ${_errText(e)}', isError: true);
@@ -451,7 +607,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
 
   void _beginPollingSession(
     String sessionId, {
-    bool jumpToResultsOnDone = false,
+    bool jumpToStep2OnDone = false,
   }) {
     _pollTimer?.cancel();
     Future<void> pollOnce() async {
@@ -477,14 +633,24 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         if (!info.isRunning) {
           _pollTimer?.cancel();
           if (info.isCompleted) {
+            if (info.hasPartialEnrichment && mounted) {
+              setState(() => _dismissedPartialBanner = false);
+            }
+            // По умолчанию открываем «Нужно проверить», если есть спорные строки!
+            if (jumpToStep2OnDone) {
+              setState(() {
+                _resultsFilter =
+                    info.stats.disputedRemaining > 0 ? 'DISPUTED' : 'all';
+                _resultsPage = 0;
+                _quickEditItem = null;
+                _currentStep = 1;
+              });
+            }
             await Future.wait([
               _loadResultsItems(),
               _loadModerationQueue(),
               _refreshRecentSessions(),
             ]);
-            if (jumpToResultsOnDone && mounted) {
-              _tabController.animateTo(1);
-            }
           } else if (info.status == 'failed') {
             _showSnack(info.message, isError: true);
           }
@@ -492,7 +658,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       } catch (e) {
         _pollTimer?.cancel();
         if (mounted) {
-          _showSnack('Ошибка опроса прогресса: ${_errText(e)}', isError: true);
+          _showSnack('Ошибка проверки статуса: ${_errText(e)}', isError: true);
         }
       }
     }
@@ -506,9 +672,13 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   Future<void> _openExistingSession(MatcherSessionInfo info) async {
     setState(() {
       _session = info;
-      _resultsFilter = 'all';
+      _dismissedPartialBanner = false;
+      // Открываем первой вкладку «Нужно проверить», если есть спорные!
+      _resultsFilter = info.stats.disputedRemaining > 0 ? 'DISPUTED' : 'all';
       _resultsPage = 0;
       _moderationIndex = 0;
+      _quickEditItem = null;
+      _selectedRowIds.clear();
       final cfg = info.config;
       if (cfg['auto_threshold'] is num) {
         _autoThreshold = (cfg['auto_threshold'] as num).toDouble();
@@ -521,10 +691,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       }
     });
     if (info.isRunning) {
-      _beginPollingSession(info.sessionId, jumpToResultsOnDone: true);
+      _beginPollingSession(info.sessionId, jumpToStep2OnDone: true);
     } else {
+      setState(() => _currentStep = 1);
       await Future.wait([_loadResultsItems(), _loadModerationQueue()]);
-      if (mounted) _tabController.animateTo(1);
     }
   }
 
@@ -542,13 +712,13 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     if (sid == null) return;
     try {
       await ref.read(addressMatcherServiceProvider).cancelSession(sid);
-      _showSnack('Запрошена отмена...');
+      _showSnack('Останавливаем проверку...');
     } catch (e) {
-      _showSnack('Не удалось отменить: ${_errText(e)}', isError: true);
+      _showSnack('Не удалось остановить: ${_errText(e)}', isError: true);
     }
   }
 
-  // ── Динамический пересчёт порогов из SQLite ──────────────────────────────
+  // ── Динамический пересчёт точности и загрузка строк ──────────────────────
 
   void _scheduleReclassify() {
     final sid = _session?.sessionId;
@@ -563,38 +733,11 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
               minMargin: _minMargin,
             );
         if (!mounted) return;
-        setState(() {
-          if (_session != null) {
-            _session = MatcherSessionInfo(
-              sessionId: _session!.sessionId,
-              status: _session!.status,
-              stage: _session!.stage,
-              progressCurrent: _session!.progressCurrent,
-              progressTotal: _session!.progressTotal,
-              message: _session!.message,
-              sourceMeta: _session!.sourceMeta,
-              referenceMeta: _session!.referenceMeta,
-              config: {
-                ..._session!.config,
-                'auto_threshold': _autoThreshold,
-                'review_threshold': _reviewThreshold,
-                'min_margin': _minMargin,
-              },
-              stats: stats,
-              createdAt: _session!.createdAt,
-            );
-          }
-        });
+        _updateSessionStats(stats);
         await Future.wait([_loadResultsItems(), _loadModerationQueue()]);
-      } catch (e) {
-        if (mounted) {
-          _showSnack('Ошибка пересчёта: ${_errText(e)}', isError: true);
-        }
-      }
+      } catch (_) {}
     });
   }
-
-  // ── Загрузка строк результатов и очереди HITL ────────────────────────────
 
   Future<void> _loadResultsItems() async {
     final sid = _session?.sessionId;
@@ -614,10 +757,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         _resultsTotal = page.total;
         _loadingResults = false;
       });
-    } catch (e) {
-      if (mounted) {
-        setState(() => _loadingResults = false);
-      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingResults = false);
     }
   }
 
@@ -654,7 +795,18 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     }
   }
 
-  // ── Решения HITL, Full Override Quick-Edit, Bulk, Requery, Undo/Redo ─────
+  // ── Ручное редактирование, Split View / BottomSheet, Bulk, Undo/Redo ─────
+
+  int _streetPeersCountFor(MatcherRowItem item) {
+    final srcStreet = (item.parsed['street'] ?? '').toString().trim().toLowerCase();
+    if (srcStreet.isEmpty) return 0;
+    for (final g in _streetGroups) {
+      if (g.items.any((e) => e.rowIndex == item.rowIndex)) {
+        return g.count;
+      }
+    }
+    return 0;
+  }
 
   void _applyItemInPlace(MatcherRowItem updated) {
     setState(() {
@@ -669,9 +821,22 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     });
   }
 
+  void _navigateQuickEdit(int delta) {
+    final cur = _quickEditItem;
+    if (cur == null || _resultsItems.isEmpty) return;
+    final idx = _resultsItems.indexWhere((e) => e.rowIndex == cur.rowIndex);
+    if (idx < 0) return;
+    final nextIdx = idx + delta;
+    if (nextIdx >= 0 && nextIdx < _resultsItems.length) {
+      setState(() => _quickEditItem = _resultsItems[nextIdx]);
+    }
+  }
+
   void _openQuickEdit(MatcherRowItem item) {
     final isDocked =
-        MediaQuery.sizeOf(context).width >= 960 && _tabController.index == 1;
+        MediaQuery.sizeOf(context).width >= 960 &&
+            _currentStep == 1 &&
+            _reviewViewMode == 'table';
     setState(() => _quickEditItem = item);
     if (!isDocked) {
       showModalBottomSheet<void>(
@@ -679,7 +844,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         isScrollControlled: true,
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
         ),
         builder: (sheetCtx) => DraggableScrollableSheet(
           expand: false,
@@ -692,9 +857,24 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             child: StatefulBuilder(
               builder: (_, setModalState) {
                 final cur = _quickEditItem ?? item;
+                final idx = _resultsItems
+                    .indexWhere((e) => e.rowIndex == cur.rowIndex);
                 return QuickEditRowPanel(
                   item: cur,
+                  streetPeersCount: _streetPeersCountFor(cur),
                   onClose: () => Navigator.pop(sheetCtx),
+                  onPrev: idx > 0
+                      ? () {
+                          _navigateQuickEdit(-1);
+                          if (sheetCtx.mounted) setModalState(() {});
+                        }
+                      : null,
+                  onNext: idx >= 0 && idx < _resultsItems.length - 1
+                      ? () {
+                          _navigateQuickEdit(1);
+                          if (sheetCtx.mounted) setModalState(() {});
+                        }
+                      : null,
                   onSaveAction: ({
                     required String action,
                     int? refIndex,
@@ -762,35 +942,49 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       final wasDisputed = item.effectiveStatus == 'DISPUTED';
       MatcherRowItem? updatedItem;
       if (resp['item'] is Map) {
-        updatedItem =
-            MatcherRowItem.fromJson((resp['item'] as Map).cast<String, dynamic>());
+        updatedItem = MatcherRowItem.fromJson(
+          (resp['item'] as Map).cast<String, dynamic>(),
+        );
         _applyItemInPlace(updatedItem);
       }
       final autoCnt = (resp['auto_resolved_count'] as num?)?.toInt() ?? 0;
       if (autoCnt > 0) {
-        _showSnack('Применено ко всей улице: закрыто ещё $autoCnt строк(и)');
+        _showSnack(
+          'Применено к ${autoCnt + 1} адресам улицы',
+          showUndo: true,
+        );
         await _loadResultsItems();
       } else {
-        _showSnack('Строка #${item.rowIndex + 1} обновлена');
+        final msg = switch (action) {
+          'MARK_NOT_FOUND' => 'Строка #${item.rowIndex + 1} отмечена как «Не найдено»',
+          'CUSTOM_TEXT' => 'Свой вариант адреса сохранён',
+          'RESET_AUTO' => 'Возвращён автоматический вариант',
+          'COMMENT_ONLY' => 'Примечание сохранено',
+          'SKIPPED' => 'Строка #${item.rowIndex + 1} пропущена',
+          _ => 'Выбор для строки #${item.rowIndex + 1} сохранён',
+        };
+        _showSnack(msg, showUndo: action != 'COMMENT_ONLY');
       }
       await _loadModerationQueue();
 
-      // Если оператор закрыл спорную строку в боковой панели — переводим фокус
-      // на следующую непроверенную без сброса скролла и страницы (п. 8.2)
+      // Если закрыли спорную строку в Split View — мягко переводим фокус
+      // на следующую спорную без сброса скролла
       if (mounted &&
           wasDisputed &&
           updatedItem != null &&
           updatedItem.effectiveStatus != 'DISPUTED' &&
           _quickEditItem != null &&
           MediaQuery.sizeOf(context).width >= 960 &&
-          _tabController.index == 1) {
+          _currentStep == 1) {
         final nextDisputed = _findNextDisputedInResults(item.rowIndex);
         if (nextDisputed != null) {
           setState(() => _quickEditItem = nextDisputed);
         }
       }
     } catch (e) {
-      if (mounted) _showSnack('Ошибка сохранения: ${_errText(e)}', isError: true);
+      if (mounted) {
+        _showSnack('Ошибка сохранения: ${_errText(e)}', isError: true);
+      }
     }
   }
 
@@ -811,13 +1005,16 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       }
       if (resp['item'] is Map) {
         _applyItemInPlace(
-          MatcherRowItem.fromJson((resp['item'] as Map).cast<String, dynamic>()),
+          MatcherRowItem.fromJson(
+              (resp['item'] as Map).cast<String, dynamic>()),
         );
       }
       await _loadModerationQueue();
-      _showSnack('Кандидаты обновлены по запросу «$queryText»');
+      _showSnack('Варианты обновлены по запросу «$queryText»');
     } catch (e) {
-      if (mounted) _showSnack('Ошибка перепоиска: ${_errText(e)}', isError: true);
+      if (mounted) {
+        _showSnack('Ошибка поиска: ${_errText(e)}', isError: true);
+      }
     }
   }
 
@@ -852,35 +1049,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       }
       setState(() => _selectedRowIds.clear());
       await Future.wait([_loadModerationQueue(), _loadResultsItems()]);
-      _showSnack('Обновлено строк: $cnt (можно отменить Ctrl+Z)');
+      _showSnack('Обновлено адресов: $cnt', showUndo: true);
     } catch (e) {
       if (mounted) {
-        _showSnack('Ошибка массовой операции: ${_errText(e)}', isError: true);
-      }
-    }
-  }
-
-  Future<void> _redoLastDecision() async {
-    final sid = _session?.sessionId;
-    if (sid == null) return;
-    try {
-      final resp =
-          await ref.read(addressMatcherServiceProvider).redoDecision(sid);
-      if (!mounted) return;
-      final redone = resp['redone'] as bool? ?? false;
-      if (!redone) {
-        _showSnack('Нет действий для повтора');
-        return;
-      }
-      final newStats = MatcherStats.fromJson(
-        (resp['stats'] as Map?)?.cast<String, dynamic>() ?? const {},
-      );
-      _updateSessionStats(newStats);
-      await Future.wait([_loadModerationQueue(), _loadResultsItems()]);
-      _showSnack('Действие повторено (Ctrl+Shift+Z)');
-    } catch (e) {
-      if (mounted) {
-        _showSnack('Ошибка повтора: ${_errText(e)}', isError: true);
+        _showSnack('Ошибка массового действия: ${_errText(e)}', isError: true);
       }
     }
   }
@@ -911,8 +1083,16 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
 
       if (autoCnt > 0) {
         _showSnack(
-          'Правило улицы сохранено! Автоматически закрыто ещё $autoCnt строк(и)',
+          'Запомнено для всей улицы: закрыто ещё $autoCnt адресов',
+          showUndo: true,
         );
+      } else {
+        final msg = switch (action) {
+          'not_found' => 'Адрес отмечен как «Не найдено»',
+          'skip' => 'Адрес пропущен',
+          _ => 'Выбор сохранён',
+        };
+        _showSnack(msg, showUndo: true);
       }
 
       setState(() {
@@ -945,11 +1125,32 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       );
       _updateSessionStats(newStats);
       await Future.wait([_loadModerationQueue(), _loadResultsItems()]);
-      _showSnack('Последнее решение отменено (Ctrl+Z)');
+      _showSnack('Последнее действие отменено');
     } catch (e) {
-      if (mounted) {
-        _showSnack('Ошибка отмены: ${_errText(e)}', isError: true);
+      if (mounted) _showSnack('Ошибка отмены: ${_errText(e)}', isError: true);
+    }
+  }
+
+  Future<void> _redoLastDecision() async {
+    final sid = _session?.sessionId;
+    if (sid == null) return;
+    try {
+      final resp =
+          await ref.read(addressMatcherServiceProvider).redoDecision(sid);
+      if (!mounted) return;
+      final redone = resp['redone'] as bool? ?? false;
+      if (!redone) {
+        _showSnack('Нет действий для повтора');
+        return;
       }
+      final newStats = MatcherStats.fromJson(
+        (resp['stats'] as Map?)?.cast<String, dynamic>() ?? const {},
+      );
+      _updateSessionStats(newStats);
+      await Future.wait([_loadModerationQueue(), _loadResultsItems()]);
+      _showSnack('Действие повторено');
+    } catch (e) {
+      if (mounted) _showSnack('Ошибка повтора: ${_errText(e)}', isError: true);
     }
   }
 
@@ -967,6 +1168,12 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         referenceMeta: _session!.referenceMeta,
         config: _session!.config,
         stats: newStats,
+        enrichmentStatus: _session!.enrichmentStatus,
+        enrichmentProvider: _session!.enrichmentProvider,
+        enrichmentWarning: _session!.enrichmentWarning,
+        enrichedDone: _session!.enrichedDone,
+        enrichedRemaining: _session!.enrichedRemaining,
+        enrichedTotal: _session!.enrichedTotal,
         createdAt: _session!.createdAt,
       );
     });
@@ -980,7 +1187,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       setState(() => _manualRefResults = []);
       return;
     }
-    _refSearchDebounce = Timer(const Duration(milliseconds: 250), () async {
+    _refSearchDebounce = Timer(const Duration(milliseconds: 240), () async {
       setState(() => _searchingRef = true);
       try {
         final hits = await ref
@@ -998,12 +1205,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     });
   }
 
-  // ── Сохранение и проверка ключей DaData / LLM в Keychain / Keystore ──────
+  // ── Ключи ИИ и DaData в Keychain / Keystore ──────────────────────────────
 
-  /// Очищает случайные префиксы вида `ADDRESS_MATCHER_DADATA_API_KEY=...`
-  /// или суффиксы вроде ` — API-ключ.` при копировании из документации.
   static String _cleanKeyInput(String raw) {
-    var s = raw.trim();
+    var s = raw.trim().replaceAll('"', '').replaceAll("'", '').trim();
     if (s.isEmpty) return '';
     if (s.contains('=')) {
       final idx = s.indexOf('=');
@@ -1012,7 +1217,14 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         s = s.substring(idx + 1).trim();
       }
     }
-    // Если вставили строку вида "<ключ> — API-ключ." — берём первый токен до пробела/тире
+    s = s.replaceFirst(
+      RegExp(r'^(authorization|x-secret)\s*:\s*', caseSensitive: false),
+      '',
+    );
+    s = s.replaceFirst(
+      RegExp(r'^(token|bearer)\s+', caseSensitive: false),
+      '',
+    );
     final dashIdx = s.indexOf(' —');
     if (dashIdx > 0) {
       s = s.substring(0, dashIdx).trim();
@@ -1020,65 +1232,106 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     return s.replaceAll('"', '').replaceAll("'", '').trim();
   }
 
-  Future<void> _saveApiCredentialsLocally({bool silent = false}) async {
+  bool get _isRemoteBackend {
+    final host = (Uri.tryParse(AppConstants.baseUrl)?.host ?? '').toLowerCase();
+    return host.isNotEmpty && host != '127.0.0.1' && host != 'localhost';
+  }
+
+  bool _isLoopbackUrl(String url) {
+    final low = url.trim().toLowerCase();
+    return low.contains('127.0.0.1') || low.contains('localhost');
+  }
+
+  bool get _hasUnsavedDaDataChanges {
+    final curMax =
+        _maxCallsCtrl.text.trim().isEmpty ? '200' : _maxCallsCtrl.text.trim();
+    return _cleanKeyInput(_dadataKeyCtrl.text) != _savedDadataKey ||
+        _cleanKeyInput(_dadataSecretCtrl.text) != _savedDadataSecret ||
+        _dadataMode != _savedDadataMode ||
+        curMax != _savedMaxCalls;
+  }
+
+  bool get _hasUnsavedLlmChanges =>
+      _cleanKeyInput(_llmKeyCtrl.text) != _savedLlmKey ||
+      _llmUrlCtrl.text.trim() != _savedLlmUrl ||
+      _llmModelCtrl.text.trim() != _savedLlmModel;
+
+  bool get _hasAnyIntegrationConfigured =>
+      _llmKeySavedLocally || _llmServerConfigured || _dadataKeysSavedLocally;
+
+  Future<void> _saveDaDataCredentialsLocally() async {
     final cleanDdKey = _cleanKeyInput(_dadataKeyCtrl.text);
     final cleanDdSecret = _cleanKeyInput(_dadataSecretCtrl.text);
-    final cleanLlmKey = _cleanKeyInput(_llmKeyCtrl.text);
-    final cleanLlmUrl = _llmUrlCtrl.text.trim();
-    final cleanLlmModel = _llmModelCtrl.text.trim();
     final cleanMaxCalls = _maxCallsCtrl.text.trim().isEmpty
         ? '200'
         : _maxCallsCtrl.text.trim();
-
     _dadataKeyCtrl.text = cleanDdKey;
     _dadataSecretCtrl.text = cleanDdSecret;
-    _llmKeyCtrl.text = cleanLlmKey;
-
-    final creds = AddressMatcherApiCredentials(
-      dadataApiKey: cleanDdKey,
-      dadataSecretKey: cleanDdSecret,
-      dadataMode: _dadataMode,
-      llmApiKey: cleanLlmKey,
-      llmBaseUrl: cleanLlmUrl.isNotEmpty
-          ? cleanLlmUrl
-          : 'http://127.0.0.1:11435/ollama/v1',
-      llmModel: cleanLlmModel.isNotEmpty ? cleanLlmModel : 'qwen2.5:7b',
-      maxApiCalls: cleanMaxCalls,
-    );
+    _maxCallsCtrl.text = cleanMaxCalls;
 
     await ref
         .read(secureStorageServiceProvider)
-        .saveAddressMatcherCredentials(creds);
+        .saveAddressMatcherDaDataCredentials(
+          dadataApiKey: cleanDdKey,
+          dadataSecretKey: cleanDdSecret,
+          dadataMode: _dadataMode,
+          maxApiCalls: cleanMaxCalls,
+        );
     if (!mounted) return;
     setState(() {
-      _llmKeySavedLocally = creds.hasLlmKey;
-      _credentialsSavedLocally = creds.hasDaDataKey || creds.hasLlmKey;
+      _savedDadataKey = cleanDdKey;
+      _savedDadataSecret = cleanDdSecret;
+      _savedDadataMode = _dadataMode;
+      _savedMaxCalls = cleanMaxCalls;
+      _dadataKeysSavedLocally = cleanDdKey.isNotEmpty;
+      if (cleanDdKey.isNotEmpty) _useDadata = true;
     });
-    if (!silent) {
-      _showSnack('Ключи сохранены в защищённом хранилище устройства');
-    }
+    _showSnack('Ключи DaData сохранены на устройстве');
+  }
+
+  Future<void> _deleteDaDataKeysLocally() async {
+    await ref.read(secureStorageServiceProvider).clearAddressMatcherDaDataKeys();
+    if (!mounted) return;
+    _dadataKeyCtrl.clear();
+    _dadataSecretCtrl.clear();
+    setState(() {
+      _savedDadataKey = '';
+      _savedDadataSecret = '';
+      _dadataKeysSavedLocally = false;
+      _dadataTestOk = null;
+      _dadataTestMessage = null;
+      _useDadata = false;
+    });
+    _showSnack('Ключи DaData удалены с устройства');
   }
 
   Future<void> _saveLlmCredentialsLocally() async {
     final cleanLlmKey = _cleanKeyInput(_llmKeyCtrl.text);
     final cleanLlmUrl = _llmUrlCtrl.text.trim();
     final cleanLlmModel = _llmModelCtrl.text.trim();
+    final effectiveUrl = cleanLlmUrl.isNotEmpty
+        ? cleanLlmUrl
+        : 'http://127.0.0.1:11435/ollama/v1';
+    final effectiveModel =
+        cleanLlmModel.isNotEmpty ? cleanLlmModel : 'qwen2.5:7b';
     _llmKeyCtrl.text = cleanLlmKey;
+    _llmUrlCtrl.text = effectiveUrl;
+    _llmModelCtrl.text = effectiveModel;
 
     await ref.read(secureStorageServiceProvider).saveAddressMatcherLlmCredentials(
           llmApiKey: cleanLlmKey,
-          llmBaseUrl: cleanLlmUrl.isNotEmpty
-              ? cleanLlmUrl
-              : 'http://127.0.0.1:11435/ollama/v1',
-          llmModel: cleanLlmModel.isNotEmpty ? cleanLlmModel : 'qwen2.5:7b',
+          llmBaseUrl: effectiveUrl,
+          llmModel: effectiveModel,
         );
     if (!mounted) return;
     setState(() {
+      _savedLlmKey = cleanLlmKey;
+      _savedLlmUrl = effectiveUrl;
+      _savedLlmModel = effectiveModel;
       _llmKeySavedLocally = cleanLlmKey.isNotEmpty;
-      _credentialsSavedLocally =
-          _llmKeySavedLocally || _dadataKeyCtrl.text.trim().isNotEmpty;
+      if (cleanLlmKey.isNotEmpty) _useLlm = true;
     });
-    _showSnack('Ключ LLM сохранён в защищённом хранилище устройства');
+    _showSnack('Ключ нейросети сохранён на устройстве');
   }
 
   Future<void> _deleteLlmKeyLocally() async {
@@ -1086,19 +1339,21 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     if (!mounted) return;
     _llmKeyCtrl.clear();
     setState(() {
+      _savedLlmKey = '';
       _llmKeySavedLocally = false;
       _llmTestOk = null;
       _llmTestMessage = null;
       _llmAvailableModels = [];
-      _credentialsSavedLocally = _dadataKeyCtrl.text.trim().isNotEmpty;
+      _useLlm = false;
     });
-    _showSnack('Ключ LLM удалён с устройства');
+    _showSnack('Ключ нейросети удалён с устройства');
   }
 
   Future<void> _testLlmCredentials() async {
     if (_testingLlm) return;
     final cleanKey = _cleanKeyInput(_llmKeyCtrl.text);
     _llmKeyCtrl.text = cleanKey;
+    final url = _llmUrlCtrl.text.trim();
     setState(() {
       _testingLlm = true;
       _llmTestOk = null;
@@ -1108,7 +1363,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       final res = await ref
           .read(addressMatcherServiceProvider)
           .testLlmConnection(
-            llmBaseUrl: _llmUrlCtrl.text.trim(),
+            llmBaseUrl: url,
             llmApiKey: cleanKey,
             llmModel: _llmModelCtrl.text.trim(),
           );
@@ -1118,96 +1373,232 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           .map((e) => e.toString())
           .where((e) => e.isNotEmpty)
           .toList();
-      final err = (res['error'] as String?)?.trim();
+      var err = (res['error'] as String?)?.trim() ?? '';
+      if (!ok && _isRemoteBackend && _isLoopbackUrl(url)) {
+        final host = Uri.tryParse(AppConstants.baseUrl)?.host ?? 'сервер';
+        err = '$err\nСервер $host не видит 127.0.0.1 этого ПК — используйте шлюз https://$host/ollama/v1.';
+      }
       setState(() {
         _llmTestOk = ok;
         _llmAvailableModels = models;
         _llmTestMessage = ok
-            ? 'Подключение успешно · моделей на сервере: ${models.length}'
-            : (err?.isNotEmpty == true ? err : 'Не удалось подключиться к LLM');
+            ? 'Подключение успешно · доступно моделей: ${models.length}'
+            : (err.isNotEmpty ? err : 'Не удалось подключиться');
       });
-      _showSnack(
-        _llmTestMessage!,
-        isError: !ok,
-      );
     } catch (e) {
       if (mounted) {
-        final msg = 'Ошибка проверки LLM: ${_errText(e)}';
         setState(() {
           _llmTestOk = false;
-          _llmTestMessage = msg;
+          _llmTestMessage = 'Ошибка проверки: ${_errText(e)}';
         });
-        _showSnack(msg, isError: true);
       }
     } finally {
       if (mounted) setState(() => _testingLlm = false);
     }
   }
 
-  Future<void> _clearApiCredentialsLocally() async {
-    await ref
-        .read(secureStorageServiceProvider)
-        .clearAddressMatcherCredentials();
-    if (!mounted) return;
-    _dadataKeyCtrl.clear();
-    _dadataSecretCtrl.clear();
-    _llmKeyCtrl.clear();
-    setState(() {
-      _credentialsSavedLocally = false;
-      _llmKeySavedLocally = false;
-      _llmTestOk = null;
-      _llmTestMessage = null;
-      _llmAvailableModels = [];
-      _useDadata = false;
-      _useLlm = false;
-    });
-    _showSnack('Сохранённые ключи удалены с устройства');
-  }
-
   Future<void> _testDaDataCredentials() async {
     if (_testingDaData) return;
-    await _saveApiCredentialsLocally(silent: true);
-    setState(() => _testingDaData = true);
+    final cleanDdKey = _cleanKeyInput(_dadataKeyCtrl.text);
+    final cleanDdSecret = _cleanKeyInput(_dadataSecretCtrl.text);
+    _dadataKeyCtrl.text = cleanDdKey;
+    _dadataSecretCtrl.text = cleanDdSecret;
+    setState(() {
+      _testingDaData = true;
+      _dadataTestOk = null;
+      _dadataTestMessage = null;
+    });
     try {
       final res = await ref
           .read(addressMatcherServiceProvider)
           .testDaDataConnection(
-            dadataApiKey: _dadataKeyCtrl.text.trim(),
-            dadataSecretKey: _dadataSecretCtrl.text.trim(),
+            dadataApiKey: cleanDdKey,
+            dadataSecretKey: cleanDdSecret,
             dadataMode: _dadataMode,
           );
       if (!mounted) return;
       final addr = (res['result'] ?? '').toString();
-      _showSnack(
-        addr.isNotEmpty
-            ? 'DaData подключён ($_dadataMode): $addr'
-            : 'Ключи DaData подтверждены ($_dadataMode)',
-      );
+      setState(() {
+        _dadataTestOk = true;
+        _dadataTestMessage = addr.isNotEmpty
+            ? 'Подключение успешно ($_dadataMode): $addr'
+            : 'Подключение DaData подтверждено ($_dadataMode)';
+      });
     } catch (e) {
       if (mounted) {
-        _showSnack('Ошибка DaData: ${_errText(e)}', isError: true);
+        setState(() {
+          _dadataTestOk = false;
+          _dadataTestMessage = 'Ошибка DaData: ${_errText(e)}';
+        });
       }
     } finally {
       if (mounted) setState(() => _testingDaData = false);
     }
   }
 
-  // ── Cost Guard + запуск LLM / DaData арбитража ──────────────────────────
+  void _openSettingsSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      constraints: const BoxConstraints(maxWidth: 740),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetCtx) => FractionallySizedBox(
+        heightFactor: 0.9,
+        child: StatefulBuilder(
+          builder: (_, setSheetState) {
+            void refreshSheet() {
+              if (sheetCtx.mounted) setSheetState(() {});
+            }
 
-  Future<void> _openCostGuardDialog(String provider) async {
+            _activeSettingsSheetRefresh = refreshSheet;
+
+            Future<void> wrap(Future<void> Function() fn) async {
+              refreshSheet();
+              await fn();
+              refreshSheet();
+            }
+
+            return AlgorithmSettingsSheet(
+              dadataKeyCtrl: _dadataKeyCtrl,
+              dadataSecretCtrl: _dadataSecretCtrl,
+              maxCallsCtrl: _maxCallsCtrl,
+              dadataMode: _dadataMode,
+              onDaDataModeChanged: (v) {
+                setState(() => _dadataMode = v);
+                refreshSheet();
+              },
+              useDadata: _useDadata,
+              onUseDaDataChanged: (v) {
+                setState(() => _useDadata = v);
+                refreshSheet();
+              },
+              dadataKeysSavedLocally: _dadataKeysSavedLocally,
+              hasUnsavedDaDataChanges: _hasUnsavedDaDataChanges,
+              testingDaData: _testingDaData,
+              dadataTestOk: _dadataTestOk,
+              dadataTestMessage: _dadataTestMessage,
+              onSaveDaData: () => wrap(_saveDaDataCredentialsLocally),
+              onTestDaData: () => wrap(_testDaDataCredentials),
+              onDeleteDaData: () => wrap(_deleteDaDataKeysLocally),
+              llmUrlCtrl: _llmUrlCtrl,
+              llmModelCtrl: _llmModelCtrl,
+              llmKeyCtrl: _llmKeyCtrl,
+              useLlm: _useLlm,
+              onUseLlmChanged: (v) {
+                setState(() => _useLlm = v);
+                refreshSheet();
+              },
+              llmKeySavedLocally: _llmKeySavedLocally,
+              llmServerConfigured: _llmServerConfigured,
+              hasUnsavedLlmChanges: _hasUnsavedLlmChanges,
+              testingLlm: _testingLlm,
+              llmTestOk: _llmTestOk,
+              llmTestMessage: _llmTestMessage,
+              llmAvailableModels: _llmAvailableModels,
+              onSaveLlm: () => wrap(_saveLlmCredentialsLocally),
+              onTestLlm: () => wrap(_testLlmCredentials),
+              onDeleteLlm: () => wrap(_deleteLlmKeyLocally),
+              useLearnedRules: _useLearnedRules,
+              onUseLearnedRulesChanged: (v) {
+                setState(() => _useLearnedRules = v);
+                refreshSheet();
+              },
+              rulesData: _rulesData,
+              loadingRules: _loadingRules,
+              onReloadRules: () => wrap(_loadRules),
+              onAddAbbreviation: (a, e) => wrap(() => _addAbbreviation(a, e)),
+              onDeleteAbbreviation: (a) => wrap(() => _deleteAbbreviation(a)),
+              onDeleteStreetRule: (id) => wrap(() => _deleteStreetRule(id)),
+              onParentChanged: () {
+                if (mounted) setState(() {});
+                refreshSheet();
+              },
+            );
+          },
+        ),
+      ),
+    ).whenComplete(() {
+      _activeSettingsSheetRefresh = null;
+    });
+    _loadRules();
+  }
+
+  // ── Подтверждение запуска ИИ / DaData (без жаргона Cost Guard) ───────────
+
+  Future<void> _openAiOrDaDataPicker() async {
+    final hasLlm = _llmKeySavedLocally || _llmServerConfigured;
+    final hasDd = _dadataKeysSavedLocally;
+    if (hasLlm && !hasDd) {
+      await _openLaunchConfirmDialog('llm');
+      return;
+    }
+    if (hasDd && !hasLlm) {
+      await _openLaunchConfirmDialog('dadata');
+      return;
+    }
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Как проверить спорные адреса?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: IosSquircleIcon(
+                icon: Icons.auto_awesome_rounded,
+                color: AppTheme.accent(ctx),
+              ),
+              title: const Text('Через нейросеть (ИИ)'),
+              subtitle: Text(
+                hasLlm
+                    ? 'Модель: ${_llmModelCtrl.text.trim()}'
+                    : 'Нужно указать ключ в настройках',
+              ),
+              onTap: () => Navigator.pop(ctx, 'llm'),
+            ),
+            ListTile(
+              leading: IosSquircleIcon(
+                icon: Icons.place_rounded,
+                color: AppTheme.green(ctx),
+              ),
+              title: const Text('Через DaData'),
+              subtitle: Text(
+                hasDd
+                    ? 'Режим: $_dadataMode'
+                    : 'Нужно указать ключ в настройках',
+              ),
+              onTap: () => Navigator.pop(ctx, 'dadata'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Отмена'),
+          ),
+        ],
+      ),
+    );
+    if (choice != null && mounted) {
+      await _openLaunchConfirmDialog(choice);
+    }
+  }
+
+  Future<void> _openLaunchConfirmDialog(String provider) async {
     final sid = _session?.sessionId;
     if (sid == null) return;
 
     final maxCalls = int.tryParse(_maxCallsCtrl.text.trim()) ?? 200;
-    // Автоматически подставляем сохранённый ключ из защищённого хранилища, если поле пустое
     if (provider == 'llm' && _llmKeyCtrl.text.trim().isEmpty) {
       final stored = await ref
           .read(secureStorageServiceProvider)
           .getAddressMatcherCredentials();
-      if (stored.hasLlmKey) {
-        _llmKeyCtrl.text = stored.llmApiKey;
-      }
+      if (stored.hasLlmKey) _llmKeyCtrl.text = stored.llmApiKey;
     }
+
     try {
       final est = await ref
           .read(addressMatcherServiceProvider)
@@ -1226,8 +1617,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         builder: (ctx) => AlertDialog(
           title: Text(
             provider == 'llm'
-                ? 'Смета LLM-арбитража (Cost Guard)'
-                : 'Смета DaData (${_dadataMode == 'clean' ? 'clean/address' : 'suggest'})',
+                ? 'Подтверждение запуска нейросети'
+                : 'Подтверждение запуска DaData',
           ),
           content: SizedBox(
             width: 420,
@@ -1235,42 +1626,38 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Строк в «серой зоне»: ${est.grayZoneTotal}'),
-                Text('Уже в SQLite-кэше (бесплатно): ${est.cachedCount}'),
-                Text('Требуют запроса к API: ${est.uncachedCount}'),
+                Text('Спорных адресов к проверке: ${est.grayZoneTotal}'),
+                Text('Уже проверено ранее (бесплатно): ${est.cachedCount}'),
+                Text('Будет отправлено запросов: ${est.estimatedRequests}'),
                 const SizedBox(height: 6),
                 Text(
-                  provider == 'llm'
-                      ? 'Батчей LLM (по ${est.batchSize} адресов): ${est.estimatedRequests}'
-                      : 'Запросов DaData: ${est.estimatedRequests}',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+                  est.estimatedCostRub <= 0
+                      ? 'Ориентировочная стоимость: бесплатно'
+                      : 'Ориентировочная стоимость: ~${est.estimatedCostRub.toStringAsFixed(2)} ₽',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
+                const SizedBox(height: 6),
                 Text(
-                  'Ориентировочная стоимость: ~${est.estimatedCostRub.toStringAsFixed(2)} ₽',
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Жёсткий лимит max_api_calls: ${est.maxApiCalls}',
+                  'Лимит запросов за запуск: ${est.maxApiCalls}',
                   style: TextStyle(
+                    fontSize: 12.5,
                     color: est.exceedsLimit
                         ? AppTheme.orange(ctx)
-                        : Theme.of(ctx).colorScheme.onSurface.withAlpha(170),
-                    fontWeight:
-                        est.exceedsLimit ? FontWeight.w600 : FontWeight.normal,
+                        : Theme.of(ctx).colorScheme.onSurface.withAlpha(165),
                   ),
                 ),
                 if (est.exceedsLimit)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
                     child: Text(
-                      '⚠️ Число запросов превышает лимит — будут обработаны только первые ${est.maxApiCalls} запросов.',
+                      'Будут обработаны первые ${est.maxApiCalls} запросов — остальные останутся на ручную проверку.',
                       style: TextStyle(
                         color: AppTheme.orange(ctx),
-                        fontSize: 12.5,
+                        fontSize: 12,
                       ),
                     ),
                   ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 if (provider == 'llm' &&
                     _llmKeyCtrl.text.trim().isEmpty &&
                     !_llmServerConfigured)
@@ -1278,32 +1665,31 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                     controller: _llmKeyCtrl,
                     obscureText: true,
                     decoration: const InputDecoration(
-                      labelText: 'API-ключ LLM (Ollama / OpenRouter / OpenAI)',
-                      border: OutlineInputBorder(),
+                      labelText: 'API-ключ нейросети',
                       isDense: true,
                     ),
                   ),
-                if (provider == 'dadata' && _dadataKeyCtrl.text.trim().isEmpty) ...[
+                if (provider == 'dadata' &&
+                    _dadataKeyCtrl.text.trim().isEmpty) ...[
                   TextField(
                     controller: _dadataKeyCtrl,
                     obscureText: true,
                     decoration: const InputDecoration(
                       labelText: 'DaData API Token',
-                      border: OutlineInputBorder(),
                       isDense: true,
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  if (_dadataMode == 'clean')
+                  if (_dadataMode == 'clean') ...[
+                    const SizedBox(height: 8),
                     TextField(
                       controller: _dadataSecretCtrl,
                       obscureText: true,
                       decoration: const InputDecoration(
-                        labelText: 'DaData Secret Key (для clean/address)',
-                        border: OutlineInputBorder(),
+                        labelText: 'DaData Secret Key',
                         isDense: true,
                       ),
                     ),
+                  ],
                 ],
               ],
             ),
@@ -1317,20 +1703,13 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
               onPressed: est.grayZoneTotal == 0
                   ? null
                   : () => Navigator.pop(ctx, true),
-              child: const Text('Запустить арбитраж'),
+              child: const Text('Запустить проверку'),
             ),
           ],
         ),
       );
 
       if (confirmed != true || !mounted) return;
-
-      // Если ключи были введены/изменены в диалоге — сохраняем их в Keychain/Keystore устройства
-      if (_dadataKeyCtrl.text.trim().isNotEmpty ||
-          _llmKeyCtrl.text.trim().isNotEmpty) {
-        await _saveApiCredentialsLocally(silent: true);
-      }
-      if (!mounted) return;
 
       await ref.read(addressMatcherServiceProvider).startEnrichment(
             sessionId: sid,
@@ -1346,15 +1725,16 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       _beginPollingSession(sid);
     } catch (e) {
       if (mounted) {
-        _showSnack('Ошибка арбитража: ${_errText(e)}', isError: true);
+        _showSnack('Ошибка запуска: ${_errText(e)}', isError: true);
       }
     }
   }
 
-  // ── Словарь сокращений, правила улиц и экспорт .xlsx ──────────────────────
+  // ── Словарь, правила и экспорт .xlsx ─────────────────────────────────────
 
   Future<void> _loadRules() async {
     setState(() => _loadingRules = true);
+    _activeSettingsSheetRefresh?.call();
     try {
       final data = await ref.read(addressMatcherServiceProvider).getRules();
       if (mounted) {
@@ -1362,27 +1742,23 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           _rulesData = data;
           _loadingRules = false;
         });
+        _activeSettingsSheetRefresh?.call();
       }
     } catch (_) {
-      if (mounted) setState(() => _loadingRules = false);
+      if (mounted) {
+        setState(() => _loadingRules = false);
+        _activeSettingsSheetRefresh?.call();
+      }
     }
   }
 
-  Future<void> _addAbbreviation() async {
-    final abbr = _abbrCtrl.text.trim();
-    final exp = _expansionCtrl.text.trim();
-    if (abbr.isEmpty || exp.isEmpty) {
-      _showSnack('Заполните оба поля сокращения', isError: true);
-      return;
-    }
+  Future<void> _addAbbreviation(String abbr, String exp) async {
     try {
       await ref
           .read(addressMatcherServiceProvider)
           .upsertAbbreviation(abbr, exp);
-      _abbrCtrl.clear();
-      _expansionCtrl.clear();
       await _loadRules();
-      _showSnack('Сокращение «$abbr → $exp» сохранено');
+      _showSnack('Сокращение «$abbr → $exp» добавлено');
     } catch (e) {
       _showSnack('Ошибка: ${_errText(e)}', isError: true);
     }
@@ -1407,6 +1783,24 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     }
   }
 
+  int _countSelectedExportRows(MatcherStats st) {
+    if (_exportSelectedStatuses.length >= _allExportCategories.length) {
+      return st.total;
+    }
+    var sum = 0;
+    if (_exportSelectedStatuses.contains('AUTO')) sum += st.auto;
+    if (_exportSelectedStatuses.contains('MANUAL')) sum += st.manual;
+    if (_exportSelectedStatuses.contains('CUSTOM_TEXT')) sum += st.customText;
+    if (_exportSelectedStatuses.contains('DISPUTED')) {
+      sum += st.disputedRemaining;
+    }
+    if (_exportSelectedStatuses.contains('NOT_FOUND')) sum += st.notFound;
+    if (_exportSelectedStatuses.contains('NO_ADDRESS_DATA')) {
+      sum += st.noAddressData;
+    }
+    return sum;
+  }
+
   Future<void> _exportXlsx() async {
     final sess = _session;
     if (sess == null || !sess.isCompleted) return;
@@ -1416,10 +1810,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Остались непроверенные строки'),
+          title: const Text('Остались непроверенные адреса'),
           content: Text(
-            'Осталось $rem непроверенных спорных адресов. '
-            'Выгрузить файл как есть (они получат статус «Пропущено»)?',
+            'Осталось $rem спорных адресов. Скачать файл как есть '
+            '(они попадут в отчёт со статусом «Пропущено»)?',
           ),
           actions: [
             TextButton(
@@ -1428,7 +1822,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Выгрузить как есть'),
+              child: const Text('Скачать как есть'),
             ),
           ],
         ),
@@ -1436,15 +1830,24 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       if (ok != true || !mounted) return;
     }
 
-    setState(() => _exporting = true);
+    setState(() {
+      _exporting = true;
+      _exportProgress = null;
+    });
     try {
+      final allSelected =
+          _exportSelectedStatuses.length >= _allExportCategories.length;
       final file = await ref.read(addressMatcherServiceProvider).exportXlsx(
             sessionId: sess.sessionId,
             colorHighlight: _exportColorHighlight,
             includeSummary: _exportIncludeSummary,
-            onlyStatuses: _exportOnlyStatuses.isEmpty
-                ? null
-                : _exportOnlyStatuses.toList(),
+            onlyStatuses: allSelected ? null : _exportSelectedStatuses.toList(),
+            onReceiveProgress: (received, total) {
+              if (!mounted) return;
+              if (total > 0) {
+                setState(() => _exportProgress = (received / total).clamp(0.0, 1.0));
+              }
+            },
           );
       final savedPath = await FileExportHelper.exportFile(
         sourceFile: file,
@@ -1466,14 +1869,19 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       }
     } catch (e) {
       if (mounted) {
-        _showSnack('Ошибка экспорта: ${_errText(e)}', isError: true);
+        _showSnack('Ошибка выгрузки: ${_errText(e)}', isError: true);
       }
     } finally {
-      if (mounted) setState(() => _exporting = false);
+      if (mounted) {
+        setState(() {
+          _exporting = false;
+          _exportProgress = null;
+        });
+      }
     }
   }
 
-  // ── UI Helpers ───────────────────────────────────────────────────────────
+  // ── Защита горячих клавиш (никогда не перехватывают ввод текста!) ────────
 
   bool _isEditingTextField() {
     final ctx = FocusManager.instance.primaryFocus?.context;
@@ -1482,7 +1890,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     return ctx.findAncestorWidgetOfExactType<EditableText>() != null;
   }
 
-  KeyEventResult _handleResultsKeyEvent(FocusNode node, KeyEvent event) {
+  KeyEventResult _handleStep2KeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     if (_isEditingTextField()) return KeyEventResult.ignored;
 
@@ -1496,35 +1904,16 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       }
       return KeyEventResult.handled;
     }
-    return KeyEventResult.ignored;
-  }
 
-  KeyEventResult _handleModerationKeyEvent(
-    FocusNode node,
-    KeyEvent event,
-    MatcherRowItem current,
-  ) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    // Критично: когда фокус находится в любом TextField (живой поиск, CUSTOM_TEXT,
-    // комментарий, requery, словарь) — возвращаем ignored, чтобы клавиши 1/2/3/0/→/Space/Ctrl+Z
-    // нативно обрабатывались самим полем ввода!
-    if (_isEditingTextField()) return KeyEventResult.ignored;
-
-    final hw = HardwareKeyboard.instance;
-    final hasCtrlOrMeta = hw.isControlPressed || hw.isMetaPressed;
-    if (hasCtrlOrMeta && event.logicalKey == LogicalKeyboardKey.keyZ) {
-      if (hw.isShiftPressed) {
-        _redoLastDecision();
-      } else {
-        _undoLastDecision();
-      }
-      return KeyEventResult.handled;
-    }
-
-    if (_hitlViewMode != 'card' || hasCtrlOrMeta || hw.isAltPressed) {
+    if (_reviewViewMode != 'card' ||
+        _moderationQueue.isEmpty ||
+        hasCtrlOrMeta ||
+        hw.isAltPressed) {
       return KeyEventResult.ignored;
     }
 
+    final current =
+        _moderationQueue[_moderationIndex.clamp(0, _moderationQueue.length - 1)];
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.digit1 && current.topCandidates.isNotEmpty) {
       _submitDecision(
@@ -1583,14 +1972,26 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     return '${pad(dt.day)}.${pad(dt.month)}.${dt.year} ${pad(dt.hour)}:${pad(dt.minute)}';
   }
 
-  void _showSnack(String msg, {bool isError = false}) {
+  void _showSnack(
+    String msg, {
+    bool isError = false,
+    bool showUndo = false,
+  }) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
       SnackBar(
         content: Text(msg),
         backgroundColor:
-            isError ? AppTheme.red(context) : AppTheme.green(context),
+            isError ? AppTheme.red(context) : null,
         behavior: SnackBarBehavior.floating,
+        action: showUndo
+            ? SnackBarAction(
+                label: 'Отменить',
+                onPressed: _undoLastDecision,
+              )
+            : null,
       ),
     );
   }
@@ -1604,85 +2005,94 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     return e.toString();
   }
 
-  // ── Build ────────────────────────────────────────────────────────────────
+  // ═════════════════════════════════════════════════════════════════════════
+  // BUILD
+  // ═════════════════════════════════════════════════════════════════════════
 
   @override
   Widget build(BuildContext context) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
-    final disputedBadge = _session?.stats.disputedRemaining ?? 0;
+    final hasSession = _session != null;
+    final disputedRem = _session?.stats.disputedRemaining ?? 0;
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         surfaceTintColor: Colors.transparent,
-        title: const Text(
-          'Сравнение адресов',
-          style: TextStyle(fontWeight: FontWeight.w600, fontSize: 18),
-        ),
+        title: const Text('Сравнение адресов'),
         actions: [
-          if (_session?.isCompleted == true)
-            IconButton(
-              icon: _exporting
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.download_rounded),
-              tooltip: 'Скачать результат (.xlsx)',
-              onPressed: _exporting ? null : _exportXlsx,
-            ),
-        ],
-        bottom: TabBar(
-          controller: _tabController,
-          isScrollable: MediaQuery.sizeOf(context).width < 600,
-          labelColor: AppTheme.accent(context),
-          unselectedLabelColor: onSurface.withAlpha(150),
-          indicatorColor: AppTheme.accent(context),
-          tabs: [
-            const Tab(icon: Icon(Icons.tune_rounded, size: 18), text: 'Настройка'),
-            const Tab(
-              icon: Icon(Icons.analytics_outlined, size: 18),
-              text: 'Результаты',
-            ),
-            Tab(
-              icon: Badge(
-                isLabelVisible: disputedBadge > 0,
-                label: Text('$disputedBadge'),
-                child: const Icon(Icons.fact_check_outlined, size: 18),
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: TextButton.icon(
+              key: const ValueKey('open_settings_sheet_btn'),
+              onPressed: _openSettingsSheet,
+              icon: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  const Icon(Icons.settings_outlined, size: 19),
+                  if (_hasAnyIntegrationConfigured)
+                    Positioned(
+                      right: -2,
+                      top: -2,
+                      child: Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: AppTheme.green(context),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                ],
               ),
-              text: 'Проверка',
+              label: const Text('Настройки и словарь'),
             ),
-            const Tab(
-              icon: Icon(Icons.menu_book_outlined, size: 18),
-              text: 'Правила и экспорт',
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
-      body: TabBarView(
-        controller: _tabController,
+      body: Column(
         children: [
-          _buildSetupTab(),
-          _buildResultsTab(),
-          _buildModerationTab(),
-          _buildRulesAndExportTab(),
+          StepHeader(
+            currentStep: _currentStep,
+            hasSession: hasSession,
+            remainingToCheck: disputedRem,
+            onStepSelected: (step) {
+              setState(() => _currentStep = step);
+              if (step == 1 && _session?.isCompleted == true) {
+                _workspaceFocusNode.requestFocus();
+              }
+            },
+          ),
+          Expanded(
+            child: switch (_currentStep) {
+              0 => _buildStep1Setup(),
+              1 => _buildStep2Review(),
+              _ => _buildStep3Export(),
+            },
+          ),
         ],
       ),
     );
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ВКЛАДКА 1: Настройка источников (2 файла / файл vs база сервера / шаблоны)
-  // ═══════════════════════════════════════════════════════════════════════════
+  // ═════════════════════════════════════════════════════════════════════════
+  // ШАГ 1: Выбор списков (минимум шума, максимум ясности)
+  // ═════════════════════════════════════════════════════════════════════════
 
-  Widget _buildSetupTab() {
+  Widget _buildStep1Setup() {
     if (_loadingMeta) {
       return const Center(child: CircularProgressIndicator());
     }
     final width = MediaQuery.sizeOf(context).width;
-    final isWide = width >= 960;
+    final isWide = width >= 920;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final accent = AppTheme.accent(context);
+    final green = AppTheme.green(context);
+
+    final isFileVsServer = (_source.kind == 'upload' &&
+            _reference.kind == 'server_db') ||
+        (_source.kind == 'server_db' && _reference.kind == 'upload');
+    final isTwoFiles = _source.kind == 'upload' && _reference.kind == 'upload';
 
     return ListView(
       padding: EdgeInsets.symmetric(
@@ -1690,56 +2100,77 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         vertical: 16,
       ),
       children: [
-        // Быстрые сценарии сравнения
+        // Пресеты выбора режима + лаконичные статус-чипы настроек
         IosGlassCard(
           padding: const EdgeInsets.all(14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Режим сравнения',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Сравнивайте два внешних файла (.xlsx / .csv) друг с другом '
-                'или проверяйте внешний файл по базе адресов на сервере.',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(170),
-                ),
-              ),
-              const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   ChoiceChip(
-                    avatar: const Icon(Icons.compare_arrows_rounded, size: 18),
+                    avatar: const Icon(Icons.compare_arrows_rounded, size: 17),
                     label: const Text('Файл ↔ База сервера'),
-                    selected: (_source.kind == 'upload' &&
-                            _reference.kind == 'server_db') ||
-                        (_source.kind == 'server_db' &&
-                            _reference.kind == 'upload'),
+                    selected: isFileVsServer,
                     onSelected: (_) => _applyPreset('file_vs_server'),
                   ),
                   ChoiceChip(
-                    avatar: const Icon(Icons.file_copy_outlined, size: 18),
-                    label: const Text('Два внешних файла'),
-                    selected:
-                        _source.kind == 'upload' && _reference.kind == 'upload',
+                    avatar: const Icon(Icons.file_copy_outlined, size: 17),
+                    label: const Text('Два файла Excel/CSV'),
+                    selected: isTwoFiles,
                     onSelected: (_) => _applyPreset('two_files'),
                   ),
                   if (_summary?.templatesAvailable == true)
                     ActionChip(
-                      avatar: const Icon(Icons.folder_special_outlined, size: 18),
-                      label: const Text('Файлы из папки Шаблоны'),
+                      avatar: const Icon(Icons.folder_special_outlined,
+                          size: 17),
+                      label: const Text('Открыть из Шаблонов'),
                       onPressed: () => _applyPreset('templates'),
                     ),
-                  OutlinedButton.icon(
-                    onPressed: _swapSides,
-                    icon: const Icon(Icons.swap_horiz_rounded, size: 18),
-                    label: const Text('Поменять местами'),
+                ],
+              ),
+              const SizedBox(height: 10),
+              // 2 лаконичных статус-чипа с переходом в Настройки и словарь
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    avatar: Icon(
+                      Icons.bolt_rounded,
+                      size: 15,
+                      color: green,
+                    ),
+                    label: const Text(
+                      'Локальный поиск',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    onPressed: _openSettingsSheet,
+                  ),
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    avatar: Icon(
+                      (_llmKeySavedLocally || _llmServerConfigured)
+                          ? Icons.auto_awesome_rounded
+                          : Icons.tune_rounded,
+                      size: 15,
+                      color: (_llmKeySavedLocally || _llmServerConfigured)
+                          ? green
+                          : onSurface.withAlpha(140),
+                    ),
+                    label: Text(
+                      (_llmKeySavedLocally || _llmServerConfigured)
+                          ? 'Нейросеть подключена'
+                          : (_dadataKeysSavedLocally
+                              ? 'DaData подключена'
+                              : 'ИИ / DaData не настроены'),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    onPressed: _openSettingsSheet,
                   ),
                 ],
               ),
@@ -1748,622 +2179,72 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         ),
         const SizedBox(height: 14),
 
-        // Два блока настройки: Источник и Эталон
+        // Две наглядные карточки + кнопка «Поменять местами» между ними
         if (isWide)
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
-                child: _buildSideCard(
-                  isSource: true,
-                  title: '1. Проверяемый список (Источник)',
-                  subtitle: 'Колонки этого источника сохранятся в итоговом Excel',
-                  side: _source,
-                  uploading: _uploadingSource,
+                child: _buildSourceCard(isSource: true),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(top: 56, left: 8, right: 8),
+                child: Column(
+                  children: [
+                    Tooltip(
+                      message: 'Поменять местами',
+                      child: FilledButton.tonal(
+                        key: const ValueKey('swap_sides_btn'),
+                        style: FilledButton.styleFrom(
+                          shape: const CircleBorder(),
+                          padding: const EdgeInsets.all(14),
+                        ),
+                        onPressed: _swapSides,
+                        child: const Icon(Icons.swap_horiz_rounded, size: 22),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Поменять\nместами',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: onSurface.withAlpha(145),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 14),
               Expanded(
-                child: _buildSideCard(
-                  isSource: false,
-                  title: '2. Эталонный справочник',
-                  subtitle: 'Адреса, с которыми выполняется сопоставление',
-                  side: _reference,
-                  uploading: _uploadingRef,
-                ),
+                child: _buildSourceCard(isSource: false),
               ),
             ],
           )
         else ...[
-          _buildSideCard(
-            isSource: true,
-            title: '1. Проверяемый список (Источник)',
-            subtitle: 'Колонки этого источника сохранятся в итоговом Excel',
-            side: _source,
-            uploading: _uploadingSource,
-          ),
-          const SizedBox(height: 12),
+          _buildSourceCard(isSource: true),
+          const SizedBox(height: 10),
           Center(
             child: OutlinedButton.icon(
+              key: const ValueKey('swap_sides_btn'),
               onPressed: _swapSides,
-              icon: const Icon(Icons.swap_vert_rounded),
-              label: const Text('Поменять файлы местами (Эталон ↔ Проверяемый)'),
+              icon: const Icon(Icons.swap_vert_rounded, size: 18),
+              label: const Text('Поменять местами'),
             ),
           ),
-          const SizedBox(height: 12),
-          _buildSideCard(
-            isSource: false,
-            title: '2. Эталонный справочник',
-            subtitle: 'Адреса, с которыми выполняется сопоставление',
-            side: _reference,
-            uploading: _uploadingRef,
-          ),
+          const SizedBox(height: 10),
+          _buildSourceCard(isSource: false),
         ],
 
-        const SizedBox(height: 14),
+        const SizedBox(height: 18),
 
-        // Параметры алгоритма и экспорта
-        IosGlassCard(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Параметры алгоритма',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-              ),
-              const SizedBox(height: 8),
-              _buildSliderRow(
-                label: 'Порог авто-совпадения',
-                value: _autoThreshold,
-                min: 70,
-                max: 100,
-                divisions: 30,
-                suffix: '%',
-                onChanged: (v) => setState(() => _autoThreshold = v),
-              ),
-              _buildSliderRow(
-                label: 'Нижний порог кандидатов',
-                value: _reviewThreshold,
-                min: 30,
-                max: 95,
-                divisions: 65,
-                suffix: '%',
-                onChanged: (v) => setState(() => _reviewThreshold = v),
-              ),
-              _buildSliderRow(
-                label: 'Мин. отрыв от 2-го варианта (margin)',
-                value: _minMargin,
-                min: 0,
-                max: 30,
-                divisions: 30,
-                suffix: '%',
-                onChanged: (v) => setState(() => _minMargin = v),
-              ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Учитывать сохранённые правила улиц'),
-                subtitle: Text(
-                  'Правил в памяти: ${_rulesData?.streetRules.length ?? 0}',
-                ),
-                value: _useLearnedRules,
-                onChanged: (v) => setState(() => _useLearnedRules = v),
-              ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Цветовая подсветка статусов в Excel'),
-                value: _exportColorHighlight,
-                onChanged: (v) => setState(() => _exportColorHighlight = v),
-              ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Добавить лист «Сводка» в Excel'),
-                value: _exportIncludeSummary,
-                onChanged: (v) => setState(() => _exportIncludeSummary = v),
-              ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Использовать LLM для спорных строк'),
-                subtitle: const Text(
-                  'Запуск арбитража выполняется со сметой Cost Guard на вкладке «Результаты»',
-                  style: TextStyle(fontSize: 12),
-                ),
-                value: _useLlm,
-                onChanged: (v) => setState(() {
-                  _useLlm = v;
-                  if (v) _showApiSettings = true;
-                }),
-              ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Использовать DaData (опционально)'),
-                subtitle: const Text(
-                  'Стандартизация clean/address или suggest с контролем лимита запросов',
-                  style: TextStyle(fontSize: 12),
-                ),
-                value: _useDadata,
-                onChanged: (v) => setState(() {
-                  _useDadata = v;
-                  if (v) _showApiSettings = true;
-                }),
-              ),
-              const Divider(height: 16),
-              InkWell(
-                borderRadius: BorderRadius.circular(10),
-                onTap: () => setState(() => _showApiSettings = !_showApiSettings),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 4,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                const Text(
-                                  'Ключи DaData и LLM (сохраняются на устройстве)',
-                                  style: TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w600),
-                                ),
-                                if (_credentialsSavedLocally)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 7, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color:
-                                          AppTheme.green(context).withAlpha(28),
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: Text(
-                                      'Ключи сохранены',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        color: AppTheme.green(context),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              'Хранятся в защищённом Keychain/Keystore устройства и не записываются в БД сервера',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurface
-                                    .withAlpha(155),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Icon(
-                        _showApiSettings
-                            ? Icons.expand_less_rounded
-                            : Icons.expand_more_rounded,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (_showApiSettings) ...[
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _dadataKeyCtrl,
-                        obscureText: !_showDaDataKey,
-                        decoration: InputDecoration(
-                          labelText: 'DaData API Token (API-ключ)',
-                          hintText: 'Вставьте API-ключ DaData',
-                          border: const OutlineInputBorder(),
-                          isDense: true,
-                          suffixIcon: IconButton(
-                            icon: Icon(
-                              _showDaDataKey
-                                  ? Icons.visibility_off_outlined
-                                  : Icons.visibility_outlined,
-                              size: 18,
-                            ),
-                            onPressed: () => setState(
-                                () => _showDaDataKey = !_showDaDataKey),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: _dadataSecretCtrl,
-                        obscureText: !_showDaDataSecret,
-                        decoration: InputDecoration(
-                          labelText: 'DaData Secret Key (Секретный ключ)',
-                          hintText: 'Для clean/address',
-                          border: const OutlineInputBorder(),
-                          isDense: true,
-                          suffixIcon: IconButton(
-                            icon: Icon(
-                              _showDaDataSecret
-                                  ? Icons.visibility_off_outlined
-                                  : Icons.visibility_outlined,
-                              size: 18,
-                            ),
-                            onPressed: () => setState(
-                                () => _showDaDataSecret = !_showDaDataSecret),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        isExpanded: true,
-                        initialValue: _dadataMode,
-                        decoration: const InputDecoration(
-                          labelText: 'Режим DaData',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                        items: const [
-                          DropdownMenuItem(
-                            value: 'clean',
-                            child: Text(
-                              'clean/address (платный, 20 коп.)',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          DropdownMenuItem(
-                            value: 'suggest',
-                            child: Text(
-                              'suggest/address (бесплатный лимит)',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) setState(() => _dadataMode = v);
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    SizedBox(
-                      width: 170,
-                      child: TextField(
-                        controller: _maxCallsCtrl,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
-                          labelText: 'Лимит max_api_calls',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                const Divider(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    const Text(
-                      'Настройки LLM (Ollama / OpenAI-compatible)',
-                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
-                    ),
-                    if (_llmKeySavedLocally)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 7, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: AppTheme.green(context).withAlpha(28),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          'Ключ сохранён в защищённом хранилище устройства',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: AppTheme.green(context),
-                          ),
-                        ),
-                      )
-                    else if (_llmServerConfigured)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 7, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: AppTheme.accent(context).withAlpha(28),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          'Ключ задан на сервере',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: AppTheme.accent(context),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _llmUrlCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'URL сервера LLM',
-                    hintText: 'http://127.0.0.1:11435/ollama/v1 или https://.../ollama/v1',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _llmModelCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Модель LLM',
-                          hintText: 'qwen2.5:7b',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: _llmKeyCtrl,
-                        obscureText: !_showLlmKey,
-                        decoration: InputDecoration(
-                          labelText: 'API-ключ LLM',
-                          hintText: 'sk-ollama-...',
-                          border: const OutlineInputBorder(),
-                          isDense: true,
-                          suffixIcon: IconButton(
-                            icon: Icon(
-                              _showLlmKey
-                                  ? Icons.visibility_off_outlined
-                                  : Icons.visibility_outlined,
-                              size: 18,
-                            ),
-                            onPressed: () =>
-                                setState(() => _showLlmKey = !_showLlmKey),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      OutlinedButton.icon(
-                        onPressed: _testingLlm ? null : _testLlmCredentials,
-                        icon: _testingLlm
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child:
-                                    CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.wifi_tethering_rounded,
-                                size: 17),
-                        label: const Text('Проверить подключение'),
-                      ),
-                      FilledButton.tonalIcon(
-                        onPressed: _saveLlmCredentialsLocally,
-                        icon: const Icon(Icons.key_rounded, size: 17),
-                        label: const Text('Сохранить ключ'),
-                      ),
-                      TextButton.icon(
-                        onPressed: _deleteLlmKeyLocally,
-                        icon: Icon(
-                          Icons.delete_outline_rounded,
-                          size: 17,
-                          color: AppTheme.red(context),
-                        ),
-                        label: Text(
-                          'Удалить ключ',
-                          style: TextStyle(color: AppTheme.red(context)),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (_llmTestMessage != null) ...[
-                  const SizedBox(height: 8),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: (_llmTestOk == true
-                              ? AppTheme.green(context)
-                              : AppTheme.red(context))
-                          .withAlpha(22),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: (_llmTestOk == true
-                                ? AppTheme.green(context)
-                                : AppTheme.red(context))
-                            .withAlpha(90),
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(
-                              _llmTestOk == true
-                                  ? Icons.check_circle_outline_rounded
-                                  : Icons.error_outline_rounded,
-                              size: 18,
-                              color: _llmTestOk == true
-                                  ? AppTheme.green(context)
-                                  : AppTheme.red(context),
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                _llmTestMessage!,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: _llmTestOk == true
-                                      ? AppTheme.green(context)
-                                      : AppTheme.red(context),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (_llmAvailableModels.isNotEmpty) ...[
-                          const SizedBox(height: 6),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 4,
-                            children: [
-                              for (final m in _llmAvailableModels.take(12))
-                                ActionChip(
-                                  visualDensity: VisualDensity.compact,
-                                  label: Text(
-                                    m,
-                                    style: const TextStyle(fontSize: 11.5),
-                                  ),
-                                  onPressed: () {
-                                    setState(() => _llmModelCtrl.text = m);
-                                    _showSnack('Выбрана модель: $m');
-                                  },
-                                ),
-                            ],
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 10),
-                const Divider(height: 12),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      FilledButton.tonalIcon(
-                        onPressed: _saveApiCredentialsLocally,
-                        icon: const Icon(Icons.save_outlined, size: 17),
-                        label: const Text('Сохранить ключи'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed:
-                            _testingDaData ? null : _testDaDataCredentials,
-                        icon: _testingDaData
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child:
-                                    CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.verified_outlined, size: 17),
-                        label: const Text('Проверить DaData'),
-                      ),
-                      if (_credentialsSavedLocally ||
-                          _dadataKeyCtrl.text.isNotEmpty ||
-                          _llmKeyCtrl.text.isNotEmpty)
-                        TextButton.icon(
-                          onPressed: _clearApiCredentialsLocally,
-                          icon: Icon(
-                            Icons.delete_outline_rounded,
-                            size: 17,
-                            color: AppTheme.red(context),
-                          ),
-                          label: Text(
-                            'Очистить ключи',
-                            style: TextStyle(color: AppTheme.red(context)),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 8),
-              ],
-            ],
-          ),
-        ),
-
-        const SizedBox(height: 16),
-
-        // Прогресс активной задачи или кнопка запуска
-        if (_session?.isRunning == true) ...[
-          IosGlassCard(
-            padding: const EdgeInsets.all(16),
-            tintColor: AppTheme.accent(context),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2.5),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        _session!.message.isNotEmpty
-                            ? _session!.message
-                            : 'Выполняется сравнение...',
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                    TextButton.icon(
-                      onPressed: _cancelRunningSession,
-                      icon: const Icon(Icons.stop_circle_outlined, size: 18),
-                      label: const Text('Отменить'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                LinearProgressIndicator(
-                  value: _session!.progressTotal > 0
-                      ? _session!.progressFraction
-                      : null,
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Этап: ${_session!.stage} · ${_session!.progressCurrent} / ${_session!.progressTotal}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurface.withAlpha(160),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ] else
+        // Прогресс запущенной проверки или главная кнопка «Начать сравнение»
+        if (_session?.isRunning == true)
+          _buildRunningBanner(_session!)
+        else
           SizedBox(
-            height: 50,
+            height: 52,
             child: FilledButton.icon(
+              key: const ValueKey('start_comparison_btn'),
               onPressed: (_starting || !_source.isReady || !_reference.isReady)
                   ? null
                   : _startComparison,
@@ -2376,66 +2257,25 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                         color: Colors.white,
                       ),
                     )
-                  : const Icon(Icons.play_arrow_rounded),
+                  : const Icon(Icons.play_arrow_rounded, size: 22),
               label: const Text(
-                'Запустить сравнение',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                'Начать сравнение',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
               ),
             ),
           ),
 
-        // Последние сессии (можно вернуться и продолжить разбор)
+        // Недавние проверки (компактный блок — до 5 последних)
         if (_recentSessions.isNotEmpty) ...[
-          const SizedBox(height: 22),
-          const Text(
-            'Недавние сверки (сохранены в SQLite)',
-            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-          ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 24),
+          const IosSectionHeader('Недавние проверки'),
           IosGlassCard(
             child: Column(
               children: [
-                for (int i = 0; i < _recentSessions.length; i++) ...[
-                  ListTile(
-                    leading: Icon(
-                      _recentSessions[i].isCompleted
-                          ? Icons.check_circle_outline_rounded
-                          : Icons.hourglass_top_rounded,
-                      color: _recentSessions[i].isCompleted
-                          ? AppTheme.green(context)
-                          : AppTheme.orange(context),
-                    ),
-                    title: Text(
-                      '${_recentSessions[i].sourceLabel} → ${_recentSessions[i].referenceLabel}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 13.5,
-                      ),
-                    ),
-                    subtitle: Builder(
-                      builder: (_) {
-                        final s = _recentSessions[i];
-                        final st = s.stats;
-                        final resolved = (st.disputedInitial - st.disputedRemaining)
-                            .clamp(0, st.disputedInitial);
-                        final dtStr = _formatSessionDate(s.createdAt);
-                        final progressStr = st.disputedInitial > 0
-                            ? 'Проверено: $resolved/${st.disputedInitial}'
-                            : 'Без спорных';
-                        return Text(
-                          '${dtStr.isNotEmpty ? '$dtStr · ' : ''}'
-                          '$progressStr · Всего: ${st.total} · '
-                          'Авто: ${st.auto} · Вручную: ${st.manual}',
-                          style: const TextStyle(fontSize: 12),
-                        );
-                      },
-                    ),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => _openExistingSession(_recentSessions[i]),
-                  ),
-                  if (i < _recentSessions.length - 1) const Divider(height: 1),
+                for (int i = 0; i < _recentSessions.take(5).length; i++) ...[
+                  _buildRecentSessionTile(_recentSessions[i], accent, green),
+                  if (i < _recentSessions.take(5).length - 1)
+                    const Divider(height: 1),
                 ],
               ],
             ),
@@ -2446,584 +2286,304 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     );
   }
 
-  Widget _buildSideCard({
-    required bool isSource,
-    required String title,
-    required String subtitle,
-    required MatcherSideState side,
-    required bool uploading,
-  }) {
-    final sdb = _summary?.serverDb;
-    final sheet = side.currentSheet;
-    final cols = sheet?.columns ?? const [];
+  Widget _buildSourceCard({required bool isSource}) {
+    final side = isSource ? _source : _reference;
+    return SourceSelectorCard(
+      isSource: isSource,
+      title: isSource ? 'Что проверяем' : 'С чем сравниваем (Эталон)',
+      subtitle: isSource
+          ? 'Все колонки этого списка сохранятся в итоговом Excel'
+          : 'Правильные адреса, по которым выполняется сверка',
+      icon: isSource
+          ? Icons.fact_check_outlined
+          : Icons.verified_outlined,
+      iconColor: isSource ? AppTheme.accent(context) : AppTheme.green(context),
+      side: side,
+      serverDb: _summary?.serverDb,
+      templatesAvailable: _summary?.templatesAvailable == true,
+      uploading: isSource ? _uploadingSource : _uploadingRef,
+      uploadProgress: isSource ? _uploadSourceProgress : _uploadRefProgress,
+      onPickFile: () => _pickAndUploadFile(isSource: isSource),
+      onSelectKind: (k) => _selectSideKind(isSource: isSource, nextKind: k),
+      onSelectTemplateKey: (k) async {
+        try {
+          final info = await ref
+              .read(addressMatcherServiceProvider)
+              .inspectTemplate(k);
+          if (!mounted) return;
+          final built = _buildSideFromFile(info, kind: 'template');
+          setState(() {
+            if (isSource) {
+              _source = built;
+            } else {
+              _reference = built;
+            }
+          });
+        } catch (e) {
+          _showSnack('Ошибка: ${_errText(e)}', isError: true);
+        }
+      },
+      onSelectServerScope: (v) async {
+        setState(() {
+          final upd = side.copyWith(serverScope: v, clearBoilerHouseId: true);
+          if (isSource) {
+            _source = upd;
+          } else {
+            _reference = upd;
+          }
+        });
+        await _refreshServerPreview(isSource: isSource);
+      },
+      onSelectBoilerHouse: (bhId) async {
+        setState(() {
+          final upd = side.copyWith(
+            boilerHouseId: bhId,
+            clearBoilerHouseId: bhId == null,
+          );
+          if (isSource) {
+            _source = upd;
+          } else {
+            _reference = upd;
+          }
+        });
+        await _refreshServerPreview(isSource: isSource);
+      },
+      onSideChanged: (upd) {
+        setState(() {
+          if (isSource) {
+            _source = upd;
+          } else {
+            _reference = upd;
+          }
+        });
+      },
+    );
+  }
 
+  Widget _buildRunningBanner(MatcherSessionInfo sess) {
+    final stageText = AddressMatcherLabels.stageLabel(sess.stage);
     return IosGlassCard(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
+      tintColor: AppTheme.accent(context),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            title,
-            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            subtitle,
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.onSurface.withAlpha(155),
-            ),
+          Row(
+            children: [
+              const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2.5),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  stageText,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 15,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: _cancelRunningSession,
+                icon: const Icon(Icons.stop_circle_outlined, size: 18),
+                label: const Text('Отменить'),
+              ),
+            ],
           ),
           const SizedBox(height: 10),
-
-          // Выбор типа источника: Внешний файл / База адресов сервера / Шаблон
-          SegmentedButton<String>(
-            segments: [
-              const ButtonSegment(
-                value: 'upload',
-                label: Text('Файл'),
-                icon: Icon(Icons.upload_file_rounded, size: 16),
-              ),
-              ButtonSegment(
-                value: 'server_db',
-                label: Text('База (${sdb?.totalLocations ?? 0})'),
-                icon: const Icon(Icons.storage_rounded, size: 16),
-              ),
-              if (_summary?.templatesAvailable == true)
-                const ButtonSegment(
-                  value: 'template',
-                  label: Text('Шаблон'),
-                  icon: Icon(Icons.description_outlined, size: 16),
-                ),
-            ],
-            selected: {side.kind},
-            onSelectionChanged: (sel) async {
-              final nextKind = sel.first;
-              if (nextKind == 'server_db') {
-                setState(() {
-                  final next = const MatcherSideState(
-                    kind: 'server_db',
-                    serverScope: 'all',
-                  );
-                  if (isSource) {
-                    _source = next;
-                  } else {
-                    _reference = next;
-                  }
-                });
-                await _refreshServerPreview(isSource: isSource);
-              } else if (nextKind == 'template') {
-                final key = isSource ? 'compare' : 'reference';
-                try {
-                  final info = await ref
-                      .read(addressMatcherServiceProvider)
-                      .inspectTemplate(key);
-                  if (!mounted) return;
-                  final built = _buildSideFromFile(info, kind: 'template');
-                  setState(() {
-                    if (isSource) {
-                      _source = built;
-                    } else {
-                      _reference = built;
-                    }
-                  });
-                } catch (e) {
-                  _showSnack('Ошибка шаблона: ${_errText(e)}', isError: true);
-                }
-              } else {
-                setState(() {
-                  final next = const MatcherSideState(kind: 'upload');
-                  if (isSource) {
-                    _source = next;
-                  } else {
-                    _reference = next;
-                  }
-                });
-              }
-            },
+          LinearProgressIndicator(
+            value: sess.progressTotal > 0 ? sess.progressFraction : null,
+            borderRadius: BorderRadius.circular(4),
           ),
-          const SizedBox(height: 12),
-
-          if (side.kind == 'server_db') ...[
-            DropdownButtonFormField<String>(
-              key: ValueKey('scope_${isSource}_${side.serverScope}'),
-              isExpanded: true,
-              initialValue: side.serverScope,
-              decoration: const InputDecoration(
-                labelText: 'Выборка базы адресов сервера',
-                border: OutlineInputBorder(),
-                isDense: true,
+          if (sess.progressTotal > 0) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Обработано ${sess.progressCurrent} из ${sess.progressTotal}',
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.onSurface.withAlpha(160),
               ),
-              items: [
-                DropdownMenuItem(
-                  value: 'all',
-                  child: Text(
-                    'Все дома организации (${sdb?.totalLocations ?? 0})',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                DropdownMenuItem(
-                  value: 'unlinked',
-                  child: Text(
-                    'Только без котельной / База адресов (${sdb?.unlinkedLocations ?? 0})',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                DropdownMenuItem(
-                  value: 'linked',
-                  child: Text(
-                    'Только привязанные к котельным (${sdb?.linkedLocations ?? 0})',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-              onChanged: (v) async {
-                if (v == null) return;
-                setState(() {
-                  final upd = side.copyWith(
-                    serverScope: v,
-                    clearBoilerHouseId: true,
-                  );
-                  if (isSource) {
-                    _source = upd;
-                  } else {
-                    _reference = upd;
-                  }
-                });
-                await _refreshServerPreview(isSource: isSource);
-              },
             ),
-            if ((sdb?.boilerHouses ?? const []).isNotEmpty) ...[
-              const SizedBox(height: 8),
-              DropdownButtonFormField<int?>(
-                key: ValueKey('bh_${isSource}_${side.boilerHouseId}'),
-                isExpanded: true,
-                initialValue: side.boilerHouseId,
-                decoration: const InputDecoration(
-                  labelText: 'Фильтр по котельной (необязательно)',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-                items: [
-                  const DropdownMenuItem<int?>(
-                    value: null,
-                    child: Text('Все котельные'),
-                  ),
-                  for (final bh in sdb!.boilerHouses)
-                    DropdownMenuItem<int?>(
-                      value: bh.id,
-                      child: Text(bh.name, overflow: TextOverflow.ellipsis),
-                    ),
-                ],
-                onChanged: (bhId) async {
-                  setState(() {
-                    final upd = side.copyWith(
-                      boilerHouseId: bhId,
-                      clearBoilerHouseId: bhId == null,
-                    );
-                    if (isSource) {
-                      _source = upd;
-                    } else {
-                      _reference = upd;
-                    }
-                  });
-                  await _refreshServerPreview(isSource: isSource);
-                },
-              ),
-            ],
-            if (side.serverPreview != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                'Найдено на сервере: ${side.serverPreview!.totalCount} домов (ФИАС GUID подключается автоматически)',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: AppTheme.accent(context),
-                ),
-              ),
-              if (side.serverPreview!.previewRows.isNotEmpty)
-                _buildPreviewTable(
-                  side.serverPreview!.columns.take(3).toList(),
-                  side.serverPreview!.previewRows,
-                ),
-            ],
-          ] else ...[
-            if (side.kind == 'upload')
-              Row(
-                children: [
-                  FilledButton.tonalIcon(
-                    onPressed: uploading
-                        ? null
-                        : () => _pickAndUploadFile(isSource: isSource),
-                    icon: uploading
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.folder_open_rounded, size: 18),
-                    label: Text(
-                      side.fileInfo == null ? 'Выбрать .xlsx / .csv' : 'Заменить файл',
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      side.fileInfo?.filename ?? 'Файл не выбран',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ],
-              )
-            else
-              Row(
-                children: [
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      isExpanded: true,
-                      initialValue: side.fileInfo?.templateKey ??
-                          (isSource ? 'compare' : 'reference'),
-                      decoration: const InputDecoration(
-                        labelText: 'Файл из папки Шаблоны (только чтение)',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      items: const [
-                        DropdownMenuItem(
-                          value: 'compare',
-                          child: Text('сравнение.xlsx'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'reference',
-                          child: Text('адреса для сравнения.xlsx'),
-                        ),
-                      ],
-                      onChanged: (k) async {
-                        if (k == null) return;
-                        try {
-                          final info = await ref
-                              .read(addressMatcherServiceProvider)
-                              .inspectTemplate(k);
-                          if (!mounted) return;
-                          final built = _buildSideFromFile(info, kind: 'template');
-                          setState(() {
-                            if (isSource) {
-                              _source = built;
-                            } else {
-                              _reference = built;
-                            }
-                          });
-                        } catch (e) {
-                          _showSnack('Ошибка: ${_errText(e)}', isError: true);
-                        }
-                      },
-                    ),
-                  ),
-                ],
-              ),
-
-            if (side.fileInfo != null && sheet != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                'Строк: ${sheet.rowCount}'
-                '${side.fileInfo!.encoding != null ? ' · ${side.fileInfo!.encoding} (${side.fileInfo!.delimiter})' : ''}',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: AppTheme.accent(context),
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 8),
-
-              // Выбор листа (если > 1)
-              if (side.fileInfo!.sheets.length > 1) ...[
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
-                  initialValue: sheet.name,
-                  decoration: const InputDecoration(
-                    labelText: 'Лист таблицы',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  items: [
-                    for (final s in side.fileInfo!.sheets)
-                      DropdownMenuItem(
-                        value: s.name,
-                        child: Text('${s.name} (${s.rowCount} строк)'),
-                      ),
-                  ],
-                  onChanged: (sn) {
-                    if (sn == null) return;
-                    final nextSheet = side.fileInfo!.sheets
-                        .firstWhere((s) => s.name == sn);
-                    final nextCols = nextSheet.columns;
-                    setState(() {
-                      final upd = side.copyWith(
-                        sheetName: sn,
-                        addressColumn:
-                            nextCols.isNotEmpty ? nextCols.first : null,
-                      );
-                      if (isSource) {
-                        _source = upd;
-                      } else {
-                        _reference = upd;
-                      }
-                    });
-                  },
-                ),
-                const SizedBox(height: 8),
-              ],
-
-              // Режим колонок: 1 колонка или конструктор
-              if (cols.length > 1) ...[
-                SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 'single', label: Text('1 колонка')),
-                    ButtonSegment(value: 'multi', label: Text('Конструктор')),
-                  ],
-                  selected: {side.columnMode},
-                  onSelectionChanged: (s) {
-                    setState(() {
-                      final upd = side.copyWith(columnMode: s.first);
-                      if (isSource) {
-                        _source = upd;
-                      } else {
-                        _reference = upd;
-                      }
-                    });
-                  },
-                ),
-                const SizedBox(height: 8),
-              ],
-
-              if (side.columnMode == 'single') ...[
-                _buildColumnDropdown(
-                  label: 'Колонка адреса',
-                  value: cols.contains(side.addressColumn)
-                      ? side.addressColumn
-                      : (cols.isNotEmpty ? cols.first : null),
-                  columns: cols,
-                  onChanged: (c) => setState(() {
-                    final upd = side.copyWith(addressColumn: c);
-                    if (isSource) {
-                      _source = upd;
-                    } else {
-                      _reference = upd;
-                    }
-                  }),
-                ),
-              ] else ...[
-                _buildColumnDropdown(
-                  label: 'Город / н.п. (необяз.)',
-                  value: cols.contains(side.localityColumn)
-                      ? side.localityColumn
-                      : null,
-                  columns: cols,
-                  nullable: true,
-                  onChanged: (c) => setState(() {
-                    final upd = side.copyWith(
-                      localityColumn: c,
-                      clearLocalityColumn: c == null,
-                    );
-                    if (isSource) {
-                      _source = upd;
-                    } else {
-                      _reference = upd;
-                    }
-                  }),
-                ),
-                const SizedBox(height: 6),
-                _buildColumnDropdown(
-                  label: 'Улица',
-                  value: cols.contains(side.streetColumn)
-                      ? side.streetColumn
-                      : null,
-                  columns: cols,
-                  nullable: true,
-                  onChanged: (c) => setState(() {
-                    final upd = side.copyWith(
-                      streetColumn: c,
-                      clearStreetColumn: c == null,
-                    );
-                    if (isSource) {
-                      _source = upd;
-                    } else {
-                      _reference = upd;
-                    }
-                  }),
-                ),
-                const SizedBox(height: 6),
-                _buildColumnDropdown(
-                  label: 'Дом / корпус',
-                  value: cols.contains(side.houseColumn)
-                      ? side.houseColumn
-                      : null,
-                  columns: cols,
-                  nullable: true,
-                  onChanged: (c) => setState(() {
-                    final upd = side.copyWith(
-                      houseColumn: c,
-                      clearHouseColumn: c == null,
-                    );
-                    if (isSource) {
-                      _source = upd;
-                    } else {
-                      _reference = upd;
-                    }
-                  }),
-                ),
-              ],
-
-              if (cols.length > 1) ...[
-                const SizedBox(height: 6),
-                _buildColumnDropdown(
-                  label: 'Колонка ФИАС GUID (необязательно)',
-                  value:
-                      cols.contains(side.fiasColumn) ? side.fiasColumn : null,
-                  columns: cols,
-                  nullable: true,
-                  onChanged: (c) => setState(() {
-                    final upd = side.copyWith(
-                      fiasColumn: c,
-                      clearFiasColumn: c == null,
-                    );
-                    if (isSource) {
-                      _source = upd;
-                    } else {
-                      _reference = upd;
-                    }
-                  }),
-                ),
-              ],
-
-              if (sheet.previewRows.isNotEmpty)
-                _buildPreviewTable(cols.take(4).toList(), sheet.previewRows),
-            ],
           ],
         ],
       ),
     );
   }
 
-  Widget _buildColumnDropdown({
-    required String label,
-    required String? value,
-    required List<String> columns,
-    required ValueChanged<String?> onChanged,
-    bool nullable = false,
-  }) {
-    return DropdownButtonFormField<String?>(
-      key: ValueKey('col_${label}_${value}_${columns.join("|")}'),
-      isExpanded: true,
-      initialValue: value,
-      decoration: InputDecoration(
-        labelText: label,
-        border: const OutlineInputBorder(),
-        isDense: true,
-      ),
-      items: [
-        if (nullable)
-          const DropdownMenuItem<String?>(value: null, child: Text('— Не указана —')),
-        for (final c in columns)
-          DropdownMenuItem<String?>(
-            value: c,
-            child: Text(c, overflow: TextOverflow.ellipsis),
-          ),
-      ],
-      onChanged: onChanged,
-    );
-  }
+  Widget _buildPartialEnrichmentBanner(MatcherSessionInfo sess) {
+    final orange = AppTheme.orange(context);
+    final warn = (sess.enrichmentWarning ?? '').trim();
+    final reasonText = warn.isNotEmpty
+        ? warn
+        : 'закончились токены / дневной лимит DaData';
+    final total = sess.enrichedTotal > 0
+        ? sess.enrichedTotal
+        : (sess.enrichedDone + sess.enrichedRemaining);
 
-  Widget _buildPreviewTable(
-    List<String> cols,
-    List<Map<String, dynamic>> rows,
-  ) {
-    return Container(
-      margin: const EdgeInsets.only(top: 10),
-      decoration: BoxDecoration(
-        color: AppTheme.subtleFill(context),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      padding: const EdgeInsets.all(8),
+    return IosGlassCard(
+      key: const ValueKey('partial_enrichment_banner'),
+      padding: const EdgeInsets.all(14),
+      tintColor: orange,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Превью (первые 5 строк)',
-            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.warning_amber_rounded, color: orange, size: 22),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Проверено ${sess.enrichedDone} из $total спорных строк. '
+                  'Остановлено: $reasonText. Уже найденные ответы сохранены.',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13.5,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 4),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: DataTable(
-              headingRowHeight: 28,
-              dataRowMinHeight: 24,
-              dataRowMaxHeight: 32,
-              columnSpacing: 14,
-              horizontalMargin: 6,
-              columns: [
-                for (final c in cols)
-                  DataColumn(
-                    label: Text(
-                      c,
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (sess.enrichedRemaining > 0)
+                FilledButton.icon(
+                  key: const ValueKey('resume_enrichment_btn'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: orange,
+                    foregroundColor: Colors.white,
                   ),
-              ],
-              rows: [
-                for (final r in rows.take(5))
-                  DataRow(
-                    cells: [
-                      for (final c in cols)
-                        DataCell(
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 220),
-                            child: Text(
-                              '${r[c] ?? ''}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 11.5),
-                            ),
-                          ),
-                        ),
-                    ],
+                  onPressed: () {
+                    if (sess.enrichmentProvider == 'llm' ||
+                        sess.enrichmentProvider == 'dadata') {
+                      _openLaunchConfirmDialog(sess.enrichmentProvider);
+                    } else {
+                      _openAiOrDaDataPicker();
+                    }
+                  },
+                  icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                  label: Text(
+                    'Продолжить оставшиеся (${sess.enrichedRemaining})',
                   ),
-              ],
-            ),
+                ),
+              OutlinedButton.icon(
+                key: const ValueKey('dismiss_partial_banner_btn'),
+                onPressed: () {
+                  setState(() {
+                    _dismissedPartialBanner = true;
+                    _resultsFilter = 'DISPUTED';
+                    _resultsPage = 0;
+                  });
+                  _loadResultsItems();
+                },
+                icon: const Icon(Icons.edit_outlined, size: 16),
+                label: const Text('Разобрать вручную'),
+              ),
+            ],
           ),
         ],
       ),
     );
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ВКЛАДКА 2: KPI-сводка, динамические пороги SQLite, Cost Guard и список
-  // ═══════════════════════════════════════════════════════════════════════════
+  Widget _buildRecentSessionTile(
+    MatcherSessionInfo s,
+    Color accent,
+    Color green,
+  ) {
+    final st = s.stats;
+    final resolved =
+        (st.disputedInitial - st.disputedRemaining).clamp(0, st.disputedInitial);
+    final frac =
+        st.disputedInitial > 0 ? resolved / st.disputedInitial : 1.0;
+    final dtStr = _formatSessionDate(s.createdAt);
 
-  Widget _buildResultsTab() {
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      title: Text(
+        '${s.sourceLabel} → ${s.referenceLabel}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+      ),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: 5),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${dtStr.isNotEmpty ? '$dtStr · ' : ''}'
+              '${st.disputedInitial > 0 ? 'Проверено $resolved из ${st.disputedInitial}' : 'Все адреса разобраны'} · '
+              'Всего: ${st.total}',
+              style: const TextStyle(fontSize: 12),
+            ),
+            const SizedBox(height: 5),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: frac,
+                minHeight: 4,
+                color: st.disputedRemaining == 0 ? green : accent,
+              ),
+            ),
+          ],
+        ),
+      ),
+      trailing: FilledButton.tonal(
+        onPressed: () => _openExistingSession(s),
+        child: const Text('Продолжить'),
+      ),
+      onTap: () => _openExistingSession(s),
+    );
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // ШАГ 2: Проверка и редактирование (единое рабочее пространство)
+  // ═════════════════════════════════════════════════════════════════════════
+
+  Widget _buildStep2Review() {
     final sess = _session;
     if (sess == null) {
-      return const Center(
-        child: Text(
-            'Сначала настройте и запустите сравнение на вкладке «Настройка»'),
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('Сначала выберите списки и запустите сравнение'),
+            const SizedBox(height: 12),
+            FilledButton.tonal(
+              onPressed: () => setState(() => _currentStep = 0),
+              child: const Text('Перейти к Шагу 1'),
+            ),
+          ],
+        ),
       );
     }
 
     final st = sess.stats;
     final width = MediaQuery.sizeOf(context).width;
     final isWide = width >= 960;
-    final allVisibleIds = _resultsItems.map((e) => e.rowIndex).toSet();
-    final allVisibleSelected = allVisibleIds.isNotEmpty &&
-        allVisibleIds.every(_selectedRowIds.contains);
+    final green = AppTheme.green(context);
+    final accent = AppTheme.accent(context);
+    final showSplitDrawer =
+        isWide && _reviewViewMode == 'table' && _quickEditItem != null;
 
     return Focus(
-      onKeyEvent: _handleResultsKeyEvent,
-      child: Row(
+      focusNode: _workspaceFocusNode,
+      onKeyEvent: _handleStep2KeyEvent,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: () {
+          if (_isEditingTextField()) {
+            _workspaceFocusNode.requestFocus();
+          }
+        },
+        child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(
@@ -3031,1187 +2591,702 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
               controller: _resultsScrollCtrl,
               padding: EdgeInsets.symmetric(
                 horizontal: AppTheme.pageHorizontalPadding(width),
-                vertical: 16,
+                vertical: 14,
               ),
               children: [
-                // Заголовок сессии + Undo/Redo + переход к модерации/экспорту
-                IosGlassCard(
-                  padding: const EdgeInsets.all(14),
-                  child: Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '${sess.sourceLabel}  →  ${sess.referenceLabel}',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 15,
+                if (sess.isRunning) ...[
+                  _buildRunningBanner(sess),
+                  const SizedBox(height: 12),
+                ],
+
+                // Оранжевый баннер частичного обогащения (кончились токены / лимит DaData / квота)
+                if (sess.isCompleted &&
+                    sess.hasPartialEnrichment &&
+                    !_dismissedPartialBanner) ...[
+                  _buildPartialEnrichmentBanner(sess),
+                  const SizedBox(height: 12),
+                ],
+
+                // Зелёный баннер готовности, когда все спорные разобраны
+                if (sess.isCompleted && st.disputedRemaining == 0) ...[
+                  IosGlassCard(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 12),
+                    tintColor: green,
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.check_circle_rounded,
+                                color: green, size: 22),
+                            const SizedBox(width: 8),
+                            const Flexible(
+                              child: Text(
+                                'Все спорные адреса разобраны — можно скачивать итоговый Excel',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13.5,
+                                ),
+                              ),
                             ),
+                          ],
+                        ),
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: green,
+                            foregroundColor: Colors.white,
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Осталось проверить спорных: ${st.disputedRemaining} из ${st.disputedInitial} '
-                            '· Клик по любой строке открывает редактирование',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: st.disputedRemaining > 0
-                                  ? AppTheme.orange(context)
-                                  : AppTheme.green(context),
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          IconButton(
-                            onPressed: st.canUndo ? _undoLastDecision : null,
-                            icon: const Icon(Icons.undo_rounded, size: 20),
-                            tooltip: 'Отменить (Ctrl+Z)',
-                          ),
-                          IconButton(
-                            onPressed: st.canRedo ? _redoLastDecision : null,
-                            icon: const Icon(Icons.redo_rounded, size: 20),
-                            tooltip: 'Повторить (Ctrl+Shift+Z)',
-                          ),
-                          if (st.disputedRemaining > 0)
-                            FilledButton.icon(
-                              onPressed: () => _tabController.animateTo(2),
-                              icon:
-                                  const Icon(Icons.fact_check_rounded, size: 18),
-                              label: Text('Разобрать (${st.disputedRemaining})'),
-                            )
-                          else
-                            FilledButton.icon(
-                              onPressed: _exporting ? null : _exportXlsx,
-                              icon:
-                                  const Icon(Icons.download_rounded, size: 18),
-                              label: const Text('Скачать .xlsx'),
-                            ),
-                        ],
-                      ),
-                    ],
+                          onPressed: () => setState(() => _currentStep = 2),
+                          icon: const Icon(Icons.download_rounded, size: 17),
+                          label: const Text('Перейти к скачиванию'),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
+                  const SizedBox(height: 12),
+                ],
 
-                // KPI-карточки
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    _kpiTile('Всего', st.total, AppTheme.accent(context), 'all'),
-                    _kpiTile(
-                        'Автоматически', st.auto, AppTheme.green(context), 'AUTO'),
-                    _kpiTile('Спорные', st.disputedRemaining,
-                        AppTheme.orange(context), 'DISPUTED'),
-                    _kpiTile('Вручную', st.manual, Colors.indigo, 'MANUAL'),
-                    if (st.customText > 0)
-                      _kpiTile(
-                          'Свой текст', st.customText, Colors.blue, 'CUSTOM_TEXT'),
-                    _kpiTile(
-                        'Не найдено', st.notFound, AppTheme.red(context), 'NOT_FOUND'),
-                    _kpiTile('Нет адреса', st.noAddressData, Colors.blueGrey,
-                        'NO_ADDRESS_DATA'),
-                    if (st.collisionRowsCount > 0)
-                      _kpiTile(
-                        'Коллизии N-к-1',
-                        st.collisionRowsCount,
-                        Colors.amber.shade800,
-                        'COLLISIONS',
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-
-                // Гистограмма скоров + Мгновенные динамические пороги из SQLite
+                // Верхняя панель: название сессии + Undo/Redo + Проверить через ИИ/DaData
                 IosGlassCard(
-                  padding: const EdgeInsets.all(14),
+                  padding: const EdgeInsets.all(12),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Wrap(
                         alignment: WrapAlignment.spaceBetween,
                         crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 8,
+                        spacing: 10,
+                        runSpacing: 8,
                         children: [
-                          const Text(
-                            'Динамические пороги (мгновенно из SQLite)',
-                            style: TextStyle(
-                                fontWeight: FontWeight.w700, fontSize: 14),
+                          Text(
+                            '${sess.sourceLabel}  →  ${sess.referenceLabel}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14.5,
+                            ),
                           ),
                           Wrap(
-                            spacing: 4,
+                            spacing: 6,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              TextButton.icon(
-                                onPressed: () => _openCostGuardDialog('llm'),
-                                icon: const Icon(Icons.auto_awesome_rounded,
-                                    size: 16),
-                                label: const Text('Арбитраж LLM'),
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                onPressed:
+                                    st.canUndo ? _undoLastDecision : null,
+                                icon:
+                                    const Icon(Icons.undo_rounded, size: 16),
+                                label: const Text('Отменить'),
                               ),
-                              TextButton.icon(
-                                onPressed: () => _openCostGuardDialog('dadata'),
-                                icon: const Icon(Icons.public_rounded, size: 16),
-                                label: const Text('DaData'),
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                onPressed:
+                                    st.canRedo ? _redoLastDecision : null,
+                                icon:
+                                    const Icon(Icons.redo_rounded, size: 16),
+                                label: const Text('Повторить'),
                               ),
+                              if (st.disputedRemaining > 0 &&
+                                  _hasAnyIntegrationConfigured)
+                                FilledButton.tonalIcon(
+                                  style: FilledButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  onPressed: _openAiOrDaDataPicker,
+                                  icon: const Icon(Icons.auto_awesome_rounded,
+                                      size: 16),
+                                  label: const Text(
+                                    'Проверить спорные через ИИ / DaData',
+                                  ),
+                                ),
                             ],
                           ),
                         ],
                       ),
-                      const SizedBox(height: 8),
-                      ScoreHistogramBar(
-                        buckets: st.scoreHistogram,
-                        autoThreshold: _autoThreshold,
-                        reviewThreshold: _reviewThreshold,
-                      ),
-                      _buildSliderRow(
-                        label: 'Порог автопривязки',
-                        value: _autoThreshold,
-                        min: 70,
-                        max: 100,
-                        divisions: 30,
-                        suffix: '%',
-                        onChanged: (v) {
-                          setState(() => _autoThreshold = v);
-                          _scheduleReclassify();
-                        },
-                      ),
-                      _buildSliderRow(
-                        label: 'Нижний порог отсечения',
-                        value: _reviewThreshold,
-                        min: 30,
-                        max: 95,
-                        divisions: 65,
-                        suffix: '%',
-                        onChanged: (v) {
-                          setState(() => _reviewThreshold = v);
-                          _scheduleReclassify();
-                        },
-                      ),
-                      _buildSliderRow(
-                        label: 'Минимальный отрыв от 2-го варианта (margin)',
-                        value: _minMargin,
-                        min: 0,
-                        max: 30,
-                        divisions: 30,
-                        suffix: '%',
-                        onChanged: (v) {
-                          setState(() => _minMargin = v);
-                          _scheduleReclassify();
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 14),
+                      const SizedBox(height: 10),
 
-                // Фильтр, поиск и мультивыбор
-                Row(
-                  children: [
-                    Checkbox(
-                      value: allVisibleSelected,
-                      onChanged: _resultsItems.isEmpty
-                          ? null
-                          : (checked) {
+                      // Полоска фильтров-вкладок со счётчиками
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            _filterPill(
+                              key: 'DISPUTED',
+                              label: 'Нужно проверить',
+                              count: st.disputedRemaining,
+                              color: AppTheme.orange(context),
+                            ),
+                            _filterPill(
+                              key: 'all',
+                              label: 'Все',
+                              count: st.total,
+                              color: accent,
+                            ),
+                            _filterPill(
+                              key: 'AUTO',
+                              label: 'Совпали автоматически',
+                              count: st.auto,
+                              color: green,
+                            ),
+                            _filterPill(
+                              key: 'MANUAL',
+                              label: 'Исправлено вручную',
+                              count: st.manual,
+                              color: accent,
+                            ),
+                            if (st.customText > 0)
+                              _filterPill(
+                                key: 'CUSTOM_TEXT',
+                                label: 'Вписано вручную',
+                                count: st.customText,
+                                color: accent,
+                              ),
+                            _filterPill(
+                              key: 'NOT_FOUND',
+                              label: 'Не найдено',
+                              count: st.notFound,
+                              color: AppTheme.red(context),
+                            ),
+                            if (st.noAddressData > 0)
+                              _filterPill(
+                                key: 'NO_ADDRESS_DATA',
+                                label: 'Не похоже на адрес',
+                                count: st.noAddressData,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                              ),
+                            if (st.collisionRowsCount > 0)
+                              _filterPill(
+                                key: 'COLLISIONS',
+                                label: 'Несколько строк на один адрес',
+                                count: st.collisionRowsCount,
+                                color: AppTheme.orange(context),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+
+                      // Поиск + Переключатель вида + кнопка «Точность: 95% ▾»
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: isWide ? 320 : double.infinity,
+                            child: TextField(
+                              controller: _resultsSearchCtrl,
+                              decoration: InputDecoration(
+                                hintText: 'Поиск по адресу...',
+                                prefixIcon: const Icon(Icons.search_rounded,
+                                    size: 19),
+                                suffixIcon: _resultsQuery.isNotEmpty
+                                    ? IconButton(
+                                        icon: const Icon(Icons.clear_rounded,
+                                            size: 17),
+                                        onPressed: () {
+                                          _resultsSearchCtrl.clear();
+                                          setState(() {
+                                            _resultsQuery = '';
+                                            _resultsPage = 0;
+                                          });
+                                          _loadResultsItems();
+                                        },
+                                      )
+                                    : null,
+                                isDense: true,
+                              ),
+                              onChanged: (v) {
+                                setState(() {
+                                  _resultsQuery = v;
+                                  _resultsPage = 0;
+                                });
+                                _loadResultsItems();
+                              },
+                            ),
+                          ),
+                          SegmentedButton<String>(
+                            segments: const [
+                              ButtonSegment(
+                                value: 'table',
+                                icon: Icon(Icons.table_rows_outlined, size: 15),
+                                label: Text('Таблица'),
+                              ),
+                              ButtonSegment(
+                                value: 'card',
+                                icon: Icon(Icons.view_agenda_outlined, size: 15),
+                                label: Text('Карточки'),
+                              ),
+                              ButtonSegment(
+                                value: 'groups',
+                                icon: Icon(Icons.workspaces_outline, size: 15),
+                                label: Text('По улицам'),
+                              ),
+                            ],
+                            selected: {_reviewViewMode},
+                            onSelectionChanged: (s) {
                               setState(() {
-                                if (checked == true) {
-                                  _selectedRowIds.addAll(allVisibleIds);
-                                } else {
-                                  _selectedRowIds.removeAll(allVisibleIds);
+                                _reviewViewMode = s.first;
+                                if (_reviewViewMode != 'table') {
+                                  _quickEditItem = null;
                                 }
                               });
-                            },
-                    ),
-                    Expanded(
-                      child: TextField(
-                        controller: _resultsSearchCtrl,
-                        decoration: InputDecoration(
-                          hintText: 'Поиск по адресу, эталону или пояснению...',
-                          prefixIcon: const Icon(Icons.search_rounded),
-                          suffixIcon: _resultsQuery.isNotEmpty
-                              ? IconButton(
-                                  icon: const Icon(Icons.clear_rounded),
-                                  onPressed: () {
-                                    _resultsSearchCtrl.clear();
-                                    setState(() {
-                                      _resultsQuery = '';
-                                      _resultsPage = 0;
-                                    });
-                                    _loadResultsItems();
-                                  },
-                                )
-                              : null,
-                          border: const OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                        onChanged: (v) {
-                          setState(() {
-                            _resultsQuery = v;
-                            _resultsPage = 0;
-                          });
-                          _loadResultsItems();
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      '${_resultsItems.length} / $_resultsTotal',
-                      style: const TextStyle(
-                          fontSize: 12.5, fontWeight: FontWeight.w600),
-                    ),
-                  ],
-                ),
-
-                // Панель массовых операций (Bulk Actions)
-                if (_selectedRowIds.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  IosGlassCard(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 8),
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          'Выбрано: ${_selectedRowIds.length}',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 13,
-                          ),
-                        ),
-                        FilledButton.tonalIcon(
-                          onPressed: () => _runBulkAction('ACCEPT_TOP1'),
-                          icon: const Icon(Icons.done_all_rounded, size: 16),
-                          label: const Text('Принять Top-1'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: () => _runBulkAction('MARK_NOT_FOUND'),
-                          icon: Icon(Icons.close_rounded,
-                              size: 16, color: AppTheme.red(context)),
-                          label: Text(
-                            'Не найдено',
-                            style: TextStyle(color: AppTheme.red(context)),
-                          ),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: () => _runBulkAction('RESET_AUTO'),
-                          icon: const Icon(Icons.restore_rounded, size: 16),
-                          label: const Text('Сбросить правки'),
-                        ),
-                        TextButton(
-                          onPressed: () =>
-                              setState(() => _selectedRowIds.clear()),
-                          child: const Text('Снять выделение'),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 10),
-
-                if (_loadingResults)
-                  const Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Center(child: CircularProgressIndicator()),
-                  )
-                else
-                  IosGlassCard(
-                    child: Column(
-                      children: [
-                        if (_resultsItems.isEmpty)
-                          const Padding(
-                            padding: EdgeInsets.all(24),
-                            child: Text('Нет записей по выбранному фильтру'),
-                          ),
-                        for (int i = 0; i < _resultsItems.length; i++) ...[
-                          _buildResultListTile(_resultsItems[i]),
-                          if (i < _resultsItems.length - 1)
-                            const Divider(height: 1),
-                        ],
-                      ],
-                    ),
-                  ),
-                if (_resultsTotal > _resultsPageSize) ...[
-                  const SizedBox(height: 10),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      OutlinedButton.icon(
-                        onPressed: _resultsPage > 0
-                            ? () {
-                                setState(() => _resultsPage--);
-                                _loadResultsItems();
+                              if (_reviewViewMode == 'card') {
+                                _workspaceFocusNode.requestFocus();
                               }
-                            : null,
-                        icon: const Icon(Icons.chevron_left_rounded, size: 18),
-                        label: const Text('Назад'),
+                            },
+                          ),
+                          OutlinedButton.icon(
+                            key: const ValueKey('toggle_threshold_panel_btn'),
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            onPressed: () => setState(
+                              () => _showThresholdPanel = !_showThresholdPanel,
+                            ),
+                            icon: const Icon(Icons.tune_rounded, size: 16),
+                            label: Text(
+                              'Точность: ${_autoThreshold.toStringAsFixed(0)}% ${_showThresholdPanel ? '▴' : '▾'}',
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 12),
-                      Text(
-                        'Стр. ${_resultsPage + 1} из ${(_resultsTotal / _resultsPageSize).ceil()}',
-                        style: const TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.w600),
-                      ),
-                      const SizedBox(width: 12),
-                      OutlinedButton.icon(
-                        onPressed:
-                            (_resultsPage + 1) * _resultsPageSize < _resultsTotal
-                                ? () {
-                                    setState(() => _resultsPage++);
-                                    _loadResultsItems();
-                                  }
-                                : null,
-                        icon: const Icon(Icons.chevron_right_rounded, size: 18),
-                        label: const Text('Вперёд'),
-                      ),
+
+                      // Раскрываемая панель ползунков точности + гистограмма
+                      if (_showThresholdPanel) ...[
+                        const SizedBox(height: 12),
+                        const Divider(height: 1),
+                        const SizedBox(height: 10),
+                        ScoreHistogramBar(
+                          buckets: st.scoreHistogram,
+                          autoThreshold: _autoThreshold,
+                          reviewThreshold: _reviewThreshold,
+                        ),
+                        _buildSliderRow(
+                          label: 'Автоматическое совпадение',
+                          value: _autoThreshold,
+                          min: 70,
+                          max: 100,
+                          divisions: 30,
+                          suffix: '%',
+                          onChanged: (v) {
+                            setState(() => _autoThreshold = v);
+                            _scheduleReclassify();
+                          },
+                        ),
+                        _buildSliderRow(
+                          label: 'Нижняя граница поиска вариантов',
+                          value: _reviewThreshold,
+                          min: 30,
+                          max: 95,
+                          divisions: 65,
+                          suffix: '%',
+                          onChanged: (v) {
+                            setState(() => _reviewThreshold = v);
+                            _scheduleReclassify();
+                          },
+                        ),
+                        _buildSliderRow(
+                          label: 'Запас уверенности перед вторым вариантом',
+                          value: _minMargin,
+                          min: 0,
+                          max: 30,
+                          divisions: 30,
+                          suffix: '%',
+                          onChanged: (v) {
+                            setState(() => _minMargin = v);
+                            _scheduleReclassify();
+                          },
+                        ),
+                      ],
                     ],
                   ),
-                ],
-                const SizedBox(height: 28),
+                ),
+                const SizedBox(height: 12),
+
+                // Контент выбранного вида: Таблица / Карточки / По улицам
+                if (_reviewViewMode == 'table')
+                  _buildTableView()
+                else if (_reviewViewMode == 'card')
+                  _buildCardView()
+                else
+                  _buildStreetGroupsView(),
+
+                const SizedBox(height: 24),
               ],
             ),
           ),
 
-          // Правая боковая панель быстрого редактирования на широком экране (без потери скролла)
-          if (isWide && _quickEditItem != null) ...[
-            const VerticalDivider(width: 1),
-            SizedBox(
-              width: 420,
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(12),
-                child: QuickEditRowPanel(
-                  item: _quickEditItem!,
-                  onClose: () => setState(() => _quickEditItem = null),
-                  onSaveAction: ({
-                    required String action,
-                    int? refIndex,
-                    String? customText,
-                    String? comment,
-                    bool applyToStreet = false,
-                  }) =>
-                      _handleQuickEditSave(
-                    item: _quickEditItem!,
-                    action: action,
-                    refIndex: refIndex,
-                    customText: customText,
-                    comment: comment,
-                    applyToStreet: applyToStreet,
+          // Split View справа на широком экране (440px, без сброса скролла!)
+          if (showSplitDrawer)
+            Container(
+              width: 440,
+              decoration: BoxDecoration(
+                border: Border(
+                  left: BorderSide(
+                    color: AppTheme.glassBorder(context),
+                    width: 0.75,
                   ),
-                  onRequery: (q) =>
-                      _handleQuickEditRequery(_quickEditItem!.rowIndex, q),
-                  onSearchReference: (q) => ref
-                      .read(addressMatcherServiceProvider)
-                      .searchReference(
-                        sessionId: sess.sessionId,
-                        query: q,
-                        limit: 25,
+                ),
+              ),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(12, 14, 14, 24),
+                child: Builder(
+                  builder: (_) {
+                    final cur = _quickEditItem!;
+                    final idx = _resultsItems
+                        .indexWhere((e) => e.rowIndex == cur.rowIndex);
+                    return QuickEditRowPanel(
+                      item: cur,
+                      streetPeersCount: _streetPeersCountFor(cur),
+                      onClose: () => setState(() => _quickEditItem = null),
+                      onPrev: idx > 0 ? () => _navigateQuickEdit(-1) : null,
+                      onNext: idx >= 0 && idx < _resultsItems.length - 1
+                          ? () => _navigateQuickEdit(1)
+                          : null,
+                      onSaveAction: ({
+                        required String action,
+                        int? refIndex,
+                        String? customText,
+                        String? comment,
+                        bool applyToStreet = false,
+                      }) =>
+                          _handleQuickEditSave(
+                        item: cur,
+                        action: action,
+                        refIndex: refIndex,
+                        customText: customText,
+                        comment: comment,
+                        applyToStreet: applyToStreet,
                       ),
+                      onRequery: (q) => _handleQuickEditRequery(cur.rowIndex, q),
+                      onSearchReference: (q) => ref
+                          .read(addressMatcherServiceProvider)
+                          .searchReference(
+                            sessionId: sess.sessionId,
+                            query: q,
+                            limit: 25,
+                          ),
+                    );
+                  },
                 ),
               ),
             ),
-          ],
         ],
       ),
-    );
-  }
-
-  Widget _kpiTile(String label, int count, Color color, String filterKey) {
-    final selected = _resultsFilter == filterKey;
-    return InkWell(
-      borderRadius: BorderRadius.circular(14),
-      onTap: () {
-        setState(() {
-          _resultsFilter = filterKey;
-          _resultsPage = 0;
-        });
-        _loadResultsItems();
-      },
-      child: Container(
-        width: 148,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: selected
-              ? color.withAlpha(35)
-              : Theme.of(context).colorScheme.surface,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: selected ? color : AppTheme.glassBorder(context),
-            width: selected ? 1.5 : 0.75,
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '$count',
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w800,
-                color: color,
-              ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
-            ),
-          ],
-        ),
       ),
     );
   }
 
-  Widget _buildResultListTile(MatcherRowItem item) {
-    final stColor = _statusColor(item.effectiveStatus);
-    final isChecked = _selectedRowIds.contains(item.rowIndex);
-    final isEditing = _quickEditItem?.rowIndex == item.rowIndex;
-
-    return ListTile(
-      dense: true,
-      selected: isEditing,
-      selectedTileColor: AppTheme.accent(context).withAlpha(22),
-      leading: Checkbox(
-        value: isChecked,
-        onChanged: (v) {
+  Widget _filterPill({
+    required String key,
+    required String label,
+    required int count,
+    required Color color,
+  }) {
+    final active = _resultsFilter == key;
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: ChoiceChip(
+        selected: active,
+        selectedColor: color.withAlpha(38),
+        side: BorderSide(
+          color: active ? color.withAlpha(140) : AppTheme.glassBorder(context),
+          width: active ? 1.1 : 0.75,
+        ),
+        label: Text(
+          '$label ($count)',
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+            color: active
+                ? color
+                : Theme.of(context).colorScheme.onSurface.withAlpha(205),
+          ),
+        ),
+        onSelected: (_) {
           setState(() {
-            if (v == true) {
-              _selectedRowIds.add(item.rowIndex);
-            } else {
-              _selectedRowIds.remove(item.rowIndex);
-            }
+            _resultsFilter = key;
+            _resultsPage = 0;
+            _selectedRowIds.clear();
           });
+          _loadResultsItems();
         },
       ),
-      title: Text(
-        item.rawAddress,
-        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
-      ),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (item.effectiveRefRaw != null && item.effectiveRefRaw!.isNotEmpty)
-            Text(
-              '${item.effectiveStatus == 'CUSTOM_TEXT' ? '✎ ' : '→ '}${item.effectiveRefRaw}',
-              style: TextStyle(
-                color: item.effectiveStatus == 'CUSTOM_TEXT'
-                    ? Colors.blue
-                    : AppTheme.accent(context),
-                fontWeight: FontWeight.w500,
-                fontSize: 12.5,
-              ),
-            ),
-          if (item.llmRelation != null && item.llmRelation!.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 3),
-              child: LlmRelationChip(relation: item.llmRelation!),
-            ),
-          if (item.manualComment.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Text(
-                '💬 ${item.manualComment}',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: AppTheme.accent(context),
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          if (item.reason.isNotEmpty)
-            Text(
-              item.reason,
-              style: TextStyle(
-                fontSize: 11.5,
-                color: Theme.of(context).colorScheme.onSurface.withAlpha(160),
-              ),
-            ),
-        ],
-      ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: stColor.withAlpha(30),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  '${_statusLabelRu(item.effectiveStatus)} ${item.confidence > 0 ? '${item.confidence.toStringAsFixed(0)}%' : ''}',
-                  style: TextStyle(
-                    color: stColor,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              if (item.collisionCount > 1)
-                Padding(
-                  padding: const EdgeInsets.only(top: 3),
-                  child: Text(
-                    '⚠️ Привязок: ${item.collisionCount}',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      color: AppTheme.orange(context),
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          IconButton(
-            icon: const Icon(Icons.edit_outlined, size: 18),
-            tooltip: 'Изменить строку',
-            onPressed: () => _openQuickEdit(item),
-          ),
-        ],
-      ),
-      onTap: () => _openQuickEdit(item),
     );
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ВКЛАДКА 3: Human-in-the-loop модерация спорных адресов (Карточка / Таблица)
-  // ═══════════════════════════════════════════════════════════════════════════
+  Widget _buildTableView() {
+    final allVisibleIds = _resultsItems.map((e) => e.rowIndex).toSet();
+    final allVisibleSelected = allVisibleIds.isNotEmpty &&
+        allVisibleIds.every(_selectedRowIds.contains);
+    final totalPages = (_resultsTotal / _resultsPageSize).ceil().clamp(1, 9999);
 
-  Widget _buildModerationTab() {
-    final sess = _session;
-    if (sess == null || !sess.isCompleted) {
-      return const Center(
-        child: Text('Запустите сравнение, чтобы разобрать спорные строки'),
-      );
-    }
-
-    if (_loadingModeration) {
-      return const Center(child: CircularProgressIndicator());
-    }
-
-    if (_moderationQueue.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.verified_rounded,
-                size: 64,
-                color: AppTheme.green(context),
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                'Все спорные адреса разобраны!',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                alignment: WrapAlignment.center,
-                children: [
-                  if (sess.stats.canUndo)
-                    OutlinedButton.icon(
-                      onPressed: _undoLastDecision,
-                      icon: const Icon(Icons.undo_rounded),
-                      label: const Text('Отменить последнее (Ctrl+Z)'),
-                    ),
-                  if (sess.stats.canRedo)
-                    OutlinedButton.icon(
-                      onPressed: _redoLastDecision,
-                      icon: const Icon(Icons.redo_rounded),
-                      label: const Text('Повторить (Ctrl+Shift+Z)'),
-                    ),
-                  FilledButton.icon(
-                    onPressed: _exporting ? null : _exportXlsx,
-                    icon: const Icon(Icons.download_rounded),
-                    label: const Text('Скачать результат (.xlsx)'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    final current = _moderationQueue[_moderationIndex];
-    final width = MediaQuery.sizeOf(context).width;
-    final isWide = width >= 860;
-
-    return Focus(
-      focusNode: _hitlFocusNode,
-      autofocus: true,
-      onKeyEvent: (node, event) =>
-          _handleModerationKeyEvent(node, event, current),
-      child: GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        onTap: () => _hitlFocusNode.requestFocus(),
-        child: ListView(
-          padding: EdgeInsets.symmetric(
-            horizontal: AppTheme.pageHorizontalPadding(width),
-            vertical: 14,
-          ),
-          children: [
-            // Панель прогресса и переключения Карточка / Таблица / Группы улиц
-            IosGlassCard(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              child: Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 10,
-                runSpacing: 8,
-                children: [
-                  Text(
-                    'Осталось проверить: ${sess.stats.disputedRemaining} из ${sess.stats.disputedInitial} '
-                    '(в очереди: ${_moderationQueue.length})',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 14,
-                    ),
-                  ),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      SegmentedButton<String>(
-                        segments: [
-                          const ButtonSegment(
-                            value: 'card',
-                            label: Text('Карточка'),
-                            icon: Icon(Icons.view_agenda_outlined, size: 16),
-                          ),
-                          const ButtonSegment(
-                            value: 'table',
-                            label: Text('Таблица'),
-                            icon: Icon(Icons.table_rows_outlined, size: 16),
-                          ),
-                          ButtonSegment(
-                            value: 'groups',
-                            label: Text('По улицам (${_streetGroups.length})'),
-                            icon:
-                                const Icon(Icons.folder_copy_outlined, size: 16),
-                          ),
-                        ],
-                        selected: {_hitlViewMode},
-                        onSelectionChanged: (v) =>
-                            setState(() => _hitlViewMode = v.first),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed:
-                            sess.stats.canUndo ? _undoLastDecision : null,
-                        icon: const Icon(Icons.undo_rounded, size: 18),
-                        label: const Text('Отменить'),
-                      ),
-                      IconButton(
-                        onPressed:
-                            sess.stats.canRedo ? _redoLastDecision : null,
-                        icon: const Icon(Icons.redo_rounded, size: 20),
-                        tooltip: 'Повторить (Ctrl+Shift+Z)',
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-
-            if (_hitlViewMode == 'table')
-              _buildModerationTable()
-            else if (_hitlViewMode == 'groups')
-              _buildStreetGroupsView()
-            else ...[
-              // Пошаговая карточка модерации
-              if (isWide)
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(flex: 5, child: _buildSourceAddressPanel(current)),
-                    const SizedBox(width: 14),
-                    Expanded(flex: 7, child: _buildCandidatesPanel(current)),
-                  ],
-                )
-              else ...[
-                _buildSourceAddressPanel(current),
-                const SizedBox(height: 12),
-                _buildCandidatesPanel(current),
-              ],
-              const SizedBox(height: 10),
-              Center(
-                child: Text(
-                  'Горячие клавиши: 1/2/3 — выбрать кандидата · 0 — не найдено · S / Space / → — пропустить · Ctrl+Z / Ctrl+Shift+Z — отмена/повтор',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            ],
-            const SizedBox(height: 28),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSourceAddressPanel(MatcherRowItem item) {
-    final parsed = item.parsed;
-    final aliases = ((parsed['aliases'] as List?) ?? const []).join(' / ');
-    final houseNum = (parsed['house_num'] ?? '').toString();
-    final subCode = (parsed['sub_code'] ?? '').toString();
-    final slashNum = (parsed['slash_num'] ?? '').toString();
-    final streetKind = (parsed['street_kind'] ?? '').toString();
-    final locality = (parsed['locality'] ?? '').toString();
-    final poiOrg = (parsed['poi_org'] ?? '').toString();
-
-    return IosGlassCard(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Text(
-                'СТРОКА #${item.rowIndex + 1}',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: AppTheme.accent(context),
-                  letterSpacing: 0.6,
-                ),
-              ),
-              const Spacer(),
-              Text(
-                '${_moderationIndex + 1} / ${_moderationQueue.length}',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(150),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          SelectableText(
-            item.rawAddress,
-            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-          ),
-          if (item.workingQuery != null &&
-              item.workingQuery!.isNotEmpty &&
-              item.workingQuery != item.rawAddress) ...[
-            const SizedBox(height: 4),
-            Text(
-              'Рабочий запрос перепоиска: ${item.workingQuery}',
-              style: TextStyle(
-                fontSize: 12,
-                color: AppTheme.accent(context),
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-          if (item.llmRelation != null && item.llmRelation!.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            LlmRelationChip(relation: item.llmRelation!),
-          ],
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              if (locality.isNotEmpty) _parsedChip('Н.п.: $locality', Colors.teal),
-              if (streetKind.isNotEmpty && streetKind != 'other')
-                _parsedChip('Тип: $streetKind', Colors.indigo),
-              if (aliases.isNotEmpty)
-                _parsedChip('Улица: $aliases', AppTheme.accent(context)),
-              if (houseNum.isNotEmpty) _parsedChip('Дом: $houseNum', Colors.deepPurple),
-              if (subCode.isNotEmpty) _parsedChip('Корп/Лит: $subCode', Colors.orange),
-              if (slashNum.isNotEmpty) _parsedChip('Дробь: /$slashNum', Colors.brown),
-              if (poiOrg.isNotEmpty) _parsedChip('Орг.: $poiOrg', Colors.pink),
-            ],
-          ),
-          if (item.reason.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: AppTheme.orange(context).withAlpha(24),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Text(
-                'Причина проверки: ${item.reason}',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: AppTheme.orange(context),
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-          const SizedBox(height: 14),
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            controlAffinity: ListTileControlAffinity.leading,
-            value: _applyToStreet,
-            onChanged: (v) => setState(() => _applyToStreet = v ?? false),
-            title: const Text(
-              'Запомнить соответствие улиц и применить ко всем похожим строкам',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-            ),
-            subtitle: const Text(
-              'Сохранит правило в SQLite и закроет другие дома этой улицы с тем же номером/корпусом',
-              style: TextStyle(fontSize: 11.5),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OutlinedButton.icon(
-                onPressed: _submittingDecision
-                    ? null
-                    : () => _submitDecision(item: item, action: 'not_found'),
-                icon: Icon(Icons.close_rounded, color: AppTheme.red(context)),
-                label: Text(
-                  'Ни один не подходит [0]',
-                  style: TextStyle(color: AppTheme.red(context)),
-                ),
-              ),
-              OutlinedButton.icon(
-                onPressed: _submittingDecision
-                    ? null
-                    : () => _submitDecision(item: item, action: 'skip'),
-                icon: const Icon(Icons.skip_next_rounded),
-                label: const Text('Пропустить [→]'),
-              ),
-              OutlinedButton.icon(
-                onPressed: () => _openQuickEdit(item),
-                icon: const Icon(Icons.edit_note_rounded),
-                label: const Text('Свой текст / Перепоиск'),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCandidatesPanel(MatcherRowItem item) {
-    final cands = item.topCandidates.take(3).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        IosGlassCard(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Лучшие кандидаты из эталона',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-              ),
-              const SizedBox(height: 10),
-              if (cands.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 12),
-                  child: Text(
-                      'Автоматических кандидатов нет — найдите адрес вручную ниже'),
-                ),
-              for (int i = 0; i < cands.length; i++) ...[
-                _buildCandidateTile(item, cands[i], i + 1),
-                if (i < cands.length - 1) const SizedBox(height: 10),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-
-        // Живой поиск по всему эталону
-        IosGlassCard(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Найти вручную по всему эталону',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _manualRefSearchCtrl,
-                decoration: InputDecoration(
-                  hintText: 'Введите улицу или номер дома...',
-                  prefixIcon: const Icon(Icons.search_rounded),
-                  suffixIcon: _searchingRef
-                      ? const Padding(
-                          padding: EdgeInsets.all(10),
-                          child: SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        )
-                      : null,
-                  border: const OutlineInputBorder(),
-                  isDense: true,
-                ),
-                onChanged: _onManualRefSearchChanged,
-              ),
-              if (_manualRefResults.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 220),
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: _manualRefResults.length,
-                    separatorBuilder: (_, __) => const Divider(height: 1),
-                    itemBuilder: (_, idx) {
-                      final refItem = _manualRefResults[idx];
-                      return ListTile(
-                        dense: true,
-                        title: Text(
-                          refItem.refRaw,
-                          style: const TextStyle(fontSize: 13),
-                        ),
-                        trailing: FilledButton.tonal(
-                          onPressed: _submittingDecision
-                              ? null
-                              : () => _submitDecision(
-                                    item: item,
-                                    action: 'select',
-                                    refIndex: refItem.refIndex,
-                                  ),
-                          child: const Text('Выбрать'),
-                        ),
-                      );
-                    },
+        // Массовые действия (показываются только при выделении строк)
+        if (_selectedRowIds.isNotEmpty) ...[
+          IosGlassCard(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            tintColor: AppTheme.accent(context),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  'Выбрано: ${_selectedRowIds.length}',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
                   ),
                 ),
+                FilledButton.tonalIcon(
+                  onPressed: () => _runBulkAction('ACCEPT_TOP1'),
+                  icon: const Icon(Icons.done_all_rounded, size: 16),
+                  label: const Text('Принять лучший вариант'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => _runBulkAction('MARK_NOT_FOUND'),
+                  icon: Icon(Icons.close_rounded,
+                      size: 16, color: AppTheme.red(context)),
+                  label: Text(
+                    'Не найдено',
+                    style: TextStyle(color: AppTheme.red(context)),
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => _runBulkAction('RESET_AUTO'),
+                  icon: const Icon(Icons.restore_rounded, size: 16),
+                  label: const Text('Вернуть авто-вариант'),
+                ),
+                TextButton(
+                  onPressed: () => setState(() => _selectedRowIds.clear()),
+                  child: const Text('Снять выделение'),
+                ),
               ],
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
+
+        if (_loadingResults)
+          const Padding(
+            padding: EdgeInsets.all(32),
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else if (_resultsItems.isEmpty)
+          IosGlassCard(
+            padding: const EdgeInsets.all(28),
+            child: Center(
+              child: Text(
+                _resultsFilter == 'DISPUTED'
+                    ? 'В списке «Нужно проверить» нет оставшихся адресов'
+                    : 'Ничего не найдено по текущему фильтру',
+                style: TextStyle(
+                  fontSize: 14,
+                  color: Theme.of(context).colorScheme.onSurface.withAlpha(165),
+                ),
+              ),
+            ),
+          )
+        else
+          IosGlassCard(
+            child: Column(
+              children: [
+                // Компактная шапка списка с «Выбрать все» и счётчиком
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  child: Row(
+                    children: [
+                      Checkbox(
+                        visualDensity: VisualDensity.compact,
+                        value: allVisibleSelected,
+                        onChanged: (checked) {
+                          setState(() {
+                            if (checked == true) {
+                              _selectedRowIds.addAll(allVisibleIds);
+                            } else {
+                              _selectedRowIds.removeAll(allVisibleIds);
+                            }
+                          });
+                        },
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Показано ${_resultsItems.length} из $_resultsTotal · клик по строке открывает правку',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .onSurface
+                              .withAlpha(150),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                for (int i = 0; i < _resultsItems.length; i++) ...[
+                  ResultsRowTile(
+                    item: _resultsItems[i],
+                    selected: _selectedRowIds.contains(_resultsItems[i].rowIndex),
+                    activeInDrawer:
+                        _quickEditItem?.rowIndex == _resultsItems[i].rowIndex,
+                    onToggleSelect: (sel) {
+                      setState(() {
+                        if (sel) {
+                          _selectedRowIds.add(_resultsItems[i].rowIndex);
+                        } else {
+                          _selectedRowIds.remove(_resultsItems[i].rowIndex);
+                        }
+                      });
+                    },
+                    onOpenEdit: () => _openQuickEdit(_resultsItems[i]),
+                    onQuickAcceptTop1:
+                        _resultsItems[i].effectiveStatus == 'DISPUTED' &&
+                                _resultsItems[i].topCandidates.isNotEmpty
+                            ? () => _handleQuickEditSave(
+                                  item: _resultsItems[i],
+                                  action: 'PICK_CANDIDATE',
+                                  refIndex: _resultsItems[i]
+                                      .topCandidates
+                                      .first
+                                      .refIndex,
+                                  applyToStreet: false,
+                                )
+                            : null,
+                  ),
+                  if (i < _resultsItems.length - 1) const Divider(height: 1),
+                ],
+              ],
+            ),
+          ),
+
+        if (totalPages > 1) ...[
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              OutlinedButton.icon(
+                onPressed: _resultsPage > 0
+                    ? () {
+                        setState(() => _resultsPage--);
+                        _loadResultsItems();
+                      }
+                    : null,
+                icon: const Icon(Icons.chevron_left_rounded),
+                label: const Text('Назад'),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: Text(
+                  'Страница ${_resultsPage + 1} из $totalPages',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: _resultsPage + 1 < totalPages
+                    ? () {
+                        setState(() => _resultsPage++);
+                        _loadResultsItems();
+                      }
+                    : null,
+                icon: const Icon(Icons.chevron_right_rounded),
+                label: const Text('Вперёд'),
+              ),
             ],
           ),
-        ),
+        ],
       ],
     );
   }
 
-  Widget _buildCandidateTile(
-    MatcherRowItem item,
-    MatcherCandidate cand,
-    int hotkeyNum,
-  ) {
-    final scoreColor = cand.score >= 90
-        ? AppTheme.green(context)
-        : cand.score >= 75
-            ? AppTheme.orange(context)
-            : AppTheme.red(context);
-
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: AppTheme.subtleFill(context),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: hotkeyNum == 1
-              ? AppTheme.accent(context).withAlpha(110)
-              : AppTheme.glassBorder(context),
-        ),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: scoreColor.withAlpha(32),
-              borderRadius: BorderRadius.circular(10),
+  Widget _buildCardView() {
+    if (_loadingModeration) {
+      return const Padding(
+        padding: EdgeInsets.all(32),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (_moderationQueue.isEmpty) {
+      return IosGlassCard(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          children: [
+            Icon(Icons.check_circle_rounded,
+                size: 44, color: AppTheme.green(context)),
+            const SizedBox(height: 10),
+            const Text(
+              'Спорных адресов не осталось!',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
             ),
-            child: Text(
-              '${cand.score.toStringAsFixed(0)}%',
-              style: TextStyle(
-                color: scoreColor,
-                fontWeight: FontWeight.w800,
-                fontSize: 15,
-              ),
+            const SizedBox(height: 10),
+            FilledButton.icon(
+              onPressed: () => setState(() => _currentStep = 2),
+              icon: const Icon(Icons.download_rounded),
+              label: const Text('Перейти к скачиванию Excel'),
             ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                AddressDiffText(
-                  source: item.workingQuery ?? item.rawAddress,
-                  candidate: cand.refRaw,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 14.5,
-                    color: Theme.of(context).colorScheme.onSurface,
-                  ),
-                ),
-                if (cand.structDiffs.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  StructuralDiffChips(structDiffs: cand.structDiffs),
-                ],
-                if (cand.diffReasons.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    children: [
-                      for (final diff in cand.diffReasons)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppTheme.orange(context).withAlpha(28),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            diff,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: AppTheme.orange(context),
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-                if (cand.collisionCount > 0)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(
-                      'Уже привязано к этому эталону: ${cand.collisionCount}',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: AppTheme.orange(context),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          FilledButton(
-            onPressed: _submittingDecision
-                ? null
-                : () => _submitDecision(
-                      item: item,
-                      action: 'select',
-                      refIndex: cand.refIndex,
-                    ),
-            child: Text('Выбрать [$hotkeyNum]'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildModerationTable() {
-    return IosGlassCard(
-      child: Column(
-        children: [
-          for (int i = 0; i < _moderationQueue.length; i++) ...[
-            ListTile(
-              title: Text(
-                _moderationQueue[i].rawAddress,
-                style:
-                    const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
-              ),
-              subtitle: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (_moderationQueue[i].topCandidates.isNotEmpty) ...[
-                    AddressDiffText(
-                      source: _moderationQueue[i].workingQuery ??
-                          _moderationQueue[i].rawAddress,
-                      candidate: _moderationQueue[i].topCandidates.first.refRaw,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: AppTheme.accent(context),
-                      ),
-                    ),
-                    if (_moderationQueue[i]
-                        .topCandidates
-                        .first
-                        .structDiffs
-                        .isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: StructuralDiffChips(
-                          structDiffs:
-                              _moderationQueue[i].topCandidates.first.structDiffs,
-                        ),
-                      ),
-                  ],
-                  Text(
-                    _moderationQueue[i].reason,
-                    style: const TextStyle(fontSize: 11.5),
-                  ),
-                ],
-              ),
-              trailing: Wrap(
-                spacing: 4,
-                children: [
-                  if (_moderationQueue[i].topCandidates.isNotEmpty)
-                    FilledButton.tonal(
-                      onPressed: () => _submitDecision(
-                        item: _moderationQueue[i],
-                        action: 'select',
-                        refIndex: _moderationQueue[i].topCandidates.first.refIndex,
-                      ),
-                      child: const Text('Принять Топ-1'),
-                    ),
-                  IconButton(
-                    icon: const Icon(Icons.edit_outlined, size: 18),
-                    tooltip: 'Быстрое редактирование',
-                    onPressed: () => _openQuickEdit(_moderationQueue[i]),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.open_in_new_rounded, size: 18),
-                    tooltip: 'Открыть карточку',
-                    onPressed: () {
-                      setState(() {
-                        _moderationIndex = i;
-                        _hitlViewMode = 'card';
-                      });
-                    },
-                  ),
-                ],
-              ),
-            ),
-            if (i < _moderationQueue.length - 1) const Divider(height: 1),
           ],
-        ],
+        ),
+      );
+    }
+
+    final idx = _moderationIndex.clamp(0, _moderationQueue.length - 1);
+    final current = _moderationQueue[idx];
+
+    return ModerationCardView(
+      item: current,
+      currentIndex: idx,
+      totalCount: _moderationQueue.length,
+      submitting: _submittingDecision,
+      applyToStreet: _applyToStreet,
+      onApplyToStreetChanged: (v) => setState(() => _applyToStreet = v),
+      manualSearchCtrl: _manualRefSearchCtrl,
+      manualSearchResults: _manualRefResults,
+      searchingRef: _searchingRef,
+      onSearchChanged: _onManualRefSearchChanged,
+      onPickCandidate: (refIdx) => _submitDecision(
+        item: current,
+        action: 'select',
+        refIndex: refIdx,
       ),
+      onNotFound: () => _submitDecision(item: current, action: 'not_found'),
+      onSkip: () => _submitDecision(item: current, action: 'skip'),
+      onOpenManualEdit: () => _openQuickEdit(current),
     );
   }
 
   Widget _buildStreetGroupsView() {
+    if (_loadingModeration) {
+      return const Padding(
+        padding: EdgeInsets.all(32),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
     if (_streetGroups.isEmpty) {
-      return const IosGlassCard(
-        padding: EdgeInsets.all(20),
+      return IosGlassCard(
+        padding: const EdgeInsets.all(24),
         child: Center(
-          child: Text('Нет сгруппированных по улицам спорных адресов'),
+          child: Text(
+            'Нет сгруппированных по улицам спорных адресов',
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurface.withAlpha(160),
+            ),
+          ),
         ),
       );
     }
@@ -4219,455 +3294,305 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     return Column(
       children: [
         for (final group in _streetGroups) ...[
-          _buildStreetGroupCard(group),
+          StreetGroupCard(
+            group: group,
+            checkedRowIds: _groupCheckedIds.putIfAbsent(
+              group.groupKey,
+              () => Set<int>.from(group.recommendedRowIds),
+            ),
+            initiallyExpanded: _streetGroups.length <= 4,
+            onToggleRow: (rowIdx, selected) {
+              setState(() {
+                final set = _groupCheckedIds.putIfAbsent(
+                  group.groupKey,
+                  () => Set<int>.from(group.recommendedRowIds),
+                );
+                if (selected) {
+                  set.add(rowIdx);
+                } else {
+                  set.remove(rowIdx);
+                }
+              });
+            },
+            onConfirmSelected: () {
+              final ids = (_groupCheckedIds[group.groupKey] ?? const <int>{})
+                  .toList();
+              _runBulkAction(
+                'CONFIRM_STREET_GROUP',
+                customIds: ids,
+                saveStreetRule: true,
+              );
+            },
+            onEditRow: _openQuickEdit,
+          ),
           const SizedBox(height: 10),
         ],
       ],
     );
   }
 
-  Widget _buildStreetGroupCard(MatcherStreetGroup group) {
-    final checked = _groupCheckedIds.putIfAbsent(
-      group.groupKey,
-      () => Set<int>.from(group.recommendedRowIds),
-    );
-    final selectedInGroup = checked.length;
+  // ═════════════════════════════════════════════════════════════════════════
+  // ШАГ 3: Скачать отчёт (.xlsx)
+  // ═════════════════════════════════════════════════════════════════════════
 
-    return IosGlassCard(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      child: ExpansionTile(
-        initiallyExpanded: _streetGroups.length <= 4,
-        tilePadding: const EdgeInsets.symmetric(horizontal: 6),
-        title: Wrap(
-          spacing: 8,
-          runSpacing: 4,
-          crossAxisAlignment: WrapCrossAlignment.center,
+  Widget _buildStep3Export() {
+    final sess = _session;
+    final width = MediaQuery.sizeOf(context).width;
+
+    if (sess == null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              '${group.srcStreet}  →  ${group.refStreet}',
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+            const Text('Сначала выполните сравнение на Шаге 1'),
+            const SizedBox(height: 12),
+            FilledButton.tonal(
+              onPressed: () => setState(() => _currentStep = 0),
+              child: const Text('Перейти к Шагу 1'),
             ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-              decoration: BoxDecoration(
-                color: AppTheme.accent(context).withAlpha(28),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                '${group.count} стр.',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: AppTheme.accent(context),
-                ),
-              ),
-            ),
-            if (group.hasConflicts)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: AppTheme.orange(context).withAlpha(28),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  'Есть расхождения корп/лит',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: AppTheme.orange(context),
-                  ),
-                ),
-              ),
           ],
         ),
-        subtitle: Padding(
-          padding: const EdgeInsets.only(top: 6),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                'Выбрано домов: $selectedInGroup из ${group.items.length}',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(165),
-                ),
-              ),
-              FilledButton.tonalIcon(
-                onPressed: selectedInGroup == 0
-                    ? null
-                    : () => _runBulkAction(
-                          'CONFIRM_STREET_GROUP',
-                          customIds: checked.toList(),
-                          saveStreetRule: true,
-                        ),
-                icon: const Icon(Icons.done_all_rounded, size: 16),
-                label: Text('Подтвердить группу ($selectedInGroup)'),
-              ),
-            ],
+      );
+    }
+
+    final st = sess.stats;
+    final green = AppTheme.green(context);
+    final accent = AppTheme.accent(context);
+    final orange = AppTheme.orange(context);
+    final red = AppTheme.red(context);
+    final selectedRowsCount = _countSelectedExportRows(st);
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 780),
+        child: ListView(
+          padding: EdgeInsets.symmetric(
+            horizontal: AppTheme.pageHorizontalPadding(width),
+            vertical: 18,
           ),
-        ),
-        children: [
-          const Divider(height: 1),
-          for (final it in group.items) _buildStreetGroupRowTile(group, it),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStreetGroupRowTile(
-    MatcherStreetGroup group,
-    MatcherRowItem it,
-  ) {
-    final checked = _groupCheckedIds.putIfAbsent(
-      group.groupKey,
-      () => Set<int>.from(group.recommendedRowIds),
-    );
-    final isSelected = checked.contains(it.rowIndex);
-    final top = it.topCandidates.isNotEmpty ? it.topCandidates.first : null;
-
-    return ListTile(
-      dense: true,
-      leading: Checkbox(
-        value: isSelected,
-        onChanged: top == null
-            ? null
-            : (v) {
-                setState(() {
-                  if (v == true) {
-                    checked.add(it.rowIndex);
-                  } else {
-                    checked.remove(it.rowIndex);
-                  }
-                });
-              },
-      ),
-      title: Text(
-        it.rawAddress,
-        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-      ),
-      subtitle: top == null
-          ? Text(it.reason, style: const TextStyle(fontSize: 11.5))
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                AddressDiffText(
-                  source: it.workingQuery ?? it.rawAddress,
-                  candidate: top.refRaw,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: AppTheme.accent(context),
-                  ),
-                ),
-                if (top.structDiffs.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 3),
-                    child: StructuralDiffChips(structDiffs: top.structDiffs),
-                  ),
-              ],
-            ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (top != null)
-            Text(
-              '${top.score.toStringAsFixed(0)}%',
-              style: TextStyle(
-                fontWeight: FontWeight.w700,
-                fontSize: 12,
-                color: top.score >= 85
-                    ? AppTheme.green(context)
-                    : AppTheme.orange(context),
-              ),
-            ),
-          IconButton(
-            icon: const Icon(Icons.edit_outlined, size: 18),
-            tooltip: 'Редактировать строку',
-            onPressed: () => _openQuickEdit(it),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ВКЛАДКА 4: Словарь сокращений (ABBREV_MAP), правила улиц и экспорт .xlsx
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  Widget _buildRulesAndExportTab() {
-    final width = MediaQuery.sizeOf(context).width;
-    final sess = _session;
-
-    return ListView(
-      padding: EdgeInsets.symmetric(
-        horizontal: AppTheme.pageHorizontalPadding(width),
-        vertical: 16,
-      ),
-      children: [
-        // Блок экспорта
-        IosGlassCard(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Экспорт результата (.xlsx)',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                sess == null
-                    ? 'Запустите сравнение, чтобы выгрузить итоговый Excel-отчёт.'
-                    : 'Исходные столбцы сохранятся полностью. Справа добавятся: '
-                        'Сопоставленный адрес, Статус проверки, Уверенность (%), '
-                        'Пояснение и Привязок к этому эталону.',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(170),
-                ),
-              ),
-              const SizedBox(height: 10),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Цветовая подсветка статусов'),
-                value: _exportColorHighlight,
-                onChanged: (v) => setState(() => _exportColorHighlight = v),
-              ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Добавить лист «Сводка» со статистикой и картой улиц'),
-                value: _exportIncludeSummary,
-                onChanged: (v) => setState(() => _exportIncludeSummary = v),
-              ),
-              if (sess != null && sess.isCompleted) ...[
-                const SizedBox(height: 6),
-                Text(
-                  'Фильтр выгружаемых категорий (если ничего не выбрано — все строки):',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color:
-                        Theme.of(context).colorScheme.onSurface.withAlpha(180),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final entry in <(String, String, int)>[
-                      ('AUTO', 'Авто', sess.stats.auto),
-                      ('MANUAL', 'Вручную', sess.stats.manual),
-                      ('CUSTOM_TEXT', 'Свой текст', sess.stats.customText),
-                      ('DISPUTED', 'Спорные', sess.stats.disputedRemaining),
-                      ('NOT_FOUND', 'Не найдено', sess.stats.notFound),
-                      ('NO_ADDRESS_DATA', 'Нет адреса', sess.stats.noAddressData),
-                    ])
-                      FilterChip(
-                        label: Text('${entry.$2} (${entry.$3})'),
-                        selected: _exportOnlyStatuses.contains(entry.$1),
-                        onSelected: (sel) {
-                          setState(() {
-                            if (sel) {
-                              _exportOnlyStatuses.add(entry.$1);
-                            } else {
-                              _exportOnlyStatuses.remove(entry.$1);
-                            }
-                          });
-                        },
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Будет выгружено строк: ${_countSelectedExportRows(sess.stats)} из ${sess.stats.total}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: AppTheme.accent(context),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 10),
-              SizedBox(
-                width: double.infinity,
-                height: 46,
-                child: FilledButton.icon(
-                  onPressed:
-                      (sess == null || !sess.isCompleted || _exporting)
-                          ? null
-                          : _exportXlsx,
-                  icon: _exporting
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Icon(Icons.download_rounded),
-                  label: Text(
-                    sess != null && sess.stats.disputedRemaining > 0
-                        ? 'Скачать результат (.xlsx) · Непроверенных: ${sess.stats.disputedRemaining}'
-                        : 'Скачать результат (.xlsx)',
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-
-        // Обученные правила улиц (Active Learning)
-        IosGlassCard(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+          children: [
+            // Крупная простая итоговая сводка
+            IosGlassCard(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Expanded(
-                    child: Text(
-                      'Сохранённые правила улиц (Active Learning)',
-                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                  const Text(
+                    'Итоги сверки',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${sess.sourceLabel}  →  ${sess.referenceLabel}',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color:
+                          Theme.of(context).colorScheme.onSurface.withAlpha(160),
                     ),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.refresh_rounded, size: 20),
-                    onPressed: _loadRules,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              if (_loadingRules)
-                const Center(child: CircularProgressIndicator())
-              else if ((_rulesData?.streetRules ?? const []).isEmpty)
-                Text(
-                  'Пока нет сохранённых правил. Отметьте чекбокс «Запомнить соответствие улиц» при проверке спорных адресов.',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: Theme.of(context).colorScheme.onSurface.withAlpha(155),
-                  ),
-                )
-              else
-                for (final rule in _rulesData!.streetRules)
-                  ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.link_rounded, size: 18),
-                    title: Text(
-                      '${rule.srcStreetKey}  ↔  ${rule.refStreetKey}',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    trailing: IconButton(
-                      icon: Icon(
-                        Icons.delete_outline_rounded,
-                        color: AppTheme.red(context),
-                      ),
-                      tooltip: 'Удалить (откатить) правило',
-                      onPressed: () => _deleteStreetRule(rule.id),
-                    ),
-                  ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-
-        // Редактор словаря сокращений (ABBREV_MAP)
-        IosGlassCard(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Словарь сокращений (ABBREV_MAP)',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _abbrCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Сокращение (напр. буйн)',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _expansionCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Расшифровка (напр. буйнакского)',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: _addAbbreviation,
-                    child: const Text('Добавить'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              if ((_rulesData?.customAbbreviations ?? const []).isNotEmpty) ...[
-                const Text(
-                  'Пользовательские сокращения',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                ),
-                for (final ab in _rulesData!.customAbbreviations)
-                  ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text('${ab.abbr} → ${ab.expansion}'),
-                    trailing: IconButton(
-                      icon: Icon(
-                        Icons.delete_outline_rounded,
-                        color: AppTheme.red(context),
-                      ),
-                      onPressed: () => _deleteAbbreviation(ab.abbr),
-                    ),
-                  ),
-                const Divider(),
-              ],
-              ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                title: Text(
-                  'Встроенные сокращения (${_rulesData?.defaultAbbreviations.length ?? 0})',
-                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                ),
-                children: [
+                  const SizedBox(height: 14),
                   Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
+                    spacing: 12,
+                    runSpacing: 12,
                     children: [
-                      for (final e in (_rulesData?.defaultAbbreviations.entries ??
-                          const <MapEntry<String, String>>[]))
-                        Chip(
-                          label: Text(
-                            '${e.key} → ${e.value}',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          visualDensity: VisualDensity.compact,
-                        ),
+                      _summaryMetric('Всего строк', st.total, accent),
+                      _summaryMetric('Найдено автоматически', st.auto, green),
+                      _summaryMetric(
+                        'Исправлено вручную',
+                        st.manual + st.customText,
+                        accent,
+                      ),
+                      _summaryMetric('Не найдено', st.notFound, red),
                     ],
                   ),
-                  const SizedBox(height: 8),
+                  if (st.disputedRemaining > 0) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: orange.withAlpha(22),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: orange.withAlpha(90)),
+                      ),
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 10,
+                        runSpacing: 8,
+                        children: [
+                          Text(
+                            'Остались непроверенные адреса: ${st.disputedRemaining}',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: orange,
+                            ),
+                          ),
+                          OutlinedButton(
+                            onPressed: () => setState(() => _currentStep = 1),
+                            child: const Text('Вернуться к проверке'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
-            ],
-          ),
+            ),
+            const SizedBox(height: 14),
+
+            // Что включить в файл
+            IosGlassCard(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Что включить в файл',
+                          style: TextStyle(
+                              fontSize: 15.5, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      Text(
+                        'В файле будет строк: $selectedRowsCount из ${st.total}',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: accent,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  for (final entry in <(String, String, int)>[
+                    ('AUTO', 'Совпали автоматически', st.auto),
+                    ('MANUAL', 'Исправлено вручную', st.manual),
+                    ('CUSTOM_TEXT', 'Вписано вручную', st.customText),
+                    ('DISPUTED', 'Требует проверки', st.disputedRemaining),
+                    ('NOT_FOUND', 'Не найдено', st.notFound),
+                    ('NO_ADDRESS_DATA', 'Не похоже на адрес', st.noAddressData),
+                  ])
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      value: _exportSelectedStatuses.contains(entry.$1),
+                      onChanged: (checked) {
+                        setState(() {
+                          if (checked == true) {
+                            _exportSelectedStatuses.add(entry.$1);
+                          } else {
+                            _exportSelectedStatuses.remove(entry.$1);
+                          }
+                        });
+                      },
+                      title: Text('${entry.$2} (${entry.$3})'),
+                    ),
+                  const Divider(height: 16),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Подсветить строки цветом'),
+                    value: _exportColorHighlight,
+                    onChanged: (v) =>
+                        setState(() => _exportColorHighlight = v),
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Добавить лист «Сводка»'),
+                    value: _exportIncludeSummary,
+                    onChanged: (v) =>
+                        setState(() => _exportIncludeSummary = v),
+                  ),
+                  const SizedBox(height: 14),
+                  if (_exporting) ...[
+                    LinearProgressIndicator(
+                      value: _exportProgress,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      _exportProgress != null
+                          ? 'Скачиваем отчёт Excel: ${(_exportProgress! * 100).toStringAsFixed(0)}%'
+                          : 'Формируем и скачиваем отчёт Excel (.xlsx)...',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: accent,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  SizedBox(
+                    width: double.infinity,
+                    height: 52,
+                    child: FilledButton.icon(
+                      key: const ValueKey('download_excel_btn'),
+                      onPressed: (!sess.isCompleted ||
+                              _exporting ||
+                              _exportSelectedStatuses.isEmpty)
+                          ? null
+                          : _exportXlsx,
+                      icon: _exporting
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.download_rounded, size: 22),
+                      label: const Text(
+                        'Скачать Excel (.xlsx)',
+                        style: TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 24),
+          ],
         ),
-        const SizedBox(height: 28),
-      ],
+      ),
+    );
+  }
+
+  Widget _summaryMetric(String label, int value, Color color) {
+    return Container(
+      constraints: const BoxConstraints(minWidth: 150),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: color.withAlpha(20),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withAlpha(65)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '$value',
+            style: TextStyle(
+              fontSize: 24,
+              fontWeight: FontWeight.w800,
+              color: color,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: Theme.of(context).colorScheme.onSurface.withAlpha(185),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -4683,100 +3608,28 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     return Row(
       children: [
         Expanded(
-          flex: 4,
+          flex: 3,
           child: Text(label, style: const TextStyle(fontSize: 13)),
         ),
         Expanded(
-          flex: 5,
+          flex: 4,
           child: Slider(
             value: value.clamp(min, max),
             min: min,
             max: max,
             divisions: divisions,
-            label: '${value.round()}$suffix',
             onChanged: onChanged,
           ),
         ),
         SizedBox(
           width: 44,
           child: Text(
-            '${value.round()}$suffix',
+            '${value.toStringAsFixed(0)}$suffix',
             textAlign: TextAlign.right,
-            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+            style: const TextStyle(fontWeight: FontWeight.w700),
           ),
         ),
       ],
     );
-  }
-
-  Widget _parsedChip(String text, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withAlpha(24),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withAlpha(80)),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: color,
-          fontSize: 11.5,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-
-  int _countSelectedExportRows(MatcherStats st) {
-    if (_exportOnlyStatuses.isEmpty) return st.total;
-    int sum = 0;
-    if (_exportOnlyStatuses.contains('AUTO')) sum += st.auto;
-    if (_exportOnlyStatuses.contains('MANUAL')) sum += st.manual;
-    if (_exportOnlyStatuses.contains('CUSTOM_TEXT')) sum += st.customText;
-    if (_exportOnlyStatuses.contains('DISPUTED')) sum += st.disputedRemaining;
-    if (_exportOnlyStatuses.contains('NOT_FOUND')) sum += st.notFound;
-    if (_exportOnlyStatuses.contains('NO_ADDRESS_DATA')) sum += st.noAddressData;
-    return sum;
-  }
-
-  Color _statusColor(String status) {
-    switch (status) {
-      case 'AUTO':
-        return AppTheme.green(context);
-      case 'MANUAL':
-        return Colors.indigo;
-      case 'CUSTOM_TEXT':
-        return Colors.blue;
-      case 'DISPUTED':
-        return AppTheme.orange(context);
-      case 'NOT_FOUND':
-        return AppTheme.red(context);
-      case 'SKIPPED':
-        return Colors.amber.shade700;
-      default:
-        return Colors.blueGrey;
-    }
-  }
-
-  String _statusLabelRu(String status) {
-    switch (status) {
-      case 'AUTO':
-        return 'Авто';
-      case 'MANUAL':
-        return 'Вручную';
-      case 'CUSTOM_TEXT':
-        return 'Свой текст';
-      case 'DISPUTED':
-        return 'Спорное';
-      case 'NOT_FOUND':
-        return 'Не найдено';
-      case 'NO_ADDRESS_DATA':
-        return 'Нет адреса';
-      case 'SKIPPED':
-        return 'Пропущено';
-      default:
-        return status;
-    }
   }
 }

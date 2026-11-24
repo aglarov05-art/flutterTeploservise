@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -75,6 +76,37 @@ class _InMemorySecureStorage extends SecureStorageService {
   }
 
   @override
+  Future<void> saveAddressMatcherDaDataCredentials({
+    required String dadataApiKey,
+    required String dadataSecretKey,
+    required String dadataMode,
+    required String maxApiCalls,
+  }) async {
+    saved = AddressMatcherApiCredentials(
+      dadataApiKey: dadataApiKey.trim(),
+      dadataSecretKey: dadataSecretKey.trim(),
+      dadataMode: dadataMode.trim(),
+      llmApiKey: saved.llmApiKey,
+      llmBaseUrl: saved.llmBaseUrl,
+      llmModel: saved.llmModel,
+      maxApiCalls: maxApiCalls.trim(),
+    );
+  }
+
+  @override
+  Future<void> clearAddressMatcherDaDataKeys() async {
+    saved = AddressMatcherApiCredentials(
+      dadataApiKey: '',
+      dadataSecretKey: '',
+      dadataMode: saved.dadataMode,
+      llmApiKey: saved.llmApiKey,
+      llmBaseUrl: saved.llmBaseUrl,
+      llmModel: saved.llmModel,
+      maxApiCalls: saved.maxApiCalls,
+    );
+  }
+
+  @override
   Future<void> saveAddressMatcherLlmCredentials({
     required String llmApiKey,
     required String llmBaseUrl,
@@ -112,14 +144,23 @@ class _InMemorySecureStorage extends SecureStorageService {
 
 class _FakeAddressMatcherService extends AddressMatcherService {
   final List<MatcherSessionInfo> sessions;
-  final List<MatcherRowItem> moderationItems;
+  final List<MatcherRowItem> items;
+  final List<MatcherStreetGroup> streetGroups;
   final List<String> decisionCalls = [];
+  final List<String> patchCalls = [];
+  final List<String> bulkCalls = [];
+  final List<String> undoCalls = [];
+  final List<String> uploadCalls = [];
+  final List<String> estimateCalls = [];
   final List<Map<String, String?>> llmTestCalls = [];
 
   _FakeAddressMatcherService({
     this.sessions = const [],
-    this.moderationItems = const [],
-  }) : super(Dio());
+    List<MatcherRowItem>? items,
+    List<MatcherRowItem>? moderationItems,
+    this.streetGroups = const [],
+  })  : items = items ?? moderationItems ?? const [],
+        super(Dio());
 
   @override
   Future<Map<String, dynamic>> getLlmStatus() async => const {
@@ -183,14 +224,74 @@ class _FakeAddressMatcherService extends AddressMatcherService {
     int offset = 0,
     int limit = 50,
     bool groupByStreet = false,
-  }) async =>
-      MatcherItemsPage(
-        total: moderationItems.length,
-        offset: offset,
-        limit: limit,
-        items: moderationItems,
-        streetGroups: const [],
+  }) async {
+    Iterable<MatcherRowItem> filtered = items;
+    if (status == 'MODERATION' || status == 'DISPUTED') {
+      filtered = filtered.where((e) => e.effectiveStatus == 'DISPUTED');
+    } else if (status != 'all') {
+      filtered = filtered.where((e) => e.effectiveStatus == status);
+    }
+    if (query.trim().isNotEmpty) {
+      final q = query.trim().toLowerCase();
+      filtered = filtered.where(
+        (e) =>
+            e.rawAddress.toLowerCase().contains(q) ||
+            (e.effectiveRefRaw ?? '').toLowerCase().contains(q),
       );
+    }
+    final list = filtered.toList();
+    return MatcherItemsPage(
+      total: list.length,
+      offset: offset,
+      limit: limit,
+      items: list,
+      streetGroups: groupByStreet ? streetGroups : const [],
+    );
+  }
+
+  @override
+  Future<InspectedFileInfo> inspectTemplate(String templateKey) async =>
+      InspectedFileInfo(
+        fileId: 'tpl-$templateKey',
+        filename: templateKey == 'compare'
+            ? 'сравнение.xlsx'
+            : 'адреса для сравнения.xlsx',
+        fileType: 'xlsx',
+        templateKey: templateKey,
+        sheets: const [
+          MatcherSheetInfo(
+            name: 'Лист1',
+            columns: ['Адрес'],
+            rowCount: 45,
+            previewRows: [
+              {'Адрес': 'ул. Ленина 1'},
+            ],
+          ),
+        ],
+      );
+
+  @override
+  Future<Map<String, dynamic>> bulkUpdateRows({
+    required String sessionId,
+    required List<int> rowIds,
+    required String action,
+    String? comment,
+    bool saveStreetRule = true,
+  }) async {
+    bulkCalls.add('$action:${rowIds.join(",")}');
+    return {
+      'updated_count': rowIds.length,
+      'updated_items': const [],
+      'stats': {
+        'total': items.length,
+        'disputed': 1,
+        'disputed_initial': 2,
+        'disputed_remaining': 1,
+        'manual': rowIds.length,
+        'can_undo': true,
+      },
+    };
+  }
 
   @override
   Future<List<MatcherReferenceItem>> searchReference({
@@ -207,6 +308,82 @@ class _FakeAddressMatcherService extends AddressMatcherService {
       ];
 
   @override
+  Future<Map<String, dynamic>> patchRow({
+    required String sessionId,
+    required int rowIndex,
+    required String action,
+    int? refIndex,
+    String? customText,
+    String? comment,
+    bool applyToStreet = false,
+  }) async {
+    patchCalls.add('$rowIndex:$action:$refIndex:$customText');
+    final orig = items.firstWhere(
+      (e) => e.rowIndex == rowIndex,
+      orElse: () => items.first,
+    );
+    final nextStatus = switch (action) {
+      'CUSTOM_TEXT' => 'CUSTOM_TEXT',
+      'MARK_NOT_FOUND' => 'NOT_FOUND',
+      'RESET_AUTO' => orig.computedStatus,
+      _ => 'MANUAL',
+    };
+    return {
+      'auto_resolved_count': 0,
+      'item': {
+        'row_index': orig.rowIndex,
+        'raw_address': orig.rawAddress,
+        'parsed': orig.parsed,
+        'top_candidates': const [],
+        'margin': orig.margin,
+        'auto_blocked': false,
+        'computed_status': orig.computedStatus,
+        'manual_action': action,
+        'manual_status': nextStatus,
+        'manual_text': customText,
+        'manual_comment': comment ?? '',
+        'effective_status': nextStatus,
+        'effective_ref_index': refIndex,
+        'effective_ref_raw': customText ?? orig.effectiveRefRaw,
+        'confidence': orig.confidence,
+        'method': 'manual',
+        'reason': '',
+        'collision_count': 0,
+      },
+      'stats': {
+        'total': items.length,
+        'auto': items.where((e) => e.effectiveStatus == 'AUTO').length,
+        'manual': 1,
+        'custom_text': action == 'CUSTOM_TEXT' ? 1 : 0,
+        'disputed': 0,
+        'disputed_initial': 1,
+        'disputed_remaining': 0,
+        'not_found': items.where((e) => e.effectiveStatus == 'NOT_FOUND').length,
+        'can_undo': true,
+        'can_redo': false,
+      },
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> undoDecision(String sessionId) async {
+    undoCalls.add(sessionId);
+    return {
+      'undone': true,
+      'stats': {
+        'total': items.length,
+        'auto': items.where((e) => e.effectiveStatus == 'AUTO').length,
+        'disputed': 1,
+        'disputed_initial': 1,
+        'disputed_remaining': 1,
+        'not_found': items.where((e) => e.effectiveStatus == 'NOT_FOUND').length,
+        'can_undo': false,
+        'can_redo': true,
+      },
+    };
+  }
+
+  @override
   Future<Map<String, dynamic>> decideItem({
     required String sessionId,
     required int rowIndex,
@@ -218,14 +395,61 @@ class _FakeAddressMatcherService extends AddressMatcherService {
     return {
       'auto_resolved_count': 0,
       'stats': {
-        'total': moderationItems.length,
+        'total': items.length,
         'disputed': 0,
-        'disputed_initial': moderationItems.length,
+        'disputed_initial': items.length,
         'disputed_remaining': 0,
         'manual': 1,
         'can_undo': true,
       },
     };
+  }
+
+  @override
+  Future<InspectedFileInfo> uploadFile({
+    String? filePath,
+    List<int>? bytes,
+    required String filename,
+    void Function(int sent, int total)? onProgress,
+  }) async {
+    uploadCalls.add(filename);
+    return InspectedFileInfo(
+      fileId: 'uploaded-1',
+      filename: filename,
+      fileType: 'xlsx',
+      sheets: const [
+        MatcherSheetInfo(
+          name: 'Лист1',
+          columns: ['Адрес'],
+          rowCount: 10,
+          previewRows: [],
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<EnrichmentEstimate> estimateEnrichment({
+    required String sessionId,
+    required String provider,
+    String dadataMode = 'clean',
+    String? llmBaseUrl,
+    String? llmModel,
+    int? llmBatchSize,
+    int? maxApiCalls,
+  }) async {
+    estimateCalls.add('$sessionId:$provider');
+    return const EnrichmentEstimate(
+      provider: 'llm',
+      grayZoneTotal: 80,
+      cachedCount: 0,
+      uncachedCount: 80,
+      batchSize: 5,
+      estimatedRequests: 16,
+      estimatedCostRub: 0,
+      maxApiCalls: 200,
+      exceedsLimit: false,
+    );
   }
 
   @override
@@ -251,7 +475,8 @@ class _FakeAddressMatcherService extends AddressMatcherService {
 }
 
 void main() {
-  testWidgets('Настройки содержат кнопку «Сравнение адресов» и находят её в поиске',
+  testWidgets(
+      'Настройки содержат кнопку «Сравнение адресов» и находят её в поиске',
       (tester) async {
     tester.view.physicalSize = const Size(430, 932);
     tester.view.devicePixelRatio = 1.0;
@@ -282,7 +507,39 @@ void main() {
     expect(find.text('Люди и справочники › Справочники'), findsOneWidget);
   });
 
-  testWidgets('AddressCompareScreen поддерживает 2 файла, базу сервера и обмен местами',
+  testWidgets(
+      'Настройки скрывают «Сравнение адресов» для ролей без права data.export',
+      (tester) async {
+    tester.view.physicalSize = const Size(430, 932);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authServiceProvider.overrideWithValue(_FakeAuthService()),
+          permissionStateProvider.overrideWith(_NoExportPermNotifier.new),
+          pendingCountsProvider
+              .overrideWith((ref) => Stream.value(const PendingCounts())),
+          themeControllerProvider.overrideWith(_FixedTheme.new),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const SettingsScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), 'Сравнение адресов');
+    await tester.pumpAndSettle();
+
+    expect(find.text('Люди и справочники › Справочники'), findsNothing);
+  });
+
+  testWidgets(
+      'Шаг 1: пресеты (Файл ↔ База сервера / Два файла / Шаблоны), карточки сторон и обмен местами',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1.0;
@@ -306,20 +563,26 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Сравнение адресов'), findsOneWidget);
+    expect(find.text('1. Выбор списков'), findsOneWidget);
+    expect(find.text('2. Проверка и правка'), findsOneWidget);
+    expect(find.text('3. Скачать отчёт'), findsOneWidget);
+    expect(find.text('Что проверяем'), findsOneWidget);
+    expect(find.text('С чем сравниваем (Эталон)'), findsOneWidget);
     expect(find.text('Файл ↔ База сервера'), findsOneWidget);
-    expect(find.text('Два внешних файла'), findsOneWidget);
-    expect(find.text('Файлы из папки Шаблоны'), findsOneWidget);
-    expect(find.text('Поменять местами'), findsOneWidget);
+    expect(find.text('Два файла Excel/CSV'), findsOneWidget);
+    expect(find.text('Открыть из Шаблонов'), findsOneWidget);
+    expect(find.byKey(const ValueKey('swap_sides_btn')), findsOneWidget);
+    expect(find.text('Начать сравнение'), findsOneWidget);
     expect(find.textContaining('Найдено на сервере: 120 домов'), findsOneWidget);
 
-    // Проверяем переключение на «Два внешних файла»
-    await tester.tap(find.text('Два внешних файла'));
+    // Переключаемся на «Два файла Excel/CSV»
+    await tester.tap(find.text('Два файла Excel/CSV'));
     await tester.pumpAndSettle();
     expect(find.text('Выбрать .xlsx / .csv'), findsNWidgets(2));
   });
 
   testWidgets(
-      'Phase 2 widgets: LlmRelationChip, StructuralDiffChips, AddressDiffText, ScoreHistogramBar',
+      'Человекочитаемые виджеты без технического жаргона: LlmRelationChip, StructuralDiffChips, AddressDiffText, ScoreHistogramBar',
       (tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -370,21 +633,21 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('LLM: Другой корпус / литера'), findsOneWidget);
+    expect(find.text('Отличается корпус или литера'), findsOneWidget);
     expect(find.text('Улица'), findsOneWidget);
     expect(find.text('Дом'), findsOneWidget);
-    expect(find.text('Корп/Лит'), findsOneWidget);
-    expect(find.text('Тип'), findsOneWidget);
+    expect(find.text('Корп./Литера'), findsOneWidget);
+    expect(find.text('Тип улицы'), findsOneWidget);
     expect(find.byType(RichText), findsWidgets);
-    expect(find.text('Распределение уверенности по строкам'), findsOneWidget);
+    expect(find.text('Распределение точности совпадений'), findsOneWidget);
     expect(find.text('95-100'), findsOneWidget);
     expect(find.text('40'), findsOneWidget);
   });
 
   testWidgets(
-      'QuickEditRowPanel поддерживает все 5 действий Full Override (Top-5, поиск, CUSTOM_TEXT, requery, сброс)',
+      'QuickEditRowPanel: Top-5, живой поиск эталона, «Подставить из исходного», CUSTOM_TEXT, перепоиск, сброс и навигация',
       (tester) async {
-    tester.view.physicalSize = const Size(500, 1200);
+    tester.view.physicalSize = const Size(520, 1400);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -395,7 +658,7 @@ void main() {
     const item = MatcherRowItem(
       rowIndex: 4,
       rawAddress: 'Гадждиева 15 корп 2А',
-      parsed: {},
+      parsed: {'street': 'Гадждиева', 'house_num': '15', 'sub_code': '2а'},
       topCandidates: [
         MatcherCandidate(
           refIndex: 10,
@@ -439,6 +702,8 @@ void main() {
             child: QuickEditRowPanel(
               item: item,
               onClose: () => actionsLog.add('CLOSE'),
+              onPrev: () => actionsLog.add('PREV'),
+              onNext: () => actionsLog.add('NEXT'),
               onSaveAction: ({
                 required String action,
                 int? refIndex,
@@ -447,7 +712,7 @@ void main() {
                 bool applyToStreet = false,
               }) async {
                 actionsLog.add(
-                    '$action|ref=$refIndex|txt=$customText|street=$applyToStreet');
+                    '$action|ref=$refIndex|txt=$customText|cmt=$comment|street=$applyToStreet');
               },
               onRequery: (q) async => lastRequery = q,
               onSearchReference: (q) async => const [
@@ -464,37 +729,284 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 1. Выбор кандидата (✓) и Всю улицу (✓✓)
-    await tester.tap(find.text('Выбрать (✓)'));
+    // 1. Вводим примечание — оно сохраняется отдельно (COMMENT_ONLY) и передаётся при «Выбрать»
+    final commentField =
+        find.widgetWithText(TextField, 'Примечание (попадёт в Excel)');
+    await tester.ensureVisible(commentField);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Всю улицу (✓✓)'));
+    await tester.enterText(commentField, 'Сверено по БТИ');
     await tester.pumpAndSettle();
-
-    // 2. Перепоиск (requery)
-    await tester.tap(find.text('Переискать'));
-    await tester.pumpAndSettle();
-
-    // 3. Свободный текст (CUSTOM_TEXT)
-    await tester.tap(find.text('Сохранить'));
+    await tester.tap(find.byKey(const ValueKey('save_comment_btn')));
     await tester.pumpAndSettle();
 
-    // 4. Не найдено и Сбросить к авто
-    await tester.tap(find.text('Не найдено'));
+    await tester.ensureVisible(find.text('Выбрать'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Сбросить к авто'));
+    await tester.tap(find.text('Выбрать'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('И для всей улицы'));
+    await tester.pumpAndSettle();
+
+    // 2. Живой поиск по эталону в Блоке 2 и выбор в 1 клик
+    final searchField =
+        find.widgetWithText(TextField, 'Поиск по улице или дому...');
+    await tester.ensureVisible(searchField);
+    await tester.enterText(searchField, 'Гаджиева 15');
+    await tester.pump(const Duration(milliseconds: 280));
+    await tester.pumpAndSettle();
+    expect(find.text('ул. М. Гаджиева 15 к.2А'), findsOneWidget);
+    await tester.tap(find.text('ул. М. Гаджиева 15 к.2А'));
+    await tester.pumpAndSettle();
+
+    // 3. Кнопка быстрого заполнения «Подставить из исходного» + сохранение CUSTOM_TEXT
+    final fillRawBtn = find.text('Подставить из исходного');
+    await tester.ensureVisible(fillRawBtn);
+    await tester.tap(fillRawBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сохранить свой вариант'));
+    await tester.pumpAndSettle();
+
+    // 4. Раскрытие «Исправить опечатку и поискать заново» (requery)
+    final requeryToggle = find.text('Исправить опечатку и поискать заново');
+    await tester.ensureVisible(requeryToggle);
+    await tester.tap(requeryToggle);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Искать'));
+    await tester.pumpAndSettle();
+
+    // 5. «Не найдено», «Пропустить», «Вернуть авто-вариант» и навигация ← Пред. / След. →
+    final notFoundBtn = find.text('Не найдено');
+    await tester.ensureVisible(notFoundBtn);
+    await tester.tap(notFoundBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Пропустить'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('След. →'));
+    await tester.pumpAndSettle();
+
+    final resetBtn = find.text('Вернуть авто-вариант');
+    await tester.ensureVisible(resetBtn);
+    await tester.tap(resetBtn);
     await tester.pumpAndSettle();
 
     expect(lastRequery, 'Гадждиева 15 корп 2А');
     expect(
       actionsLog,
       containsAllInOrder([
-        'PICK_CANDIDATE|ref=10|txt=null|street=false',
-        'PICK_CANDIDATE|ref=10|txt=null|street=true',
-        'CUSTOM_TEXT|ref=null|txt=ул. Гаджиева 15 к.2|street=false',
-        'MARK_NOT_FOUND|ref=null|txt=null|street=false',
-        'RESET_AUTO|ref=null|txt=null|street=false',
+        'COMMENT_ONLY|ref=null|txt=null|cmt=Сверено по БТИ|street=false',
+        'PICK_CANDIDATE|ref=10|txt=null|cmt=Сверено по БТИ|street=false',
+        'PICK_CANDIDATE|ref=10|txt=null|cmt=Сверено по БТИ|street=true',
+        'PICK_REFERENCE|ref=77|txt=null|cmt=Сверено по БТИ|street=false',
+        'CUSTOM_TEXT|ref=null|txt=Гадждиева 15 корп 2А|cmt=Сверено по БТИ|street=false',
+        'MARK_NOT_FOUND|ref=null|txt=null|cmt=Сверено по БТИ|street=false',
+        'SKIPPED|ref=null|txt=null|cmt=Сверено по БТИ|street=false',
+        'NEXT',
+        'RESET_AUTO|ref=null|txt=null|cmt=null|street=false',
       ]),
     );
+  });
+
+  testWidgets(
+      'Переходы 3 шагов, ручная правка ЛЮБОЙ строки (Авто / Спорная / Не найдено), SnackBar «Отменить» и Шаг 3 Экспорт',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const autoRow = MatcherRowItem(
+      rowIndex: 0,
+      rawAddress: 'ул. Ленина 10',
+      parsed: {'street': 'Ленина', 'house_num': '10'},
+      topCandidates: [
+        MatcherCandidate(
+          refIndex: 1,
+          refRaw: 'ул. Ленина, д. 10',
+          score: 99,
+          streetSim: 100,
+          matchedVia: 'local',
+          diffReasons: [],
+          autoBlocked: false,
+          collisionCount: 0,
+        ),
+      ],
+      margin: 25,
+      autoBlocked: false,
+      computedStatus: 'AUTO',
+      effectiveStatus: 'AUTO',
+      effectiveRefIndex: 1,
+      effectiveRefRaw: 'ул. Ленина, д. 10',
+      confidence: 99,
+      method: 'auto',
+      reason: '',
+      collisionCount: 0,
+    );
+    const disputedRow = MatcherRowItem(
+      rowIndex: 1,
+      rawAddress: 'ул. Гаджиева 15 к.2',
+      parsed: {'street': 'Гаджиева', 'house_num': '15', 'sub_code': '2'},
+      topCandidates: [
+        MatcherCandidate(
+          refIndex: 2,
+          refRaw: 'ул. Гаджиева, д. 15 к.1',
+          score: 86,
+          streetSim: 100,
+          matchedVia: 'local',
+          diffReasons: ['корпус/литера: 2 ≠ 1'],
+          autoBlocked: true,
+          collisionCount: 0,
+        ),
+      ],
+      margin: 4,
+      autoBlocked: true,
+      computedStatus: 'DISPUTED',
+      effectiveStatus: 'DISPUTED',
+      effectiveRefIndex: 2,
+      effectiveRefRaw: 'ул. Гаджиева, д. 15 к.1',
+      confidence: 86,
+      method: 'review',
+      reason: 'margin < 8',
+      collisionCount: 0,
+    );
+    const notFoundRow = MatcherRowItem(
+      rowIndex: 2,
+      rawAddress: 'ул. Несуществующая 99',
+      parsed: {'street': 'Несуществующая', 'house_num': '99'},
+      topCandidates: [],
+      margin: 0,
+      autoBlocked: false,
+      computedStatus: 'NOT_FOUND',
+      effectiveStatus: 'NOT_FOUND',
+      confidence: 0,
+      method: 'not_found',
+      reason: '',
+      collisionCount: 0,
+    );
+
+    const sess = MatcherSessionInfo(
+      sessionId: 'sess-3step-test',
+      status: 'completed',
+      stage: 'done',
+      progressCurrent: 3,
+      progressTotal: 3,
+      message: 'Готово',
+      sourceMeta: {'label': 'list_a.xlsx'},
+      referenceMeta: {'label': 'etalon.xlsx'},
+      config: {'auto_threshold': 95, 'review_threshold': 60, 'min_margin': 8},
+      stats: MatcherStats(
+        total: 3,
+        auto: 1,
+        disputed: 1,
+        disputedInitial: 1,
+        disputedRemaining: 1,
+        notFound: 1,
+      ),
+      createdAt: '2026-11-24T12:00:00Z',
+    );
+
+    final fakeSvc = _FakeAddressMatcherService(
+      sessions: const [sess],
+      items: const [autoRow, disputedRow, notFoundRow],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          addressMatcherServiceProvider.overrideWithValue(fakeSvc),
+          secureStorageServiceProvider
+              .overrideWithValue(_InMemorySecureStorage()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const AddressCompareScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Шаг 1 → Шаг 2: открываем недавнюю проверку
+    final sessionTile = find.text('list_a.xlsx → etalon.xlsx');
+    await tester.ensureVisible(sessionTile);
+    await tester.tap(sessionTile);
+    await tester.pumpAndSettle();
+
+    // По умолчанию открыт фильтр «Нужно проверить (1)» со спорной строкой
+    expect(find.text('ул. Гаджиева 15 к.2'), findsOneWidget);
+    // Быстрая кнопка «Принять» в 1 клик видна прямо на спорной строке таблицы
+    expect(find.text('Принять'), findsOneWidget);
+    // Чип «Несколько строк на один адрес» скрыт, когда коллизий 0
+    expect(find.textContaining('Несколько строк на один адрес'), findsNothing);
+    // Поиск по таблице присутствует
+    expect(find.widgetWithText(TextField, 'Поиск по адресу...'), findsOneWidget);
+    // Технический жаргон «margin < 8» заменён человеческим пояснением
+    expect(find.textContaining('margin'), findsNothing);
+    expect(find.textContaining('Есть два очень похожих варианта'), findsOneWidget);
+
+    // Чекбокс строки активирует панель массовых действий (Bulk Actions)
+    final rowCheckboxes = find.byType(Checkbox);
+    expect(rowCheckboxes, findsWidgets);
+    await tester.tap(rowCheckboxes.last);
+    await tester.pumpAndSettle();
+    expect(find.text('Выбрано: 1'), findsOneWidget);
+    expect(find.text('Принять лучший вариант'), findsOneWidget);
+    await tester.tap(find.text('Снять выделение'));
+    await tester.pumpAndSettle();
+    expect(find.text('Выбрано: 1'), findsNothing);
+
+    // Переключаемся на «Все (3)» — видны все три статуса (Авто, Спорная, Не найдено)
+    await tester.tap(find.text('Все (3)'));
+    await tester.pumpAndSettle();
+    expect(find.text('ул. Ленина 10'), findsOneWidget);
+    expect(find.text('ул. Гаджиева 15 к.2'), findsOneWidget);
+    expect(find.text('ул. Несуществующая 99'), findsOneWidget);
+
+    // Открываем панель редактирования для АВТО-строки
+    await tester.tap(find.text('ул. Ленина 10'));
+    await tester.pumpAndSettle();
+    expect(find.text('Строка #1'), findsOneWidget);
+    expect(find.text('Изменить адрес вручную'), findsOneWidget);
+
+    // Открываем панель редактирования для «Не найдено» → жмём «Подставить из исходного» и сохраняем!
+    await tester.tap(find.text('ул. Несуществующая 99'));
+    await tester.pumpAndSettle();
+    expect(find.text('Строка #3'), findsOneWidget);
+    final fillRaw = find.text('Подставить из исходного');
+    await tester.ensureVisible(fillRaw);
+    await tester.tap(fillRaw);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сохранить свой вариант'));
+    await tester.pumpAndSettle();
+
+    expect(
+      fakeSvc.patchCalls,
+      contains('2:CUSTOM_TEXT:null:ул. Несуществующая 99'),
+    );
+    // Должен появиться SnackBar с кнопкой «Отменить»
+    final snackUndo = find.descendant(
+      of: find.byType(SnackBar),
+      matching: find.text('Отменить'),
+    );
+    expect(snackUndo, findsOneWidget);
+    await tester.tap(snackUndo);
+    await tester.pumpAndSettle();
+    expect(fakeSvc.undoCalls, ['sess-3step-test']);
+
+    // Переходим на Шаг 3: Скачать отчёт
+    await tester.tap(find.text('3. Скачать отчёт'));
+    await tester.pumpAndSettle();
+    expect(find.text('Итоги сверки'), findsOneWidget);
+    expect(find.text('Что включить в файл'), findsOneWidget);
+    expect(find.text('В файле будет строк: 3 из 3'), findsOneWidget);
+    expect(find.byKey(const ValueKey('download_excel_btn')), findsOneWidget);
+
+    // Снимаем галочку «Не найдено (1)» — счётчик строк в файле обновляется вживую!
+    await tester.tap(find.text('Не найдено (1)'));
+    await tester.pumpAndSettle();
+    expect(find.text('В файле будет строк: 2 из 3'), findsOneWidget);
+
+    // Возвращаемся на Шаг 1
+    await tester.tap(find.text('1. Выбор списков'));
+    await tester.pumpAndSettle();
+    expect(find.text('Что проверяем'), findsOneWidget);
   });
 
   testWidgets(
@@ -564,7 +1076,7 @@ void main() {
 
     final fakeSvc = _FakeAddressMatcherService(
       sessions: const [sess],
-      moderationItems: const [disputedItem],
+      items: const [disputedItem],
     );
 
     await tester.pumpWidget(
@@ -582,19 +1094,13 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Открываем недавнюю сессию и переходим на вкладку «Проверка»
-    final verticalScroll = find.byWidgetPredicate(
-      (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
-    );
-    await tester.scrollUntilVisible(
-      find.text('src.xlsx → ref.xlsx'),
-      400,
-      scrollable: verticalScroll.first,
-    );
-    await tester.tap(find.text('src.xlsx → ref.xlsx'));
+    // Открываем недавнюю сессию и переключаем вид на «Карточки»
+    final sessionTile = find.text('src.xlsx → ref.xlsx');
+    await tester.ensureVisible(sessionTile);
+    await tester.tap(sessionTile);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Проверка'));
+    await tester.tap(find.text('Карточки'));
     await tester.pumpAndSettle();
 
     // Ставим фокус в TextField живого поиска по эталону
@@ -602,6 +1108,8 @@ void main() {
       TextField,
       'Введите улицу или номер дома...',
     );
+    await tester.ensureVisible(refSearchField);
+    await tester.pumpAndSettle();
     expect(refSearchField, findsOneWidget);
     await tester.tap(refSearchField);
     await tester.pumpAndSettle();
@@ -625,8 +1133,11 @@ void main() {
     // Ни один хоткей НЕ должен был сработать, пока фокус внутри TextField!
     expect(fakeSvc.decisionCalls, isEmpty);
 
-    // Кликаем по заголовку карточки (вне TextField) — фокус возвращается экрану модерации
-    await tester.tap(find.text('Лучшие кандидаты из эталона'));
+    // Снимаем фокус с TextField (кликаем по заголовку вне TextField)
+    final header = find.text('Лучшие кандидаты из эталона');
+    await tester.ensureVisible(header);
+    await tester.pumpAndSettle();
+    await tester.tap(header);
     await tester.pumpAndSettle();
 
     await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
@@ -637,38 +1148,7 @@ void main() {
   });
 
   testWidgets(
-      'Настройки скрывают «Сравнение адресов» для ролей без права data.export',
-      (tester) async {
-    tester.view.physicalSize = const Size(430, 932);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          authServiceProvider.overrideWithValue(_FakeAuthService()),
-          permissionStateProvider.overrideWith(_NoExportPermNotifier.new),
-          pendingCountsProvider
-              .overrideWith((ref) => Stream.value(const PendingCounts())),
-          themeControllerProvider.overrideWith(_FixedTheme.new),
-        ],
-        child: MaterialApp(
-          theme: AppTheme.darkTheme,
-          home: const SettingsScreen(),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    await tester.enterText(find.byType(TextField), 'Сравнение адресов');
-    await tester.pumpAndSettle();
-
-    expect(find.text('Люди и справочники › Справочники'), findsNothing);
-  });
-
-  testWidgets(
-      'Ключи DaData сохраняются в SecureStorage устройства с очисткой префиксов и подгружаются повторно',
+      'Настройки и словарь: ключи DaData сохраняются в SecureStorage с очисткой префиксов, кнопка потухает после сохранения',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1.0;
@@ -692,18 +1172,17 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Включаем тумблер DaData — секция ключей должна раскрыться автоматически
-    final dadataToggle = find.text('Использовать DaData (опционально)');
-    await tester.ensureVisible(dadataToggle);
-    await tester.pumpAndSettle();
-    await tester.tap(dadataToggle);
+    // Открываем шторку «Настройки и словарь»
+    await tester.tap(find.byKey(const ValueKey('open_settings_sheet_btn')));
     await tester.pumpAndSettle();
 
-    final saveBtn = find.text('Сохранить ключи');
-    await tester.ensureVisible(saveBtn);
-    await tester.pumpAndSettle();
+    final saveBtnWidget = find.byKey(const ValueKey('save_dadata_btn'));
+    expect(
+      tester.widget<ButtonStyleButton>(saveBtnWidget).onPressed,
+      isNull,
+    );
 
-    // Вводим ключи даже с префиксами ENV — они должны аккуратно очиститься
+    // Вводим ключи с префиксами cURL — кнопка «Сохранить DaData» загорается!
     final tokenField = find.widgetWithText(
       TextField,
       'DaData API Token (API-ключ)',
@@ -712,26 +1191,37 @@ void main() {
       TextField,
       'DaData Secret Key (Секретный ключ)',
     );
-    await tester.ensureVisible(tokenField);
-    await tester.pumpAndSettle();
     await tester.enterText(
       tokenField,
-      'ADDRESS_MATCHER_DADATA_API_KEY=demo-api-key-123',
+      'Authorization: Token demo-api-key-123',
     );
     await tester.enterText(
       secretField,
-      'ADDRESS_MATCHER_DADATA_SECRET_KEY=demo-secret-key-456',
+      'X-Secret: demo-secret-key-456',
     );
-    await tester.ensureVisible(saveBtn);
     await tester.pumpAndSettle();
-    await tester.tap(saveBtn);
+
+    expect(
+      tester.widget<ButtonStyleButton>(saveBtnWidget).onPressed,
+      isNotNull,
+    );
+
+    await tester.tap(saveBtnWidget);
     await tester.pumpAndSettle();
 
     expect(memStorage.saved.dadataApiKey, 'demo-api-key-123');
     expect(memStorage.saved.dadataSecretKey, 'demo-secret-key-456');
-    expect(find.text('Ключи сохранены'), findsOneWidget);
+    expect(find.text('Ключи DaData сохранены'), findsOneWidget);
+    // После сохранения кнопка потухла и не кликабельна
+    expect(
+      tester.widget<ButtonStyleButton>(saveBtnWidget).onPressed,
+      isNull,
+    );
 
-    // Повторное открытие экрана автоматически подгружает сохранённые ключи
+    // Закрываем шторку и заново открываем экран — ключи должны подгрузиться
+    await tester.tap(find.byTooltip('Закрыть'));
+    await tester.pumpAndSettle();
+
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -740,6 +1230,7 @@ void main() {
           secureStorageServiceProvider.overrideWithValue(memStorage),
         ],
         child: MaterialApp(
+          key: const ValueKey('dadata_reloaded_app'),
           theme: AppTheme.darkTheme,
           home: const AddressCompareScreen(key: ValueKey('reloaded')),
         ),
@@ -747,15 +1238,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final header =
-        find.text('Ключи DaData и LLM (сохраняются на устройстве)');
-    await tester.ensureVisible(header);
-    await tester.pumpAndSettle();
-    expect(find.text('Ключи сохранены'), findsOneWidget);
+    expect(find.text('DaData подключена'), findsOneWidget);
 
-    await tester.tap(header);
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(tokenField);
+    await tester.tap(find.byKey(const ValueKey('open_settings_sheet_btn')));
     await tester.pumpAndSettle();
     expect(
       tester.widget<TextField>(tokenField).controller?.text,
@@ -768,7 +1253,7 @@ void main() {
   });
 
   testWidgets(
-      'LLM ключ сохраняется в SecureStorage, подгружается повторно, проверяется и удаляется',
+      'Настройки и словарь: LLM ключ сохраняется в SecureStorage, тестируется, меняет модель и удаляется',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1.0;
@@ -792,11 +1277,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Включаем LLM — секция настроек раскрывается
-    final llmToggle = find.text('Использовать LLM для спорных строк');
-    await tester.ensureVisible(llmToggle);
-    await tester.pumpAndSettle();
-    await tester.tap(llmToggle);
+    await tester.tap(find.byKey(const ValueKey('open_settings_sheet_btn')));
     await tester.pumpAndSettle();
 
     final urlField = find.widgetWithText(TextField, 'URL сервера LLM');
@@ -805,7 +1286,6 @@ void main() {
     await tester.ensureVisible(urlField);
     await tester.pumpAndSettle();
 
-    // Подставлен дефолт с бэкенда
     expect(
       tester.widget<TextField>(urlField).controller?.text,
       'http://127.0.0.1:11435/ollama/v1',
@@ -815,15 +1295,27 @@ void main() {
       'qwen2.5:7b',
     );
 
-    // Вводим ключ (с префиксом ENV) и сохраняем
+    // До ввода данных кнопка сохранения неактивна
+    final saveKeyBtnWidget = find.byKey(const ValueKey('save_llm_btn'));
+    await tester.ensureVisible(saveKeyBtnWidget);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<ButtonStyleButton>(saveKeyBtnWidget).onPressed,
+      isNull,
+    );
+
+    // Вводим ключ с ENV-префиксом — кнопка загорается
     await tester.enterText(
       keyField,
       'ADDRESS_MATCHER_LLM_API_KEY=sk-ollama-valid-key',
     );
-    final saveKeyBtn = find.text('Сохранить ключ');
-    await tester.ensureVisible(saveKeyBtn);
     await tester.pumpAndSettle();
-    await tester.tap(saveKeyBtn);
+    expect(
+      tester.widget<ButtonStyleButton>(saveKeyBtnWidget).onPressed,
+      isNotNull,
+    );
+
+    await tester.tap(saveKeyBtnWidget);
     await tester.pumpAndSettle();
 
     expect(memStorage.saved.llmApiKey, 'sk-ollama-valid-key');
@@ -831,9 +1323,14 @@ void main() {
       find.text('Ключ сохранён в защищённом хранилище устройства'),
       findsOneWidget,
     );
+    // После сохранения кнопка потухла
+    expect(
+      tester.widget<ButtonStyleButton>(saveKeyBtnWidget).onPressed,
+      isNull,
+    );
 
-    // Проверяем подключение к LLM и выбор модели из списка доступных
-    final testBtn = find.text('Проверить подключение');
+    // Проверяем подключение и выбираем модель из списка доступных
+    final testBtn = find.byKey(const ValueKey('test_llm_btn'));
     await tester.ensureVisible(testBtn);
     await tester.pumpAndSettle();
     await tester.tap(testBtn);
@@ -844,14 +1341,24 @@ void main() {
     expect(find.textContaining('Подключение успешно'), findsOneWidget);
     expect(find.text('qwen2.5:3b'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('qwen2.5:3b'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('qwen2.5:3b'));
     await tester.pumpAndSettle();
     expect(
       tester.widget<TextField>(modelField).controller?.text,
       'qwen2.5:3b',
     );
+    // После выбора новой модели кнопка «Сохранить ключ» снова загорелась!
+    expect(
+      tester.widget<ButtonStyleButton>(saveKeyBtnWidget).onPressed,
+      isNotNull,
+    );
 
-    // Повторное открытие экрана подгружает ключ из SecureStorage
+    // Закрываем шторку и переоткрываем экран — ключ должен подгрузиться из SecureStorage
+    await tester.tap(find.byTooltip('Закрыть'));
+    await tester.pumpAndSettle();
+
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -859,6 +1366,7 @@ void main() {
           secureStorageServiceProvider.overrideWithValue(memStorage),
         ],
         child: MaterialApp(
+          key: const ValueKey('llm_reloaded_app'),
           theme: AppTheme.darkTheme,
           home: const AddressCompareScreen(key: ValueKey('llm_reloaded')),
         ),
@@ -866,25 +1374,19 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final header = find.text('Ключи DaData и LLM (сохраняются на устройстве)');
-    await tester.ensureVisible(header);
-    await tester.pumpAndSettle();
-    await tester.tap(header);
+    expect(find.text('Нейросеть подключена'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('open_settings_sheet_btn')));
     await tester.pumpAndSettle();
     await tester.ensureVisible(keyField);
     await tester.pumpAndSettle();
-
     expect(
       tester.widget<TextField>(keyField).controller?.text,
       'sk-ollama-valid-key',
     );
-    expect(
-      find.text('Ключ сохранён в защищённом хранилище устройства'),
-      findsOneWidget,
-    );
 
     // Удаление ключа полностью стирает его с устройства
-    final delBtn = find.text('Удалить ключ');
+    final delBtn = find.byKey(const ValueKey('delete_llm_btn'));
     await tester.ensureVisible(delBtn);
     await tester.pumpAndSettle();
     await tester.tap(delBtn);
@@ -892,6 +1394,285 @@ void main() {
 
     expect(memStorage.saved.llmApiKey, isEmpty);
     expect(tester.widget<TextField>(keyField).controller?.text, isEmpty);
+  });
+
+  testWidgets(
+      'Живой чек-лист: Шаблоны + обмен местами + По улицам (снятие галочки с 1 дома и подтверждение группы) + сворачивание хоткеев в Карточках',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const row1 = MatcherRowItem(
+      rowIndex: 10,
+      rawAddress: 'ул. Буйнакского 5',
+      parsed: {'street': 'Буйнакского', 'house_num': '5'},
+      topCandidates: [
+        MatcherCandidate(
+          refIndex: 101,
+          refRaw: 'ул. Уллубия Буйнакского, д. 5',
+          score: 89,
+          streetSim: 90,
+          matchedVia: 'local',
+          diffReasons: [],
+          autoBlocked: false,
+          collisionCount: 0,
+        ),
+      ],
+      margin: 12,
+      autoBlocked: false,
+      computedStatus: 'DISPUTED',
+      effectiveStatus: 'DISPUTED',
+      effectiveRefIndex: 101,
+      effectiveRefRaw: 'ул. Уллубия Буйнакского, д. 5',
+      confidence: 89,
+      method: 'review',
+      reason: '',
+      collisionCount: 0,
+    );
+    const row2 = MatcherRowItem(
+      rowIndex: 11,
+      rawAddress: 'ул. Буйнакского 7 к.1',
+      parsed: {'street': 'Буйнакского', 'house_num': '7', 'sub_code': '1'},
+      topCandidates: [
+        MatcherCandidate(
+          refIndex: 102,
+          refRaw: 'ул. Уллубия Буйнакского, д. 7',
+          score: 84,
+          streetSim: 90,
+          matchedVia: 'local',
+          diffReasons: ['корпус/литера: 1 ≠ нет'],
+          autoBlocked: true,
+          collisionCount: 0,
+        ),
+      ],
+      margin: 8,
+      autoBlocked: true,
+      computedStatus: 'DISPUTED',
+      effectiveStatus: 'DISPUTED',
+      effectiveRefIndex: 102,
+      effectiveRefRaw: 'ул. Уллубия Буйнакского, д. 7',
+      confidence: 84,
+      method: 'review',
+      reason: '',
+      collisionCount: 0,
+    );
+
+    const group = MatcherStreetGroup(
+      groupKey: 'буйнакского||уллубия буйнакского',
+      srcStreet: 'ул. Буйнакского',
+      refStreet: 'ул. Уллубия Буйнакского',
+      count: 2,
+      hasConflicts: true,
+      recommendedRowIds: [10, 11],
+      items: [row1, row2],
+    );
+
+    const sess = MatcherSessionInfo(
+      sessionId: 'sess-checklist',
+      status: 'completed',
+      stage: 'done',
+      progressCurrent: 2,
+      progressTotal: 2,
+      message: 'Готово',
+      sourceMeta: {'label': 'сравнение.xlsx'},
+      referenceMeta: {'label': 'адреса для сравнения.xlsx'},
+      config: {'auto_threshold': 95, 'review_threshold': 60, 'min_margin': 8},
+      stats: MatcherStats(
+        total: 2,
+        disputed: 2,
+        disputedInitial: 2,
+        disputedRemaining: 2,
+      ),
+      createdAt: '2026-11-24T12:00:00Z',
+    );
+
+    final fakeSvc = _FakeAddressMatcherService(
+      sessions: const [sess],
+      items: const [row1, row2],
+      streetGroups: const [group],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          addressMatcherServiceProvider.overrideWithValue(fakeSvc),
+          secureStorageServiceProvider
+              .overrideWithValue(_InMemorySecureStorage()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const AddressCompareScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Открываем пару шаблонов и меняем списки местами кнопкой обмена
+    await tester.tap(find.text('Открыть из Шаблонов'));
+    await tester.pumpAndSettle();
+    expect(find.text('сравнение.xlsx'), findsOneWidget);
+    expect(find.text('адреса для сравнения.xlsx'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('swap_sides_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Списки поменяны местами'), findsOneWidget);
+
+    // 2. Открываем сессию → режим «По улицам» → снимаем галочку со 2-го дома и подтверждаем группу
+    final sessTile = find.text('сравнение.xlsx → адреса для сравнения.xlsx');
+    await tester.ensureVisible(sessTile);
+    await tester.pumpAndSettle();
+    await tester.tap(sessTile);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('По улицам'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Отмечено: 2 из 2'), findsOneWidget);
+    final groupCheckboxes = find.byType(Checkbox);
+    expect(groupCheckboxes, findsNWidgets(2));
+    // Снимаем галочку со второго дома (rowIndex = 11)
+    await tester.tap(groupCheckboxes.at(1));
+    await tester.pumpAndSettle();
+    expect(find.text('Отмечено: 1 из 2'), findsOneWidget);
+
+    await tester.tap(find.text('Подтвердить выбранные (1)'));
+    await tester.pumpAndSettle();
+    expect(fakeSvc.bulkCalls, ['CONFIRM_STREET_GROUP:10']);
+
+    // 3. Переключаемся в «Карточки» → сворачиваем/разворачиваем подсказку хоткеев и проверяем 0 / Space
+    ScaffoldMessenger.of(tester.element(find.byType(Scaffold)))
+        .clearSnackBars();
+    await tester.tap(find.text('Карточки'));
+    await tester.pumpAndSettle();
+
+    final hintExpanded = find.textContaining('Клавиши: 1–3 выбрать');
+    await tester.ensureVisible(hintExpanded);
+    await tester.pumpAndSettle();
+    await tester.tap(hintExpanded);
+    await tester.pumpAndSettle();
+    expect(find.text('Показать горячие клавиши'), findsOneWidget);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit0);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+    expect(
+      fakeSvc.decisionCalls,
+      containsAllInOrder(['10:not_found:null', '10:skip:null']),
+    );
+  });
+
+  testWidgets(
+      'Отказоустойчивость UI: предупреждение для файла > 60 МБ без отправки и баннер частичного обогащения с кнопкой «Продолжить оставшиеся»',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const partialSession = MatcherSessionInfo(
+      sessionId: 'sess-partial-402',
+      status: 'completed',
+      stage: 'done',
+      progressCurrent: 40,
+      progressTotal: 120,
+      message: 'Проверено 40 из 120 спорных строк',
+      sourceMeta: {'label': 'big_list.xlsx'},
+      referenceMeta: {'label': 'etalon.xlsx'},
+      config: {'auto_threshold': 95, 'review_threshold': 60, 'min_margin': 8},
+      stats: MatcherStats(
+        total: 120,
+        auto: 40,
+        disputed: 80,
+        disputedInitial: 120,
+        disputedRemaining: 80,
+      ),
+      enrichmentStatus: 'partial',
+      enrichmentProvider: 'llm',
+      enrichmentWarning: 'Закончились токены или средства на балансе ИИ',
+      enrichedDone: 40,
+      enrichedRemaining: 80,
+      enrichedTotal: 120,
+      createdAt: '2026-11-24T12:00:00Z',
+    );
+
+    final fakeSvc = _FakeAddressMatcherService(
+      sessions: const [partialSession],
+      items: const [],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          addressMatcherServiceProvider.overrideWithValue(fakeSvc),
+          secureStorageServiceProvider
+              .overrideWithValue(_InMemorySecureStorage()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: AddressCompareScreen(
+            filePickerOverride: () async => PlatformFile(
+              name: 'huge_70mb.xlsx',
+              size: 70 * 1024 * 1024,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Выбор файла > 60 МБ сразу показывает предупреждение БЕЗ вызова uploadFile
+    await tester.tap(find.text('Выбрать .xlsx / .csv'));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('oversized_file_dialog')), findsOneWidget);
+    expect(find.text('Файл слишком большой'), findsOneWidget);
+    expect(find.textContaining('CSV'), findsWidgets);
+    expect(fakeSvc.uploadCalls, isEmpty);
+
+    await tester.tap(find.text('Понятно'));
+    await tester.pumpAndSettle();
+
+    // 2. Открываем сессию с частичным обогащением -> виден оранжевый баннер и обе кнопки
+    final sessTile = find.text('big_list.xlsx → etalon.xlsx');
+    await tester.ensureVisible(sessTile);
+    await tester.pumpAndSettle();
+    await tester.tap(sessTile);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('partial_enrichment_banner')),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Проверено 40 из 120 спорных строк'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Закончились токены или средства на балансе ИИ'),
+      findsOneWidget,
+    );
+    expect(find.text('Продолжить оставшиеся (80)'), findsOneWidget);
+    expect(find.text('Разобрать вручную'), findsOneWidget);
+
+    // Кнопка «Продолжить оставшиеся (80)» запускает смету/подтверждение для оставшихся строк
+    await tester.tap(find.byKey(const ValueKey('resume_enrichment_btn')));
+    await tester.pumpAndSettle();
+    expect(fakeSvc.estimateCalls, ['sess-partial-402:llm']);
+    expect(find.text('Подтверждение запуска нейросети'), findsOneWidget);
+
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+
+    // Кнопка «Разобрать вручную» скрывает баннер
+    await tester.tap(find.byKey(const ValueKey('dismiss_partial_banner_btn')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('partial_enrichment_banner')),
+      findsNothing,
+    );
   });
 }
 

@@ -1,15 +1,21 @@
-/// Модели данных для модуля «Сравнение адресов».
+// Модели данных для модуля «Сравнение адресов».
 
 class MatcherSheetInfo {
   final String name;
   final List<String> columns;
   final int rowCount;
+  final bool rowCountEstimated;
+  final bool largeFileWarning;
+  final bool exceedsMaxRows;
   final List<Map<String, dynamic>> previewRows;
 
   const MatcherSheetInfo({
     required this.name,
     required this.columns,
     required this.rowCount,
+    this.rowCountEstimated = false,
+    this.largeFileWarning = false,
+    this.exceedsMaxRows = false,
     required this.previewRows,
   });
 
@@ -20,6 +26,9 @@ class MatcherSheetInfo {
             .map((e) => e.toString())
             .toList(),
         rowCount: (json['row_count'] as num?)?.toInt() ?? 0,
+        rowCountEstimated: json['row_count_estimated'] as bool? ?? false,
+        largeFileWarning: json['large_file_warning'] as bool? ?? false,
+        exceedsMaxRows: json['exceeds_max_rows'] as bool? ?? false,
         previewRows: ((json['preview_rows'] as List?) ?? const [])
             .map((e) => (e as Map).cast<String, dynamic>())
             .toList(),
@@ -33,6 +42,8 @@ class InspectedFileInfo {
   final String fileType;
   final String? encoding;
   final String? delimiter;
+  final bool largeFileWarning;
+  final int maxRowsLimit;
   final List<MatcherSheetInfo> sheets;
 
   const InspectedFileInfo({
@@ -42,6 +53,8 @@ class InspectedFileInfo {
     required this.fileType,
     this.encoding,
     this.delimiter,
+    this.largeFileWarning = false,
+    this.maxRowsLimit = 250000,
     required this.sheets,
   });
 
@@ -53,6 +66,8 @@ class InspectedFileInfo {
         fileType: json['file_type'] as String? ?? 'xlsx',
         encoding: json['encoding'] as String?,
         delimiter: json['delimiter'] as String?,
+        largeFileWarning: json['large_file_warning'] as bool? ?? false,
+        maxRowsLimit: (json['max_rows_limit'] as num?)?.toInt() ?? 250000,
         sheets: ((json['sheets'] as List?) ?? const [])
             .map((e) =>
                 MatcherSheetInfo.fromJson((e as Map).cast<String, dynamic>()))
@@ -362,6 +377,12 @@ class MatcherSessionInfo {
   final Map<String, dynamic> referenceMeta;
   final Map<String, dynamic> config;
   final MatcherStats stats;
+  final String enrichmentStatus; // idle | running | completed | partial
+  final String enrichmentProvider; // '' | llm | dadata
+  final String? enrichmentWarning;
+  final int enrichedDone;
+  final int enrichedRemaining;
+  final int enrichedTotal;
   final String createdAt;
 
   const MatcherSessionInfo({
@@ -375,11 +396,21 @@ class MatcherSessionInfo {
     required this.referenceMeta,
     required this.config,
     required this.stats,
+    this.enrichmentStatus = 'idle',
+    this.enrichmentProvider = '',
+    this.enrichmentWarning,
+    this.enrichedDone = 0,
+    this.enrichedRemaining = 0,
+    this.enrichedTotal = 0,
     required this.createdAt,
   });
 
   bool get isRunning => status == 'running' || status == 'pending';
   bool get isCompleted => status == 'completed';
+  bool get hasPartialEnrichment =>
+      enrichmentStatus == 'partial' &&
+      ((enrichmentWarning?.trim().isNotEmpty == true) ||
+          enrichedRemaining > 0);
 
   double get progressFraction {
     if (progressTotal <= 0) return 0;
@@ -410,6 +441,12 @@ class MatcherSessionInfo {
         stats: MatcherStats.fromJson(
           (json['stats'] as Map?)?.cast<String, dynamic>() ?? const {},
         ),
+        enrichmentStatus: json['enrichment_status'] as String? ?? 'idle',
+        enrichmentProvider: json['enrichment_provider'] as String? ?? '',
+        enrichmentWarning: json['enrichment_warning'] as String?,
+        enrichedDone: (json['enriched_done'] as num?)?.toInt() ?? 0,
+        enrichedRemaining: (json['enriched_remaining'] as num?)?.toInt() ?? 0,
+        enrichedTotal: (json['enriched_total'] as num?)?.toInt() ?? 0,
         createdAt: json['created_at'] as String? ?? '',
       );
 }

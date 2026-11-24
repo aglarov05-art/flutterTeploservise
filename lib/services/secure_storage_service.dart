@@ -180,6 +180,38 @@ class SecureStorageService {
     );
   }
 
+  /// Сохраняет только DaData-настройки (API Token, Secret Key, режим, лимит) в Keychain/Keystore.
+  Future<void> saveAddressMatcherDaDataCredentials({
+    required String dadataApiKey,
+    required String dadataSecretKey,
+    required String dadataMode,
+    required String maxApiCalls,
+  }) async {
+    Future<void> writeOrDelete(String key, String value) async {
+      final v = value.trim();
+      if (v.isEmpty) {
+        await _safeDelete(key);
+      } else {
+        await _safeWrite(key, v);
+      }
+    }
+
+    await Future.wait([
+      writeOrDelete(_matcherDadataApiKey, dadataApiKey),
+      writeOrDelete(_matcherDadataSecretKey, dadataSecretKey),
+      writeOrDelete(_matcherDadataModeKey, dadataMode),
+      writeOrDelete(_matcherMaxCallsKey, maxApiCalls),
+    ]);
+  }
+
+  /// Удаляет только сохранённые ключи DaData с устройства (не трогая LLM).
+  Future<void> clearAddressMatcherDaDataKeys() async {
+    await Future.wait([
+      _safeDelete(_matcherDadataApiKey),
+      _safeDelete(_matcherDadataSecretKey),
+    ]);
+  }
+
   /// Сохраняет только LLM-настройки (API-ключ, URL и модель) в Keychain/Keystore.
   Future<void> saveAddressMatcherLlmCredentials({
     required String llmApiKey,
