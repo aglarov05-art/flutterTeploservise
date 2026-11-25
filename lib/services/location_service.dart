@@ -243,7 +243,24 @@ class LocationService {
     final formData = FormData.fromMap({
       'file': await MultipartFile.fromFile(filePath),
     });
+    return _uploadLocationPhotoFormData(locationId, formData);
+  }
 
+  Future<PhotoInfo> uploadLocationPhotoBytes(
+    int locationId,
+    List<int> bytes, {
+    String filename = 'photo.jpg',
+  }) async {
+    final formData = FormData.fromMap({
+      'file': MultipartFile.fromBytes(bytes, filename: filename),
+    });
+    return _uploadLocationPhotoFormData(locationId, formData);
+  }
+
+  Future<PhotoInfo> _uploadLocationPhotoFormData(
+    int locationId,
+    FormData formData,
+  ) async {
     final response = await _dio.post(
       '/locations/$locationId/photos/',
       data: formData,

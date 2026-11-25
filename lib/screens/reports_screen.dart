@@ -1,12 +1,11 @@
-import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:dio/dio.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
-import 'package:path_provider/path_provider.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
 import '../widgets/ios_ui.dart';
@@ -2069,14 +2068,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         pdf.addPage(page);
       }
 
-      final dir = await getTemporaryDirectory();
       final fileName = 'report_${type}_${_selectedPeriod ?? 'all'}.pdf';
-      final file = File('${dir.path}/$fileName');
-      await file.writeAsBytes(await pdf.save());
+      final pdfBytes = await pdf.save();
 
       if (mounted) {
-        final savedPath = await FileExportHelper.exportFile(
-          sourceFile: file,
+        final savedPath = await FileExportHelper.exportBytes(
+          bytes: pdfBytes,
           fileName: fileName,
           mimeType: 'application/pdf',
           subject: '$title — $_selectedLocationName',
@@ -2557,14 +2554,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       );
 
       if (resp.statusCode == 200) {
-        final dir = await getTemporaryDirectory();
         final filename = 'report_${_selectedPeriod ?? 'all'}.xlsx';
-        final file = File('${dir.path}/$filename');
-        await file.writeAsBytes(resp.data as List<int>);
+        final bytes = Uint8List.fromList(resp.data as List<int>);
 
         if (mounted) {
-          final savedPath = await FileExportHelper.exportFile(
-            sourceFile: file,
+          final savedPath = await FileExportHelper.exportBytes(
+            bytes: bytes,
             fileName: filename,
             mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             subject: 'Отчёт ЖКУ $_selectedPeriod',

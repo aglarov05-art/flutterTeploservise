@@ -1,9 +1,10 @@
-import 'dart:io';
 import 'package:device_info_plus/device_info_plus.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:uuid/uuid.dart';
+import '../utils/platform_info.dart';
 import 'secure_storage_service.dart';
 
 final deviceIdServiceProvider = Provider<DeviceIdService>((ref) {
@@ -93,7 +94,19 @@ class DeviceIdService {
     String deviceModel;
     String deviceModelId;
 
-    if (Platform.isAndroid) {
+    if (kIsWeb) {
+      deviceType = 'Web';
+      try {
+        final info = await plugin.webBrowserInfo;
+        deviceModel = 'Web (${info.browserName.name})';
+        deviceModelId = info.browserName.name;
+        deviceOs = 'Web / ${info.platform ?? "Browser"}';
+      } catch (_) {
+        deviceModel = 'Web Browser';
+        deviceModelId = 'web';
+        deviceOs = 'Web';
+      }
+    } else if (AppPlatform.isAndroid) {
       final info = await plugin.androidInfo;
       deviceOs = 'Android ${info.version.release}';
       // Маркетинговое название: Brand + Model (например "Samsung SM-G998B")
@@ -107,7 +120,7 @@ class DeviceIdService {
       // Определяем тип по shortestSide экрана (>= 600dp = планшет)
       deviceType = _detectDeviceType();
 
-    } else if (Platform.isIOS) {
+    } else if (AppPlatform.isIOS) {
       final info = await plugin.iosInfo;
 
       // Детектируем "Designed for iPad" на Mac (isiOSAppOnMac аналог).
@@ -118,7 +131,7 @@ class DeviceIdService {
       if (isOnMac) {
         // Mac mini / MacBook / iMac запускающий iOS-приложение
         deviceType = 'Desktop';
-        deviceModel = 'Mac (${Platform.localHostname})';
+        deviceModel = 'Mac (${AppPlatform.localHostname})';
         deviceModelId = info.utsname.machine;
         deviceOs = 'macOS (via ${info.systemName} ${info.systemVersion})';
       } else {
@@ -131,7 +144,7 @@ class DeviceIdService {
 
 
 
-    } else if (Platform.isWindows) {
+    } else if (AppPlatform.isWindows) {
       // Windows Desktop: имя компьютера для административного контроля
       deviceType = 'Desktop';
       try {
@@ -144,12 +157,12 @@ class DeviceIdService {
         deviceOs = 'Windows ${info.displayVersion} (${info.buildNumber})';
       } catch (_) {
         // Fallback если device_info_plus не может получить данные
-        deviceModel = Platform.localHostname;
-        deviceModelId = Platform.operatingSystem;
-        deviceOs = Platform.operatingSystemVersion;
+        deviceModel = AppPlatform.localHostname;
+        deviceModelId = AppPlatform.operatingSystem;
+        deviceOs = AppPlatform.operatingSystemVersion;
       }
 
-    } else if (Platform.isMacOS) {
+    } else if (AppPlatform.isMacOS) {
       // macOS Desktop (Flutter macOS — если когда-то будет использоваться)
       deviceType = 'Desktop';
       try {
@@ -158,17 +171,17 @@ class DeviceIdService {
         deviceModelId = info.model;
         deviceOs = 'macOS ${info.majorVersion}.${info.minorVersion}';
       } catch (_) {
-        deviceModel = Platform.localHostname;
-        deviceModelId = Platform.operatingSystem;
-        deviceOs = Platform.operatingSystemVersion;
+        deviceModel = AppPlatform.localHostname;
+        deviceModelId = AppPlatform.operatingSystem;
+        deviceOs = AppPlatform.operatingSystemVersion;
       }
 
     } else {
       // Linux / другие
       deviceType = 'Desktop';
-      deviceModel = Platform.localHostname;
-      deviceModelId = Platform.operatingSystem;
-      deviceOs = '${Platform.operatingSystem} ${Platform.operatingSystemVersion}';
+      deviceModel = AppPlatform.localHostname;
+      deviceModelId = AppPlatform.operatingSystem;
+      deviceOs = '${AppPlatform.operatingSystem} ${AppPlatform.operatingSystemVersion}';
     }
 
     _cachedDeviceInfo = DeviceInfoData(
@@ -187,8 +200,8 @@ class DeviceIdService {
   ///
   /// На Windows/Linux GPS недоступен — всегда возвращает null.
   Future<Position?> quickLocationFix() async {
-    // GPS недоступен на десктопных платформах
-    if (Platform.isWindows || Platform.isLinux) {
+    // На Web / Windows / Linux не запрашиваем GPS при login/logout
+    if (AppPlatform.isWeb || AppPlatform.isWindows || AppPlatform.isLinux) {
       return null;
     }
 
@@ -236,12 +249,8 @@ class DeviceIdService {
   /// На реальном iOS-устройстве /Users не существует.
   /// Platform.environment не работает — iOS sandbox блокирует доступ.
   bool _isIOSAppRunningOnMac() {
-    if (!Platform.isIOS) return false;
-    try {
-      return Directory('/Users').existsSync();
-    } catch (_) {
-      return false;
-    }
+    if (!AppPlatform.isIOS) return false;
+    return AppPlatform.directoryExistsSync('/Users');
   }
 
   String _detectDeviceType() {

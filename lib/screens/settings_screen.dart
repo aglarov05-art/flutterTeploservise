@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -2733,7 +2734,15 @@ class UserProfileScreen extends ConsumerWidget {
 
       final dio = ref.read(dioProvider);
       final userService = UserService(dio);
-      await userService.uploadAvatar(user.id, File(picked.path));
+      if (kIsWeb) {
+        await userService.uploadAvatarBytes(
+          user.id,
+          await picked.readAsBytes(),
+          picked.name.isNotEmpty ? picked.name : 'avatar.jpg',
+        );
+      } else {
+        await userService.uploadAvatar(user.id, File(picked.path));
+      }
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Аватар обновлён')),

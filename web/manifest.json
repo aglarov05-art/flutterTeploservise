@@ -1,12 +1,12 @@
 {
-    "name": "teploservice_flutter",
-    "short_name": "teploservice_flutter",
+    "name": "Pulse — Теплосервис",
+    "short_name": "Pulse",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
-    "orientation": "portrait-primary",
+    "background_color": "#0D121F",
+    "theme_color": "#0D121F",
+    "description": "Корпоративная система управления теплоснабжением и ЖКХ",
+    "orientation": "any",
     "prefer_related_applications": false,
     "icons": [
         {

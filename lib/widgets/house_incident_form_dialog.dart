@@ -1,4 +1,5 @@
 import 'dart:io' as io;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
@@ -1545,23 +1546,42 @@ class _HouseIncidentFormDialogState
                           border: Border.all(color: borderColor, width: 0.8),
                         ),
                         clipBehavior: Clip.antiAlias,
-                        child: Image.file(
-                          io.File(path),
-                          width: 84,
-                          height: 84,
-                          fit: BoxFit.cover,
-                          errorBuilder: (context, error, stackTrace) {
-                            return Container(
-                              color: AppTheme.subtleFill(context),
-                              alignment: Alignment.center,
-                              child: Icon(
-                                Icons.broken_image_rounded,
-                                color: cs.onSurface.withAlpha(110),
-                                size: 28,
-                              ),
+                        child: () {
+                          final webBytes = controller.pendingPhotoBytes(path);
+                          Widget brokenBuilder(
+                            BuildContext context,
+                            Object error,
+                            StackTrace? stackTrace,
+                          ) =>
+                              Container(
+                                color: AppTheme.subtleFill(context),
+                                alignment: Alignment.center,
+                                child: Icon(
+                                  Icons.broken_image_rounded,
+                                  color: cs.onSurface.withAlpha(110),
+                                  size: 28,
+                                ),
+                              );
+                          if (webBytes != null) {
+                            return Image.memory(
+                              webBytes,
+                              width: 84,
+                              height: 84,
+                              fit: BoxFit.cover,
+                              errorBuilder: brokenBuilder,
                             );
-                          },
-                        ),
+                          }
+                          if (kIsWeb) {
+                            return brokenBuilder(context, 'web-no-file', null);
+                          }
+                          return Image.file(
+                            io.File(path),
+                            width: 84,
+                            height: 84,
+                            fit: BoxFit.cover,
+                            errorBuilder: brokenBuilder,
+                          );
+                        }(),
                       ),
                       Positioned(
                         top: 4,
@@ -1594,6 +1614,26 @@ class _HouseIncidentFormDialogState
 
   Future<void> _pickPhoto(IncidentFormController controller) async {
     final picker = ImagePicker();
+    if (kIsWeb) {
+      try {
+        final image = await picker.pickImage(
+          source: ImageSource.gallery,
+          imageQuality: 70,
+        );
+        if (image != null) {
+          final bytes = await image.readAsBytes();
+          controller.addPhotoBytes(
+            bytes,
+            name: image.name.isNotEmpty ? image.name : 'photo.jpg',
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          handleMediaPickerError(context, e, fallbackPrefix: 'Ошибка выбора фото');
+        }
+      }
+      return;
+    }
     final accent = AppTheme.accent(context);
 
     final source = await showModalBottomSheet<ImageSource>(

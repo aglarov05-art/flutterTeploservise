@@ -1,7 +1,11 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../services/file_export_helper.dart';
+import '../utils/platform_info.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import '../services/base_api_service.dart';
@@ -322,12 +326,30 @@ class _ReceiptGenerationScreenState
 
       if (mounted) setState(() => _isGenerating = false);
 
-      if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      if (kIsWeb) {
+        await FileExportHelper.exportBytes(
+          bytes: Uint8List.fromList(resp.data as List<int>),
+          fileName: safeName,
+          mimeType: 'application/pdf',
+          subject: 'Квитанции ЖКУ',
+        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Скачано: $safeName'),
+              backgroundColor: AppTheme.green(context),
+            ),
+          );
+        }
+        return;
+      }
+
+      if (AppPlatform.isDesktop) {
         String downloadsPath;
-        if (Platform.isWindows) {
-          downloadsPath = '${Platform.environment['USERPROFILE']}\\Downloads';
+        if (AppPlatform.isWindows) {
+          downloadsPath = '${AppPlatform.environment('USERPROFILE')}\\Downloads';
         } else {
-          downloadsPath = '${Platform.environment['HOME']}/Downloads';
+          downloadsPath = '${AppPlatform.environment('HOME')}/Downloads';
         }
         final outFile = File('$downloadsPath/$safeName');
         await outFile.writeAsBytes(resp.data);
@@ -341,9 +363,9 @@ class _ReceiptGenerationScreenState
                 label: 'Открыть',
                 textColor: Colors.white,
                 onPressed: () {
-                  if (Platform.isWindows) {
+                  if (AppPlatform.isWindows) {
                     Process.run('explorer', [outFile.path]);
-                  } else if (Platform.isMacOS) {
+                  } else if (AppPlatform.isMacOS) {
                     Process.run('open', [outFile.path]);
                   } else {
                     Process.run('xdg-open', [outFile.path]);

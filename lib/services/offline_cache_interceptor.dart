@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'package:dio/dio.dart';
 import '../utils/app_logger.dart';
+import '../utils/io_error_checks.dart';
 import '../utils/network_errors.dart';
 import 'offline_cache_store.dart';
 import 'retry_interceptor.dart';
@@ -60,7 +60,7 @@ class OfflineCacheInterceptor extends Interceptor {
     handler.reject(DioException(
       requestOptions: shortCircuitOpts,
       type: DioExceptionType.connectionError,
-      error: const SocketException('Сервер недоступен (offline)'),
+      error: createOfflineException('Сервер недоступен (offline)'),
       message: 'Нет подключения к интернету',
     ));
   }

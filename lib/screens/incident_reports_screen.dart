@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -56,13 +56,13 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
     setState(() => _busy = true);
     try {
       final service = ref.read(incidentReportServiceProvider);
-      final file = await service.downloadShiftPdf(
+      final downloaded = await service.downloadShiftPdfBytes(
         shiftDate: shiftDate,
         compact: compact,
         dispatcherId: _dispatcher?.id,
         engineerId: _engineer?.id,
       );
-      await _share(file, label);
+      await _shareBytes(downloaded.bytes, downloaded.fileName, label);
     } catch (e) {
       if (mounted) _toast(_errorText(e), AppTheme.red(context));
     } finally {
@@ -78,12 +78,17 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
     }
     setState(() => _busy = true);
     try {
-      final file = await ref.read(incidentReportServiceProvider).downloadPeriodPdf(
-            from: range.start,
-            to: range.end,
-            status: _statusFilter,
-          );
-      await _share(file, 'Отчёт по инцидентам');
+      final downloaded =
+          await ref.read(incidentReportServiceProvider).downloadPeriodPdfBytes(
+                from: range.start,
+                to: range.end,
+                status: _statusFilter,
+              );
+      await _shareBytes(
+        downloaded.bytes,
+        downloaded.fileName,
+        'Отчёт по инцидентам',
+      );
     } catch (e) {
       if (mounted) _toast(_errorText(e), AppTheme.red(context));
     } finally {
@@ -91,10 +96,14 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
     }
   }
 
-  Future<void> _share(File file, String subject) async {
-    await FileExportHelper.exportFile(
-      sourceFile: file,
-      fileName: file.uri.pathSegments.last,
+  Future<void> _shareBytes(
+    Uint8List bytes,
+    String fileName,
+    String subject,
+  ) async {
+    await FileExportHelper.exportBytes(
+      bytes: bytes,
+      fileName: fileName,
       mimeType: _pdfMime,
       subject: subject,
     );

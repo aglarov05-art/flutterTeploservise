@@ -22,7 +22,7 @@ class AppLegalConfig {
   static const String termsOfUseUrl = 'https://standart.teploservis05.ru/terms';
 
   /// Электронная почта службы поддержки.
-  static const String supportEmail = 'support@teploservis05.ru';
+  static const String supportEmail = 'pulse-jkh@mail.ru';
 
   /// Пояснение о B2B-доступе на экране входа.
   static const String b2bAccessNote =

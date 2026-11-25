@@ -11,6 +11,7 @@ import '../../models/incident_models.dart';
 import '../../models/location_models.dart';
 import '../../services/house_incidents_pdf_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/platform_info.dart';
 import '../ios_ui.dart';
 
 /// Открывает окно настройки и экспорта PDF со списком инцидентов дома
@@ -219,7 +220,7 @@ class _HouseIncidentsPdfSheetState extends State<_HouseIncidentsPdfSheet> {
   }
 
   void _showSavedSnackBar(String savedPath, {required String prefix}) {
-    final savedName = savedPath.split(Platform.pathSeparator).last;
+    final savedName = savedPath.split(AppPlatform.pathSeparator).last;
     final colorScheme = Theme.of(context).colorScheme;
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
       SnackBar(

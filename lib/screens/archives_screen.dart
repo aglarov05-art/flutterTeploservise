@@ -1,8 +1,7 @@
-import 'dart:io';
+import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path_provider/path_provider.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
 import '../utils/app_theme.dart';
@@ -444,15 +443,12 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
           receiveTimeout: const Duration(minutes: 3),
         ),
       );
-      final bytes = resp.data as List<int>;
+      final bytes = Uint8List.fromList(resp.data as List<int>);
       final ext = format == 'csv' ? 'csv' : 'json';
       final fileName = 'archive_${widget.periodKey}.$ext';
-      final tmpDir = await getTemporaryDirectory();
-      final tmpFile = File('${tmpDir.path}/$fileName');
-      await tmpFile.writeAsBytes(bytes);
 
-      final savedPath = await FileExportHelper.exportFile(
-        sourceFile: tmpFile,
+      final savedPath = await FileExportHelper.exportBytes(
+        bytes: bytes,
         fileName: fileName,
         mimeType: format == 'csv' ? 'text/csv' : 'application/json',
         subject: 'Архив начислений за ${widget.label}',

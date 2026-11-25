@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:dio_cache_interceptor/dio_cache_interceptor.dart';
 import 'package:dio_cache_interceptor_hive_store/dio_cache_interceptor_hive_store.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_map_cache/flutter_map_cache.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:path_provider/path_provider.dart';
@@ -29,6 +30,11 @@ class CachedTileProviderManager {
   /// Must be called once at app startup (e.g., in main.dart).
   Future<void> init() async {
     if (_initialized) return;
+    // На Web браузер кэширует тайлы сам через HTTP-кэш; файловый HiveCacheStore не нужен.
+    if (kIsWeb) {
+      _initialized = false;
+      return;
+    }
     final dir = await getApplicationSupportDirectory();
     _cachePath = '${dir.path}/map_tile_cache';
 

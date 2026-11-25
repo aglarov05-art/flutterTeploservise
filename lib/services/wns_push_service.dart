@@ -1,7 +1,7 @@
-import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../utils/platform_info.dart';
 import 'base_api_service.dart';
 import 'device_id_service.dart';
 import 'tenant_service.dart';
@@ -40,7 +40,7 @@ class WnsPushService {
   /// Call this once after user login on Windows.
   /// On non-Windows platforms this is a no-op.
   Future<void> registerIfWindows() async {
-    if (!Platform.isWindows) return;
+    if (!AppPlatform.isWindows) return;
 
     try {
       logDebug('🪟 [WnsPush] Requesting WNS channel URI...');
@@ -63,7 +63,7 @@ class WnsPushService {
           'device_id': deviceId,
           'platform': 'windows',
           'wns_channel_uri': channelUri,
-          'device_name': Platform.localHostname,
+          'device_name': AppPlatform.localHostname,
         },
       );
 

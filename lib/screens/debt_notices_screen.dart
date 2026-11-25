@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/base_api_service.dart';
+import '../services/file_export_helper.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 
@@ -836,7 +838,8 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
   //  PDF ГЕНЕРАЦИЯ
   // ═══════════════════════════════════════════════════════════════════
 
-  Future<File> _generatePdfForNotices(List<Map<String, dynamic>> notices) async {
+  Future<({Uint8List bytes, String fileName})> _generatePdfBytesForNotices(
+      List<Map<String, dynamic>> notices) async {
     // Загружаем кириллический шрифт
     final fontData = await rootBundle.load('assets/fonts/Roboto-Regular.ttf');
     final ttf = pw.Font.ttf(fontData);
@@ -939,12 +942,17 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
       );
     }
 
-    final dir = await getTemporaryDirectory();
     final fileName = notices.length == 1
         ? 'notice_${notices[0]['account_number'] ?? 'debt'}_${DateTime.now().millisecondsSinceEpoch}.pdf'
         : 'notices_${notices.length}_${DateTime.now().millisecondsSinceEpoch}.pdf';
-    final file = File('${dir.path}/$fileName');
-    await file.writeAsBytes(await pdf.save());
+    return (bytes: await pdf.save(), fileName: fileName);
+  }
+
+  Future<File> _generatePdfForNotices(List<Map<String, dynamic>> notices) async {
+    final generated = await _generatePdfBytesForNotices(notices);
+    final dir = await getTemporaryDirectory();
+    final file = File('${dir.path}/${generated.fileName}');
+    await file.writeAsBytes(generated.bytes);
     return file;
   }
 
@@ -980,6 +988,16 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
 
   Future<void> _exportSinglePdf(Map<String, dynamic> n) async {
     try {
+      if (kIsWeb) {
+        final generated = await _generatePdfBytesForNotices([n]);
+        await FileExportHelper.exportBytes(
+          bytes: generated.bytes,
+          fileName: generated.fileName,
+          mimeType: 'application/pdf',
+          subject: 'Уведомление — ${n['fio'] ?? ''}',
+        );
+        return;
+      }
       final file = await _generatePdfForNotices([n]);
       await SharePlus.instance.share(
         ShareParams(
@@ -996,6 +1014,16 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
   Future<void> _exportSelectedPdf() async {
     if (_selectedIds.isEmpty) return;
     try {
+      if (kIsWeb) {
+        final generated = await _generatePdfBytesForNotices(_selectedNotices);
+        await FileExportHelper.exportBytes(
+          bytes: generated.bytes,
+          fileName: generated.fileName,
+          mimeType: 'application/pdf',
+          subject: 'Уведомления о задолженности (${_selectedIds.length})',
+        );
+        return;
+      }
       final file = await _generatePdfForNotices(_selectedNotices);
       await SharePlus.instance.share(
         ShareParams(
@@ -1012,6 +1040,16 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
   Future<void> _shareSelectedPdf() async {
     if (_selectedIds.isEmpty) return;
     try {
+      if (kIsWeb) {
+        final generated = await _generatePdfBytesForNotices(_selectedNotices);
+        await FileExportHelper.exportBytes(
+          bytes: generated.bytes,
+          fileName: generated.fileName,
+          mimeType: 'application/pdf',
+          subject: 'Уведомления (${_selectedIds.length})',
+        );
+        return;
+      }
       final file = await _generatePdfForNotices(_selectedNotices);
       await SharePlus.instance.share(
         ShareParams(
@@ -1027,8 +1065,26 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
 
   Future<void> _shareSingleWhatsApp(Map<String, dynamic> n) async {
     try {
-      final file = await _generatePdfForNotices([n]);
       final phone = (n['phone'] as String?)?.replaceAll(RegExp(r'[^0-9]'), '') ?? '';
+      if (kIsWeb) {
+        final generated = await _generatePdfBytesForNotices([n]);
+        await FileExportHelper.exportBytes(
+          bytes: generated.bytes,
+          fileName: generated.fileName,
+          mimeType: 'application/pdf',
+          subject: 'Уведомление — ${n['fio'] ?? ''}',
+        );
+        if (phone.isNotEmpty) {
+          final debt = (n['debt_amount'] as num?)?.toDouble() ?? 0;
+          final text = 'Уведомление о задолженности: ${n['fio'] ?? ''}, долг ${debt.toStringAsFixed(2)} ₽';
+          final waUrl = Uri.parse('https://wa.me/$phone?text=${Uri.encodeComponent(text)}');
+          if (await canLaunchUrl(waUrl)) {
+            await launchUrl(waUrl, mode: LaunchMode.externalApplication);
+          }
+        }
+        return;
+      }
+      final file = await _generatePdfForNotices([n]);
       
       // Пробуем через share_plus с файлом — WhatsApp подхватит
       if (phone.isNotEmpty) {
@@ -1068,6 +1124,16 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
   Future<void> _shareSelectedWhatsApp() async {
     if (_selectedIds.isEmpty) return;
     try {
+      if (kIsWeb) {
+        final generated = await _generatePdfBytesForNotices(_selectedNotices);
+        await FileExportHelper.exportBytes(
+          bytes: generated.bytes,
+          fileName: generated.fileName,
+          mimeType: 'application/pdf',
+          subject: 'Уведомления о задолженности',
+        );
+        return;
+      }
       final file = await _generatePdfForNotices(_selectedNotices);
       final totalDebt = _selectedNotices.fold<double>(0, (s, n) => s + ((n['debt_amount'] as num?)?.toDouble() ?? 0));
       final text = 'Уведомления о задолженности (${_selectedIds.length} шт.), общий долг: ${totalDebt.toStringAsFixed(2)} ₽';

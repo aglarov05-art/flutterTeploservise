@@ -17,6 +17,7 @@ import '../services/avatar_cache_service.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/media_permission_helper.dart';
+import '../utils/platform_info.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/logout_confirm.dart';
@@ -287,10 +288,16 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         await avatarService.invalidateAvatar(user.avatarUrl!);
       }
 
-      final updatedUser = await userService.uploadAvatar(
-        user.id,
-        File(picked.path),
-      );
+      final updatedUser = AppPlatform.isWeb
+          ? await userService.uploadAvatarBytes(
+              user.id,
+              await picked.readAsBytes(),
+              picked.name.isNotEmpty ? picked.name : 'avatar.jpg',
+            )
+          : await userService.uploadAvatar(
+              user.id,
+              File(picked.path),
+            );
 
       // Инвалидируем новый URL тоже (чтобы перезагрузить)
       if (updatedUser.avatarUrl != null) {
@@ -321,11 +328,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       return '${_deviceInfo!.deviceModel} (${_deviceInfo!.deviceOs})';
     }
     // Fallback — generic имена
-    if (Platform.isIOS) return 'iPhone';
-    if (Platform.isAndroid) return 'Android';
-    if (Platform.isMacOS) return 'macOS';
-    if (Platform.isWindows) return 'Windows';
-    if (Platform.isLinux) return 'Linux';
+    if (AppPlatform.isWeb) return 'Веб-браузер';
+    if (AppPlatform.isIOS) return 'iPhone';
+    if (AppPlatform.isAndroid) return 'Android';
+    if (AppPlatform.isMacOS) return 'macOS';
+    if (AppPlatform.isWindows) return 'Windows';
+    if (AppPlatform.isLinux) return 'Linux';
     return 'Устройство';
   }
 

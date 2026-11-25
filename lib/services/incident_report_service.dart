@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -147,6 +148,24 @@ class IncidentReportService {
     return ReportSummary.fromJson((r.data as Map).cast<String, dynamic>());
   }
 
+  Future<({Uint8List bytes, String fileName})> downloadShiftPdfBytes({
+    String? shiftDate,
+    bool compact = false,
+    int? dispatcherId,
+    int? engineerId,
+  }) =>
+      _pdfBytes(
+        '/incident-reports/shift',
+        {
+          'format': 'pdf',
+          'shift_date': ?shiftDate,
+          'compact': compact,
+          'dispatcher_id': ?dispatcherId,
+          'engineer_id': ?engineerId,
+        },
+        compact ? 'Краткий отчёт о дежурстве.pdf' : 'Отчёт о дежурстве.pdf',
+      );
+
   Future<File> downloadShiftPdf({
     String? shiftDate,
     bool compact = false,
@@ -163,6 +182,26 @@ class IncidentReportService {
           'engineer_id': ?engineerId,
         },
         compact ? 'Краткий отчёт о дежурстве.pdf' : 'Отчёт о дежурстве.pdf',
+      );
+
+  Future<({Uint8List bytes, String fileName})> downloadPeriodPdfBytes({
+    required DateTime from,
+    required DateTime to,
+    int? boilerHouseId,
+    int? houseId,
+    String? status,
+  }) =>
+      _pdfBytes(
+        '/incident-reports/period',
+        {
+          'format': 'pdf',
+          'date_from': _d(from),
+          'date_to': _d(to),
+          'boiler_house_id': ?boilerHouseId,
+          'house_id': ?houseId,
+          'status': ?status,
+        },
+        'Отчёт по инцидентам.pdf',
       );
 
   Future<File> downloadPeriodPdf({
@@ -185,7 +224,7 @@ class IncidentReportService {
         'Отчёт по инцидентам.pdf',
       );
 
-  Future<File> _pdf(
+  Future<({Uint8List bytes, String fileName})> _pdfBytes(
     String path,
     Map<String, dynamic> query,
     String fallbackName,
@@ -199,12 +238,21 @@ class IncidentReportService {
         receiveTimeout: const Duration(minutes: 2),
       ),
     );
-    final dir = await getTemporaryDirectory();
     // Чистка обязательна: Windows не допускает \ / : * ? " < > | в пути.
     final name = safeFileName(_nameFrom(response.headers) ?? fallbackName,
         fallback: 'report_${fileTimeStamp()}.pdf');
-    final file = File(p.join(dir.path, name));
-    await file.writeAsBytes(response.data ?? const []);
+    return (bytes: Uint8List.fromList(response.data ?? const []), fileName: name);
+  }
+
+  Future<File> _pdf(
+    String path,
+    Map<String, dynamic> query,
+    String fallbackName,
+  ) async {
+    final downloaded = await _pdfBytes(path, query, fallbackName);
+    final dir = await getTemporaryDirectory();
+    final file = File(p.join(dir.path, downloaded.fileName));
+    await file.writeAsBytes(downloaded.bytes);
     return file;
   }
 

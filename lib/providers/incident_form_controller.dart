@@ -1,6 +1,8 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:dio/dio.dart';
+import 'package:uuid/uuid.dart';
 import '../models/incident_models.dart';
 import '../services/incident_service.dart';
 import '../providers/offline_edit_permission.dart';
@@ -19,6 +21,9 @@ part 'incident_form_controller.g.dart';
 
 @riverpod
 class IncidentFormController extends _$IncidentFormController {
+  static const _uuid = Uuid();
+  final Map<String, ({Uint8List bytes, String name})> _webPendingPhotos = {};
+
   @override
   IncidentFormState build(IncidentResponse? initialIncident) {
     if (initialIncident != null) {
@@ -223,11 +228,22 @@ class IncidentFormController extends _$IncidentFormController {
     state = state.copyWith(pendingPhotoPaths: [...state.pendingPhotoPaths, path]);
   }
 
+  /// Добавить фото в байтах (для Web — до сохранения инцидента)
+  void addPhotoBytes(Uint8List bytes, {String name = 'photo.jpg'}) {
+    final key = 'web-photo://${_uuid.v4()}';
+    _webPendingPhotos[key] = (bytes: bytes, name: name);
+    state = state.copyWith(pendingPhotoPaths: [...state.pendingPhotoPaths, key]);
+  }
+
+  /// Получить байты pending-фото для превью на Web (null для IO-путей)
+  Uint8List? pendingPhotoBytes(String key) => _webPendingPhotos[key]?.bytes;
+
   /// Удалить фото из списка pending по индексу
   void removePhoto(int index) {
     final newList = List<String>.from(state.pendingPhotoPaths);
     if (index >= 0 && index < newList.length) {
-      newList.removeAt(index);
+      final removed = newList.removeAt(index);
+      _webPendingPhotos.remove(removed);
       state = state.copyWith(pendingPhotoPaths: newList);
     }
   }
@@ -349,10 +365,19 @@ class IncidentFormController extends _$IncidentFormController {
         if (state.pendingPhotoPaths.isNotEmpty) {
           for (final photoPath in state.pendingPhotoPaths) {
             try {
+              final webPhoto = _webPendingPhotos[photoPath];
               if (createdIncident != null) {
-                await service.uploadIncidentPhoto(createdIncident!.id, photoPath);
+                if (webPhoto != null) {
+                  await service.uploadIncidentPhotoBytes(
+                    createdIncident!.id,
+                    webPhoto.bytes,
+                    filename: webPhoto.name,
+                  );
+                } else {
+                  await service.uploadIncidentPhoto(createdIncident!.id, photoPath);
+                }
                 debugPrint('📸 [IncidentFormController] Uploaded photo: $photoPath for incident ${createdIncident!.id}');
-              } else if (offlineId != null) {
+              } else if (offlineId != null && webPhoto == null) {
                 // Инцидент создан без сети — фото ждут вместе с ним.
                 await syncRepo.savePhotoOffline(
                   incidentId: offlineId!,
@@ -373,6 +398,7 @@ class IncidentFormController extends _$IncidentFormController {
           color: Colors.orange,
         );
       }
+      _webPendingPhotos.clear();
       state = state.copyWith(isSaving: false, pendingPhotoPaths: []);
       return true;
     } on OfflineWriteNotPermitted {

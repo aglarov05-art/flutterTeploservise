@@ -1,10 +1,12 @@
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/gis_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/upload_file.dart';
 import '../widgets/ios_ui.dart';
 
 /// Массовое заполнение данных из выгрузок личного кабинета ГИС ЖКХ.
@@ -52,7 +54,7 @@ const _expected = <_Expected>[
 ];
 
 class _GisTransferScreenState extends ConsumerState<GisTransferScreen> {
-  final Map<String, String> _files = {};
+  final Map<String, UploadFile> _files = {};
   bool _fillEmptyOnly = true;
   bool _busy = false;
   String? _error;
@@ -63,12 +65,13 @@ class _GisTransferScreenState extends ConsumerState<GisTransferScreen> {
       type: FileType.custom,
       allowedExtensions: const ['xlsx', 'xlsm', 'zip'],
       allowMultiple: true,
+      withData: kIsWeb,
     );
     if (picked == null) return;
     setState(() {
       for (final file in picked.files) {
-        final path = file.path;
-        if (path != null) _files[path] = file.name;
+        final upload = UploadFile.fromPlatformFile(file);
+        if (upload != null) _files[upload.key] = upload;
       }
       _error = _files.length > 3
           ? 'Выгрузок три — лишние уберите из списка'
@@ -92,8 +95,8 @@ class _GisTransferScreenState extends ConsumerState<GisTransferScreen> {
       _result = null;
     });
     try {
-      final result = await ref.read(gisServiceProvider).importPortalBundle(
-            _files.keys.toList(),
+      final result = await ref.read(gisServiceProvider).importPortalBundleFiles(
+            _files.values.toList(),
             fillEmptyOnly: _fillEmptyOnly,
           );
       setState(() => _result = result);
@@ -190,7 +193,7 @@ class _GisTransferScreenState extends ConsumerState<GisTransferScreen> {
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  entry.value,
+                                  entry.value.name,
                                   style: const TextStyle(fontSize: 13),
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,

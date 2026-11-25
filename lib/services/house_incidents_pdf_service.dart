@@ -11,6 +11,7 @@ import 'package:share_plus/share_plus.dart';
 import '../models/boiler_house_models.dart';
 import '../models/incident_models.dart';
 import '../models/location_models.dart';
+import '../utils/platform_info.dart';
 import '../utils/safe_filename.dart';
 import 'file_export_helper.dart';
 
@@ -365,7 +366,7 @@ class HouseIncidentsPdfService {
   }) async {
     final dir = await getTemporaryDirectory();
     final fileName = buildFileName(houseName, date: date);
-    final file = File('${dir.path}${Platform.pathSeparator}$fileName');
+    final file = File('${dir.path}${AppPlatform.pathSeparator}$fileName');
     await file.writeAsBytes(bytes, flush: true);
     return file;
   }

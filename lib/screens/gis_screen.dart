@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -14,6 +15,7 @@ import '../services/gis_service.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/upload_file.dart';
 import '../widgets/ios_ui.dart';
 import 'gis_transfer_screen.dart';
 import 'gis_executors_screen.dart';
@@ -63,7 +65,7 @@ class _PeriodRange {
 class _AcknowledgmentOptions {
   final DateTime? from;
   final DateTime? to;
-  final String noticesFile;
+  final UploadFile noticesFile;
 
   const _AcknowledgmentOptions({
     required this.noticesFile,
@@ -87,6 +89,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
 
   static const _mime =
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+  static String _mimeFor(String fileName) =>
+      fileName.toLowerCase().endsWith('.zip') ? 'application/zip' : _mime;
 
   bool get _busy => _busyKind != null;
 
@@ -130,7 +135,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           result = await service.exportAcknowledgments(
             from: kvitOptions.from,
             to: kvitOptions.to,
-            noticesFile: kvitOptions.noticesFile,
+            noticesUpload: kvitOptions.noticesFile,
           );
           break;
         case 'appeals':
@@ -160,10 +165,10 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           return;
       }
 
-      await FileExportHelper.exportFile(
-        sourceFile: result.file,
-        fileName: result.file.uri.pathSegments.last,
-        mimeType: _mime,
+      await FileExportHelper.exportBytes(
+        bytes: result.bytes,
+        fileName: result.fileName,
+        mimeType: _mimeFor(result.fileName),
         subject: title,
       );
       if (mounted) await _showExportResult(title, result);
@@ -282,10 +287,10 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       final result = await ref
           .read(gisServiceProvider)
           .exportPaymentDocumentsProblems(period: _pdPeriod);
-      await FileExportHelper.exportFile(
-        sourceFile: result.file,
-        fileName: result.file.uri.pathSegments.last,
-        mimeType: _mime,
+      await FileExportHelper.exportBytes(
+        bytes: result.bytes,
+        fileName: result.fileName,
+        mimeType: _mimeFor(result.fileName),
         subject: 'Проблемные платежные документы',
       );
     } catch (e) {
@@ -299,10 +304,10 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     setState(() => _busyKind = 'blank_$kind');
     try {
       final result = await ref.read(gisServiceProvider).downloadBlank(kind);
-      await FileExportHelper.exportFile(
-        sourceFile: result.file,
-        fileName: result.file.uri.pathSegments.last,
-        mimeType: _mime,
+      await FileExportHelper.exportBytes(
+        bytes: result.bytes,
+        fileName: result.fileName,
+        mimeType: _mimeFor(result.fileName),
         subject: title,
       );
       _toast('Пустой шаблон сохранён');
@@ -320,9 +325,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       type: FileType.custom,
       allowedExtensions: gisImportAllowedExtensions,
       dialogTitle: 'Выберите файл (.xlsx, .xlsm) или архив (.zip)',
+      withData: kIsWeb,
     );
-    final path = picked?.files.single.path;
-    if (path == null) return;
+    final platformFile = picked?.files.single;
+    final upload =
+        platformFile != null ? UploadFile.fromPlatformFile(platformFile) : null;
+    if (upload == null) return;
 
     // Режим спрашиваем ПОСЛЕ выбора файла: до него вопрос непонятен, а
     // отменить выбор файла всё равно можно кнопкой «Отмена».
@@ -336,9 +344,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
 
     setState(() => _busyKind = 'import_$kind');
     try {
-      final result = await ref.read(gisServiceProvider).import(
+      final result = await ref.read(gisServiceProvider).importUpload(
             kind,
-            path,
+            upload,
             fillEmptyOnly: options.fillEmptyOnly,
             boilerHouseId: options.boilerHouseId,
           );
@@ -706,7 +714,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     final now = DateTime.now();
     DateTime? from;
     DateTime? to;
-    String? noticesFile;
+    UploadFile? noticesFile;
     String? noticesName;
 
     return showDialog<_AcknowledgmentOptions>(
@@ -801,12 +809,15 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                         type: FileType.custom,
                         allowedExtensions: gisImportAllowedExtensions,
                         dialogTitle: 'Выберите выгрузку извещений (.xlsx или .zip)',
+                        withData: kIsWeb,
                       );
-                      final path = picked?.files.single.path;
-                      if (path != null) {
+                      final pf = picked?.files.single;
+                      final upload =
+                          pf != null ? UploadFile.fromPlatformFile(pf) : null;
+                      if (upload != null) {
                         setDialog(() {
-                          noticesFile = path;
-                          noticesName = picked!.files.single.name;
+                          noticesFile = upload;
+                          noticesName = upload.name;
                         });
                       }
                     },
@@ -1626,18 +1637,19 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       allowedExtensions: ['xlsx', 'zip'],
       allowMultiple: true,
       dialogTitle: 'Выберите шаблоны плана (.xlsx) или архив (.zip)',
+      withData: kIsWeb,
     );
     if (result == null || result.files.isEmpty) return;
-    final paths = result.files
-        .where((f) => f.path != null)
-        .map((f) => f.path!)
+    final uploads = result.files
+        .map(UploadFile.fromPlatformFile)
+        .whereType<UploadFile>()
         .toList();
-    if (paths.isEmpty) return;
+    if (uploads.isEmpty) return;
 
     setState(() => _busyKind = 'upload_plan_templates');
     try {
       final service = ref.read(gisServiceProvider);
-      final data = await service.uploadPlanTemplates(paths);
+      final data = await service.uploadPlanTemplateFiles(uploads);
       final total = data['total'] as int? ?? 0;
       final parsed = (data['parsed'] as List? ?? const [])
           .map((e) => (e as Map).cast<String, dynamic>())
@@ -2034,18 +2046,19 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       allowedExtensions: ['xlsx', 'zip'],
       allowMultiple: true,
       dialogTitle: 'Выберите шаблоны фиксации (.xlsx) или архив (.zip)',
+      withData: kIsWeb,
     );
     if (result == null || result.files.isEmpty) return;
-    final paths = result.files
-        .where((f) => f.path != null)
-        .map((f) => f.path!)
+    final uploads = result.files
+        .map(UploadFile.fromPlatformFile)
+        .whereType<UploadFile>()
         .toList();
-    if (paths.isEmpty) return;
+    if (uploads.isEmpty) return;
 
     setState(() => _busyKind = 'upload_report_templates');
     try {
       final service = ref.read(gisServiceProvider);
-      final data = await service.uploadReportTemplates(paths);
+      final data = await service.uploadReportTemplateFiles(uploads);
       final total = data['total'] as int? ?? 0;
       final parsed = (data['parsed'] as List? ?? const [])
           .map((e) => (e as Map).cast<String, dynamic>())
@@ -2226,18 +2239,19 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       allowedExtensions: ['xlsx', 'zip'],
       allowMultiple: true,
       dialogTitle: 'Выберите шаблоны (.xlsx) или архив (.zip)',
+      withData: kIsWeb,
     );
     if (result == null || result.files.isEmpty) return;
-    final paths = result.files
-        .where((f) => f.path != null)
-        .map((f) => f.path!)
+    final uploads = result.files
+        .map(UploadFile.fromPlatformFile)
+        .whereType<UploadFile>()
         .toList();
-    if (paths.isEmpty) return;
+    if (uploads.isEmpty) return;
 
     setState(() => _busyKind = 'upload_works_templates');
     try {
       final service = ref.read(gisServiceProvider);
-      final data = await service.uploadWorksTemplates(paths);
+      final data = await service.uploadWorksTemplateFiles(uploads);
       final saved = data['saved'] as int? ?? 0;
       final total = data['total'] as int? ?? 0;
       final notFound = (data['not_found'] as List? ?? const [])

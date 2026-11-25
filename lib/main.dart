@@ -1,11 +1,12 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:io' show File;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:window_manager/window_manager.dart';
 import 'utils/app_theme.dart';
+import 'utils/platform_info.dart';
 import 'providers/theme_provider.dart';
 import 'utils/constants.dart';
 import 'screens/map_screen.dart';
@@ -34,7 +35,6 @@ import 'repositories/sync_repository.dart';
 import 'utils/chat_resilience.dart';
 import 'utils/offline_files.dart';
 import 'providers/incident_providers.dart';
-import 'utils/secure_http.dart';
 import 'services/tenant_service.dart';
 import 'utils/app_logger.dart';
 import 'widgets/connectivity_banner.dart';
@@ -44,8 +44,8 @@ final GlobalKey<ScaffoldMessengerState> scaffoldMessengerKey = GlobalKey<Scaffol
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // SECURITY: в release проверка TLS-сертификата обязательна.
-  // Обход доступен только в debug-сборках — см. utils/secure_http.dart
-  HttpOverrides.global = SecureHttpOverrides();
+  // Обход доступен только в debug-сборках — см. utils/secure_http.dart (на Web — no-op)
+  AppPlatform.initGlobalHttpOverrides();
 
   // MULTI-TENANCY: организацию поднимаем в память ПЕРВЫМ делом — от неё
   // зависит имя файла локальной БД, которое читается синхронно при её
@@ -60,15 +60,8 @@ void main() async {
   PaintingBinding.instance.imageCache.maximumSizeBytes = 300 << 20; // 300MB
 
   await CachedTileProviderManager.instance.init();
-  
-  if (Platform.isMacOS) {
-    await windowManager.ensureInitialized();
-    windowManager.waitUntilReadyToShow(const WindowOptions(), () async {
-      await windowManager.show();
-      await windowManager.setHasShadow(true);
-      await windowManager.focus();
-    });
-  }
+
+  await AppPlatform.initMacOsWindow();
 
   // ============================================================
   // Инициализация ServerManager
@@ -184,6 +177,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   /// OFFLINE (фаза 9 + Resilient Chat): фото и вложения чатов, ждавшие загрузки,
   /// чьих записей в очередях больше нет — удаляем локальные копии.
   Future<void> _cleanupOrphanedOfflinePhotos() async {
+    if (kIsWeb) return;
     try {
       final dir = await pendingPhotosDirectory();
       if (await dir.exists()) {
@@ -445,7 +439,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       _cleanupOrphanedOfflinePhotos();
 
       // 5. Register WNS channel for Windows push notifications
-      if (Platform.isWindows) {
+      if (AppPlatform.isWindows) {
         final wnsPushService = ref.read(wnsPushServiceProvider);
         await wnsPushService.registerIfWindows();
       }

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
@@ -89,6 +90,43 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
           backgroundColor: AppTheme.orange(context),
         ),
       );
+      return;
+    }
+
+    if (kIsWeb) {
+      try {
+        final image = await ImagePicker().pickImage(
+          source: ImageSource.gallery,
+          imageQuality: 75,
+        );
+        if (image == null || !mounted) return;
+        setState(() => _uploadingPhoto = true);
+        final bytes = await image.readAsBytes();
+        final photo = await ref
+            .read(boilerHouseServiceProvider)
+            .uploadBoilerHousePhotoBytes(
+              bh.id,
+              bytes,
+              filename: image.name.isNotEmpty ? image.name : 'photo.jpg',
+            );
+        if (mounted) {
+          setState(() {
+            _photos = [..._photos, photo];
+            _uploadingPhoto = false;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('Фото котельной загружено'),
+              backgroundColor: AppTheme.green(context),
+            ),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          setState(() => _uploadingPhoto = false);
+          handleMediaPickerError(context, e, fallbackPrefix: 'Ошибка загрузки фото');
+        }
+      }
       return;
     }
 

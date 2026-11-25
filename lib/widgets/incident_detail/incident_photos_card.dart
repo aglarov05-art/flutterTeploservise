@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
@@ -114,6 +115,23 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
       setState(() => _isUploading = true);
 
       final service = ref.read(incidentServiceProvider);
+      if (kIsWeb) {
+        final bytes = await image.readAsBytes();
+        await service.uploadIncidentPhotoBytes(
+          widget.incidentId,
+          bytes,
+          filename: image.name.isNotEmpty ? image.name : 'photo.jpg',
+        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('Фото успешно загружено'),
+              backgroundColor: AppTheme.green(context),
+            ),
+          );
+        }
+        return;
+      }
       // OFFLINE: без сети (и для инцидента, созданного без сети) фото
       // сохраняется на устройстве и загружается при появлении связи.
       final outcome = await offlineAwareWrite(
@@ -484,7 +502,7 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
             color: Colors.transparent,
             child: InkWell(
               onTap: isDeleting ? null : () => _openFullscreen(context, index),
-              child: photo.url.startsWith('file:')
+              child: !kIsWeb && photo.url.startsWith('file:')
                   // OFFLINE: снято без сети, лежит на устройстве.
                   ? Image.file(
                       File.fromUri(Uri.parse(photo.url)),

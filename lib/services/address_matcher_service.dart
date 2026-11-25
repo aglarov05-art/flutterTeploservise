@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -382,7 +383,7 @@ class AddressMatcherService {
     );
   }
 
-  Future<File> exportXlsxWithConfig({
+  Future<({Uint8List bytes, String fileName})> exportXlsxWithConfigBytes({
     required String sessionId,
     required ExportConfigPayload config,
     void Function(int received, int total)? onReceiveProgress,
@@ -398,18 +399,31 @@ class AddressMatcherService {
         receiveTimeout: const Duration(minutes: 5),
       ),
     );
-    final dir = await getTemporaryDirectory();
     final name = safeFileName(
       _fileNameFrom(resp.headers) ??
           'comparison_result_${fileTimeStamp()}.xlsx',
       fallback: 'comparison_result_${fileTimeStamp()}.xlsx',
     );
-    final file = File(p.join(dir.path, name));
-    await file.writeAsBytes(resp.data ?? const []);
+    return (bytes: Uint8List.fromList(resp.data ?? const []), fileName: name);
+  }
+
+  Future<File> exportXlsxWithConfig({
+    required String sessionId,
+    required ExportConfigPayload config,
+    void Function(int received, int total)? onReceiveProgress,
+  }) async {
+    final res = await exportXlsxWithConfigBytes(
+      sessionId: sessionId,
+      config: config,
+      onReceiveProgress: onReceiveProgress,
+    );
+    final dir = await getTemporaryDirectory();
+    final file = File(p.join(dir.path, res.fileName));
+    await file.writeAsBytes(res.bytes);
     return file;
   }
 
-  Future<File> exportXlsx({
+  Future<({Uint8List bytes, String fileName})> exportXlsxBytes({
     required String sessionId,
     required bool colorHighlight,
     required bool includeSummary,
@@ -432,14 +446,31 @@ class AddressMatcherService {
         receiveTimeout: const Duration(minutes: 5),
       ),
     );
-    final dir = await getTemporaryDirectory();
     final name = safeFileName(
       _fileNameFrom(resp.headers) ??
           'comparison_result_${fileTimeStamp()}.xlsx',
       fallback: 'comparison_result_${fileTimeStamp()}.xlsx',
     );
-    final file = File(p.join(dir.path, name));
-    await file.writeAsBytes(resp.data ?? const []);
+    return (bytes: Uint8List.fromList(resp.data ?? const []), fileName: name);
+  }
+
+  Future<File> exportXlsx({
+    required String sessionId,
+    required bool colorHighlight,
+    required bool includeSummary,
+    List<String>? onlyStatuses,
+    void Function(int received, int total)? onReceiveProgress,
+  }) async {
+    final res = await exportXlsxBytes(
+      sessionId: sessionId,
+      colorHighlight: colorHighlight,
+      includeSummary: includeSummary,
+      onlyStatuses: onlyStatuses,
+      onReceiveProgress: onReceiveProgress,
+    );
+    final dir = await getTemporaryDirectory();
+    final file = File(p.join(dir.path, res.fileName));
+    await file.writeAsBytes(res.bytes);
     return file;
   }
 

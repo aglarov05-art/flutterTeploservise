@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -10,6 +11,7 @@ import '../services/permission_service.dart';
 import '../utils/address_search_helper.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
+import '../utils/upload_file.dart';
 import '../widgets/account_update_options_card.dart';
 import '../widgets/copyable_reasons.dart';
 import '../widgets/ios_ui.dart';
@@ -85,7 +87,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
   /// предпросмотра — тех приходит только первая сотня.
   ParsedApartments? _parsed;
   String? _fileName;
-  String? _filePath;
+  UploadFile? _selectedFile;
   int? _defaultLocationId;
 
   bool _busy = false;
@@ -241,14 +243,13 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
       _error = null;
     });
     try {
-      final file = await ref
+      final downloaded = await ref
           .read(accountsBulkServiceProvider)
-          .downloadTemplate(prefill: true);
+          .downloadTemplateBytes(prefill: true);
       if (!mounted) return;
-      // FileExportHelper: десктоп → «Сохранить как», мобильные → share
-      // с правильным sharePositionOrigin (iPad без него крашится).
-      await FileExportHelper.exportFile(
-        sourceFile: file,
+      // FileExportHelper: Web → Blob, десктоп → «Сохранить как», мобильные → share.
+      await FileExportHelper.exportBytes(
+        bytes: downloaded.bytes,
         fileName: 'шаблон_лицевых_счетов.xlsx',
         mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         subject: 'Шаблон для создания лицевых счетов',
@@ -264,9 +265,11 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
     final picked = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: const ['xlsx', 'xlsm'],
+      withData: kIsWeb,
     );
-    final path = picked?.files.single.path;
-    if (path == null) return;
+    final pf = picked?.files.single;
+    final upload = pf != null ? UploadFile.fromPlatformFile(pf) : null;
+    if (upload == null) return;
 
     setState(() {
       _busy = true;
@@ -275,11 +278,11 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
     });
     try {
       final parsed =
-          await ref.read(accountsBulkServiceProvider).previewFile(path);
+          await ref.read(accountsBulkServiceProvider).previewUploadFile(upload);
       setState(() {
         _parsed = parsed;
-        _fileName = picked!.files.single.name;
-        _filePath = path;
+        _fileName = upload.name;
+        _selectedFile = upload;
         // Файл без колонки адреса относится к одному дому — его
         // оператор выберет сам.
         if (!parsed.multiHouse) _defaultLocationId = null;
@@ -289,7 +292,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
         _error = _errorText(e);
         _parsed = null;
         _fileName = null;
-        _filePath = null;
+        _selectedFile = null;
       });
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -589,8 +592,8 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
       final service = ref.read(accountsBulkServiceProvider);
       final jku = _jkuTemplate.text.trim();
       final result = _mode == _Mode.fromFile
-          ? await service.importFile(
-              filePath: _filePath!,
+          ? await service.importUploadFile(
+              file: _selectedFile!,
               defaultLocationId: _defaultLocationId,
               numberTemplate: _numberTemplate.text.trim(),
               jkuTemplate: jku.isEmpty ? null : jku,
@@ -629,8 +632,8 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
       return false;
     }
     return switch (_mode) {
-      // Путь обязателен: создание отправляет сам файл.
-      _Mode.fromFile => _fileRowsCount > 0 && _filePath != null,
+      // Файл обязателен: создание отправляет сам файл.
+      _Mode.fromFile => _fileRowsCount > 0 && _selectedFile != null,
       // Удалять нечего, если в отмеченных домах нет счетов. Но сироты
       // домов не требуют: их можно снести одной галочкой.
       _Mode.clear => (_selected.isNotEmpty && _selectedAccountsCount > 0) ||

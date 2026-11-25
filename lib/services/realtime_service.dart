@@ -1,13 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math' as math; // ADDED: for jitter
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
-import 'package:web_socket_channel/io.dart';
 import '../utils/constants.dart';
-import '../utils/secure_http.dart';
+import '../utils/platform_info.dart';
+import '../utils/ws_connector.dart';
 import 'secure_storage_service.dart';
 import 'server_reachability_service.dart';
 import 'tenant_service.dart';
@@ -263,13 +262,9 @@ class RealtimeService {
       // SECURITY: не логируем URL — он содержит access token в query-параметре
       dev.log('RealtimeService: Connecting to WS for device $deviceId', name: 'WS');
 
-      final wsClient = SecureHttp.createClient(
-        connectionTimeout: const Duration(seconds: 15),
-      );
-
-      _channel = IOWebSocketChannel.connect(
+      _channel = connectWebSocket(
         Uri.parse(url),
-        customClient: wsClient,
+        connectionTimeout: const Duration(seconds: 15),
       );
 
       // OFFLINE: connect() ленивый — канал создаётся сразу, а рукопожатие
@@ -583,10 +578,13 @@ class RealtimeService {
   /// Внутренняя реализация получения GPS-координат.
   Future<Position?> _doGetPosition() async {
     try {
-      // Geolocator не поддерживает Windows/Linux
-      if (Platform.isWindows || Platform.isLinux) return null;
-      // На macOS Desktop (не "Designed for iPad") — пропускаем
-      if (Platform.isMacOS) return null;
+      // На Web / Windows / Linux / macOS Desktop фоновый GPS в pong не запрашиваем
+      if (AppPlatform.isWeb ||
+          AppPlatform.isWindows ||
+          AppPlatform.isLinux ||
+          AppPlatform.isMacOS) {
+        return null;
+      }
 
       // Проверяем разрешения (без requestPermission — не блокируем pong)
       final permission = await Geolocator.checkPermission();

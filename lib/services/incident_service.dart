@@ -164,11 +164,32 @@ class IncidentService {
 
   Future<void> uploadIncidentPhoto(int incidentId, String filePath, {String? idempotencyKey}) async {
     debugPrint('[Service] Uploading photo for incident $incidentId from $filePath');
+    final formData = FormData.fromMap({
+      'file': await MultipartFile.fromFile(filePath),
+    });
+    await _uploadIncidentPhotoFormData(incidentId, formData, idempotencyKey: idempotencyKey);
+  }
+
+  Future<void> uploadIncidentPhotoBytes(
+    int incidentId,
+    List<int> bytes, {
+    String filename = 'photo.jpg',
+    String? idempotencyKey,
+  }) async {
+    debugPrint('[Service] Uploading photo bytes for incident $incidentId ($filename)');
+    final formData = FormData.fromMap({
+      'file': MultipartFile.fromBytes(bytes, filename: filename),
+    });
+    await _uploadIncidentPhotoFormData(incidentId, formData, idempotencyKey: idempotencyKey);
+  }
+
+  Future<void> _uploadIncidentPhotoFormData(
+    int incidentId,
+    FormData formData, {
+    String? idempotencyKey,
+  }) async {
     try {
       final deviceId = await _deviceIdService.getDeviceId();
-      final formData = FormData.fromMap({
-        'file': await MultipartFile.fromFile(filePath),
-      });
       
       final response = await _dio.post(
         '/incidents/$incidentId/photos/',

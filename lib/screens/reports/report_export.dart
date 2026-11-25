@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:flutter/services.dart' show rootBundle;
@@ -13,8 +14,8 @@ class ReportExporter {
   // PDF
   // ═══════════════════════════════════════════════════════════════════════
 
-  /// Генерирует PDF-файл и возвращает путь к нему.
-  static Future<File> exportPdf({
+  /// Генерирует PDF в байтах (работает на Web, Desktop и Mobile).
+  static Future<Uint8List> exportPdfBytes({
     required Map<String, dynamic> reportResult,
     required String periodLabel,
     required String locationName,
@@ -114,10 +115,24 @@ class ReportExporter {
       ],
     ));
 
+    return pdf.save();
+  }
+
+  /// Генерирует PDF-файл и возвращает путь к нему.
+  static Future<File> exportPdf({
+    required Map<String, dynamic> reportResult,
+    required String periodLabel,
+    required String locationName,
+  }) async {
+    final bytes = await exportPdfBytes(
+      reportResult: reportResult,
+      periodLabel: periodLabel,
+      locationName: locationName,
+    );
     final dir = await getTemporaryDirectory();
     final fileName = 'report_${DateTime.now().millisecondsSinceEpoch}.pdf';
     final file = File('${dir.path}/$fileName');
-    await file.writeAsBytes(await pdf.save());
+    await file.writeAsBytes(bytes);
     return file;
   }
 
@@ -623,8 +638,8 @@ class ReportExporter {
   // CSV
   // ═══════════════════════════════════════════════════════════════════════
 
-  /// Генерирует CSV-файл и возвращает путь к нему.
-  static Future<File> exportCsv({
+  /// Генерирует CSV в байтах (работает на Web, Desktop и Mobile).
+  static Future<Uint8List> exportCsvBytes({
     required Map<String, dynamic> reportResult,
     required String periodLabel,
     required String locationName,
@@ -890,10 +905,24 @@ class ReportExporter {
       buf.writeln();
     }
 
+    return Uint8List.fromList(utf8.encode(buf.toString()));
+  }
+
+  /// Генерирует CSV-файл и возвращает путь к нему.
+  static Future<File> exportCsv({
+    required Map<String, dynamic> reportResult,
+    required String periodLabel,
+    required String locationName,
+  }) async {
+    final bytes = await exportCsvBytes(
+      reportResult: reportResult,
+      periodLabel: periodLabel,
+      locationName: locationName,
+    );
     final dir = await getTemporaryDirectory();
     final fileName = 'report_${DateTime.now().millisecondsSinceEpoch}.csv';
     final file = File('${dir.path}/$fileName');
-    await file.writeAsBytes(utf8.encode(buf.toString()), flush: true);
+    await file.writeAsBytes(bytes, flush: true);
     return file;
   }
 }

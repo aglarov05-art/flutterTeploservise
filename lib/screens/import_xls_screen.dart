@@ -1,6 +1,7 @@
-import 'dart:io';
+import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
@@ -18,8 +19,10 @@ class ImportXlsScreen extends ConsumerStatefulWidget {
 
 class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
   String? _selectedFilePath;
+  Uint8List? _selectedFileBytes;
   String? _selectedFileName;
   String? _selectedFile2Path;
+  Uint8List? _selectedFile2Bytes;
   String? _selectedFile2Name;
   DateTime _selectedDate =
       DateTime(DateTime.now().year, DateTime.now().month, 1);
@@ -82,12 +85,15 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
       FilePickerResult? result = await FilePicker.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['xls', 'xlsx'],
+        withData: kIsWeb,
       );
 
-      if (result != null && result.files.single.path != null) {
+      final picked = result?.files.single;
+      if (picked != null && (kIsWeb ? picked.bytes != null : picked.path != null)) {
         setState(() {
-          _selectedFilePath = result.files.single.path;
-          _selectedFileName = result.files.single.name;
+          _selectedFilePath = kIsWeb ? null : picked.path;
+          _selectedFileBytes = kIsWeb ? picked.bytes : null;
+          _selectedFileName = picked.name;
           _importResult = null;
           _error = null;
         });
@@ -102,12 +108,15 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
       FilePickerResult? result = await FilePicker.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['xls', 'xlsx'],
+        withData: kIsWeb,
       );
 
-      if (result != null && result.files.single.path != null) {
+      final picked = result?.files.single;
+      if (picked != null && (kIsWeb ? picked.bytes != null : picked.path != null)) {
         setState(() {
-          _selectedFile2Path = result.files.single.path;
-          _selectedFile2Name = result.files.single.name;
+          _selectedFile2Path = kIsWeb ? null : picked.path;
+          _selectedFile2Bytes = kIsWeb ? picked.bytes : null;
+          _selectedFile2Name = picked.name;
           _importResult = null;
           _error = null;
         });
@@ -135,7 +144,7 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
   }
 
   Future<void> _startImport() async {
-    if (_selectedFilePath == null) {
+    if (_selectedFilePath == null && _selectedFileBytes == null) {
       setState(() => _error = 'Выберите XLS файл');
       return;
     }
@@ -148,15 +157,19 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
 
     try {
       final dio = ref.read(dioProvider);
-      final file = File(_selectedFilePath!);
       final periodStr =
           '${_selectedDate.year}-${_selectedDate.month.toString().padLeft(2, '0')}-01';
 
       final formMap = <String, dynamic>{
-        'file': await MultipartFile.fromFile(
-          file.path,
-          filename: _selectedFileName ?? 'import.xls',
-        ),
+        'file': _selectedFileBytes != null
+            ? MultipartFile.fromBytes(
+                _selectedFileBytes!,
+                filename: _selectedFileName ?? 'import.xls',
+              )
+            : await MultipartFile.fromFile(
+                _selectedFilePath!,
+                filename: _selectedFileName ?? 'import.xls',
+              ),
         'period_date': periodStr,
         'update_mode': _updateMode,
       };
@@ -165,12 +178,16 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
         formMap['boiler_house_id'] = _selectedBoilerHouseId.toString();
       }
 
-      if (_selectedFile2Path != null) {
-        final file2 = File(_selectedFile2Path!);
-        formMap['file2'] = await MultipartFile.fromFile(
-          file2.path,
-          filename: _selectedFile2Name ?? 'import2.xlsx',
-        );
+      if (_selectedFile2Path != null || _selectedFile2Bytes != null) {
+        formMap['file2'] = _selectedFile2Bytes != null
+            ? MultipartFile.fromBytes(
+                _selectedFile2Bytes!,
+                filename: _selectedFile2Name ?? 'import2.xlsx',
+              )
+            : await MultipartFile.fromFile(
+                _selectedFile2Path!,
+                filename: _selectedFile2Name ?? 'import2.xlsx',
+              );
         formMap['tariff_service'] = _tariffService;
         formMap['tariff_service_odn'] = _tariffServiceOdn;
       }
@@ -618,6 +635,7 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
                               tooltip: 'Удалить файл',
                               onPressed: () => setState(() {
                                 _selectedFile2Path = null;
+                                _selectedFile2Bytes = null;
                                 _selectedFile2Name = null;
                               }),
                             ),
@@ -862,7 +880,9 @@ class _ImportXlsScreenState extends ConsumerState<ImportXlsScreen> {
                 SizedBox(
                   height: 52,
                   child: FilledButton.icon(
-                    onPressed: _isImporting || _selectedFilePath == null
+                    onPressed: _isImporting ||
+                            (_selectedFilePath == null &&
+                                _selectedFileBytes == null)
                         ? null
                         : _startImport,
                     icon: _isImporting

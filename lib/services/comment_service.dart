@@ -69,7 +69,6 @@ class CommentService {
     String? idempotencyKey,
     String? clientMessageId,
   }) async {
-    final effectiveKey = idempotencyKey ?? clientMessageId;
     final resolvedName = fileName ??
         filePath.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).last;
     final formData = FormData.fromMap({
@@ -78,10 +77,44 @@ class CommentService {
       if (clientMessageId != null && clientMessageId.isNotEmpty)
         'client_message_id': clientMessageId,
     });
+    return _postCommentAttachmentFormData(
+      incidentId,
+      formData,
+      idempotencyKey: idempotencyKey ?? clientMessageId,
+    );
+  }
+
+  /// Отправляет сообщение в чат инцидента вместе с вложением из байтов (для Web).
+  Future<IncidentComment> postCommentWithAttachmentBytes(
+    int incidentId, {
+    required List<int> bytes,
+    required String fileName,
+    String text = '',
+    String? idempotencyKey,
+    String? clientMessageId,
+  }) async {
+    final formData = FormData.fromMap({
+      'file': MultipartFile.fromBytes(bytes, filename: fileName),
+      'text': text,
+      if (clientMessageId != null && clientMessageId.isNotEmpty)
+        'client_message_id': clientMessageId,
+    });
+    return _postCommentAttachmentFormData(
+      incidentId,
+      formData,
+      idempotencyKey: idempotencyKey ?? clientMessageId,
+    );
+  }
+
+  Future<IncidentComment> _postCommentAttachmentFormData(
+    int incidentId,
+    FormData formData, {
+    String? idempotencyKey,
+  }) async {
     final response = await _dio.post(
       '/incidents/$incidentId/comments/with-attachment',
       data: formData,
-      options: offlineWriteOptions(idempotencyKey: effectiveKey),
+      options: offlineWriteOptions(idempotencyKey: idempotencyKey),
     );
     return IncidentComment.fromJson(
       Map<String, dynamic>.from(response.data as Map),
@@ -95,6 +128,18 @@ class CommentService {
         : attachmentUrl;
     await _dio.download(cleanPath, savePath);
     return File(savePath);
+  }
+
+  /// Скачивает вложение сообщения чата в байты (для Web и кроссплатформенного экспорта).
+  Future<List<int>> downloadAttachmentBytes(String attachmentUrl) async {
+    final cleanPath = attachmentUrl.startsWith('/api/v1')
+        ? attachmentUrl.substring('/api/v1'.length)
+        : attachmentUrl;
+    final resp = await _dio.get<List<int>>(
+      cleanPath,
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return resp.data ?? const <int>[];
   }
 
   /// Удаление комментария.

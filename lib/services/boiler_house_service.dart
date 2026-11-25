@@ -169,6 +169,28 @@ class BoilerHouseService {
       'file': await MultipartFile.fromFile(filePath),
       'device_id': devId,
     });
+    return _uploadBoilerHousePhotoFormData(boilerHouseId, formData);
+  }
+
+  /// Загрузить фотографию котельной из байтов (для Web).
+  Future<PhotoInfo> uploadBoilerHousePhotoBytes(
+    int boilerHouseId,
+    List<int> bytes, {
+    String filename = 'photo.jpg',
+    String? deviceId,
+  }) async {
+    final devId = deviceId ?? (await _deviceIdService?.getDeviceId()) ?? 'flutter-client';
+    final formData = FormData.fromMap({
+      'file': MultipartFile.fromBytes(bytes, filename: filename),
+      'device_id': devId,
+    });
+    return _uploadBoilerHousePhotoFormData(boilerHouseId, formData);
+  }
+
+  Future<PhotoInfo> _uploadBoilerHousePhotoFormData(
+    int boilerHouseId,
+    FormData formData,
+  ) async {
     final response = await _dio.post(
       '/boiler-houses/$boilerHouseId/photos/',
       data: formData,

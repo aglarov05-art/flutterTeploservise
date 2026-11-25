@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../utils/safe_filename.dart';
+import '../utils/upload_file.dart';
 import 'base_api_service.dart';
 
 /// Массовое создание лицевых счетов — по домам и из файла.
@@ -378,31 +380,42 @@ class AccountsBulkService {
         .toList();
   }
 
+  /// Скачивает шаблон-таблицу в байтах (работает на Web, Desktop и Mobile).
+  Future<({Uint8List bytes, String fileName})> downloadTemplateBytes({
+    bool prefill = true,
+  }) async {
+    final response = await _dio.get<List<int>>(
+      '/accounts/apartments-template/download',
+      queryParameters: {'prefill': prefill},
+      options: Options(responseType: ResponseType.bytes),
+    );
+    final name = safeFileName(
+      'Лицевые счета ${fileTimeStamp()}.xlsx',
+      fallback: 'accounts_template.xlsx',
+    );
+    return (bytes: Uint8List.fromList(response.data ?? const []), fileName: name);
+  }
+
   /// Скачивает шаблон-таблицу во временный файл.
   ///
   /// `prefill` — подставить адреса домов и номера квартир: оператору
   /// остаётся вписать площади и ФИО, а не копировать адрес в каждую
   /// строку вручную.
   Future<File> downloadTemplate({bool prefill = true}) async {
-    final response = await _dio.get<List<int>>(
-      '/accounts/apartments-template/download',
-      queryParameters: {'prefill': prefill},
-      options: Options(responseType: ResponseType.bytes),
-    );
+    final downloaded = await downloadTemplateBytes(prefill: prefill);
     final dir = await getTemporaryDirectory();
-    final name = safeFileName(
-      'Лицевые счета ${fileTimeStamp()}.xlsx',
-      fallback: 'accounts_template.xlsx',
-    );
-    final file = File(p.join(dir.path, name));
-    await file.writeAsBytes(response.data ?? const []);
+    final file = File(p.join(dir.path, downloaded.fileName));
+    await file.writeAsBytes(downloaded.bytes);
     return file;
   }
 
   /// Что нашлось в файле — без записи в базу.
-  Future<ParsedApartments> previewFile(String filePath) async {
+  Future<ParsedApartments> previewFile(String filePath) =>
+      previewUploadFile(UploadFile.fromPath(filePath));
+
+  Future<ParsedApartments> previewUploadFile(UploadFile file) async {
     final form = FormData.fromMap({
-      'file': await MultipartFile.fromFile(filePath),
+      'file': await file.toMultipartFile(),
     });
     final response = await _dio.post(
       '/accounts/import-apartments/preview',
@@ -454,9 +467,36 @@ class AccountsBulkService {
     bool dryRun = false,
     Set<String> updateFields = const {},
     bool fillEmpty = true,
+  }) =>
+      importUploadFile(
+        file: UploadFile.fromPath(filePath),
+        defaultLocationId: defaultLocationId,
+        numberTemplate: numberTemplate,
+        jkuTemplate: jkuTemplate,
+        premisesType: premisesType,
+        accountType: accountType,
+        preferFileNumbers: preferFileNumbers,
+        replaceExisting: replaceExisting,
+        dryRun: dryRun,
+        updateFields: updateFields,
+        fillEmpty: fillEmpty,
+      );
+
+  Future<BulkResult> importUploadFile({
+    required UploadFile file,
+    int? defaultLocationId,
+    required String numberTemplate,
+    String? jkuTemplate,
+    required String premisesType,
+    required String accountType,
+    bool preferFileNumbers = true,
+    bool replaceExisting = false,
+    bool dryRun = false,
+    Set<String> updateFields = const {},
+    bool fillEmpty = true,
   }) async {
     final form = FormData.fromMap({
-      'file': await MultipartFile.fromFile(filePath),
+      'file': await file.toMultipartFile(),
     });
     final response = await _dio.post(
       '/accounts/import-apartments/file',

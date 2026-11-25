@@ -978,15 +978,16 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
     setState(() => _isExporting = true);
     try {
       final periodLabel = '${formatPeriod(_periodFrom)} — ${formatPeriod(_periodTo)}';
-      final file = await ReportExporter.exportPdf(
+      final bytes = await ReportExporter.exportPdfBytes(
         reportResult: _reportResult,
         periodLabel: periodLabel,
         locationName: _selectedLocationName,
       );
+      final fileName = 'report_${DateTime.now().millisecondsSinceEpoch}.pdf';
       if (mounted) {
-        final savedPath = await FileExportHelper.exportFile(
-          sourceFile: file,
-          fileName: file.path.split('/').last,
+        final savedPath = await FileExportHelper.exportBytes(
+          bytes: bytes,
+          fileName: fileName,
           mimeType: 'application/pdf',
           subject: 'Аналитический отчёт TeploService',
         );
@@ -1010,15 +1011,16 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
     setState(() => _isExporting = true);
     try {
       final periodLabel = '${formatPeriod(_periodFrom)} — ${formatPeriod(_periodTo)}';
-      final file = await ReportExporter.exportCsv(
+      final bytes = await ReportExporter.exportCsvBytes(
         reportResult: _reportResult,
         periodLabel: periodLabel,
         locationName: _selectedLocationName,
       );
+      final fileName = 'report_${DateTime.now().millisecondsSinceEpoch}.csv';
       if (mounted) {
-        final savedPath = await FileExportHelper.exportFile(
-          sourceFile: file,
-          fileName: file.path.split('/').last,
+        final savedPath = await FileExportHelper.exportBytes(
+          bytes: bytes,
+          fileName: fileName,
           mimeType: 'text/csv',
           subject: 'Аналитический отчёт TeploService (CSV)',
         );

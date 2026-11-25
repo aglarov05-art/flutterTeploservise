@@ -14,10 +14,13 @@ import '../../models/location_models.dart';
 import '../../models/permission_key.dart';
 import '../../providers/map_providers.dart';
 import '../../services/base_api_service.dart';
+import '../../services/file_export_helper.dart';
 import '../../services/location_service.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/media_permission_helper.dart';
+import '../../utils/platform_info.dart';
+import '../../utils/upload_file.dart';
 import '../base_card.dart';
 import '../fullscreen_image_viewer.dart';
 import '../house_document_upload_dialog.dart';
@@ -37,19 +40,21 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
   bool _uploading = false;
   final Set<int> _deletingPhotoIds = {};
 
-  bool get _isDesktop =>
-      !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+  bool get _isDesktop => AppPlatform.isDesktop;
 
   Future<void> _pickAndUpload() async {
     if (_uploading) return;
 
-    String? filePath;
+    UploadFile? upload;
 
     try {
-      if (_isDesktop) {
-        final result = await FilePicker.pickFiles(type: FileType.image);
+      if (kIsWeb || _isDesktop) {
+        final result = await FilePicker.pickFiles(
+          type: FileType.image,
+          withData: kIsWeb,
+        );
         if (result == null || result.files.isEmpty) return;
-        filePath = result.files.first.path;
+        upload = UploadFile.fromPlatformFile(result.files.first);
       } else {
         final source = await showModalBottomSheet<ImageSource>(
           context: context,
@@ -102,16 +107,28 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
           source: source,
           imageQuality: 75,
         );
-        filePath = image?.path;
+        if (image != null) {
+          upload = await UploadFile.fromXFile(image);
+        }
       }
 
-      if (filePath == null || filePath.isEmpty || !mounted) return;
+      if (upload == null || !mounted) return;
 
       setState(() => _uploading = true);
 
-      await ref
-          .read(locationServiceProvider)
-          .uploadLocationPhoto(widget.location.id, filePath);
+      final locationService = ref.read(locationServiceProvider);
+      if (upload.hasBytes) {
+        await locationService.uploadLocationPhotoBytes(
+          widget.location.id,
+          upload.bytes!,
+          filename: upload.name,
+        );
+      } else {
+        await locationService.uploadLocationPhoto(
+          widget.location.id,
+          upload.path!,
+        );
+      }
       ref.invalidate(mapDataProvider);
 
       if (mounted) {
@@ -439,7 +456,7 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
               onTap: isDeleting
                   ? null
                   : () => _openFullscreen(context, photos, index),
-              child: photo.url.startsWith('file:')
+              child: !kIsWeb && photo.url.startsWith('file:')
                   ? Image.file(
                       File.fromUri(Uri.parse(photo.url)),
                       fit: BoxFit.cover,
@@ -654,7 +671,9 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
         'location_id': widget.locationId,
         'document_type': meta['document_type'] ?? 'other',
         'title': meta['title'] ?? file.name,
-        'file': await MultipartFile.fromFile(file.path!, filename: file.name),
+        'file': (kIsWeb || file.path == null)
+            ? MultipartFile.fromBytes(file.bytes ?? const <int>[], filename: file.name)
+            : await MultipartFile.fromFile(file.path!, filename: file.name),
       };
       if ((meta['description'] ?? '').isNotEmpty) {
         formMap['description'] = meta['description'];
@@ -712,6 +731,22 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
       );
       final bytes = response.data ?? const <int>[];
 
+      if (kIsWeb) {
+        await FileExportHelper.exportBytes(
+          bytes: Uint8List.fromList(bytes),
+          fileName: suggestedName,
+        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Скачано: $suggestedName'),
+              backgroundColor: AppTheme.green(context),
+            ),
+          );
+        }
+        return;
+      }
+
       final savePath = await FilePicker.saveFile(
         dialogTitle: 'Сохранить документ',
         fileName: suggestedName,
@@ -721,14 +756,13 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
       if (savePath == null) return;
 
       // На desktop bytes не записываются автоматически.
-      if (!kIsWeb &&
-          (Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
+      if (AppPlatform.isDesktop) {
         final file = File(savePath);
         await file.writeAsBytes(bytes);
       }
 
       if (mounted) {
-        final savedName = savePath.split(Platform.pathSeparator).last;
+        final savedName = savePath.split(AppPlatform.pathSeparator).last;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Сохранено: $savedName'),

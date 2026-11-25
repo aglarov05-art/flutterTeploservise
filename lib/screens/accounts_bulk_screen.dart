@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -8,6 +9,7 @@ import '../services/base_api_service.dart';
 import '../services/gis_details_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
+import '../utils/upload_file.dart';
 import '../widgets/account_update_options_card.dart';
 import '../widgets/copyable_reasons.dart';
 import '../widgets/ios_ui.dart';
@@ -128,8 +130,8 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
   String? _fileName;
   Map<String, String> _fileColumns = const {};
 
-  /// Путь к выбранному файлу — его и отправляем на создание.
-  String? _filePath;
+  /// Выбранный файл — его и отправляем на создание (path на IO / bytes на Web).
+  UploadFile? _selectedFile;
 
   /// Сколько строк в файле ВСЕГО, а не показано в предпросмотре.
   int _fileTotal = 0;
@@ -171,8 +173,8 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
       setState(() => _error = 'Шаблон номера не может быть пустым');
       return;
     }
-    // Создание отправляет сам файл, поэтому путь обязателен.
-    if (_source == _Source.file && _filePath == null) {
+    // Создание отправляет сам файл, поэтому файл обязателен.
+    if (_source == _Source.file && _selectedFile == null) {
       setState(() => _error = 'Выберите файл заново');
       return;
     }
@@ -235,7 +237,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
           ? await dio.post(
               '/accounts/import-apartments/file',
               data: FormData.fromMap({
-                'file': await MultipartFile.fromFile(_filePath!),
+                'file': await _selectedFile!.toMultipartFile(),
               }),
               queryParameters: {
                 'force_location_id': widget.locationId,
@@ -727,9 +729,11 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
     final picked = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: const ['xlsx', 'xlsm'],
+      withData: kIsWeb,
     );
-    final path = picked?.files.single.path;
-    if (path == null) return;
+    final pf = picked?.files.single;
+    final upload = pf != null ? UploadFile.fromPlatformFile(pf) : null;
+    if (upload == null) return;
 
     setState(() {
       _busy = true;
@@ -737,11 +741,11 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
       _result = null;
       // Замечания прошлого файла к новому отношения не имеют.
       _fileWarnings = const [];
-      _fileName = picked!.files.single.name;
+      _fileName = upload.name;
     });
     try {
       final form = FormData.fromMap({
-        'file': await MultipartFile.fromFile(path),
+        'file': await upload.toMultipartFile(),
       });
       final response = await ref.read(dioProvider).post(
             '/accounts/import-apartments/preview',
@@ -753,7 +757,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
         _fileRows = ((data['rows'] as List?) ?? const [])
             .map((e) => (e as Map).cast<String, dynamic>())
             .toList();
-        _filePath = path;
+        _selectedFile = upload;
         // `count` — строк в файле всего, `rows` — только предпросмотр.
         _fileTotal = (data['count'] as num?)?.toInt() ?? _fileRows.length;
         _fileColumns = ((data['columns'] as Map?) ?? const {})
@@ -768,7 +772,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
         _error = _errorText(e);
         _fileRows = const [];
         _fileColumns = const {};
-        _filePath = null;
+        _selectedFile = null;
         _fileTotal = 0;
       });
     } finally {

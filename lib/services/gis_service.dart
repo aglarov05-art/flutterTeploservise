@@ -1,11 +1,14 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../utils/safe_filename.dart';
+import '../utils/upload_file.dart';
 
 import 'base_api_service.dart';
 
@@ -74,9 +77,12 @@ class GisImportResult {
 }
 
 /// Экспорт и импорт официальных шаблонов ГИС ЖКХ.
-/// Результат выгрузки: файл и сводка, что в него попало.
+/// Результат выгрузки: байты, имя файла, опциональный локальный файл (на IO)
+/// и сводка, что в него попало.
 class GisExportResult {
-  final File file;
+  final Uint8List bytes;
+  final String fileName;
+  final File? file;
   final int exported;
   final int skipped;
   final List<String> warnings;
@@ -95,7 +101,9 @@ class GisExportResult {
   final int problems;
 
   const GisExportResult({
-    required this.file,
+    required this.bytes,
+    required this.fileName,
+    this.file,
     required this.exported,
     required this.skipped,
     required this.warnings,
@@ -141,13 +149,13 @@ class GisService {
   ///
   /// Так работает квитирование: сервер сначала переносит идентификаторы
   /// из приложенной выгрузки извещений, а потом отдаёт готовый файл.
-  Future<GisExportResult> _upload(
+  Future<GisExportResult> _uploadFile(
     String path,
-    String filePath, {
+    UploadFile file, {
     Map<String, dynamic>? query,
   }) async {
     final form = FormData.fromMap({
-      'file': await MultipartFile.fromFile(filePath),
+      'file': await file.toMultipartFile(),
     });
     final response = await _dio.post<List<int>>(
       path,
@@ -163,16 +171,20 @@ class GisService {
   }
 
   Future<GisExportResult> _saveExport(Response<List<int>> response) async {
-    final dir = await getTemporaryDirectory();
     // Имя чистим всегда: оно приходит из заголовка сервера, а Windows
     // запрещает в пути \ / : * ? " < > |.
     final name = safeFileName(
       _fileNameFrom(response.headers) ?? 'ГИС ${fileTimeStamp()}.xlsx',
       fallback: 'gis_${fileTimeStamp()}.xlsx',
     );
-    // p.join, а не '/': на Windows разделитель — обратный слэш.
-    final file = File(p.join(dir.path, name));
-    await file.writeAsBytes(response.data ?? const []);
+    final bytes = Uint8List.fromList(response.data ?? const []);
+    File? file;
+    if (!kIsWeb) {
+      final dir = await getTemporaryDirectory();
+      // p.join, а не '/': на Windows разделитель — обратный слэш.
+      file = File(p.join(dir.path, name));
+      await file.writeAsBytes(bytes);
+    }
 
     // Сводка приходит заголовками: файл отдаётся потоком, и тела у
     // ответа нет.
@@ -186,6 +198,8 @@ class GisService {
       }
     }
     return GisExportResult(
+      bytes: bytes,
+      fileName: name,
       file: file,
       exported: int.tryParse(response.headers.value('x-export-exported') ?? '') ?? 0,
       skipped: int.tryParse(response.headers.value('x-export-skipped') ?? '') ?? 0,
@@ -257,15 +271,18 @@ class GisService {
     DateTime? from,
     DateTime? to,
     String? noticesFile,
+    UploadFile? noticesUpload,
   }) {
     final query = {
       if (from != null) 'date_from': _date(from),
       if (to != null) 'date_to': _date(to),
     };
-    if (noticesFile == null) {
+    final upload = noticesUpload ??
+        (noticesFile != null ? UploadFile.fromPath(noticesFile) : null);
+    if (upload == null) {
       return _download('/gis/export/acknowledgments', query: query);
     }
-    return _upload('/gis/export/acknowledgments', noticesFile, query: query);
+    return _uploadFile('/gis/export/acknowledgments', upload, query: query);
   }
 
   /// «Информация о внесении платы исполнителем услуг» — шаг 1 цепочки:
@@ -300,10 +317,14 @@ class GisService {
   /// Загрузка шаблонов «Экспорт перечня работ» с портала.
   /// Сервер извлекает houseGuid и привязывает к домам.
   Future<Map<String, dynamic>> uploadWorksTemplates(
-      List<String> filePaths) async {
+      List<String> filePaths) =>
+      uploadWorksTemplateFiles(filePaths.map(UploadFile.fromPath).toList());
+
+  Future<Map<String, dynamic>> uploadWorksTemplateFiles(
+      List<UploadFile> files) async {
     final form = FormData();
-    for (final path in filePaths) {
-      form.files.add(MapEntry('files', await MultipartFile.fromFile(path)));
+    for (final file in files) {
+      form.files.add(MapEntry('files', await file.toMultipartFile()));
     }
     final response = await _dio.post(
       '/house-works/upload-templates',
@@ -361,10 +382,19 @@ class GisService {
   Future<Map<String, dynamic>> importPortalBundle(
     List<String> filePaths, {
     bool fillEmptyOnly = true,
+  }) =>
+      importPortalBundleFiles(
+        filePaths.map(UploadFile.fromPath).toList(),
+        fillEmptyOnly: fillEmptyOnly,
+      );
+
+  Future<Map<String, dynamic>> importPortalBundleFiles(
+    List<UploadFile> files, {
+    bool fillEmptyOnly = true,
   }) async {
     final form = FormData();
-    for (final path in filePaths) {
-      form.files.add(MapEntry('files', await MultipartFile.fromFile(path)));
+    for (final file in files) {
+      form.files.add(MapEntry('files', await file.toMultipartFile()));
     }
     final response = await _dio.post(
       '/gis/import/portal-bundle',
@@ -382,6 +412,19 @@ class GisService {
   Future<GisImportResult> import(
     String kind,
     String filePath, {
+    bool fillEmptyOnly = false,
+    int? boilerHouseId,
+  }) =>
+      importUpload(
+        kind,
+        UploadFile.fromPath(filePath),
+        fillEmptyOnly: fillEmptyOnly,
+        boilerHouseId: boilerHouseId,
+      );
+
+  Future<GisImportResult> importUpload(
+    String kind,
+    UploadFile file, {
     bool fillEmptyOnly = false,
     int? boilerHouseId,
   }) async {
@@ -402,7 +445,7 @@ class GisService {
     }
 
     final form = FormData.fromMap({
-      'file': await MultipartFile.fromFile(filePath),
+      'file': await file.toMultipartFile(),
     });
     final response = await _dio.post(
       endpoint,
@@ -437,10 +480,14 @@ class GisService {
 
   /// Загрузка шаблонов «Экспорт плана работ» с портала.
   Future<Map<String, dynamic>> uploadPlanTemplates(
-      List<String> filePaths) async {
+      List<String> filePaths) =>
+      uploadPlanTemplateFiles(filePaths.map(UploadFile.fromPath).toList());
+
+  Future<Map<String, dynamic>> uploadPlanTemplateFiles(
+      List<UploadFile> files) async {
     final form = FormData();
-    for (final path in filePaths) {
-      form.files.add(MapEntry('files', await MultipartFile.fromFile(path)));
+    for (final file in files) {
+      form.files.add(MapEntry('files', await file.toMultipartFile()));
     }
     final response = await _dio.post(
       '/work-plans/upload-templates',
@@ -488,10 +535,14 @@ class GisService {
 
   /// Загрузка шаблонов «Экспорт отчёта о работах» с портала.
   Future<Map<String, dynamic>> uploadReportTemplates(
-      List<String> filePaths) async {
+      List<String> filePaths) =>
+      uploadReportTemplateFiles(filePaths.map(UploadFile.fromPath).toList());
+
+  Future<Map<String, dynamic>> uploadReportTemplateFiles(
+      List<UploadFile> files) async {
     final form = FormData();
-    for (final path in filePaths) {
-      form.files.add(MapEntry('files', await MultipartFile.fromFile(path)));
+    for (final file in files) {
+      form.files.add(MapEntry('files', await file.toMultipartFile()));
     }
     final response = await _dio.post(
       '/work-reports/upload-templates',

@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
+import 'platform_info.dart';
 
 /// Постоянная локальная папка для вложений чатов, ожидающих отправки.
 ///
@@ -10,7 +11,7 @@ import 'package:uuid/uuid.dart';
 Future<Directory> pendingChatAttachmentsDirectory() async {
   final docs = await getApplicationDocumentsDirectory();
   final dir = Directory(
-    '${docs.path}${Platform.pathSeparator}pending_chat_attachments',
+    '${docs.path}${AppPlatform.pathSeparator}pending_chat_attachments',
   );
   if (!await dir.exists()) {
     await dir.create(recursive: true);
@@ -35,7 +36,7 @@ Future<String> copyChatAttachmentToPermanentStorage(
       ? sourcePath.substring(dotIdx).toLowerCase()
       : '.bin';
   final targetPath =
-      '${dir.path}${Platform.pathSeparator}${const Uuid().v4()}$ext';
+      '${dir.path}${AppPlatform.pathSeparator}${const Uuid().v4()}$ext';
   final copied = await File(sourcePath).copy(targetPath);
   return copied.path;
 }

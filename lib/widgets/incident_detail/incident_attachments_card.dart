@@ -1,7 +1,9 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -14,6 +16,7 @@ import '../../services/base_api_service.dart';
 import '../../services/file_export_helper.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/platform_info.dart';
 import '../../utils/safe_filename.dart';
 import '../ios_ui.dart';
 
@@ -78,15 +81,19 @@ class _IncidentAttachmentsCardState
         'pdf', 'rtf', 'doc', 'docx', 'xls', 'xlsx',
         'jpg', 'jpeg', 'tif', 'tiff', 'png', 'webp', 'zip',
       ],
+      withData: kIsWeb,
     );
-    final path = picked?.files.single.path;
-    if (path == null) return;
+    final pickedFile = picked?.files.single;
+    if (pickedFile == null) return;
+    if (kIsWeb ? pickedFile.bytes == null : pickedFile.path == null) return;
 
     setState(() => _busy = true);
     try {
       final dio = ref.read(dioProvider);
       final form = FormData.fromMap({
-        'file': await MultipartFile.fromFile(path),
+        'file': kIsWeb
+            ? MultipartFile.fromBytes(pickedFile.bytes!, filename: pickedFile.name)
+            : await MultipartFile.fromFile(pickedFile.path!, filename: pickedFile.name),
       });
       await dio.post('/incidents/${widget.incidentId}/attachments',
           data: form);
@@ -172,8 +179,30 @@ class _IncidentAttachmentsCardState
     }
   }
 
-  static bool get _isDesktop =>
-      Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+  static bool get _isDesktop => AppPlatform.isDesktop;
+
+  Future<void> _downloadOnWeb(Map<String, dynamic> item) async {
+    final id = item['id'];
+    final name = safeFileName(item['filename']?.toString(),
+        fallback: 'document_$id');
+    setState(() => _openingId = id as int?);
+    try {
+      final resp = await ref.read(dioProvider).get<List<int>>(
+            '/incidents/${widget.incidentId}/attachments/$id/file',
+            options: Options(responseType: ResponseType.bytes),
+          );
+      await FileExportHelper.exportBytes(
+        bytes: Uint8List.fromList(resp.data ?? const <int>[]),
+        fileName: name,
+        mimeType: item['content_type']?.toString(),
+      );
+      if (mounted) _toast('Скачано: $name', AppTheme.green(context));
+    } catch (e) {
+      if (mounted) _toast('Не удалось скачать документ: $e', AppTheme.red(context));
+    } finally {
+      if (mounted) setState(() => _openingId = null);
+    }
+  }
 
   /// Открыть документ в системном приложении.
   ///
@@ -182,6 +211,10 @@ class _IncidentAttachmentsCardState
   /// отдавать file-URI другим приложениям), поэтому системное меню
   /// «Открыть в…/Поделиться».
   Future<void> _open(Map<String, dynamic> item) async {
+    if (kIsWeb) {
+      await _downloadOnWeb(item);
+      return;
+    }
     final file = await _download(item);
     if (file == null || !mounted) return;
     try {
@@ -209,8 +242,12 @@ class _IncidentAttachmentsCardState
     }
   }
 
-  /// Сохранить копию: десктоп — «Сохранить как», мобильные — share.
+  /// Сохранить копию: Web — браузерное скачивание, десктоп — «Сохранить как», мобильные — share.
   Future<void> _save(Map<String, dynamic> item) async {
+    if (kIsWeb) {
+      await _downloadOnWeb(item);
+      return;
+    }
     final file = await _download(item);
     if (file == null || !mounted) return;
     try {

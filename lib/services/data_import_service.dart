@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../utils/upload_file.dart';
 import 'base_api_service.dart';
 
 final dataImportServiceProvider = Provider<DataImportService>((ref) {
@@ -114,9 +115,12 @@ class DataImportService {
 
   DataImportService(this._dio);
 
-  Future<ImportPreview> preview(String filePath) async {
+  Future<ImportPreview> preview(String filePath) =>
+      previewUpload(UploadFile.fromPath(filePath));
+
+  Future<ImportPreview> previewUpload(UploadFile file) async {
     final form = FormData.fromMap({
-      'file': await MultipartFile.fromFile(filePath),
+      'file': await file.toMultipartFile(),
     });
     final r = await _dio.post('/data-import/preview', data: form,
         options: Options(receiveTimeout: const Duration(minutes: 2)));
@@ -126,9 +130,15 @@ class DataImportService {
   Future<ImportResult> upload(
     String filePath, {
     void Function(int sent, int total)? onProgress,
+  }) =>
+      uploadFile(UploadFile.fromPath(filePath), onProgress: onProgress);
+
+  Future<ImportResult> uploadFile(
+    UploadFile file, {
+    void Function(int sent, int total)? onProgress,
   }) async {
     final form = FormData.fromMap({
-      'file': await MultipartFile.fromFile(filePath),
+      'file': await file.toMultipartFile(),
     });
     final r = await _dio.post(
       '/data-import/upload',

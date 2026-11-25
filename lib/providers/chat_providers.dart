@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:developer' as dev;
 import 'dart:io';
+import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:uuid/uuid.dart';
@@ -216,11 +218,15 @@ class IncidentChat extends _$IncidentChat {
   Future<WriteOutcome> sendComment(
     String text, {
     String? attachmentPath,
+    Uint8List? attachmentBytes,
     String? attachmentName,
     Directory? permanentAttachmentsDir,
   }) async {
     final trimmed = text.trim();
-    final hasAttachment = attachmentPath != null && attachmentPath.trim().isNotEmpty;
+    final hasFileBytes = attachmentBytes != null && attachmentBytes.isNotEmpty;
+    final hasFilePath =
+        attachmentPath != null && attachmentPath.trim().isNotEmpty;
+    final hasAttachment = hasFileBytes || hasFilePath;
     if (trimmed.isEmpty && !hasAttachment) {
       return WriteOutcome.sent;
     }
@@ -231,6 +237,11 @@ class IncidentChat extends _$IncidentChat {
     // Инцидент создан без сети (отрицательный tempId): используем зависимую
     // очередь pending_changes, чтобы комментарий ушёл после получения realId.
     if (incidentId < 0) {
+      if (kIsWeb && hasFileBytes) {
+        throw Exception(
+          'Отправка файлов в браузере доступна только при подключении к сети',
+        );
+      }
       await syncRepo.addCommentOffline(
         incidentId: incidentId,
         text: trimmed.isNotEmpty ? trimmed : '📎 ${attachmentName ?? 'Вложение'}',
@@ -245,7 +256,9 @@ class IncidentChat extends _$IncidentChat {
     String? permanentFilePath;
     String? resolvedFileName = attachmentName;
 
-    if (hasAttachment) {
+    if (hasFileBytes) {
+      resolvedFileName ??= 'attachment';
+    } else if (hasFilePath) {
       permanentFilePath = await copyChatAttachmentToPermanentStorage(
         attachmentPath,
         baseDir: permanentAttachmentsDir,
@@ -288,13 +301,27 @@ class IncidentChat extends _$IncidentChat {
 
     final isOffline = ref.read(isOfflineProvider);
     if (isOffline) {
+      if (hasFileBytes) {
+        throw Exception(
+          'Отправка файлов в браузере доступна только при подключении к сети',
+        );
+      }
       return enqueueToOutbox();
     }
 
     final commentService = ref.read(commentServiceProvider);
     try {
       final IncidentComment newComment;
-      if (permanentFilePath != null) {
+      if (hasFileBytes) {
+        newComment = await commentService.postCommentWithAttachmentBytes(
+          incidentId,
+          bytes: attachmentBytes,
+          fileName: resolvedFileName ?? 'attachment',
+          text: trimmed,
+          idempotencyKey: clientMsgId,
+          clientMessageId: clientMsgId,
+        );
+      } else if (permanentFilePath != null) {
         newComment = await commentService.postCommentWithAttachment(
           incidentId,
           filePath: permanentFilePath,
@@ -326,7 +353,7 @@ class IncidentChat extends _$IncidentChat {
       return WriteOutcome.sent;
     } catch (e) {
       // Обрыв сети / таймаут / 502-504 → НЕ теряем текст и файл, ставим в offline_outbox!
-      if (wasNotDelivered(e)) {
+      if (!hasFileBytes && wasNotDelivered(e)) {
         dev.log(
           'ChatProvider: Network error while sending, queued to offline_outbox: $e',
           name: 'Chat',

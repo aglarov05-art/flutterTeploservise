@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:dio/dio.dart';
+import 'io_error_checks.dart';
 
 /// Классификация ошибок для offline-режима.
 ///
@@ -12,10 +12,10 @@ import 'package:dio/dio.dart';
 /// Ответ от сервера не получен: нет сети, таймаут, обрыв, DNS, TLS-обрыв,
 /// либо прокси/балансировщик сообщил, что бэкенд недоступен (502/503/504).
 bool isNetworkError(Object error) {
-  if (error is SocketException ||
+  if (isSocketException(error) ||
       error is TimeoutException ||
-      error is HttpException ||
-      error is HandshakeException) {
+      isHttpException(error) ||
+      isHandshakeException(error)) {
     return true;
   }
   if (error is DioException) {
@@ -27,9 +27,9 @@ bool isNetworkError(Object error) {
         return true;
       case DioExceptionType.unknown:
         final inner = error.error;
-        return inner is SocketException ||
-            inner is HttpException ||
-            inner is HandshakeException ||
+        return isSocketException(inner) ||
+            isHttpException(inner) ||
+            isHandshakeException(inner) ||
             inner is TimeoutException;
       case DioExceptionType.badResponse:
         return isServerUnavailableStatus(error.response?.statusCode);
@@ -49,14 +49,14 @@ bool isNetworkError(Object error) {
 /// offline-очереди дал бы дубль. Используется, чтобы решить, можно ли
 /// после неудачной попытки онлайн молча сохранить действие в очередь.
 bool wasNotDelivered(Object error) {
-  if (error is SocketException) return true;
+  if (isSocketException(error)) return true;
   if (error is DioException) {
     switch (error.type) {
       case DioExceptionType.connectionTimeout:
       case DioExceptionType.connectionError:
         return true;
       case DioExceptionType.unknown:
-        return error.error is SocketException;
+        return isSocketException(error.error);
       case DioExceptionType.badResponse:
         final status = error.response?.statusCode;
         return status == 502 || status == 503;

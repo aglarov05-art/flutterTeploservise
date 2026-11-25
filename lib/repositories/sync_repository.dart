@@ -11,6 +11,7 @@ import '../models/boiler_house_models.dart';
 import '../models/location_models.dart';
 import '../utils/constants.dart';
 import '../utils/app_logger.dart';
+import '../utils/platform_info.dart';
 
 final syncRepositoryProvider = Provider<SyncRepository>((ref) {
   final db = ref.watch(databaseProvider);
@@ -727,7 +728,7 @@ class SyncRepository {
     await pendingDir.create(recursive: true);
     final ext = sourcePath.contains('.') ? sourcePath.substring(sourcePath.lastIndexOf('.')) : '.jpg';
     final saved = await File(sourcePath).copy(
-      '${pendingDir.path}${Platform.pathSeparator}${const Uuid().v4()}$ext',
+      '${pendingDir.path}${AppPlatform.pathSeparator}${const Uuid().v4()}$ext',
     );
     final tempId = newTempId();
     await _db.into(_db.incidentPhotos).insert(

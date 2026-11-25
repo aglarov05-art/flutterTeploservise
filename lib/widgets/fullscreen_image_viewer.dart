@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import '../models/incident_models.dart';
 
@@ -73,7 +74,7 @@ class _FullscreenImageViewerState extends State<FullscreenImageViewer> {
               minScale: 0.5,
               maxScale: 4.0,
               // OFFLINE: фото, снятое без сети, ещё лежит только на устройстве.
-              child: imageUrl.startsWith('file:')
+              child: !kIsWeb && imageUrl.startsWith('file:')
                   ? Image.file(File.fromUri(Uri.parse(imageUrl)), fit: BoxFit.contain)
                   : Image.network(
                 imageUrl,

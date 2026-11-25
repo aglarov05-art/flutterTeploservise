@@ -1,6 +1,5 @@
-import 'dart:io' show Platform;
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'platform_info.dart';
 
 /// Единая дизайн-система приложения в стиле **iOS 27.2.1**
 /// (Liquid Glass surfaces, Inset Grouped карточки, Squircle-иконки,
@@ -8,8 +7,7 @@ import 'package:flutter/material.dart';
 class AppTheme {
   /// true на десктопах (Windows / macOS / Linux): используется нативная
   /// графитовая палитра (macOS Tahoe / Liquid Glass) без «чёрных дыр» на LCD.
-  static bool get isDesktopPlatform =>
-      !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+  static bool get isDesktopPlatform => AppPlatform.isDesktop;
 
   // ── Dark mode colors (iOS 27.2.1 Liquid Glass midnight slate — без «чёрных дыр») ──
   static const Color darkBackground = Color(0xFF0D121F);

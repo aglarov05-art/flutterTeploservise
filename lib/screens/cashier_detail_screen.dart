@@ -1,13 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
-import 'package:path_provider/path_provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../database/database.dart';
@@ -212,12 +210,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       );
       final bytes = resp.data as List<int>;
       final fileName = 'receipt_${widget.docId}.pdf';
-      final tmpDir = await getTemporaryDirectory();
-      final tmpFile = File('${tmpDir.path}/$fileName');
-      await tmpFile.writeAsBytes(bytes);
 
-      final savedPath = await FileExportHelper.exportFile(
-        sourceFile: tmpFile,
+      final savedPath = await FileExportHelper.exportBytes(
+        bytes: Uint8List.fromList(bytes),
         fileName: fileName,
         mimeType: 'application/pdf',
         subject: 'Квитанция №${widget.docId}',
@@ -3475,14 +3470,12 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         ),
       );
 
-      final dir = await getTemporaryDirectory();
       final fileName = 'check_${d['account_number'] ?? 'receipt'}_${date.replaceAll('.', '')}.pdf';
-      final file = File('${dir.path}/$fileName');
-      await file.writeAsBytes(await pdf.save());
+      final pdfBytes = await pdf.save();
 
       if (mounted) {
-        final savedPath = await FileExportHelper.exportFile(
-          sourceFile: file,
+        final savedPath = await FileExportHelper.exportBytes(
+          bytes: pdfBytes,
           fileName: fileName,
           mimeType: 'application/pdf',
           subject: 'Чек об оплате — ${d['fio'] ?? ''}',

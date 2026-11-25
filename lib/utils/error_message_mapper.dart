@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:dio/dio.dart';
+import 'io_error_checks.dart';
 import 'network_errors.dart';
 import 'offline_write.dart';
 
@@ -37,19 +37,19 @@ class ErrorMessageMapper {
     if (error is OfflineWriteNotPermitted) {
       return offlineNotPermittedMessage;
     }
-    if (error is SocketException) {
+    if (isSocketException(error)) {
       return noInternet;
     }
     if (error is TimeoutException) {
       return timeout;
     }
-    if (error is HandshakeException) {
+    if (isHandshakeException(error)) {
       return secureConnectionError;
     }
     if (error is FormatException) {
       return badFormat;
     }
-    if (error is HttpException) {
+    if (isHttpException(error)) {
       return serverUnavailable;
     }
 
@@ -78,11 +78,11 @@ class ErrorMessageMapper {
         return 'Операция отменена';
       case DioExceptionType.unknown:
         final inner = err.error;
-        if (inner is SocketException) return noInternet;
+        if (isSocketException(inner)) return noInternet;
         if (inner is TimeoutException) return timeout;
-        if (inner is HandshakeException) return secureConnectionError;
+        if (isHandshakeException(inner)) return secureConnectionError;
         if (inner is FormatException) return badFormat;
-        if (inner is HttpException) return serverUnavailable;
+        if (isHttpException(inner)) return serverUnavailable;
         if (isNetworkError(err)) return noInternet;
         return fallback ?? genericFallback;
       case DioExceptionType.badResponse:

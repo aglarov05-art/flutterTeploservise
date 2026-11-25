@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show File, Platform;
+import 'dart:io' show File;
 
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
@@ -358,7 +358,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
 
     // Проверка размера ДО отправки на сервер (защита от бессмысленной загрузки > 60 МБ)
     int fileSizeBytes = f.size;
-    if (f.path != null && f.path!.isNotEmpty) {
+    if (!kIsWeb && f.path != null && f.path!.isNotEmpty) {
       try {
         fileSizeBytes = await File(f.path!).length();
       } catch (_) {}
@@ -388,8 +388,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     try {
       final svc = ref.read(addressMatcherServiceProvider);
       final info = await svc.uploadFile(
-        filePath: f.path,
-        bytes: f.path == null ? f.bytes : null,
+        filePath: kIsWeb ? null : f.path,
+        bytes: (kIsWeb || f.path == null) ? f.bytes : null,
         filename: f.name,
         onProgress: (sent, total) {
           if (!mounted) return;
@@ -2141,6 +2141,58 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
           allSelected ? null : _exportSelectedStatuses.toList();
       final svc = ref.read(addressMatcherServiceProvider);
       final File file;
+      if (kIsWeb && widget.fileSaveOverride == null) {
+        final ({Uint8List bytes, String fileName}) exported;
+        if (_exportSchema != null) {
+          exported = await svc.exportXlsxWithConfigBytes(
+            sessionId: sess.sessionId,
+            config: ExportConfigPayload(
+              sourceColumns: List<String>.from(_exportSourceCols),
+              resultColumns: List<String>.from(_exportResultCols),
+              referenceColumns: List<String>.from(_exportRefCols),
+              putReferenceFirst: _exportPutRefFirst,
+              onlyStatuses: onlyStatuses,
+              highlight: _exportColorHighlight,
+              includeSummary: _exportIncludeSummary,
+            ),
+            onReceiveProgress: (received, total) {
+              if (!mounted) return;
+              if (total > 0) {
+                setState(
+                  () => _exportProgress = (received / total).clamp(0.0, 1.0),
+                );
+              }
+            },
+          );
+        } else {
+          exported = await svc.exportXlsxBytes(
+            sessionId: sess.sessionId,
+            colorHighlight: _exportColorHighlight,
+            includeSummary: _exportIncludeSummary,
+            onlyStatuses: onlyStatuses,
+            onReceiveProgress: (received, total) {
+              if (!mounted) return;
+              if (total > 0) {
+                setState(
+                  () => _exportProgress = (received / total).clamp(0.0, 1.0),
+                );
+              }
+            },
+          );
+        }
+        await FileExportHelper.exportBytes(
+          bytes: exported.bytes,
+          fileName: exported.fileName,
+          mimeType:
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          subject: 'Результат сравнения адресов',
+        );
+        if (mounted) {
+          _showSnack('Отчёт скачан: ${exported.fileName}');
+        }
+        return;
+      }
+
       if (_exportSchema != null) {
         file = await svc.exportXlsxWithConfig(
           sessionId: sess.sessionId,
@@ -2189,8 +2241,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
               subject: 'Результат сравнения адресов',
             );
       if (mounted) {
-        final isDesktop =
-            Platform.isMacOS || Platform.isWindows || Platform.isLinux;
+        final isDesktop = !kIsWeb &&
+            (defaultTargetPlatform == TargetPlatform.macOS ||
+                defaultTargetPlatform == TargetPlatform.windows ||
+                defaultTargetPlatform == TargetPlatform.linux);
         if (savedPath != null) {
           _showSnack('Отчёт сохранён: $savedPath');
         } else if (isDesktop) {

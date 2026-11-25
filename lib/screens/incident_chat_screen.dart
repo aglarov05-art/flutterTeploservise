@@ -1,5 +1,7 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
@@ -11,6 +13,7 @@ import '../providers/chat_providers.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/chat_hidden_users_service.dart';
 import '../services/comment_service.dart';
+import '../services/file_export_helper.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../services/user_service.dart';
@@ -19,6 +22,7 @@ import '../utils/chat_resilience.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/media_permission_helper.dart';
 import '../utils/offline_write.dart';
+import '../utils/platform_info.dart';
 import '../widgets/chat_report_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/resilient_ui.dart';
@@ -45,9 +49,13 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   bool _sending = false;
   int _lastCommentCount = -1;
   String? _pendingAttachmentPath;
+  Uint8List? _pendingAttachmentBytes;
   String? _pendingAttachmentName;
   bool _restoringDraft = false;
   final Set<int> _temporarilyRevealedIds = {};
+
+  bool get _hasPendingAttachment =>
+      _pendingAttachmentPath != null || _pendingAttachmentBytes != null;
 
   int get _orgId => ref.read(currentOrganizationProvider) ?? 0;
 
@@ -105,6 +113,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     if (oldWidget.incidentId != widget.incidentId) {
       _lastCommentCount = -1;
       _pendingAttachmentPath = null;
+      _pendingAttachmentBytes = null;
       _pendingAttachmentName = null;
       _controller.clear();
       _restoreDraft();
@@ -157,7 +166,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
               title: const Text('Фото из галереи'),
               onTap: () => Navigator.pop(ctx, 'gallery'),
             ),
-            if (Platform.isIOS || Platform.isAndroid)
+            if (AppPlatform.isMobile)
               ListTile(
                 leading: IosSquircleIcon(
                   icon: Icons.photo_camera_rounded,
@@ -185,6 +194,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
 
     try {
       String? pickedPath;
+      Uint8List? pickedBytes;
       String? pickedName;
       if (choice == 'gallery' || choice == 'camera') {
         final picker = ImagePicker();
@@ -193,8 +203,12 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
           imageQuality: 85,
         );
         if (xfile != null) {
-          pickedPath = xfile.path;
-          pickedName = xfile.name;
+          if (kIsWeb) {
+            pickedBytes = await xfile.readAsBytes();
+          } else {
+            pickedPath = xfile.path;
+          }
+          pickedName = xfile.name.isNotEmpty ? xfile.name : 'photo.jpg';
         }
       } else if (choice == 'file') {
         final result = await FilePicker.pickFiles(
@@ -203,18 +217,24 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
             'jpg', 'jpeg', 'png', 'webp', 'heic', 'gif',
             'pdf', 'rtf', 'doc', 'docx', 'xls', 'xlsx', 'txt', 'zip',
           ],
+          withData: kIsWeb,
         );
         final file = result?.files.singleOrNull;
-        if (file?.path != null) {
+        if (kIsWeb && file?.bytes != null) {
+          pickedBytes = file!.bytes;
+          pickedName = file.name;
+        } else if (!kIsWeb && file?.path != null) {
           pickedPath = file!.path;
           pickedName = file.name;
         }
       }
-      if (pickedPath != null && mounted) {
+      if ((pickedPath != null || pickedBytes != null) && mounted) {
         setState(() {
           _pendingAttachmentPath = pickedPath;
+          _pendingAttachmentBytes = pickedBytes;
           _pendingAttachmentName = pickedName ??
-              pickedPath!.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).last;
+              pickedPath?.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).last ??
+              'Файл';
         });
       }
     } catch (e) {
@@ -225,6 +245,22 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
 
   Future<void> _openAttachment(IncidentComment comment) async {
     try {
+      if (AppPlatform.isWeb) {
+        if (comment.attachmentUrl == null || comment.attachmentUrl!.isEmpty) {
+          return;
+        }
+        final safeName = (comment.attachmentName ?? 'attachment_${comment.id}')
+            .replaceAll(RegExp(r'[/\\]'), '_');
+        final bytes = await ref
+            .read(commentServiceProvider)
+            .downloadAttachmentBytes(comment.attachmentUrl!);
+        await FileExportHelper.exportBytes(
+          bytes: Uint8List.fromList(bytes),
+          fileName: safeName,
+          subject: comment.attachmentName,
+        );
+        return;
+      }
       String? pathToShare;
       if (comment.localAttachmentPath != null &&
           await File(comment.localAttachmentPath!).exists()) {
@@ -233,7 +269,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
         final tmp = await getTemporaryDirectory();
         final safeName = (comment.attachmentName ?? 'attachment_${comment.id}')
             .replaceAll(RegExp(r'[/\\]'), '_');
-        final savePath = '${tmp.path}${Platform.pathSeparator}$safeName';
+        final savePath = '${tmp.path}${AppPlatform.pathSeparator}$safeName';
         await ref
             .read(commentServiceProvider)
             .downloadAttachment(comment.attachmentUrl!, savePath);
@@ -450,7 +486,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (_pendingAttachmentPath != null) ...[
+            if (_hasPendingAttachment) ...[
               Container(
                 margin: const EdgeInsets.only(bottom: 8),
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -480,6 +516,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                     InkWell(
                       onTap: () => setState(() {
                         _pendingAttachmentPath = null;
+                        _pendingAttachmentBytes = null;
                         _pendingAttachmentName = null;
                       }),
                       child: Icon(Icons.close_rounded, size: 16, color: onSurface.withAlpha(160)),
@@ -498,7 +535,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                     onPressed: _sending ? null : _pickAttachment,
                     icon: Icon(
                       Icons.attach_file_rounded,
-                      color: _pendingAttachmentPath != null
+                      color: _hasPendingAttachment
                           ? accent
                           : onSurface.withAlpha(150),
                     ),
@@ -555,7 +592,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                   valueListenable: _controller,
                   builder: (context, value, _) {
                     final hasPayload = value.text.trim().isNotEmpty ||
-                        _pendingAttachmentPath != null;
+                        _hasPendingAttachment;
                     final active = hasPayload && !_sending;
 
                     return AnimatedContainer(
@@ -755,10 +792,11 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
 
   Widget _buildAttachmentPreview(IncidentComment comment, Color textColor) {
     final localPath = comment.localAttachmentPath;
-    final hasLocalFile = localPath != null && File(localPath).existsSync();
+    final hasLocalFile =
+        localPath != null && AppPlatform.fileExistsSync(localPath);
     final name = comment.attachmentName ?? 'Вложение';
 
-    if (comment.isImageAttachment && hasLocalFile) {
+    if (!kIsWeb && comment.isImageAttachment && hasLocalFile) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 6),
         child: ClipRRect(
@@ -1350,12 +1388,14 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     if (_sending) return;
     final text = _controller.text.trim();
     final attPath = _pendingAttachmentPath;
+    final attBytes = _pendingAttachmentBytes;
     final attName = _pendingAttachmentName;
-    if (text.isEmpty && attPath == null) return;
+    if (text.isEmpty && attPath == null && attBytes == null) return;
 
     setState(() {
       _sending = true;
       _pendingAttachmentPath = null;
+      _pendingAttachmentBytes = null;
       _pendingAttachmentName = null;
     });
     _restoringDraft = true;
@@ -1369,6 +1409,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
           .sendComment(
             text,
             attachmentPath: attPath,
+            attachmentBytes: attBytes,
             attachmentName: attName,
           );
       await ChatDraftStorage.clear(
@@ -1391,9 +1432,10 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
         _controller.text = text;
         _controller.selection = TextSelection.collapsed(offset: text.length);
       }
-      if (attPath != null) {
+      if (attPath != null || attBytes != null) {
         setState(() {
           _pendingAttachmentPath = attPath;
+          _pendingAttachmentBytes = attBytes;
           _pendingAttachmentName = attName;
         });
       }

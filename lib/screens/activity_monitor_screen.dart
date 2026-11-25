@@ -1,13 +1,17 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import '../services/base_api_service.dart';
+import '../services/file_export_helper.dart';
 import '../utils/app_theme.dart';
+import '../utils/platform_info.dart';
 import '../widgets/ios_ui.dart';
 import 'payment_documents_screen.dart';
 
@@ -115,7 +119,23 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
       if (response.statusCode != 200) return;
       final bytes = response.data as List<int>;
 
-      if (Platform.isIOS || Platform.isAndroid) {
+      if (kIsWeb) {
+        await FileExportHelper.exportBytes(
+          bytes: Uint8List.fromList(bytes),
+          fileName: defaultName,
+          mimeType: 'application/pdf',
+          subject: defaultName,
+        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('Скачано: $defaultName'),
+            backgroundColor: AppTheme.green(context),
+          ));
+        }
+        return;
+      }
+
+      if (AppPlatform.isMobile) {
         final tempDir = await getTemporaryDirectory();
         final tempFile = File('${tempDir.path}/$defaultName');
         await tempFile.writeAsBytes(bytes);

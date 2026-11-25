@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -388,11 +389,12 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     final result = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png', 'xls', 'xlsx'],
+      withData: kIsWeb,
     );
     if (result == null || result.files.isEmpty) return;
 
     final file = result.files.first;
-    if (file.path == null || !mounted) return;
+    if ((kIsWeb ? file.bytes == null : file.path == null) || !mounted) return;
 
     final dio = ref.read(dioProvider);
     final meta = await showHouseDocumentUploadDialog(
@@ -409,7 +411,9 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
         'location_id': locationId,
         'document_type': meta['document_type'] ?? 'other',
         'title': meta['title'] ?? file.name,
-        'file': await MultipartFile.fromFile(file.path!, filename: file.name),
+        'file': kIsWeb
+            ? MultipartFile.fromBytes(file.bytes!, filename: file.name)
+            : await MultipartFile.fromFile(file.path!, filename: file.name),
       };
       if ((meta['description'] ?? '').isNotEmpty) {
         formMap['description'] = meta['description'];

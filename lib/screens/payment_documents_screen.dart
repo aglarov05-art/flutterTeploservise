@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
@@ -10,11 +12,14 @@ import 'package:path_provider/path_provider.dart';
 import '../models/permission_key.dart';
 import '../repositories/offline_outbox_repository.dart';
 import '../services/base_api_service.dart';
+import '../services/file_export_helper.dart';
 import '../services/offline_cache_interceptor.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
+import '../utils/io_error_checks.dart';
 import '../utils/network_errors.dart';
+import '../utils/platform_info.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/resilient_ui.dart';
 import '../widgets/sync_center_sheet.dart';
@@ -96,11 +101,11 @@ String exportMimeTypeForExt(String ext) {
 /// Человекочитаемое сообщение об ошибке экспорта без дампа длинного URL.
 String formatPaymentExportError(Object error) {
   if (error is! DioException) {
-    if (error is HttpException) {
+    if (isHttpException(error)) {
       return 'Соединение с сервером прервано во время загрузки файла. '
           'Попробуйте выбрать конкретный дом или повторить попытку.';
     }
-    if (error is SocketException) {
+    if (isSocketException(error)) {
       return 'Нет связи с сервером. Проверьте подключение к интернету.';
     }
     return error.toString();
@@ -157,11 +162,11 @@ String formatPaymentExportError(Object error) {
     case DioExceptionType.badResponse:
     case DioExceptionType.badCertificate:
       final inner = error.error;
-      if (inner is HttpException) {
+      if (isHttpException(inner)) {
         return 'Соединение с сервером прервано во время загрузки файла. '
             'Попробуйте выбрать конкретный дом или повторить попытку.';
       }
-      if (inner is SocketException) {
+      if (isSocketException(inner)) {
         return 'Нет связи с сервером. Проверьте подключение к интернету.';
       }
       if (inner is TimeoutException) {
@@ -434,6 +439,56 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       final params = _buildQueryParams();
       params.addAll(extraParams);
 
+      if (kIsWeb) {
+        final response = await dio.get<List<int>>(
+          '/payment-documents/export/$format',
+          queryParameters: params,
+          options: Options(
+            responseType: ResponseType.bytes,
+            receiveTimeout: const Duration(minutes: 30),
+            extra: const {offlineBypassExtraKey: true},
+            validateStatus: (code) => code != null && code != 401,
+          ),
+          onReceiveProgress: (received, _) {
+            final now = DateTime.now();
+            if (mounted &&
+                now.difference(lastProgressUiUpdate).inMilliseconds >= 250) {
+              lastProgressUiUpdate = now;
+              setState(() => _exportReceivedBytes = received);
+            }
+          },
+        );
+        final statusCode = response.statusCode ?? 0;
+        if (statusCode != 200) {
+          throw DioException(
+            requestOptions: response.requestOptions,
+            response: response,
+            type: DioExceptionType.badResponse,
+          );
+        }
+        final actualExt = detectExportExtension(
+          fallbackExt: fallbackExt,
+          contentType: response.headers.value(Headers.contentTypeHeader),
+          contentDisposition: response.headers.value('content-disposition'),
+        );
+        final defaultName = '${namePrefix}_$stamp.$actualExt';
+        await FileExportHelper.exportBytes(
+          bytes: Uint8List.fromList(response.data ?? const <int>[]),
+          fileName: defaultName,
+          mimeType: exportMimeTypeForExt(actualExt),
+          subject: defaultName,
+        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('✅ Скачано: $defaultName'),
+              duration: const Duration(seconds: 5),
+            ),
+          );
+        }
+        return;
+      }
+
       // Потоковая загрузка напрямую на диск — не держит сотни МБ в RAM
       // даже на выгрузках в 100 000+ должников.
       final tempDir = await getTemporaryDirectory();
@@ -492,7 +547,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       final defaultName = '${namePrefix}_$stamp.$actualExt';
 
       // iOS/Android: переименовываем temp-файл с правильным расширением и шарим
-      if (Platform.isIOS || Platform.isAndroid) {
+      if (AppPlatform.isMobile) {
         final shareFile = File('${tempDir.path}/$defaultName');
         if (await shareFile.exists()) await shareFile.delete();
         await tempDownloadFile.rename(shareFile.path);

@@ -1,10 +1,12 @@
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/data_import_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/upload_file.dart';
 import '../widgets/ios_ui.dart';
 
 /// Импорт данных из выгрузок прежней системы.
@@ -20,7 +22,7 @@ class DataImportScreen extends ConsumerStatefulWidget {
 }
 
 class _DataImportScreenState extends ConsumerState<DataImportScreen> {
-  String? _path;
+  UploadFile? _file;
   String? _fileName;
   ImportPreview? _preview;
   ImportResult? _result;
@@ -32,13 +34,15 @@ class _DataImportScreenState extends ConsumerState<DataImportScreen> {
     final picked = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: const ['json', 'zip'],
+      withData: kIsWeb,
     );
-    final file = picked?.files.single;
-    if (file?.path == null) return;
+    final pf = picked?.files.single;
+    final upload = pf != null ? UploadFile.fromPlatformFile(pf) : null;
+    if (upload == null) return;
 
     setState(() {
-      _path = file!.path;
-      _fileName = file.name;
+      _file = upload;
+      _fileName = upload.name;
       _preview = null;
       _result = null;
       _error = null;
@@ -47,14 +51,15 @@ class _DataImportScreenState extends ConsumerState<DataImportScreen> {
   }
 
   Future<void> _loadPreview() async {
-    final path = _path;
-    if (path == null) return;
+    final file = _file;
+    if (file == null) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final preview = await ref.read(dataImportServiceProvider).preview(path);
+      final preview =
+          await ref.read(dataImportServiceProvider).previewUpload(file);
       setState(() => _preview = preview);
     } catch (e) {
       setState(() => _error = _errorText(e));
@@ -64,8 +69,8 @@ class _DataImportScreenState extends ConsumerState<DataImportScreen> {
   }
 
   Future<void> _import() async {
-    final path = _path;
-    if (path == null) return;
+    final file = _file;
+    if (file == null) return;
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -96,8 +101,8 @@ class _DataImportScreenState extends ConsumerState<DataImportScreen> {
       _result = null;
     });
     try {
-      final result = await ref.read(dataImportServiceProvider).upload(
-            path,
+      final result = await ref.read(dataImportServiceProvider).uploadFile(
+            file,
             onProgress: (sent, total) {
               if (total > 0 && mounted) {
                 setState(() => _progress = sent / total);

@@ -43,6 +43,22 @@ class UserService {
     return APIUserResponse.fromJson(response.data);
   }
 
+  /// Кроссплатформенная загрузка аватарки из байтов (Web + Mobile + Desktop).
+  Future<APIUserResponse> uploadAvatarBytes(
+    int userId,
+    List<int> bytes,
+    String fileName,
+  ) async {
+    final formData = FormData.fromMap({
+      'file': MultipartFile.fromBytes(bytes, filename: fileName),
+    });
+    final response = await _dio.post(
+      '/users/$userId/avatar',
+      data: formData,
+    );
+    return APIUserResponse.fromJson(response.data);
+  }
+
   /// Удаление аватарки пользователя (DELETE /users/{id}/avatar)
   Future<APIUserResponse> deleteAvatar(int userId) async {
     final response = await _dio.delete('/users/$userId/avatar');
