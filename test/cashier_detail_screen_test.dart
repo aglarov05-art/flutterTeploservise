@@ -558,10 +558,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('cashier_service_row_parking')), findsOneWidget);
 
-    // 3. Вкладка «По месяцам»: нет двойного минуса в формуле перерасчёта (-200 -> "− 200,00 ₽")
+    // 3. Вкладка «По месяцам»: нет двойного минуса в формуле перерасчёта (-200 -> "− 200,00 ₽"),
+    //    показано «Нач.: 500,00 ₽», а «Оплач.: 0,00 ₽» не ярко-зелёное.
     await tester.ensureVisible(find.byKey(const Key('history_tab_months')));
     await tester.tap(find.byKey(const Key('history_tab_months')));
     await tester.pumpAndSettle();
+    expect(find.text('Нач.: 500,00 ₽'), findsOneWidget);
+    final zeroPaidText = tester.widget<Text>(find.text('Оплач.: 0,00 ₽'));
+    expect(zeroPaidText.style?.color, isNot(equals(const Color(0xFF34C759))));
     await tester.tap(find.text('Сентябрь 2026').last);
     await tester.pumpAndSettle();
     final formulaText =

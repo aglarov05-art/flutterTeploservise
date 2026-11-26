@@ -784,8 +784,21 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
             spacing: 12,
             runSpacing: 4,
             children: [
+              if (r.prevBalance.abs() >= 0.005)
+                Text(
+                  r.prevBalance <= -0.005
+                      ? 'Нач.: аванс ${formatRub(r.prevBalance.abs())}'
+                      : 'Нач.: ${formatRub(r.prevBalance)}',
+                  style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(155)),
+                ),
               Text('Начисл.: ${formatRub(r.charged)}', style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(180))),
-              Text('Оплач.: ${formatRub(r.paid)}', style: TextStyle(fontSize: 11.5, color: green)),
+              Text(
+                'Оплач.: ${formatRub(r.paid)}',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: r.paid >= 0.005 ? green : cs.onSurface.withAlpha(130),
+                ),
+              ),
               if (r.recalc.abs() >= 0.005)
                 Text('Перер.: ${formatRub(r.recalc, showSign: true)}', style: TextStyle(fontSize: 11.5, color: orange)),
             ],
