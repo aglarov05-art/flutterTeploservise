@@ -1,0 +1,526 @@
+import 'package:flutter/material.dart';
+
+import '../../models/cashier_detail_models.dart';
+import '../../utils/app_theme.dart';
+import '../../utils/money_format.dart';
+import '../../widgets/ios_ui.dart';
+import '../../widgets/review_common_widgets.dart';
+
+/// Шапка карточки документа: статус (`ReviewStatusBadge`), баннер архивного
+/// периода, реквизиты ЛС/жильца, 4 KPI-плитки, чип пеней и аванса.
+class CashierHeaderKpi extends StatelessWidget {
+  final CashierDocumentDetails details;
+  final bool isWide;
+  final double pendingPaidSum;
+  final VoidCallback? onOpenLatestPeriod;
+  final VoidCallback? onOpenPenalties;
+
+  const CashierHeaderKpi({
+    super.key,
+    required this.details,
+    required this.isWide,
+    this.pendingPaidSum = 0.0,
+    this.onOpenLatestPeriod,
+    this.onOpenPenalties,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final accent = AppTheme.accent(context);
+    final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
+    final red = AppTheme.red(context);
+
+    final totals = details.totals;
+    final isOverpaid = totals.debtEnd <= -0.005;
+    final hasDebt = totals.debtEnd >= 0.005;
+    final balanceColor = hasDebt ? red : green;
+
+    final statusBadge = switch (details.documentStatus) {
+      'overpaid' => ReviewStatusBadge(
+          label: 'Переплата',
+          icon: Icons.savings_rounded,
+          color: AppTheme.systemMint,
+        ),
+      'paid' => ReviewStatusBadge(
+          label: 'Оплачен',
+          icon: Icons.check_circle_rounded,
+          color: green,
+        ),
+      'partial' => ReviewStatusBadge(
+          label: 'Оплачен частично',
+          icon: Icons.timelapse_rounded,
+          color: orange,
+        ),
+      _ => ReviewStatusBadge(
+          label: 'Задолженность',
+          icon: Icons.warning_amber_rounded,
+          color: red,
+        ),
+    };
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // ── Баннер архивного периода (P0-5) ──
+        if (!details.isLatestPeriod) ...[
+          Container(
+            key: const Key('cashier_archived_period_banner'),
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: orange.withAlpha(26),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: orange.withAlpha(120)),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.history_toggle_off_rounded, color: orange, size: 20),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Архивный период (${formatPeriodRu(details.periodDate)})',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: orange,
+                        ),
+                      ),
+                      Text(
+                        'Актуальный документ: ${formatPeriodRu(details.latestPeriodDate)}. '
+                        'Изменения каскадом обновят будущие месяцы.',
+                        style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(200)),
+                      ),
+                    ],
+                  ),
+                ),
+                if (onOpenLatestPeriod != null) ...[
+                  const SizedBox(width: 8),
+                  FilledButton.tonal(
+                    key: const Key('cashier_open_latest_period_btn'),
+                    onPressed: onOpenLatestPeriod,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: orange.withAlpha(38),
+                      foregroundColor: orange,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text('Открыть актуальный'),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+
+        // ── Основная карточка ЛС + Главный бейдж сальдо ──
+        IosGlassCard(
+          tintColor: accent,
+          padding: EdgeInsets.all(isWide ? 18 : 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (isWide)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: _accountMeta(context, theme, statusBadge)),
+                    const SizedBox(width: 20),
+                    _mainBalanceCard(context, totals.debtEnd, balanceColor, isOverpaid),
+                  ],
+                )
+              else ...[
+                _accountMeta(context, theme, statusBadge),
+                const SizedBox(height: 12),
+                _mainBalanceCard(context, totals.debtEnd, balanceColor, isOverpaid),
+              ],
+              const SizedBox(height: 14),
+
+              // ── 4 KPI-плитки ──
+              LayoutBuilder(builder: (ctx, box) {
+                final cols = box.maxWidth >= 540 ? 4 : 2;
+                final tileWidth = (box.maxWidth - (cols - 1) * 8) / cols;
+                return Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    _kpiTile(
+                      ctx,
+                      width: tileWidth,
+                      label: 'На начало',
+                      value: totals.debtStart <= -0.005
+                          ? 'Аванс ${formatRub(totals.debtStart.abs())}'
+                          : formatRub(totals.debtStart),
+                      color: cs.onSurface.withAlpha(190),
+                    ),
+                    _kpiTile(
+                      ctx,
+                      width: tileWidth,
+                      label: 'Начислено',
+                      value: formatRub(totals.charged),
+                      color: accent,
+                    ),
+                    _kpiTile(
+                      ctx,
+                      width: tileWidth,
+                      label: 'Оплачено',
+                      value: formatRub(totals.paid),
+                      color: green,
+                    ),
+                    _kpiTile(
+                      ctx,
+                      width: tileWidth,
+                      label: 'Перерасчёт',
+                      value: formatRub(totals.recalc, showSign: true),
+                      color: totals.recalc < -0.005
+                          ? green
+                          : (totals.recalc > 0.005 ? orange : cs.onSurface.withAlpha(160)),
+                    ),
+                  ],
+                );
+              }),
+
+              // ── Чипы: Пени (PdPenalty) + Аванс ──
+              if (details.penaltiesSummary.count > 0 ||
+                  details.advance.available > 0.005 ||
+                  details.advance.appliedNow > 0.005) ...[
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (details.penaltiesSummary.count > 0)
+                      InkWell(
+                        key: const Key('cashier_penalties_chip'),
+                        onTap: onOpenPenalties,
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: orange.withAlpha(24),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: orange.withAlpha(100)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.gavel_rounded, size: 15, color: orange),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'Неустойки / пени: ${formatRub(details.penaltiesSummary.total)} '
+                                  '(${details.penaltiesSummary.count})',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: orange,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              Icon(Icons.chevron_right_rounded, size: 15, color: orange),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (details.advance.available > 0.005)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: AppTheme.systemMint.withAlpha(26),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppTheme.systemMint.withAlpha(110)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.savings_rounded, size: 15, color: AppTheme.systemMint),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Аванс на счёте: ${formatRub(details.advance.available)}',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (details.advance.appliedNow > 0.005)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: green.withAlpha(22),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: green.withAlpha(90)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.check_circle_outline_rounded, size: 15, color: green),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Зачтён аванс: ${formatRub(details.advance.appliedNow)}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: green,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+
+        // ── Карточка привязанного жильца (если есть) ──
+        if (details.resident != null) ...[
+          const SizedBox(height: 10),
+          _residentCard(context, details.resident!),
+        ],
+      ],
+    );
+  }
+
+  Widget _accountMeta(BuildContext context, ThemeData theme, Widget statusBadge) {
+    final cs = theme.colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            statusBadge,
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: AppTheme.subtleFill(context),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                formatPeriodRu(details.periodDate),
+                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+              ),
+            ),
+            if (details.gisPdType != null && details.gisPdType!.isNotEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: AppTheme.systemIndigo.withAlpha(24),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  'ГИС: ${details.gisPdType}',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.systemIndigo,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          details.fio?.isNotEmpty == true ? details.fio! : 'Абонент не указан',
+          style: theme.textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.w700,
+            fontSize: 19,
+            letterSpacing: -0.3,
+          ),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 14,
+          runSpacing: 4,
+          children: [
+            _metaItem(cs, Icons.credit_card_rounded, 'Л/С ${details.accountNumber ?? '—'}'),
+            if (details.area != null)
+              _metaItem(cs, Icons.square_foot_rounded, '${details.area} м²'),
+            if (details.roomsCount != null)
+              _metaItem(cs, Icons.meeting_room_rounded, 'Комнат: ${details.roomsCount}'),
+          ],
+        ),
+        const SizedBox(height: 4),
+        _metaItem(
+          cs,
+          Icons.location_on_rounded,
+          details.address ?? details.locationName ?? '—',
+        ),
+        if (details.cadastralNumber != null && details.cadastralNumber!.isNotEmpty) ...[
+          const SizedBox(height: 3),
+          _metaItem(cs, Icons.pin_rounded, 'Кадастр: ${details.cadastralNumber}'),
+        ],
+      ],
+    );
+  }
+
+  Widget _metaItem(ColorScheme cs, IconData icon, String text) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 14, color: cs.onSurface.withAlpha(140)),
+        const SizedBox(width: 5),
+        Flexible(
+          child: Text(
+            text,
+            style: TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(215)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _mainBalanceCard(
+    BuildContext context,
+    double debtEnd,
+    Color color,
+    bool isOverpaid,
+  ) {
+    final orange = AppTheme.orange(context);
+    final displayText = isOverpaid
+        ? formatRub(debtEnd.abs())
+        : formatLegacyCompactRub(debtEnd);
+
+    return IosGlassCard(
+      tintColor: color,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      borderRadius: 16,
+      child: Column(
+        crossAxisAlignment: isWide ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        children: [
+          Text(
+            isOverpaid ? 'Переплата (аванс)' : 'Итого к оплате',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: color.withAlpha(220),
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            displayText,
+            key: const Key('cashier_debt_badge_amount'),
+            style: TextStyle(
+              fontSize: isWide ? 25 : 22,
+              fontWeight: FontWeight.w800,
+              color: color,
+              letterSpacing: -0.4,
+            ),
+          ),
+          if (pendingPaidSum > 0.001) ...[
+            const SizedBox(height: 4),
+            Text(
+              '(с учётом ${formatLegacyCompactNum(pendingPaidSum)} ₽ в очереди отправки)',
+              key: const Key('cashier_debt_pending_note'),
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: orange,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _kpiTile(
+    BuildContext context, {
+    required double width,
+    required String label,
+    required String value,
+    required Color color,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      width: width,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: cs.surface.withAlpha(210),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.glassBorder(context)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(140)),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _residentCard(BuildContext context, Map<String, dynamic> r) {
+    final cs = Theme.of(context).colorScheme;
+    final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
+    final hasPromise = r['promise_to_pay'] == true;
+    return IosGlassCard(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Row(
+        children: [
+          IosSquircleIcon(
+            icon: Icons.person_rounded,
+            color: AppTheme.systemIndigo,
+            size: 32,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Личный кабинет жильца: ${r['full_name'] ?? r['username'] ?? '—'}',
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                if (r['phone_number'] != null && r['phone_number'].toString().isNotEmpty)
+                  Text(
+                    r['phone_number'].toString(),
+                    style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(165)),
+                  ),
+              ],
+            ),
+          ),
+          if (hasPromise)
+            ReviewStatusBadge(
+              label: 'Обещание до ${formatDateRu(r['promise_date']?.toString())}',
+              icon: Icons.handshake_rounded,
+              color: orange,
+              compact: true,
+            )
+          else if (r['is_active'] == true)
+            ReviewStatusBadge(
+              label: 'Активен',
+              icon: Icons.verified_user_rounded,
+              color: green,
+              compact: true,
+            ),
+        ],
+      ),
+    );
+  }
+}

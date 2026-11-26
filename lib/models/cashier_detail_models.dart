@@ -1,0 +1,1218 @@
+import 'dart:convert';
+
+import '../database/database.dart';
+import '../repositories/offline_outbox_repository.dart';
+
+double _toDouble(dynamic v) {
+  if (v == null) return 0.0;
+  if (v is num) return v.toDouble();
+  return double.tryParse(v.toString().replaceAll(',', '.')) ?? 0.0;
+}
+
+int _toInt(dynamic v, [int fallback = 0]) {
+  if (v == null) return fallback;
+  if (v is int) return v;
+  if (v is num) return v.toInt();
+  return int.tryParse(v.toString()) ?? fallback;
+}
+
+double _round2(double v) => (v * 100).roundToDouble() / 100.0;
+
+/// Строка услуги в платёжном документе (базовая или дополнительная).
+class CashierServiceRow {
+  final String key;
+  final String label;
+  final double debtStart;
+  final double charged;
+  final double paid;
+  final double recalc;
+  final double debtEnd;
+  final bool isExtra;
+  final String? gisStatus;
+
+  const CashierServiceRow({
+    required this.key,
+    required this.label,
+    required this.debtStart,
+    required this.charged,
+    required this.paid,
+    required this.recalc,
+    required this.debtEnd,
+    this.isExtra = false,
+    this.gisStatus,
+  });
+
+  bool get isAllZero =>
+      debtStart.abs() < 0.005 &&
+      charged.abs() < 0.005 &&
+      paid.abs() < 0.005 &&
+      recalc.abs() < 0.005 &&
+      debtEnd.abs() < 0.005;
+
+  bool get isOverpaid => debtEnd <= -0.005;
+  bool get hasDebt => debtEnd >= 0.005;
+
+  factory CashierServiceRow.fromJson(Map<String, dynamic> j) => CashierServiceRow(
+        key: (j['key'] ?? '').toString(),
+        label: (j['label'] ?? j['key'] ?? '').toString(),
+        debtStart: _toDouble(j['debt_start']),
+        charged: _toDouble(j['charged']),
+        paid: _toDouble(j['paid']),
+        recalc: _toDouble(j['recalc']),
+        debtEnd: _toDouble(j['debt_end']),
+        isExtra: j['is_extra'] == true,
+        gisStatus: j['gis_status']?.toString(),
+      );
+
+  CashierServiceRow copyWith({
+    double? debtStart,
+    double? charged,
+    double? paid,
+    double? recalc,
+    double? debtEnd,
+  }) {
+    return CashierServiceRow(
+      key: key,
+      label: label,
+      debtStart: debtStart ?? this.debtStart,
+      charged: charged ?? this.charged,
+      paid: paid ?? this.paid,
+      recalc: recalc ?? this.recalc,
+      debtEnd: debtEnd ?? this.debtEnd,
+      isExtra: isExtra,
+      gisStatus: gisStatus,
+    );
+  }
+}
+
+/// Итоговые суммы по документу.
+class CashierTotals {
+  final double debtStart;
+  final double charged;
+  final double paid;
+  final double recalc;
+  final double debtEnd;
+
+  const CashierTotals({
+    required this.debtStart,
+    required this.charged,
+    required this.paid,
+    required this.recalc,
+    required this.debtEnd,
+  });
+
+  factory CashierTotals.fromJson(Map<String, dynamic>? j) {
+    final m = j ?? const {};
+    return CashierTotals(
+      debtStart: _toDouble(m['debt_start']),
+      charged: _toDouble(m['charged']),
+      paid: _toDouble(m['paid']),
+      recalc: _toDouble(m['recalc']),
+      debtEnd: _toDouble(m['debt_end']),
+    );
+  }
+
+  CashierTotals copyWith({
+    double? debtStart,
+    double? charged,
+    double? paid,
+    double? recalc,
+    double? debtEnd,
+  }) =>
+      CashierTotals(
+        debtStart: debtStart ?? this.debtStart,
+        charged: charged ?? this.charged,
+        paid: paid ?? this.paid,
+        recalc: recalc ?? this.recalc,
+        debtEnd: debtEnd ?? this.debtEnd,
+      );
+}
+
+class CashierPenaltyItem {
+  final int id;
+  final String kind;
+  final String? reason;
+  final double amount;
+
+  const CashierPenaltyItem({
+    required this.id,
+    required this.kind,
+    this.reason,
+    required this.amount,
+  });
+
+  factory CashierPenaltyItem.fromJson(Map<String, dynamic> j) =>
+      CashierPenaltyItem(
+        id: _toInt(j['id']),
+        kind: (j['kind'] ?? 'Пени').toString(),
+        reason: j['reason']?.toString(),
+        amount: _toDouble(j['amount']),
+      );
+}
+
+class CashierPenaltiesSummary {
+  final int count;
+  final double total;
+  final List<CashierPenaltyItem> items;
+
+  const CashierPenaltiesSummary({
+    this.count = 0,
+    this.total = 0.0,
+    this.items = const [],
+  });
+
+  factory CashierPenaltiesSummary.fromJson(Map<String, dynamic>? j) {
+    if (j == null) return const CashierPenaltiesSummary();
+    final rawItems = (j['items'] as List?) ?? const [];
+    return CashierPenaltiesSummary(
+      count: _toInt(j['count'], rawItems.length),
+      total: _toDouble(j['total']),
+      items: rawItems
+          .whereType<Map>()
+          .map((e) => CashierPenaltyItem.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+    );
+  }
+}
+
+class CashierUndoSummary {
+  final int? operationId;
+  final String? txGroupId;
+  final String operationType;
+  final String typeLabel;
+  final double totalAmount;
+  final int servicesCount;
+  final String? createdAt;
+  final String? description;
+
+  const CashierUndoSummary({
+    this.operationId,
+    this.txGroupId,
+    required this.operationType,
+    required this.typeLabel,
+    required this.totalAmount,
+    required this.servicesCount,
+    this.createdAt,
+    this.description,
+  });
+
+  factory CashierUndoSummary.fromJson(Map<String, dynamic> j) =>
+      CashierUndoSummary(
+        operationId: j['operation_id'] != null ? _toInt(j['operation_id']) : null,
+        txGroupId: j['tx_group_id']?.toString(),
+        operationType: (j['operation_type'] ?? '').toString(),
+        typeLabel: (j['type_label'] ?? j['operation_type'] ?? '').toString(),
+        totalAmount: _toDouble(j['total_amount'] ?? j['amount']),
+        servicesCount: _toInt(j['services_count'], 1),
+        createdAt: j['created_at']?.toString(),
+        description: j['description']?.toString(),
+      );
+}
+
+class CashierAdvanceState {
+  final double available;
+  final double appliedNow;
+
+  const CashierAdvanceState({this.available = 0.0, this.appliedNow = 0.0});
+
+  factory CashierAdvanceState.fromJson(Map<String, dynamic>? j) {
+    if (j == null) return const CashierAdvanceState();
+    return CashierAdvanceState(
+      available: _toDouble(j['available']),
+      appliedNow: _toDouble(j['applied_now']),
+    );
+  }
+}
+
+class CashierPeriodRow {
+  final int id;
+  final String? periodDate;
+  final double charged;
+  final double paid;
+  final double recalc;
+  final double prevBalance;
+  final double balance;
+  final double computedBalance;
+  final bool isDebt;
+  final bool isOverpayment;
+  final bool isCurrent;
+  final bool isFirst;
+
+  const CashierPeriodRow({
+    required this.id,
+    this.periodDate,
+    required this.charged,
+    required this.paid,
+    required this.recalc,
+    required this.prevBalance,
+    required this.balance,
+    required this.computedBalance,
+    required this.isDebt,
+    required this.isOverpayment,
+    required this.isCurrent,
+    required this.isFirst,
+  });
+
+  factory CashierPeriodRow.fromJson(Map<String, dynamic> j) => CashierPeriodRow(
+        id: _toInt(j['id']),
+        periodDate: j['period_date']?.toString(),
+        charged: _toDouble(j['charged']),
+        paid: _toDouble(j['paid']),
+        recalc: _toDouble(j['recalc']),
+        prevBalance: _toDouble(j['prev_balance']),
+        balance: _toDouble(j['balance'] ?? j['debt_end']),
+        computedBalance: _toDouble(j['computed_balance'] ?? j['balance']),
+        isDebt: j['is_debt'] == true,
+        isOverpayment: j['is_overpayment'] == true,
+        isCurrent: j['is_current'] == true,
+        isFirst: j['is_first'] == true,
+      );
+}
+
+class CashierLedgerEvent {
+  final String kind;
+  final String? date;
+  final String label;
+  final String detail;
+  final double amount;
+  final double balanceAfter;
+  final int? docId;
+  final String? periodDate;
+  final String? periodLabel;
+  final String? source;
+  final int? operationId;
+  final String? txGroupId;
+  final bool isPendingLocal;
+
+  const CashierLedgerEvent({
+    required this.kind,
+    this.date,
+    required this.label,
+    required this.detail,
+    required this.amount,
+    required this.balanceAfter,
+    this.docId,
+    this.periodDate,
+    this.periodLabel,
+    this.source,
+    this.operationId,
+    this.txGroupId,
+    this.isPendingLocal = false,
+  });
+
+  factory CashierLedgerEvent.fromJson(Map<String, dynamic> j) =>
+      CashierLedgerEvent(
+        kind: (j['kind'] ?? '').toString(),
+        date: j['date']?.toString(),
+        label: (j['label'] ?? '').toString(),
+        detail: (j['detail'] ?? '').toString(),
+        amount: _toDouble(j['amount']),
+        balanceAfter: _toDouble(j['balance_after']),
+        docId: j['doc_id'] != null ? _toInt(j['doc_id']) : null,
+        periodDate: j['period_date']?.toString(),
+        periodLabel: j['period_label']?.toString(),
+        source: j['source']?.toString(),
+        operationId: j['operation_id'] != null ? _toInt(j['operation_id']) : null,
+        txGroupId: j['tx_group_id']?.toString(),
+      );
+}
+
+class CashierOperationItem {
+  final int id;
+  final String operationType;
+  final String operationLabel;
+  final String? service;
+  final String serviceLabel;
+  final String? fieldName;
+  final String? txGroupId;
+  final double amount;
+  final double? oldValue;
+  final double? newValue;
+  final double? oldDebtEnd;
+  final double? newDebtEnd;
+  final bool isUndone;
+  final String? note;
+  final int? createdBy;
+  final String? createdByName;
+  final String? paymentDate;
+  final String? periodFrom;
+  final String? periodTo;
+  final String? createdAt;
+  final String? clientTxId;
+
+  const CashierOperationItem({
+    required this.id,
+    required this.operationType,
+    required this.operationLabel,
+    this.service,
+    required this.serviceLabel,
+    this.fieldName,
+    this.txGroupId,
+    required this.amount,
+    this.oldValue,
+    this.newValue,
+    this.oldDebtEnd,
+    this.newDebtEnd,
+    required this.isUndone,
+    this.note,
+    this.createdBy,
+    this.createdByName,
+    this.paymentDate,
+    this.periodFrom,
+    this.periodTo,
+    this.createdAt,
+    this.clientTxId,
+  });
+
+  factory CashierOperationItem.fromJson(Map<String, dynamic> j) =>
+      CashierOperationItem(
+        id: _toInt(j['id']),
+        operationType: (j['operation_type'] ?? '').toString(),
+        operationLabel: (j['operation_label'] ?? j['operation_type'] ?? '').toString(),
+        service: j['service']?.toString(),
+        serviceLabel: (j['service_label'] ?? j['service'] ?? '—').toString(),
+        fieldName: j['field_name']?.toString(),
+        txGroupId: j['tx_group_id']?.toString(),
+        amount: _toDouble(j['amount']),
+        oldValue: j['old_value'] != null ? _toDouble(j['old_value']) : null,
+        newValue: j['new_value'] != null ? _toDouble(j['new_value']) : null,
+        oldDebtEnd: j['old_debt_end'] != null ? _toDouble(j['old_debt_end']) : null,
+        newDebtEnd: j['new_debt_end'] != null ? _toDouble(j['new_debt_end']) : null,
+        isUndone: j['is_undone'] == true,
+        note: j['note']?.toString(),
+        createdBy: j['created_by'] != null ? _toInt(j['created_by']) : null,
+        createdByName: j['created_by_name']?.toString(),
+        paymentDate: j['payment_date']?.toString(),
+        periodFrom: j['period_from']?.toString(),
+        periodTo: j['period_to']?.toString(),
+        createdAt: j['created_at']?.toString(),
+        clientTxId: j['client_tx_id']?.toString(),
+      );
+}
+
+class CashierOperationsPage {
+  final int docId;
+  final int count;
+  final int total;
+  final int limit;
+  final int offset;
+  final bool truncated;
+  final List<CashierOperationItem> operations;
+
+  const CashierOperationsPage({
+    required this.docId,
+    required this.count,
+    required this.total,
+    required this.limit,
+    required this.offset,
+    required this.truncated,
+    required this.operations,
+  });
+
+  factory CashierOperationsPage.fromJson(Map<String, dynamic> j) {
+    final ops = ((j['operations'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => CashierOperationItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    return CashierOperationsPage(
+      docId: _toInt(j['doc_id']),
+      count: _toInt(j['count'], ops.length),
+      total: _toInt(j['total'], ops.length),
+      limit: _toInt(j['limit'], 200),
+      offset: _toInt(j['offset'], 0),
+      truncated: j['truncated'] == true,
+      operations: ops,
+    );
+  }
+}
+
+/// Полная модель карточки платёжного документа (`GET /payment-documents/{id}/details`).
+class CashierDocumentDetails {
+  final int id;
+  final int? accountId;
+  final String? accountNumber;
+  final String? fio;
+  final String? address;
+  final String? locationName;
+  final double? area;
+  final String? cadastralNumber;
+  final int? roomsCount;
+  final String? periodDate;
+  final String? gisPdType;
+  final String documentStatus; // paid | partial | debt | overpaid
+  final bool isLatestPeriod;
+  final int latestDocId;
+  final String? latestPeriodDate;
+  final CashierPenaltiesSummary penaltiesSummary;
+  final bool undoAvailable;
+  final bool redoAvailable;
+  final CashierUndoSummary? lastUndoableSummary;
+  final CashierUndoSummary? lastRedoableSummary;
+  final List<CashierServiceRow> services;
+  final CashierTotals totals;
+  final Map<String, dynamic>? resident;
+  final CashierAdvanceState advance;
+  final List<CashierPeriodRow> periodHistory;
+  final List<CashierLedgerEvent> ledger;
+  final Map<String, dynamic>? accountingStart;
+  final String? estimatedPeriodFrom;
+  final Map<String, dynamic> raw;
+
+  const CashierDocumentDetails({
+    required this.id,
+    this.accountId,
+    this.accountNumber,
+    this.fio,
+    this.address,
+    this.locationName,
+    this.area,
+    this.cadastralNumber,
+    this.roomsCount,
+    this.periodDate,
+    this.gisPdType,
+    required this.documentStatus,
+    required this.isLatestPeriod,
+    required this.latestDocId,
+    this.latestPeriodDate,
+    required this.penaltiesSummary,
+    required this.undoAvailable,
+    required this.redoAvailable,
+    this.lastUndoableSummary,
+    this.lastRedoableSummary,
+    required this.services,
+    required this.totals,
+    this.resident,
+    required this.advance,
+    required this.periodHistory,
+    required this.ledger,
+    this.accountingStart,
+    this.estimatedPeriodFrom,
+    required this.raw,
+  });
+
+  factory CashierDocumentDetails.fromJson(Map<String, dynamic> j) {
+    final services = ((j['services'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => CashierServiceRow.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    final totals = CashierTotals.fromJson(
+      j['totals'] is Map ? Map<String, dynamic>.from(j['totals'] as Map) : null,
+    );
+    final derivedStatus = totals.debtEnd <= -0.005
+        ? 'overpaid'
+        : (totals.debtEnd >= 0.005
+            ? (totals.paid >= 0.005 ? 'partial' : 'debt')
+            : 'paid');
+
+    return CashierDocumentDetails(
+      id: _toInt(j['id']),
+      accountId: j['account_id'] != null ? _toInt(j['account_id']) : null,
+      accountNumber: j['account_number']?.toString(),
+      fio: j['fio']?.toString(),
+      address: j['address']?.toString(),
+      locationName: j['location_name']?.toString(),
+      area: j['area'] != null ? _toDouble(j['area']) : null,
+      cadastralNumber: j['cadastral_number']?.toString(),
+      roomsCount: j['rooms_count'] != null ? _toInt(j['rooms_count']) : null,
+      periodDate: j['period_date']?.toString(),
+      gisPdType: j['gis_pd_type']?.toString(),
+      documentStatus: (j['document_status']?.toString().isNotEmpty == true)
+          ? j['document_status'].toString()
+          : derivedStatus,
+      isLatestPeriod: j['is_latest_period'] != false,
+      latestDocId: _toInt(j['latest_doc_id'], _toInt(j['id'])),
+      latestPeriodDate: j['latest_period_date']?.toString(),
+      penaltiesSummary: CashierPenaltiesSummary.fromJson(
+        j['penalties_summary'] is Map
+            ? Map<String, dynamic>.from(j['penalties_summary'] as Map)
+            : null,
+      ),
+      undoAvailable: j['undo_available'] == true,
+      redoAvailable: j['redo_available'] == true,
+      lastUndoableSummary: j['last_undoable_summary'] is Map
+          ? CashierUndoSummary.fromJson(
+              Map<String, dynamic>.from(j['last_undoable_summary'] as Map),
+            )
+          : null,
+      lastRedoableSummary: j['last_redoable_summary'] is Map
+          ? CashierUndoSummary.fromJson(
+              Map<String, dynamic>.from(j['last_redoable_summary'] as Map),
+            )
+          : null,
+      services: services,
+      totals: totals,
+      resident: j['resident'] is Map
+          ? Map<String, dynamic>.from(j['resident'] as Map)
+          : null,
+      advance: CashierAdvanceState.fromJson(
+        j['advance'] is Map ? Map<String, dynamic>.from(j['advance'] as Map) : null,
+      ),
+      periodHistory: ((j['period_history'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => CashierPeriodRow.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      ledger: ((j['ledger'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => CashierLedgerEvent.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      accountingStart: j['accounting_start'] is Map
+          ? Map<String, dynamic>.from(j['accounting_start'] as Map)
+          : null,
+      estimatedPeriodFrom: j['estimated_period_from']?.toString(),
+      raw: Map<String, dynamic>.from(j),
+    );
+  }
+
+  /// Честный Optimistic UI: применяет все локально ожидающие операции из
+  /// `offline_outbox` к строкам `services`, итогам `totals` и ленте `ledger`
+  /// для `pay`, `pay_auto`, `recalc`, `charge` и `correct`.
+  CashierDocumentDetails withPendingOutbox(List<OfflineOutboxDb> pendingOps) {
+    if (pendingOps.isEmpty) return this;
+
+    final updatedServices = List<CashierServiceRow>.from(services);
+    var tDebtStart = totals.debtStart;
+    var tCharged = totals.charged;
+    var tPaid = totals.paid;
+    var tRecalc = totals.recalc;
+    var tDebtEnd = totals.debtEnd;
+    final optimisticEvents = <CashierLedgerEvent>[];
+
+    int findSvcIdx(String key) => updatedServices.indexWhere((s) => s.key == key);
+
+    for (final op in pendingOps) {
+      Map<String, dynamic> payload = const {};
+      try {
+        final decoded = jsonDecode(op.payloadJson);
+        if (decoded is Map) {
+          payload = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {}
+
+      final opDateIso =
+          payload['payment_date']?.toString() ?? op.clientCreatedAt.toLocal().toIso8601String();
+
+      if (op.operationType == OutboxOperationType.cashierPayment) {
+        var opSum = 0.0;
+        payload.forEach((k, v) {
+          if (k.startsWith('paid_')) {
+            final amt = _toDouble(v);
+            if (amt > 0.004) {
+              opSum += amt;
+              final svcKey = k.substring('paid_'.length);
+              final idx = findSvcIdx(svcKey);
+              if (idx >= 0) {
+                final s = updatedServices[idx];
+                updatedServices[idx] = s.copyWith(
+                  paid: _round2(s.paid + amt),
+                  debtEnd: _round2(s.debtEnd - amt),
+                );
+              }
+            }
+          }
+        });
+        if (opSum <= 0.004 && (op.amount ?? 0) > 0) {
+          opSum = op.amount!;
+        }
+        tPaid = _round2(tPaid + opSum);
+        tDebtEnd = _round2(tDebtEnd - opSum);
+        optimisticEvents.add(CashierLedgerEvent(
+          kind: 'payment',
+          date: opDateIso,
+          label: 'Оплата (ожидает отправки)',
+          detail: op.title,
+          amount: -_round2(opSum),
+          balanceAfter: tDebtEnd,
+          docId: id,
+          periodDate: periodDate,
+          source: 'offline_outbox',
+          isPendingLocal: true,
+        ));
+      } else if (op.operationType == OutboxOperationType.cashierPayAuto) {
+        final amt = _toDouble(payload['total_amount'] ?? op.amount);
+        if (amt > 0.004) {
+          // Пропорционально раскладываем по положительным долгам строк
+          final positiveDebt = updatedServices
+              .where((s) => s.debtEnd > 0.004)
+              .fold<double>(0.0, (a, b) => a + b.debtEnd);
+          if (positiveDebt > 0.004) {
+            var rem = amt;
+            for (var i = 0; i < updatedServices.length; i++) {
+              final s = updatedServices[i];
+              if (s.debtEnd <= 0.004) continue;
+              final share = _round2((amt * (s.debtEnd / positiveDebt)).clamp(0.0, rem));
+              updatedServices[i] = s.copyWith(
+                paid: _round2(s.paid + share),
+                debtEnd: _round2(s.debtEnd - share),
+              );
+              rem = _round2(rem - share);
+            }
+            if (rem > 0.004 && updatedServices.isNotEmpty) {
+              final s = updatedServices[0];
+              updatedServices[0] = s.copyWith(
+                paid: _round2(s.paid + rem),
+                debtEnd: _round2(s.debtEnd - rem),
+              );
+            }
+          }
+          tPaid = _round2(tPaid + amt);
+          tDebtEnd = _round2(tDebtEnd - amt);
+          optimisticEvents.add(CashierLedgerEvent(
+            kind: 'payment',
+            date: opDateIso,
+            label: 'Оплата (ожидает отправки)',
+            detail: op.title,
+            amount: -_round2(amt),
+            balanceAfter: tDebtEnd,
+            docId: id,
+            periodDate: periodDate,
+            source: 'offline_outbox',
+            isPendingLocal: true,
+          ));
+        }
+      } else if (op.operationType == OutboxOperationType.cashierRecalc) {
+        final svc = payload['service']?.toString() ?? '';
+        final amt = _toDouble(payload['amount'] ?? op.amount);
+        final idx = findSvcIdx(svc);
+        if (idx >= 0) {
+          final s = updatedServices[idx];
+          updatedServices[idx] = s.copyWith(
+            recalc: _round2(s.recalc + amt),
+            debtEnd: _round2(s.debtEnd + amt),
+          );
+        }
+        tRecalc = _round2(tRecalc + amt);
+        tDebtEnd = _round2(tDebtEnd + amt);
+        optimisticEvents.add(CashierLedgerEvent(
+          kind: 'recalc',
+          date: opDateIso,
+          label: 'Перерасчёт (ожидает отправки)',
+          detail: op.title,
+          amount: _round2(amt),
+          balanceAfter: tDebtEnd,
+          docId: id,
+          periodDate: periodDate,
+          source: 'offline_outbox',
+          isPendingLocal: true,
+        ));
+      } else if (op.operationType == OutboxOperationType.cashierCharge) {
+        final svc = payload['service']?.toString() ?? '';
+        final amt = _toDouble(payload['amount'] ?? op.amount);
+        final idx = findSvcIdx(svc);
+        if (idx >= 0) {
+          final s = updatedServices[idx];
+          updatedServices[idx] = s.copyWith(
+            charged: _round2(s.charged + amt),
+            debtEnd: _round2(s.debtEnd + amt),
+          );
+        }
+        tCharged = _round2(tCharged + amt);
+        tDebtEnd = _round2(tDebtEnd + amt);
+        optimisticEvents.add(CashierLedgerEvent(
+          kind: 'charge',
+          date: opDateIso,
+          label: 'Начисление (ожидает отправки)',
+          detail: op.title,
+          amount: _round2(amt),
+          balanceAfter: tDebtEnd,
+          docId: id,
+          periodDate: periodDate,
+          source: 'offline_outbox',
+          isPendingLocal: true,
+        ));
+      } else if (op.operationType == OutboxOperationType.cashierCorrection) {
+        final svc = payload['service']?.toString() ?? '';
+        final field = payload['field']?.toString() ?? '';
+        final val = _toDouble(payload['value'] ?? op.amount);
+        final idx = findSvcIdx(svc);
+        if (idx >= 0) {
+          final s = updatedServices[idx];
+          final ds = field == 'debt_start' ? val : s.debtStart;
+          final ch = field == 'charged' ? val : s.charged;
+          final pd = field == 'paid' ? val : s.paid;
+          final rc = field == 'recalc' ? val : s.recalc;
+          final de = field == 'debt_end' ? val : _round2(ds + ch - pd + rc);
+          tDebtStart = _round2(tDebtStart + (ds - s.debtStart));
+          tCharged = _round2(tCharged + (ch - s.charged));
+          tPaid = _round2(tPaid + (pd - s.paid));
+          tRecalc = _round2(tRecalc + (rc - s.recalc));
+          tDebtEnd = _round2(tDebtEnd + (de - s.debtEnd));
+          updatedServices[idx] = s.copyWith(
+            debtStart: ds,
+            charged: ch,
+            paid: pd,
+            recalc: rc,
+            debtEnd: de,
+          );
+        }
+        optimisticEvents.add(CashierLedgerEvent(
+          kind: 'adjustment',
+          date: opDateIso,
+          label: 'Корректировка (ожидает отправки)',
+          detail: op.title,
+          amount: 0.0,
+          balanceAfter: tDebtEnd,
+          docId: id,
+          periodDate: periodDate,
+          source: 'offline_outbox',
+          isPendingLocal: true,
+        ));
+      }
+    }
+
+    final newStatus = tDebtEnd <= -0.005
+        ? 'overpaid'
+        : (tDebtEnd >= 0.005 ? (tPaid >= 0.005 ? 'partial' : 'debt') : 'paid');
+
+    return CashierDocumentDetails(
+      id: id,
+      accountId: accountId,
+      accountNumber: accountNumber,
+      fio: fio,
+      address: address,
+      locationName: locationName,
+      area: area,
+      cadastralNumber: cadastralNumber,
+      roomsCount: roomsCount,
+      periodDate: periodDate,
+      gisPdType: gisPdType,
+      documentStatus: newStatus,
+      isLatestPeriod: isLatestPeriod,
+      latestDocId: latestDocId,
+      latestPeriodDate: latestPeriodDate,
+      penaltiesSummary: penaltiesSummary,
+      undoAvailable: undoAvailable,
+      redoAvailable: redoAvailable,
+      lastUndoableSummary: lastUndoableSummary,
+      lastRedoableSummary: lastRedoableSummary,
+      services: updatedServices,
+      totals: CashierTotals(
+        debtStart: tDebtStart,
+        charged: tCharged,
+        paid: tPaid,
+        recalc: tRecalc,
+        debtEnd: tDebtEnd,
+      ),
+      resident: resident,
+      advance: advance,
+      periodHistory: periodHistory,
+      ledger: [...ledger, ...optimisticEvents],
+      accountingStart: accountingStart,
+      estimatedPeriodFrom: estimatedPeriodFrom,
+      raw: raw,
+    );
+  }
+}
+
+// ═══ Модели предпросмотра «Было → Стало» (POST /{doc_id}/preview-operation) ═══
+
+class ServiceDiffRow {
+  final String service;
+  final String label;
+  final bool isExtra;
+  final String field;
+  final String fieldLabel;
+  final double oldValue;
+  final double newValue;
+  final double oldDebtEnd;
+  final double newDebtEnd;
+  final double delta;
+  final double allocatedAmount;
+
+  const ServiceDiffRow({
+    required this.service,
+    required this.label,
+    required this.isExtra,
+    required this.field,
+    required this.fieldLabel,
+    required this.oldValue,
+    required this.newValue,
+    required this.oldDebtEnd,
+    required this.newDebtEnd,
+    required this.delta,
+    required this.allocatedAmount,
+  });
+
+  factory ServiceDiffRow.fromJson(Map<String, dynamic> j) => ServiceDiffRow(
+        service: (j['service'] ?? '').toString(),
+        label: (j['label'] ?? j['service'] ?? '').toString(),
+        isExtra: j['is_extra'] == true,
+        field: (j['field'] ?? '').toString(),
+        fieldLabel: (j['field_label'] ?? j['field'] ?? '').toString(),
+        oldValue: _toDouble(j['old_value']),
+        newValue: _toDouble(j['new_value']),
+        oldDebtEnd: _toDouble(j['old_debt_end']),
+        newDebtEnd: _toDouble(j['new_debt_end']),
+        delta: _toDouble(j['delta']),
+        allocatedAmount: _toDouble(j['allocated_amount']),
+      );
+}
+
+class AffectedFuturePeriod {
+  final int docId;
+  final String? periodDate;
+  final String periodLabel;
+  final double oldDebtEnd;
+  final double newDebtEnd;
+  final double delta;
+
+  const AffectedFuturePeriod({
+    required this.docId,
+    this.periodDate,
+    required this.periodLabel,
+    required this.oldDebtEnd,
+    required this.newDebtEnd,
+    required this.delta,
+  });
+
+  factory AffectedFuturePeriod.fromJson(Map<String, dynamic> j) =>
+      AffectedFuturePeriod(
+        docId: _toInt(j['doc_id']),
+        periodDate: j['period_date']?.toString(),
+        periodLabel: (j['period_label'] ?? j['period_date'] ?? '—').toString(),
+        oldDebtEnd: _toDouble(j['old_debt_end']),
+        newDebtEnd: _toDouble(j['new_debt_end']),
+        delta: _toDouble(j['delta']),
+      );
+}
+
+class OperationPreviewResult {
+  final String operation;
+  final int docId;
+  final String? periodDate;
+  final String periodLabel;
+  final bool isArchivedPeriod;
+  final int latestDocId;
+  final String latestPeriodLabel;
+  final bool canApply;
+  final String? blockReason;
+  final List<ServiceDiffRow> servicesDiff;
+  final double oldDebtEnd;
+  final double newDebtEnd;
+  final double deltaDebtEnd;
+  final double oldPaid;
+  final double newPaid;
+  final double totalApplied;
+  final double overpaymentAmount;
+  final double cappedExcess;
+  final List<Map<String, dynamic>> coveredPeriods;
+  final String? periodFrom;
+  final String? periodTo;
+  final Map<String, double> distribution;
+  final List<AffectedFuturePeriod> affectedFuturePeriods;
+  final CashierUndoSummary? targetOperation;
+  final List<String> warnings;
+
+  const OperationPreviewResult({
+    required this.operation,
+    required this.docId,
+    this.periodDate,
+    required this.periodLabel,
+    required this.isArchivedPeriod,
+    required this.latestDocId,
+    required this.latestPeriodLabel,
+    required this.canApply,
+    this.blockReason,
+    required this.servicesDiff,
+    required this.oldDebtEnd,
+    required this.newDebtEnd,
+    required this.deltaDebtEnd,
+    required this.oldPaid,
+    required this.newPaid,
+    required this.totalApplied,
+    required this.overpaymentAmount,
+    required this.cappedExcess,
+    required this.coveredPeriods,
+    this.periodFrom,
+    this.periodTo,
+    required this.distribution,
+    required this.affectedFuturePeriods,
+    this.targetOperation,
+    required this.warnings,
+  });
+
+  factory OperationPreviewResult.fromJson(Map<String, dynamic> j) {
+    final td = j['totals_diff'] is Map
+        ? Map<String, dynamic>.from(j['totals_diff'] as Map)
+        : const <String, dynamic>{};
+    final distRaw = j['distribution'] is Map
+        ? Map<String, dynamic>.from(j['distribution'] as Map)
+        : const <String, dynamic>{};
+    return OperationPreviewResult(
+      operation: (j['operation'] ?? '').toString(),
+      docId: _toInt(j['doc_id']),
+      periodDate: j['period_date']?.toString(),
+      periodLabel: (j['period_label'] ?? '').toString(),
+      isArchivedPeriod: j['is_archived_period'] == true,
+      latestDocId: _toInt(j['latest_doc_id'], _toInt(j['doc_id'])),
+      latestPeriodLabel: (j['latest_period_label'] ?? '—').toString(),
+      canApply: j['can_apply'] != false,
+      blockReason: j['block_reason']?.toString(),
+      servicesDiff: ((j['services_diff'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => ServiceDiffRow.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      oldDebtEnd: _toDouble(td['old_debt_end']),
+      newDebtEnd: _toDouble(td['new_debt_end']),
+      deltaDebtEnd: _toDouble(td['delta_debt_end']),
+      oldPaid: _toDouble(td['old_paid']),
+      newPaid: _toDouble(td['new_paid']),
+      totalApplied: _toDouble(td['total_applied']),
+      overpaymentAmount: _toDouble(td['overpayment_amount']),
+      cappedExcess: _toDouble(td['capped_excess']),
+      coveredPeriods: ((j['covered_periods'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList(),
+      periodFrom: j['period_from']?.toString(),
+      periodTo: j['period_to']?.toString(),
+      distribution: distRaw.map((k, v) => MapEntry(k, _toDouble(v))),
+      affectedFuturePeriods: ((j['affected_future_periods'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => AffectedFuturePeriod.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      targetOperation: j['target_operation'] is Map
+          ? CashierUndoSummary.fromJson(
+              Map<String, dynamic>.from(j['target_operation'] as Map),
+            )
+          : null,
+      warnings: ((j['warnings'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .where((s) => s.isNotEmpty)
+          .toList(),
+    );
+  }
+}
+
+// ═══ Модели чека об оплате (GET /{doc_id}/receipt-data) ═══
+
+class PaidMonthBreakdown {
+  final String? periodDate;
+  final String periodLabel;
+  final String shortLabel;
+  final double amount;
+  final String status; // closed | partial | prior
+  final double remaining;
+
+  const PaidMonthBreakdown({
+    this.periodDate,
+    required this.periodLabel,
+    required this.shortLabel,
+    required this.amount,
+    required this.status,
+    this.remaining = 0.0,
+  });
+
+  factory PaidMonthBreakdown.fromJson(Map<String, dynamic> j) =>
+      PaidMonthBreakdown(
+        periodDate: j['period_date']?.toString(),
+        periodLabel: (j['period_label'] ?? '—').toString(),
+        shortLabel: (j['short_label'] ?? j['period_label'] ?? '—').toString(),
+        amount: _toDouble(j['amount']),
+        status: (j['status'] ?? 'closed').toString(),
+        remaining: _toDouble(j['remaining']),
+      );
+}
+
+class AdvanceBreakdown {
+  final double amount;
+  final String? targetPeriodDate;
+  final String? targetPeriodLabel;
+  final String text;
+
+  const AdvanceBreakdown({
+    required this.amount,
+    this.targetPeriodDate,
+    this.targetPeriodLabel,
+    required this.text,
+  });
+
+  factory AdvanceBreakdown.fromJson(Map<String, dynamic> j) => AdvanceBreakdown(
+        amount: _toDouble(j['amount']),
+        targetPeriodDate: j['target_period_date']?.toString(),
+        targetPeriodLabel: j['target_period_label']?.toString(),
+        text: (j['text'] ?? '').toString(),
+      );
+}
+
+class BalanceAfterPayment {
+  final double debtBefore;
+  final double paidAmount;
+  final double balanceAfter;
+  final String status; // debt | paid | overpaid
+  final String label;
+
+  const BalanceAfterPayment({
+    required this.debtBefore,
+    required this.paidAmount,
+    required this.balanceAfter,
+    required this.status,
+    required this.label,
+  });
+
+  factory BalanceAfterPayment.fromJson(Map<String, dynamic> j) =>
+      BalanceAfterPayment(
+        debtBefore: _toDouble(j['debt_before']),
+        paidAmount: _toDouble(j['paid_amount']),
+        balanceAfter: _toDouble(j['balance_after']),
+        status: (j['status'] ?? 'paid').toString(),
+        label: (j['label'] ?? '').toString(),
+      );
+}
+
+class ReceiptServiceLine {
+  final String key;
+  final String label;
+  final double charged;
+  final double paid;
+  final double debtEnd;
+
+  const ReceiptServiceLine({
+    required this.key,
+    required this.label,
+    required this.charged,
+    required this.paid,
+    required this.debtEnd,
+  });
+
+  factory ReceiptServiceLine.fromJson(Map<String, dynamic> j) =>
+      ReceiptServiceLine(
+        key: (j['key'] ?? '').toString(),
+        label: (j['label'] ?? j['key'] ?? '').toString(),
+        charged: _toDouble(j['charged']),
+        paid: _toDouble(j['paid']),
+        debtEnd: _toDouble(j['debt_end']),
+      );
+}
+
+class ReceiptDataModel {
+  final int docId;
+  final String receiptScope; // operation | document
+  final String receiptNumber;
+  final String? txGroupId;
+  final String? paymentDate;
+  final String? cashierName;
+  final String? accountNumber;
+  final String? fio;
+  final String? address;
+  final double? area;
+  final String? periodDate;
+  final String periodLabel;
+  final List<ReceiptServiceLine> services;
+  final double totalPaid;
+  final double totalCharged;
+  final double totalDebt;
+  final double overpayment;
+  final double penaltiesTotal;
+  final List<PaidMonthBreakdown> paidMonthsBreakdown;
+  final AdvanceBreakdown? advanceBreakdown;
+  final BalanceAfterPayment? balanceAfterPayment;
+  final List<Map<String, String>> paymentPeriodLines;
+  final List<Map<String, String>> recalcLines;
+  final String debtPeriodLabel;
+  final String? qrString;
+  final String? qrBytesBase64;
+  final double qrAmount;
+  final String? qrError;
+  final Map<String, String> org;
+  final bool isOfflinePending;
+
+  const ReceiptDataModel({
+    required this.docId,
+    required this.receiptScope,
+    required this.receiptNumber,
+    this.txGroupId,
+    this.paymentDate,
+    this.cashierName,
+    this.accountNumber,
+    this.fio,
+    this.address,
+    this.area,
+    this.periodDate,
+    required this.periodLabel,
+    required this.services,
+    required this.totalPaid,
+    required this.totalCharged,
+    required this.totalDebt,
+    required this.overpayment,
+    this.penaltiesTotal = 0.0,
+    required this.paidMonthsBreakdown,
+    this.advanceBreakdown,
+    this.balanceAfterPayment,
+    required this.paymentPeriodLines,
+    required this.recalcLines,
+    required this.debtPeriodLabel,
+    this.qrString,
+    this.qrBytesBase64,
+    required this.qrAmount,
+    this.qrError,
+    required this.org,
+    this.isOfflinePending = false,
+  });
+
+  factory ReceiptDataModel.fromJson(
+    Map<String, dynamic> j, {
+    bool isOfflinePending = false,
+  }) {
+    final orgRaw = j['org'] is Map
+        ? Map<String, dynamic>.from(j['org'] as Map)
+        : const <String, dynamic>{};
+    return ReceiptDataModel(
+      docId: _toInt(j['doc_id']),
+      receiptScope: (j['receipt_scope'] ?? 'document').toString(),
+      receiptNumber: (j['receipt_number'] ?? 'Ч-${j['doc_id'] ?? 0}').toString(),
+      txGroupId: j['tx_group_id']?.toString(),
+      paymentDate: j['payment_date']?.toString(),
+      cashierName: j['cashier_name']?.toString(),
+      accountNumber: j['account_number']?.toString(),
+      fio: j['fio']?.toString(),
+      address: j['address']?.toString(),
+      area: j['area'] != null ? _toDouble(j['area']) : null,
+      periodDate: j['period_date']?.toString(),
+      periodLabel: (j['period_label'] ?? '—').toString(),
+      services: ((j['services'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => ReceiptServiceLine.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      totalPaid: _toDouble(j['total_paid']),
+      totalCharged: _toDouble(j['total_charged']),
+      totalDebt: _toDouble(j['total_debt']),
+      overpayment: _toDouble(j['overpayment']),
+      penaltiesTotal: _toDouble(j['penalties_total']),
+      paidMonthsBreakdown: ((j['paid_months_breakdown'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => PaidMonthBreakdown.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      advanceBreakdown: j['advance_breakdown'] is Map
+          ? AdvanceBreakdown.fromJson(
+              Map<String, dynamic>.from(j['advance_breakdown'] as Map),
+            )
+          : null,
+      balanceAfterPayment: j['balance_after_payment'] is Map
+          ? BalanceAfterPayment.fromJson(
+              Map<String, dynamic>.from(j['balance_after_payment'] as Map),
+            )
+          : null,
+      paymentPeriodLines: ((j['payment_period_lines'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => {
+                'label': (e['label'] ?? '').toString(),
+                'value': (e['value'] ?? '').toString(),
+              })
+          .toList(),
+      recalcLines: ((j['recalc_lines'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => {
+                'label': (e['label'] ?? '').toString(),
+                'value': (e['value'] ?? '').toString(),
+              })
+          .toList(),
+      debtPeriodLabel: (j['debt_period_label'] ?? '').toString(),
+      qrString: j['qr_string']?.toString(),
+      qrBytesBase64: j['qr_bytes']?.toString(),
+      qrAmount: _toDouble(j['qr_amount'] ?? j['total_debt']),
+      qrError: j['qr_error']?.toString(),
+      org: orgRaw.map((k, v) => MapEntry(k, (v ?? '').toString())),
+      isOfflinePending: isOfflinePending || j['is_offline_pending'] == true,
+    );
+  }
+}
