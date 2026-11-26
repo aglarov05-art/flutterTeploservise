@@ -23,6 +23,7 @@ import '../cashier_help_screen.dart';
 import '../pd_extra_screen.dart';
 import 'cashier_header_kpi.dart';
 import 'cashier_operation_panel.dart';
+import 'cashier_receipt_dialog.dart';
 import 'cashier_services_table.dart';
 import 'cashier_unified_history.dart';
 
@@ -269,17 +270,16 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     );
   }
 
-  /// Открывает диалог печати чека (в Этапе 4 заменяется на полноценный
-  /// 7-шаблонный `CashierReceiptDialog` с выбором сектора и принтера).
+  /// Открывает диалог печати чека (7 шаблонов + выбор сектора + принтер + WYSIWYG-превью).
   Future<void> _openReceiptDialog({String? txGroupId, int? operationId}) async {
     final d = _details;
     if (d == null) return;
-    showDialog<void>(
+    await showDialog<void>(
       context: context,
-      builder: (ctx) => _BasicReceiptPreviewDialog(
+      builder: (ctx) => CashierReceiptDialog(
         docId: widget.docId,
-        txGroupId: txGroupId,
-        operationId: operationId,
+        initialTxGroupId: txGroupId,
+        initialOperationId: operationId,
       ),
     );
   }
@@ -851,108 +851,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         content: const Text('Платёж удалён из локальной очереди'),
         backgroundColor: AppTheme.orange(context),
       ),
-    );
-  }
-}
-
-/// Временный диалог просмотра чека в Этапе 3 — в Этапе 4 заменяется на
-/// 7-шаблонный `CashierReceiptDialog` с выбором сектора и принтера.
-class _BasicReceiptPreviewDialog extends ConsumerStatefulWidget {
-  final int docId;
-  final String? txGroupId;
-  final int? operationId;
-
-  const _BasicReceiptPreviewDialog({
-    required this.docId,
-    this.txGroupId,
-    this.operationId,
-  });
-
-  @override
-  ConsumerState<_BasicReceiptPreviewDialog> createState() =>
-      _BasicReceiptPreviewDialogState();
-}
-
-class _BasicReceiptPreviewDialogState
-    extends ConsumerState<_BasicReceiptPreviewDialog> {
-  ReceiptDataModel? _data;
-  String? _error;
-  bool _loading = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    try {
-      final data = await ref.read(cashierServiceProvider).getReceiptData(
-            widget.docId,
-            txGroupId: widget.txGroupId,
-            operationId: widget.operationId,
-          );
-      if (mounted) {
-        setState(() {
-          _data = data;
-          _loading = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _error = ErrorMessageMapper.map(e);
-          _loading = false;
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text(_data != null ? 'Чек ${_data!.receiptNumber}' : 'Чек об оплате'),
-      content: SizedBox(
-        width: 420,
-        child: _loading
-            ? const SizedBox(height: 120, child: Center(child: CircularProgressIndicator()))
-            : _error != null
-                ? Text(_error!)
-                : SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text('Абонент: ${_data!.fio ?? '—'}'),
-                        Text('Л/С: ${_data!.accountNumber ?? '—'}'),
-                        Text('Оплачено: ${formatRub(_data!.totalPaid)}',
-                            style: const TextStyle(fontWeight: FontWeight.w700)),
-                        if (_data!.paidMonthsBreakdown.isNotEmpty) ...[
-                          const Divider(),
-                          const Text('Оплачено за месяцы:',
-                              style: TextStyle(fontWeight: FontWeight.w700)),
-                          for (final m in _data!.paidMonthsBreakdown)
-                            Text('• ${m.periodLabel}: ${formatRub(m.amount)}'),
-                        ],
-                        if (_data!.advanceBreakdown != null) ...[
-                          const SizedBox(height: 6),
-                          Text(_data!.advanceBreakdown!.text,
-                              style: const TextStyle(fontWeight: FontWeight.w700)),
-                        ],
-                        if (_data!.balanceAfterPayment != null) ...[
-                          const SizedBox(height: 6),
-                          Text(_data!.balanceAfterPayment!.label),
-                        ],
-                      ],
-                    ),
-                  ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Закрыть'),
-        ),
-      ],
     );
   }
 }

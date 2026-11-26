@@ -1,0 +1,267 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:teploservice_flutter/models/cashier_detail_models.dart';
+import 'package:teploservice_flutter/screens/cashier_detail/cashier_receipt_dialog.dart';
+import 'package:teploservice_flutter/screens/receipt_generation_screen.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/print_service.dart';
+import 'package:teploservice_flutter/services/receipt_pdf_generator.dart';
+
+class _ReceiptsMockAdapter implements HttpClientAdapter {
+  final Map<String, dynamic Function(RequestOptions)> handlers = {};
+  final List<String> calls = [];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<List<int>>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    calls.add('${options.method} ${options.path}');
+    final fn = handlers['${options.method} ${options.path}'];
+    if (fn == null) {
+      return ResponseBody.fromString(
+        jsonEncode({'detail': 'not found'}),
+        404,
+        headers: {
+          Headers.contentTypeHeader: ['application/json']
+        },
+      );
+    }
+    return ResponseBody.fromString(
+      jsonEncode(fn(options)),
+      200,
+      headers: {
+        Headers.contentTypeHeader: ['application/json']
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+ReceiptDataModel _sampleReceipt({bool offline = false}) => ReceiptDataModel(
+      docId: 42,
+      receiptScope: 'operation',
+      receiptNumber: 'Ч-42-901',
+      txGroupId: 'grp-901',
+      paymentDate: '2026-10-20',
+      cashierName: 'Иванов И.И.',
+      accountNumber: '100-42',
+      fio: 'Сидоров Сергей Сергеевич',
+      address: 'г. Махачкала, ул. Мира, д. 5, кв. 12',
+      periodDate: '2026-10-01',
+      periodLabel: 'Октябрь 2026',
+      services: const [
+        ReceiptServiceLine(
+          key: 'maintenance',
+          label: 'Техобслуживание',
+          charged: 1800.0,
+          paid: 3500.0,
+          debtEnd: -500.0,
+        ),
+      ],
+      totalPaid: 3500.0,
+      totalCharged: 1800.0,
+      totalDebt: 0.0,
+      overpayment: 500.0,
+      penaltiesTotal: 45.0,
+      paidMonthsBreakdown: const [
+        PaidMonthBreakdown(
+          periodDate: '2026-09-01',
+          periodLabel: 'Сентябрь 2026',
+          shortLabel: 'Сен 2026',
+          amount: 1200.0,
+          status: 'closed',
+        ),
+        PaidMonthBreakdown(
+          periodDate: '2026-10-01',
+          periodLabel: 'Октябрь 2026',
+          shortLabel: 'Окт 2026',
+          amount: 1800.0,
+          status: 'closed',
+        ),
+      ],
+      advanceBreakdown: const AdvanceBreakdown(
+        amount: 500.0,
+        targetPeriodDate: '2026-11-01',
+        targetPeriodLabel: 'Ноябрь 2026',
+        text: 'Аванс / переплата (в счёт Ноябрь 2026 и будущих начислений): 500,00 ₽',
+      ),
+      balanceAfterPayment: const BalanceAfterPayment(
+        debtBefore: 3000.0,
+        paidAmount: 3500.0,
+        balanceAfter: -500.0,
+        status: 'overpaid',
+        label: 'Переплата (аванс) после оплаты: 500,00 ₽',
+      ),
+      paymentPeriodLines: const [],
+      recalcLines: const [],
+      debtPeriodLabel: '',
+      qrString: null,
+      qrBytesBase64: null,
+      qrAmount: 0.0,
+      org: const {
+        'name': 'ООО УК "Тест"',
+        'inn': '0571012345',
+        'bik': '044525225',
+        'account_number': '40702810100000012345',
+      },
+      isOfflinePending: offline,
+    );
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  test('ReceiptPdfGenerator generates valid PDF bytes for all 7 layouts and sectors', () async {
+    final fontBytes = File('assets/fonts/Roboto-Regular.ttf').readAsBytesSync();
+    final cyrillicFont = pw.Font.ttf(fontBytes.buffer.asByteData());
+    final data = _sampleReceipt();
+    for (final layout in ReceiptPrintLayout.values) {
+      for (var sector = 1; sector <= layout.maxSectors; sector++) {
+        final bytes = await ReceiptPdfGenerator.generate(
+          data: data,
+          layout: layout,
+          sector: sector,
+          cutLines: true,
+          overrideFont: cyrillicFont,
+        );
+        expect(bytes.length, greaterThan(400), reason: '${layout.code} sector=$sector');
+        expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+      }
+    }
+  });
+
+  testWidgets('CashierReceiptDialog shows paid months, advance breakdown, 7 layouts & sector selector',
+      (tester) async {
+    tester.view.physicalSize = const Size(1200, 860);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+        home: Scaffold(
+          body: CashierReceiptDialog(
+            docId: 42,
+            preloadedData: _sampleReceipt(),
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // Видны оплаченные месяцы, переплата/аванс и итоговое сальдо.
+    expect(find.byKey(const Key('receipt_breakdown_card')), findsOneWidget);
+    expect(find.textContaining('Сентябрь 2026: 1 200,00 ₽'), findsOneWidget);
+    expect(find.byKey(const Key('receipt_advance_box')), findsOneWidget);
+    expect(find.byKey(const Key('receipt_balance_after_text')), findsOneWidget);
+
+    // Все 7 шаблонов присутствуют.
+    for (final layout in ReceiptPrintLayout.values) {
+      expect(find.byKey(Key('receipt_layout_${layout.code}')), findsOneWidget);
+    }
+
+    // По умолчанию a4_quarter -> видны 4 сектора, переключение на сектор 3 работает!
+    final tile3 = find.byKey(const Key('receipt_sector_tile_3'));
+    expect(tile3, findsOneWidget);
+    await tester.ensureVisible(tile3);
+    await tester.pumpAndSettle();
+    await tester.tap(tile3);
+    await tester.pumpAndSettle();
+    expect(find.text('Сектор 3 из 4'), findsOneWidget);
+  });
+
+  testWidgets('ReceiptGenerationScreen Desktop Split View: N-up 1/2/4/6/8 & paper usage summary',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final adapter = _ReceiptsMockAdapter();
+    adapter.handlers['GET /locations/'] = (_) => [
+          {'id': 10, 'name': 'ул. Ленина, д. 1', 'address': 'ул. Ленина, д. 1'},
+        ];
+    adapter.handlers['GET /payment-documents/periods'] = (_) => ['2026-10-01'];
+    adapter.handlers['GET /org-requisites/'] = (_) => [
+          {'id': 1, 'org_name': 'ООО УК Тест', 'is_default': 1},
+        ];
+    adapter.handlers['GET /receipts/templates'] = (_) => [
+          {'key': 'standard', 'label': 'Стандартная', 'description': 'Полная'},
+          {'key': 'compact', 'label': 'Компактная', 'description': 'N-up'},
+        ];
+    adapter.handlers['GET /receipts/stats'] = (_) => {
+          'total_accounts': 10,
+          'with_debt': 9,
+          'without_debt': 1,
+          'total_debt': 12500.0,
+        };
+    adapter.handlers['GET /receipts/batch-data'] = (req) {
+      final perPage = int.tryParse('${req.queryParameters['per_page'] ?? 4}') ?? 4;
+      final items = List.generate(
+        10,
+        (i) => {
+          'doc_id': 100 + i,
+          'account_id': 10 + i,
+          'account_number': 'LS-${i + 1}',
+          'apartment': '${i + 1}',
+          'fio': 'Абонент ${i + 1}',
+          'address': 'ул. Ленина, д. 1, кв. ${i + 1}',
+          'period_label': 'Октябрь 2026',
+          'total_debt': 1000.0,
+          'overpayment': 0.0,
+          'penalties_total': 0.0,
+          'services': [
+            {'key': 'maintenance', 'label': 'ТО', 'debt_end': 1000.0},
+          ],
+          'qr_string': 'ST00011|Name=Test|Sum=100000',
+        },
+      );
+      return {
+        'org': {'name': 'ООО УК Тест'},
+        'qr_valid': true,
+        'qr_ready': true,
+        'per_page': perPage,
+        'total_receipts': items.length,
+        'total_pages': (items.length / perPage).ceil(),
+        'items': items,
+      };
+    };
+
+    final dio = Dio(BaseOptions(baseUrl: ''))..httpClientAdapter = adapter;
+
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        dioProvider.overrideWithValue(dio),
+      ],
+      child: const MaterialApp(home: ReceiptGenerationScreen()),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('receipts_split_view')), findsOneWidget);
+
+    // Выбираем дом -> подгружается batch-data и расчёт листов А4!
+    await tester.tap(find.byKey(const Key('receipts_select_house_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ул. Ленина, д. 1'));
+    await tester.pumpAndSettle();
+
+    // 10 квитанций при 4 на лист -> 3 листа А4!
+    expect(find.textContaining('10 квитанций → 3 листа А4 при 4 на лист'), findsOneWidget);
+    expect(find.byKey(const Key('print_preview_pane')), findsOneWidget);
+
+    // Переключаем на 8 на лист -> 2 листа А4!
+    await tester.tap(find.byKey(const Key('receipts_nup_8')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('10 квитанций → 2 листа А4 при 8 на лист'), findsOneWidget);
+  });
+}

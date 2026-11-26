@@ -1,19 +1,32 @@
-import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
+
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../services/file_export_helper.dart';
-import '../utils/platform_info.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
-import '../services/base_api_service.dart';
-import '../utils/app_theme.dart';
-import '../widgets/ios_ui.dart';
+import 'package:printing/printing.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
-/// Экран генерации квитанций — аналог kvitadr, kvitban, pr_kvit из FoxPro.
-/// Массовая генерация PDF квитанций по дому, по ЛС, с QR-кодами.
+import '../services/base_api_service.dart';
+import '../services/file_export_helper.dart';
+import '../services/print_service.dart';
+import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
+import '../utils/money_format.dart';
+import '../widgets/ios_ui.dart';
+import '../widgets/print_preview_pane.dart';
+import '../widgets/printer_selector_bar.dart';
+import '../widgets/review_common_widgets.dart';
+
+/// Экран «Настройки → Биллинг и начисления → Квитанции».
+///
+/// - Адаптивный Split View (`>= 960px`: слева `410px` настройки, справа живой
+///   предпросмотр листов А4 и расчёт расхода бумаги) / Mobile (`< 960px`);
+/// - N-up раскладка **`1 / 2 / 4 / 6 / 8`** квитанций на 1 лист А4 с авто-ориентацией
+///   (`2×4` Portrait для 8-up и `2×3` для 6-up с читаемым QR `25–26 мм`);
+/// - Пунктирные линии отреза, фильтр «Только с долгом», выбор шаблона (передаётся в API!),
+///   выбор принтера (`PrinterSelectorBar`), диапазон страниц (`page_from..page_to`);
+/// - Мгновенный предпросмотр листов на базе `GET /api/v1/receipts/batch-data`.
 class ReceiptGenerationScreen extends ConsumerStatefulWidget {
   const ReceiptGenerationScreen({super.key});
 
@@ -29,31 +42,86 @@ class _ReceiptGenerationScreenState
   String? _selectedPeriod;
   List<String> _periods = [];
   Map<String, dynamic> _stats = {};
-  bool _isGenerating = false;
-  String _generationType = 'by_house'; // by_house, by_account
 
   List<Map<String, dynamic>> _orgs = [];
   Map<String, dynamic>? _selectedOrg;
   List<Map<String, dynamic>> _templates = [];
   String _selectedTemplate = 'standard';
 
-  final _accountIdCtrl = TextEditingController();
+  String _generationType = 'by_house'; // by_house | by_account
+  bool _onlyDebtors = false;
+  int _perPage = 4; // 1 | 2 | 4 | 6 | 8
+  String _orientation = 'auto'; // auto | portrait | landscape
+  bool _cutLines = true;
+  bool _customPageRange = false;
+
+  final TextEditingController _accountIdCtrl = TextEditingController();
+  final TextEditingController _pageFromCtrl = TextEditingController(text: '1');
+  final TextEditingController _pageToCtrl = TextEditingController(text: '1');
+
+  PrintPreferences _prefs = const PrintPreferences();
+  Printer? _selectedPrinter;
+
+  // Данные предпросмотра (`GET /receipts/batch-data`)
+  bool _batchLoading = false;
+  String? _batchError;
+  List<Map<String, dynamic>> _batchItems = const [];
+  bool _qrReady = true;
+  String? _qrError;
+  int _previewPage = 1;
+
+  bool _busy = false;
 
   @override
   void initState() {
     super.initState();
-    _loadLocations();
-    _loadPeriods();
-    _loadOrgs();
-    _loadTemplates();
+    _initScreen();
+  }
+
+  @override
+  void dispose() {
+    _accountIdCtrl.dispose();
+    _pageFromCtrl.dispose();
+    _pageToCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _initScreen() async {
+    final prefs = await ref.read(printServiceProvider).loadPreferences();
+    if (mounted) {
+      setState(() {
+        _prefs = prefs;
+        _perPage = prefs.batchPerPage;
+        _orientation = prefs.batchOrientation;
+        _cutLines = prefs.cutLines;
+      });
+    }
+    await Future.wait([
+      _loadLocations(),
+      _loadPeriods(),
+      _loadOrgs(),
+      _loadTemplates(),
+    ]);
+  }
+
+  Future<void> _savePrintPrefs() async {
+    final next = _prefs.copyWith(
+      batchPerPage: _perPage,
+      batchOrientation: _orientation,
+      cutLines: _cutLines,
+    );
+    _prefs = next;
+    await ref.read(printServiceProvider).savePreferences(next);
   }
 
   Future<void> _loadTemplates() async {
     try {
-      final dio = ref.read(dioProvider);
-      final resp = await dio.get('/receipts/templates');
+      final resp = await ref.read(dioProvider).get('/receipts/templates');
       if (mounted && resp.data is List) {
-        final list = (resp.data as List).cast<Map<String, dynamic>>();
+        final list = (resp.data as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
         setState(() {
           _templates = list;
           if (list.isNotEmpty &&
@@ -65,532 +133,993 @@ class _ReceiptGenerationScreenState
     } catch (_) {}
   }
 
-  @override
-  void dispose() {
-    _accountIdCtrl.dispose();
-    super.dispose();
-  }
-
   Future<void> _loadLocations() async {
     try {
-      final dio = ref.read(dioProvider);
-      final resp = await dio.get('/locations/',
-          queryParameters: {'limit': 1000, 'assigned_only': true});
-      if (mounted) {
-        final data = resp.data;
-        List<Map<String, dynamic>> locs;
-        if (data is List) {
-          locs = List<Map<String, dynamic>>.from(data);
-        } else if (data is Map && data.containsKey('items')) {
-          locs = List<Map<String, dynamic>>.from(data['items']);
-        } else {
-          locs = [];
-        }
-        for (var loc in locs) {
-          loc['address'] ??= loc['name'] ?? 'Дом #${loc['id']}';
-        }
-        locs.sort((a, b) =>
-            (a['address'] as String).compareTo(b['address'] as String));
-        setState(() {
-          _allLocations = locs;
-        });
+      final resp = await ref.read(dioProvider).get(
+        '/locations/',
+        queryParameters: {'limit': 1000, 'assigned_only': true},
+      );
+      if (!mounted) return;
+      final data = resp.data;
+      List<Map<String, dynamic>> locs;
+      if (data is List) {
+        locs = data.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      } else if (data is Map && data['items'] is List) {
+        locs = (data['items'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      } else {
+        locs = [];
       }
-    } catch (e) {
-      debugPrint('Error loading locations: $e');
-    }
+      for (final loc in locs) {
+        loc['address'] ??= loc['name'] ?? 'Дом #${loc['id']}';
+      }
+      locs.sort((a, b) => (a['address'] as String).compareTo(b['address'] as String));
+      setState(() => _allLocations = locs);
+    } catch (_) {}
   }
 
   Future<void> _loadOrgs() async {
     try {
-      final dio = ref.read(dioProvider);
-      final resp = await dio.get('/org-requisites/');
-      if (mounted) {
-        final list = List<Map<String, dynamic>>.from(resp.data);
-        setState(() {
-          _orgs = list;
+      final resp = await ref.read(dioProvider).get('/org-requisites/');
+      if (!mounted || resp.data is! List) return;
+      final list = (resp.data as List)
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      setState(() {
+        _orgs = list;
+        if (list.isNotEmpty) {
           _selectedOrg = list.firstWhere(
             (o) => o['is_default'] == 1,
-            orElse: () => list.isNotEmpty ? list.first : <String, dynamic>{},
+            orElse: () => list.first,
           );
-          if (_selectedOrg != null && _selectedOrg!.isEmpty) {
-            _selectedOrg = null;
-          }
-        });
-      }
-    } catch (e) {
-      debugPrint('Error loading orgs: $e');
-    }
-  }
-
-  void _showHouseSearch() {
-    final searchCtrl = TextEditingController();
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) {
-        List<Map<String, dynamic>> filtered = List.from(_allLocations);
-        return StatefulBuilder(
-          builder: (ctx, ss) {
-            final accent = AppTheme.accent(ctx);
-            final cs = Theme.of(ctx).colorScheme;
-            return Container(
-              height: MediaQuery.of(ctx).size.height * 0.76,
-              decoration: BoxDecoration(
-                color: Theme.of(ctx).scaffoldBackgroundColor,
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(AppTheme.sheetCornerRadius),
-                ),
-              ),
-              child: Column(
-                children: [
-                  IosSheetHeader(
-                    title: 'Выбор дома',
-                    subtitle: '${filtered.length} домов (подключены к котельным)',
-                    icon: Icons.apartment_rounded,
-                    iconColor: accent,
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-                    child: IosSearchBar(
-                      controller: searchCtrl,
-                      hintText: 'Поиск дома...',
-                      onChanged: (v) {
-                        ss(() {
-                          final query = v.toLowerCase();
-                          filtered = _allLocations.where((loc) {
-                            final addr =
-                                (loc['address'] as String? ?? '').toLowerCase();
-                            final name =
-                                (loc['name'] as String? ?? '').toLowerCase();
-                            return addr.contains(query) || name.contains(query);
-                          }).toList();
-                        });
-                      },
-                    ),
-                  ),
-                  Expanded(
-                    child: filtered.isEmpty
-                        ? const IosEmptyState(
-                            icon: Icons.search_off_rounded,
-                            title: 'Дома не найдены',
-                          )
-                        : ListView.separated(
-                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                            itemCount: filtered.length,
-                            separatorBuilder: (_, _) =>
-                                const SizedBox(height: 6),
-                            itemBuilder: (_, i) {
-                              final loc = filtered[i];
-                              final isSelected = _selectedLocation != null &&
-                                  _selectedLocation!['id'] == loc['id'];
-                              return IosGlassCard(
-                                tintColor: isSelected ? accent : null,
-                                onTap: () {
-                                  setState(() => _selectedLocation = loc);
-                                  _loadStats();
-                                  Navigator.pop(ctx);
-                                },
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 14, vertical: 11),
-                                child: Row(
-                                  children: [
-                                    IosSquircleIcon(
-                                      icon: Icons.apartment_rounded,
-                                      color: isSelected
-                                          ? accent
-                                          : AppTheme.systemIndigo,
-                                      size: 32,
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            loc['address'] ?? '',
-                                            style: TextStyle(
-                                              fontSize: 14.5,
-                                              fontWeight: isSelected
-                                                  ? FontWeight.w700
-                                                  : FontWeight.w500,
-                                              color: cs.onSurface,
-                                            ),
-                                          ),
-                                          if (loc['accounts_count'] != null)
-                                            Text(
-                                              '${loc['accounts_count']} Л/С',
-                                              style: TextStyle(
-                                                fontSize: 12,
-                                                color:
-                                                    cs.onSurface.withAlpha(135),
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                    ),
-                                    if (isSelected)
-                                      Icon(Icons.check_circle_rounded,
-                                          color: accent, size: 22),
-                                  ],
-                                ),
-                              );
-                            },
-                          ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
+        }
+      });
+    } catch (_) {}
   }
 
   Future<void> _loadPeriods() async {
     try {
-      final dio = ref.read(dioProvider);
-      final resp = await dio.get('/payment-documents/periods');
-      if (mounted) {
-        setState(() {
-          _periods = List<String>.from(resp.data);
-          if (_periods.isNotEmpty) _selectedPeriod = _periods.first;
-        });
-        _loadStats();
-      }
+      final resp = await ref.read(dioProvider).get('/payment-documents/periods');
+      if (!mounted || resp.data is! List) return;
+      final list = (resp.data as List).map((e) => e.toString()).toList();
+      setState(() {
+        _periods = list;
+        if (list.isNotEmpty) _selectedPeriod = list.first;
+      });
+      await _loadStats();
     } catch (_) {}
+  }
+
+  String? _periodYmParam() {
+    final p = _selectedPeriod;
+    if (p == null || p.isEmpty) return null;
+    // Backend принимает YYYY-MM (или YYYY-MM-DD -> берём первые 7 символов).
+    return p.length >= 7 ? p.substring(0, 7) : p;
   }
 
   Future<void> _loadStats() async {
     try {
-      final dio = ref.read(dioProvider);
       final params = <String, dynamic>{};
-      if (_selectedLocation != null) {
-        params['location_id'] = _selectedLocation!['id'];
-      }
-      if (_selectedPeriod != null) params['period'] = _selectedPeriod;
-      final resp = await dio.get('/receipts/stats', queryParameters: params);
-      if (mounted) {
-        setState(() => _stats = Map<String, dynamic>.from(resp.data));
+      if (_selectedLocation != null) params['location_id'] = _selectedLocation!['id'];
+      final ym = _periodYmParam();
+      if (ym != null) params['period'] = ym;
+      final resp = await ref
+          .read(dioProvider)
+          .get('/receipts/stats', queryParameters: params);
+      if (mounted && resp.data is Map) {
+        setState(() => _stats = Map<String, dynamic>.from(resp.data as Map));
       }
     } catch (_) {}
   }
 
-  Future<void> _generateReceipts() async {
-    setState(() => _isGenerating = true);
+  Future<void> _loadBatchPreview() async {
+    if (_generationType == 'by_house' && _selectedLocation == null) return;
+    if (_generationType == 'by_account' && _accountIdCtrl.text.trim().isEmpty) return;
+
+    setState(() {
+      _batchLoading = true;
+      _batchError = null;
+    });
 
     try {
-      final dio = ref.read(dioProvider);
-      late Response resp;
-
-      if (_generationType == 'by_account') {
-        final accountId = _accountIdCtrl.text.trim();
-        if (accountId.isEmpty) {
-          _showError('Укажите номер лицевого счёта');
-          return;
-        }
-        final params = <String, dynamic>{};
-        if (_selectedPeriod != null) params['period'] = _selectedPeriod;
-        if (_selectedOrg != null) params['org_id'] = _selectedOrg!['id'];
-        resp = await dio.get(
-          '/receipts/by-account/$accountId',
-          queryParameters: params.isNotEmpty ? params : null,
-          options: Options(
-            responseType: ResponseType.bytes,
-            receiveTimeout: const Duration(minutes: 5),
-          ),
-        );
-      } else {
-        if (_selectedLocation == null) {
-          _showError('Выберите дом');
-          return;
-        }
-        final params = <String, dynamic>{};
-        if (_selectedPeriod != null) params['period'] = _selectedPeriod;
-        if (_selectedOrg != null) params['org_id'] = _selectedOrg!['id'];
-        resp = await dio.get(
-          '/receipts/by-location/${_selectedLocation!['id']}',
-          queryParameters: params.isNotEmpty ? params : null,
-          options: Options(
-            responseType: ResponseType.bytes,
-            receiveTimeout: const Duration(minutes: 5),
-          ),
-        );
-      }
-
-      final filename = _generationType == 'by_account'
-          ? 'receipt_${_accountIdCtrl.text}.pdf'
-          : 'receipts_${_selectedLocation?['address'] ?? 'house'}.pdf';
-      final safeName = filename.replaceAll(RegExp(r'[^\w\-. а-яА-ЯёЁ]'), '_');
-
-      if (mounted) setState(() => _isGenerating = false);
-
-      if (kIsWeb) {
-        await FileExportHelper.exportBytes(
-          bytes: Uint8List.fromList(resp.data as List<int>),
-          fileName: safeName,
-          mimeType: 'application/pdf',
-          subject: 'Квитанции ЖКУ',
-        );
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Скачано: $safeName'),
-              backgroundColor: AppTheme.green(context),
-            ),
-          );
-        }
-        return;
-      }
-
-      if (AppPlatform.isDesktop) {
-        String downloadsPath;
-        if (AppPlatform.isWindows) {
-          downloadsPath = '${AppPlatform.environment('USERPROFILE')}\\Downloads';
-        } else {
-          downloadsPath = '${AppPlatform.environment('HOME')}/Downloads';
-        }
-        final outFile = File('$downloadsPath/$safeName');
-        await outFile.writeAsBytes(resp.data);
-
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Сохранено: ${outFile.path}'),
-              backgroundColor: AppTheme.green(context),
-              action: SnackBarAction(
-                label: 'Открыть',
-                textColor: Colors.white,
-                onPressed: () {
-                  if (AppPlatform.isWindows) {
-                    Process.run('explorer', [outFile.path]);
-                  } else if (AppPlatform.isMacOS) {
-                    Process.run('open', [outFile.path]);
-                  } else {
-                    Process.run('xdg-open', [outFile.path]);
-                  }
-                },
-              ),
-            ),
-          );
-        }
-      } else {
-        final dir = await getTemporaryDirectory();
-        final file = File('${dir.path}/$safeName');
-        await file.writeAsBytes(resp.data);
-
-        if (!mounted) return;
-        final box = context.findRenderObject() as RenderBox?;
-        final origin = box != null
-            ? box.localToGlobal(Offset.zero) & box.size
-            : const Rect.fromLTWH(0, 0, 100, 100);
-
-        SharePlus.instance.share(
-          ShareParams(
-            files: [XFile(file.path)],
-            subject: 'Квитанции ЖКУ',
-            sharePositionOrigin: origin,
-          ),
-        );
-      }
+      final params = <String, dynamic>{
+        'per_page': _perPage,
+        'only_debtors': _onlyDebtors,
+        if (_periodYmParam() != null) 'period': _periodYmParam(),
+        if (_selectedOrg != null) 'org_id': _selectedOrg!['id'],
+        if (_generationType == 'by_house')
+          'location_id': _selectedLocation!['id']
+        else
+          'account_id': _accountIdCtrl.text.trim(),
+      };
+      final resp = await ref
+          .read(dioProvider)
+          .get('/receipts/batch-data', queryParameters: params);
+      if (!mounted) return;
+      final data = Map<String, dynamic>.from(resp.data as Map);
+      final items = ((data['items'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      final totalPages = items.isEmpty ? 1 : (items.length / _perPage).ceil();
+      setState(() {
+        _batchItems = items;
+        _qrReady = data['qr_ready'] != false && data['qr_valid'] != false;
+        _qrError = data['qr_error']?.toString();
+        _previewPage = 1;
+        _pageFromCtrl.text = '1';
+        _pageToCtrl.text = '$totalPages';
+        _batchLoading = false;
+      });
     } catch (e) {
-      _showError('$e');
-    } finally {
-      if (mounted) setState(() => _isGenerating = false);
+      if (!mounted) return;
+      setState(() {
+        _batchError = ErrorMessageMapper.map(e);
+        _batchItems = const [];
+        _batchLoading = false;
+      });
     }
   }
 
-  void _showError(String msg) {
-    if (mounted) {
-      setState(() => _isGenerating = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(msg), backgroundColor: AppTheme.red(context)),
+  int get _totalPages {
+    if (_batchItems.isEmpty) return 0;
+    return (_batchItems.length / _perPage).ceil();
+  }
+
+  (int cols, int rows, bool isLandscape) _gridSpec() {
+    final orient = _orientation;
+    return switch (_perPage) {
+      1 => orient == 'landscape' ? (1, 1, true) : (1, 1, false),
+      2 => orient == 'landscape' ? (2, 1, true) : (1, 2, false),
+      4 => orient == 'landscape' ? (2, 2, true) : (2, 2, false),
+      6 => orient == 'landscape' ? (3, 2, true) : (2, 3, false),
+      8 => orient == 'landscape' ? (4, 2, true) : (2, 4, false),
+      _ => (2, 2, false),
+    };
+  }
+
+  Future<Uint8List?> _fetchPdfBytes() async {
+    final dio = ref.read(dioProvider);
+    final params = <String, dynamic>{
+      'template': _selectedTemplate,
+      'per_page': _perPage,
+      'orientation': _orientation,
+      'cut_lines': _cutLines,
+      if (_periodYmParam() != null) 'period': _periodYmParam(),
+      if (_selectedOrg != null) 'org_id': _selectedOrg!['id'],
+    };
+
+    if (_generationType == 'by_account') {
+      final acc = _accountIdCtrl.text.trim();
+      if (acc.isEmpty) {
+        _showSnack('Укажите номер лицевого счёта', isError: true);
+        return null;
+      }
+      final resp = await dio.get(
+        '/receipts/by-account/$acc',
+        queryParameters: params,
+        options: Options(
+          responseType: ResponseType.bytes,
+          receiveTimeout: const Duration(minutes: 5),
+        ),
       );
+      return Uint8List.fromList((resp.data as List).cast<int>());
+    }
+
+    if (_selectedLocation == null) {
+      _showSnack('Выберите дом для формирования квитанций', isError: true);
+      return null;
+    }
+
+    params['only_debtors'] = _onlyDebtors;
+    if (_customPageRange) {
+      final pf = int.tryParse(_pageFromCtrl.text.trim());
+      final pt = int.tryParse(_pageToCtrl.text.trim());
+      if (pf == null || pt == null || pf < 1 || pt < pf) {
+        _showSnack('Проверьте диапазон страниц (например: с 1 по 5)', isError: true);
+        return null;
+      }
+      params['page_from'] = pf;
+      params['page_to'] = pt;
+    }
+
+    final resp = await dio.get(
+      '/receipts/by-location/${_selectedLocation!['id']}',
+      queryParameters: params,
+      options: Options(
+        responseType: ResponseType.bytes,
+        receiveTimeout: const Duration(minutes: 5),
+      ),
+    );
+    return Uint8List.fromList((resp.data as List).cast<int>());
+  }
+
+  Future<void> _handlePrintBatch() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final bytes = await _fetchPdfBytes();
+      if (bytes == null || !mounted) return;
+      final ok = await ref.read(printServiceProvider).printPdf(
+            bytes: bytes,
+            jobName: _buildFilename().replaceAll('.pdf', ''),
+            printer: _selectedPrinter,
+          );
+      if (!mounted) return;
+      _showSnack(ok ? 'Квитанции отправлены на печать' : 'Печать отменена');
+    } catch (e) {
+      if (mounted) _showSnack(ErrorMessageMapper.map(e), isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
-  static const _monthNames = [
-    '',
-    'Январь',
-    'Февраль',
-    'Март',
-    'Апрель',
-    'Май',
-    'Июнь',
-    'Июль',
-    'Август',
-    'Сентябрь',
-    'Октябрь',
-    'Ноябрь',
-    'Декабрь',
-  ];
-
-  String _formatPeriod(String period) {
+  Future<void> _handleDownloadPdf() async {
+    if (_busy) return;
+    setState(() => _busy = true);
     try {
-      final parts = period.split('-');
-      final year = parts[0];
-      final month = int.parse(parts[1]);
-      return '${_monthNames[month]} $year';
-    } catch (_) {
-      return period;
+      final bytes = await _fetchPdfBytes();
+      if (bytes == null || !mounted) return;
+      final saved = await FileExportHelper.exportBytes(
+        bytes: bytes,
+        fileName: _buildFilename(),
+        mimeType: 'application/pdf',
+        subject: 'Квитанции ЖКУ',
+      );
+      if (!mounted) return;
+      _showSnack(saved != null ? 'Сохранено: $saved' : 'PDF квитанций сформирован');
+    } catch (e) {
+      if (mounted) _showSnack(ErrorMessageMapper.map(e), isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
+  }
+
+  String _buildFilename() {
+    final base = _generationType == 'by_account'
+        ? 'receipt_${_accountIdCtrl.text.trim()}'
+        : 'receipts_${_selectedLocation?['address'] ?? 'house'}_${_perPage}up';
+    final safe = base.replaceAll(RegExp(r'[^\w\-. а-яА-ЯёЁ]'), '_');
+    return '$safe.pdf';
+  }
+
+  void _showSnack(String msg, {bool isError = false}) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: isError ? AppTheme.red(context) : AppTheme.green(context),
+      ),
+    );
+  }
+
+  void _showHouseSearch() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => _HousePickerSheet(
+        locations: _allLocations,
+        selectedId: _selectedLocation?['id'] as int?,
+        onSelected: (loc) {
+          setState(() => _selectedLocation = loc);
+          _loadStats();
+          _loadBatchPreview();
+        },
+      ),
+    );
+  }
+
+  void _openMobilePreviewSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) {
+          return Container(
+            height: MediaQuery.sizeOf(sheetCtx).height * 0.88,
+            decoration: BoxDecoration(
+              color: Theme.of(sheetCtx).scaffoldBackgroundColor,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            ),
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Предпросмотр листов А4',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded),
+                      onPressed: () => Navigator.of(sheetCtx).pop(),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: _buildRightPreviewPanel(
+                    sheetCtx,
+                    onPageChanged: (p) {
+                      setState(() => _previewPage = p);
+                      setSheetState(() {});
+                    },
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Квитанции')),
-      body: Center(
-        child: IosAdaptiveBody(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-            children: [
-              if (_stats.isNotEmpty) ...[
-                _buildStatsCard(context),
-                const SizedBox(height: 18),
-              ],
-              const IosSectionHeader('Тип формирования'),
-              IosGlassCard(
-                padding: const EdgeInsets.all(14),
-                child: IosSegmentedControl<String>(
-                  segments: const {
-                    'by_house': 'По дому',
-                    'by_account': 'По Л/С',
-                  },
-                  selected: _generationType,
-                  onChanged: (v) => setState(() => _generationType = v),
-                ),
+    return LayoutBuilder(builder: (context, constraints) {
+      final isSplit = constraints.maxWidth >= 960;
+
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('Квитанции'),
+          actions: [
+            if (!isSplit && _batchItems.isNotEmpty)
+              TextButton.icon(
+                key: const Key('receipts_mobile_preview_btn'),
+                onPressed: _openMobilePreviewSheet,
+                icon: const Icon(Icons.preview_rounded, size: 18),
+                label: Text('Листы ($_totalPages)'),
               ),
-              const SizedBox(height: 18),
-              const IosSectionHeader('Параметры квитанции'),
-              IosGlassCard(
+            const SizedBox(width: 8),
+          ],
+        ),
+        body: isSplit
+            ? Padding(
                 padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                child: Row(
+                  key: const Key('receipts_split_view'),
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    DropdownButtonFormField<String>(
-                      initialValue: _selectedPeriod,
-                      decoration: const InputDecoration(
-                        labelText: 'Период',
-                        prefixIcon: Icon(Icons.calendar_month_rounded),
+                    SizedBox(
+                      width: 410,
+                      child: SingleChildScrollView(
+                        child: _buildConfigForm(context, showActionButtons: true),
                       ),
-                      items: _periods
-                          .map((p) => DropdownMenuItem(
-                              value: p, child: Text(_formatPeriod(p))))
-                          .toList(),
-                      onChanged: (v) {
-                        setState(() => _selectedPeriod = v);
-                        _loadStats();
-                      },
                     ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: _buildRightPreviewPanel(
+                        context,
+                        onPageChanged: (p) => setState(() => _previewPage = p),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            : SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildConfigForm(context, showActionButtons: false),
                     const SizedBox(height: 12),
-                    if (_orgs.isNotEmpty) ...[
-                      DropdownButtonFormField<int>(
-                        initialValue: _selectedOrg?['id'] as int?,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Организация',
-                          prefixIcon: Icon(Icons.business_rounded),
-                        ),
-                        items: _orgs
-                            .map((o) => DropdownMenuItem<int>(
-                                  value: o['id'] as int,
-                                  child: Text(o['org_name'] ?? 'Без имени',
-                                      overflow: TextOverflow.ellipsis),
-                                ))
-                            .toList(),
-                        onChanged: (v) {
-                          setState(() => _selectedOrg =
-                              _orgs.firstWhere((o) => o['id'] == v));
-                        },
-                      ),
-                      const SizedBox(height: 12),
-                    ],
-                    if (_templates.isNotEmpty) ...[
-                      DropdownButtonFormField<String>(
-                        initialValue: _selectedTemplate,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Шаблон квитанции',
-                          prefixIcon: Icon(Icons.description_outlined),
-                        ),
-                        items: _templates
-                            .map((t) => DropdownMenuItem<String>(
-                                  value: t['key']?.toString() ?? 'standard',
-                                  child: Text(
-                                    '${t['label'] ?? t['key']} — ${t['description'] ?? ''}',
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ))
-                            .toList(),
-                        onChanged: (v) {
-                          if (v != null) setState(() => _selectedTemplate = v);
-                        },
-                      ),
-                      const SizedBox(height: 12),
-                    ],
-                    if (_generationType == 'by_house') ...[
-                      InkWell(
-                        onTap: _showHouseSearch,
-                        borderRadius:
-                            BorderRadius.circular(AppTheme.fieldCornerRadius),
-                        child: InputDecorator(
-                          decoration: const InputDecoration(
-                            labelText: 'Дом',
-                            prefixIcon: Icon(Icons.apartment_rounded),
-                            suffixIcon: Icon(Icons.search_rounded),
-                          ),
-                          child: Text(
-                            _selectedLocation != null
-                                ? '${_selectedLocation!['address']}'
-                                : 'Выберите дом (${_allLocations.length})',
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: _selectedLocation != null
-                                  ? cs.onSurface
-                                  : cs.onSurface.withAlpha(115),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ] else ...[
-                      TextField(
-                        controller: _accountIdCtrl,
-                        keyboardType: TextInputType.text,
-                        decoration: const InputDecoration(
-                          labelText: 'Номер лицевого счёта',
-                          prefixIcon: Icon(Icons.credit_card_rounded),
-                        ),
+                    _buildPaperSummaryCard(context),
+                    if (_batchItems.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        onPressed: _openMobilePreviewSheet,
+                        icon: const Icon(Icons.preview_rounded, size: 18),
+                        label: Text('Предпросмотр листов А4 ($_totalPages)'),
                       ),
                     ],
                   ],
                 ),
               ),
-              const SizedBox(height: 22),
-              SizedBox(
-                height: 52,
-                child: FilledButton.icon(
-                  onPressed: _isGenerating ? null : _generateReceipts,
-                  icon: _isGenerating
-                      ? const SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(
-                              strokeWidth: 2, color: Colors.white),
-                        )
-                      : const Icon(Icons.picture_as_pdf_rounded, size: 22),
-                  label: Text(
-                    _isGenerating ? 'Формирование...' : 'Сформировать PDF',
-                    style: const TextStyle(
-                        fontSize: 16, fontWeight: FontWeight.w600),
+        bottomNavigationBar: !isSplit
+            ? SafeArea(
+                top: false,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surface,
+                    border: Border(top: BorderSide(color: AppTheme.glassBorder(context))),
                   ),
+                  child: _actionButtonsRow(context),
+                ),
+              )
+            : null,
+      );
+    });
+  }
+
+  Widget _buildConfigForm(BuildContext context, {required bool showActionButtons}) {
+    final cs = Theme.of(context).colorScheme;
+    final accent = AppTheme.accent(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_stats.isNotEmpty) ...[
+          _buildStatsCard(context),
+          const SizedBox(height: 12),
+        ],
+
+        // Источник: По дому / По ЛС
+        IosGlassCard(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              IosSegmentedControl<String>(
+                segments: const {
+                  'by_house': 'По дому',
+                  'by_account': 'По Л/С',
+                },
+                selected: _generationType,
+                onChanged: (v) {
+                  setState(() {
+                    _generationType = v;
+                    _batchItems = const [];
+                    _batchError = null;
+                  });
+                },
+              ),
+              const SizedBox(height: 12),
+
+              // Период
+              if (_periods.isNotEmpty) ...[
+                DropdownButtonFormField<String>(
+                  key: ValueKey('receipts_period_$_selectedPeriod'),
+                  initialValue: _selectedPeriod,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Период',
+                    prefixIcon: Icon(Icons.calendar_month_rounded, size: 18),
+                    isDense: true,
+                  ),
+                  items: [
+                    for (final p in _periods)
+                      DropdownMenuItem(value: p, child: Text(formatPeriodRu(p))),
+                  ],
+                  onChanged: (v) {
+                    setState(() => _selectedPeriod = v);
+                    _loadStats();
+                    _loadBatchPreview();
+                  },
+                ),
+                const SizedBox(height: 10),
+              ],
+
+              // Организация
+              if (_orgs.isNotEmpty) ...[
+                DropdownButtonFormField<int>(
+                  key: ValueKey('receipts_org_${_selectedOrg?['id']}'),
+                  initialValue: _selectedOrg?['id'] as int?,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Организация (реквизиты QR)',
+                    prefixIcon: Icon(Icons.business_rounded, size: 18),
+                    isDense: true,
+                  ),
+                  items: [
+                    for (final o in _orgs)
+                      DropdownMenuItem<int>(
+                        value: o['id'] as int,
+                        child: Text(
+                          o['org_name']?.toString() ?? 'Без имени',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: (v) {
+                    setState(() {
+                      _selectedOrg = _orgs.firstWhere((o) => o['id'] == v);
+                    });
+                    _loadBatchPreview();
+                  },
+                ),
+                const SizedBox(height: 10),
+              ],
+
+              // Дом или Л/С
+              if (_generationType == 'by_house')
+                InkWell(
+                  key: const Key('receipts_select_house_btn'),
+                  onTap: _showHouseSearch,
+                  borderRadius: BorderRadius.circular(12),
+                  child: InputDecorator(
+                    decoration: const InputDecoration(
+                      labelText: 'Дом',
+                      prefixIcon: Icon(Icons.apartment_rounded, size: 18),
+                      suffixIcon: Icon(Icons.search_rounded, size: 18),
+                      isDense: true,
+                    ),
+                    child: Text(
+                      _selectedLocation != null
+                          ? '${_selectedLocation!['address']}'
+                          : 'Выберите дом (${_allLocations.length})',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: _selectedLocation != null
+                            ? cs.onSurface
+                            : cs.onSurface.withAlpha(130),
+                      ),
+                    ),
+                  ),
+                )
+              else
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        key: const Key('receipts_account_field'),
+                        controller: _accountIdCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Номер лицевого счёта',
+                          prefixIcon: Icon(Icons.credit_card_rounded, size: 18),
+                          isDense: true,
+                        ),
+                        onSubmitted: (_) => _loadBatchPreview(),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.tonal(
+                      onPressed: _batchLoading ? null : _loadBatchPreview,
+                      child: const Text('Показать'),
+                    ),
+                  ],
+                ),
+
+              const SizedBox(height: 10),
+
+              // Шаблон квитанции (передаётся в API!)
+              if (_templates.isNotEmpty) ...[
+                DropdownButtonFormField<String>(
+                  key: ValueKey('receipts_tpl_$_selectedTemplate'),
+                  initialValue: _selectedTemplate,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Шаблон квитанции',
+                    prefixIcon: Icon(Icons.description_outlined, size: 18),
+                    isDense: true,
+                  ),
+                  items: [
+                    for (final t in _templates)
+                      DropdownMenuItem<String>(
+                        value: t['key']?.toString() ?? 'standard',
+                        child: Text(
+                          '${t['label'] ?? t['key']}',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _selectedTemplate = v);
+                  },
+                ),
+                const SizedBox(height: 6),
+              ],
+
+              if (_generationType == 'by_house')
+                SwitchListTile.adaptive(
+                  key: const Key('receipts_only_debtors_switch'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Только с задолженностью (> 0 ₽)', style: TextStyle(fontSize: 13)),
+                  value: _onlyDebtors,
+                  onChanged: (v) {
+                    setState(() => _onlyDebtors = v);
+                    _loadBatchPreview();
+                  },
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // ── Раскладка N-up 1 / 2 / 4 / 6 / 8 на лист А4 ──
+        IosGlassCard(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.grid_view_rounded, size: 18, color: accent),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Квитанций на 1 лист А4 (N-up)',
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final n in const [1, 2, 4, 6, 8])
+                    ChoiceChip(
+                      key: Key('receipts_nup_$n'),
+                      selected: _perPage == n,
+                      label: Text('$n на лист', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                      onSelected: (_) {
+                        setState(() {
+                          _perPage = n;
+                          _previewPage = 1;
+                          if (_batchItems.isNotEmpty) {
+                            _pageToCtrl.text = '${(_batchItems.length / n).ceil()}';
+                          }
+                        });
+                        _savePrintPrefs();
+                        if (_batchItems.isNotEmpty) _loadBatchPreview();
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'auto', label: Text('Авто', style: TextStyle(fontSize: 11.5))),
+                  ButtonSegment(value: 'portrait', label: Text('Книжная', style: TextStyle(fontSize: 11.5))),
+                  ButtonSegment(value: 'landscape', label: Text('Альбомная', style: TextStyle(fontSize: 11.5))),
+                ],
+                selected: {_orientation},
+                onSelectionChanged: (s) {
+                  setState(() => _orientation = s.first);
+                  _savePrintPrefs();
+                },
+              ),
+              SwitchListTile.adaptive(
+                key: const Key('receipts_cut_lines_switch'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Пунктирные линии отреза', style: TextStyle(fontSize: 13)),
+                value: _cutLines,
+                onChanged: (v) {
+                  setState(() => _cutLines = v);
+                  _savePrintPrefs();
+                },
+              ),
+
+              if (_generationType == 'by_house') ...[
+                const Divider(height: 12),
+                SwitchListTile.adaptive(
+                  key: const Key('receipts_page_range_switch'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Печатать диапазон листов', style: TextStyle(fontSize: 13)),
+                  subtitle: Text(
+                    _customPageRange
+                        ? 'QR и PDF соберутся только для указанных страниц'
+                        : 'Печать всех листов пачки',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  value: _customPageRange,
+                  onChanged: (v) => setState(() => _customPageRange = v),
+                ),
+                if (_customPageRange)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: const Key('receipts_page_from_field'),
+                          controller: _pageFromCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'С листа',
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          key: const Key('receipts_page_to_field'),
+                          controller: _pageToCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'По лист',
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // ── Выбор принтера ──
+        IosGlassCard(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              PrinterSelectorBar(
+                selectedPrinterUrl: _prefs.defaultPrinterUrl,
+                onPrinterSelected: (p) {
+                  _selectedPrinter = p;
+                  final next = p == null
+                      ? _prefs.copyWith(clearPrinter: true)
+                      : _prefs.copyWith(defaultPrinterUrl: p.url, defaultPrinterName: p.name);
+                  _prefs = next;
+                  ref.read(printServiceProvider).savePreferences(next);
+                },
+              ),
+              if (showActionButtons) ...[
+                const SizedBox(height: 12),
+                _actionButtonsRow(context),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _actionButtonsRow(BuildContext context) {
+    final green = AppTheme.green(context);
+    return Row(
+      children: [
+        Expanded(
+          child: FilledButton.icon(
+            key: const Key('receipts_print_btn'),
+            onPressed: _busy ? null : _handlePrintBatch,
+            style: FilledButton.styleFrom(
+              backgroundColor: green,
+              padding: const EdgeInsets.symmetric(vertical: 13),
+            ),
+            icon: _busy
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  )
+                : const Icon(Icons.print_rounded, size: 18),
+            label: const Text('Печать', style: TextStyle(fontWeight: FontWeight.w700)),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: OutlinedButton.icon(
+            key: const Key('receipts_download_pdf_btn'),
+            onPressed: _busy ? null : _handleDownloadPdf,
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 13),
+            ),
+            icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
+            label: const Text('Скачать PDF', style: TextStyle(fontWeight: FontWeight.w700)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPaperSummaryCard(BuildContext context) {
+    final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
+    final accent = AppTheme.accent(context);
+    final count = _batchItems.length;
+    final sheets = _totalPages;
+    final savedSheets = math.max(0, count - sheets);
+
+    return IosGlassCard(
+      key: const Key('receipts_paper_summary_card'),
+      tintColor: count > 0 ? accent : null,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        alignment: WrapAlignment.spaceBetween,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.eco_rounded, size: 18, color: green),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  count == 0
+                      ? 'Выберите дом или Л/С для расчёта листов А4 и предпросмотра'
+                      : '${pluralRu(count, 'квитанция', 'квитанции', 'квитанций')} → '
+                        '${pluralRu(sheets, 'лист', 'листа', 'листов')} А4 при $_perPage на лист'
+                        '${savedSheets > 0 ? ' · экономия ${pluralRu(savedSheets, 'лист', 'листа', 'листов')}' : ''}',
+                  key: const Key('receipts_paper_summary_text'),
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                 ),
               ),
             ],
           ),
+          if (count > 0)
+            ReviewStatusBadge(
+              label: _qrReady ? 'QR готов (ГОСТ)' : (_qrError ?? 'Заполните реквизиты QR'),
+              icon: _qrReady ? Icons.qr_code_2_rounded : Icons.warning_amber_rounded,
+              color: _qrReady ? green : orange,
+              compact: true,
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRightPreviewPanel(
+    BuildContext context, {
+    required ValueChanged<int> onPageChanged,
+  }) {
+    final (cols, rows, isLandscape) = _gridSpec();
+    final aspect = isLandscape ? (297 / 210) : (210 / 297);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildPaperSummaryCard(context),
+        const SizedBox(height: 10),
+        Expanded(
+          child: _batchLoading
+              ? const Center(child: CircularProgressIndicator())
+              : _batchError != null
+                  ? Center(
+                      child: IosEmptyState(
+                        icon: Icons.error_outline_rounded,
+                        iconColor: AppTheme.red(context),
+                        title: 'Не удалось загрузить предпросмотр',
+                        subtitle: _batchError!,
+                        action: FilledButton.tonal(
+                          onPressed: _loadBatchPreview,
+                          child: const Text('Повторить'),
+                        ),
+                      ),
+                    )
+                  : _batchItems.isEmpty
+                      ? const IosEmptyState(
+                          icon: Icons.receipt_long_rounded,
+                          title: 'Нет квитанций для предпросмотра',
+                          subtitle: 'Выберите дом или укажите Л/С слева, чтобы увидеть раскладку на листах А4.',
+                        )
+                      : PrintPreviewPane(
+                          aspectRatio: aspect,
+                          currentPage: _previewPage,
+                          totalPages: _totalPages,
+                          onPageChanged: onPageChanged,
+                          sheetChild: _buildNupSheetWidget(cols, rows),
+                        ),
         ),
+      ],
+    );
+  }
+
+  Widget _buildNupSheetWidget(int cols, int rows) {
+    final start = (_previewPage - 1) * _perPage;
+    final pageItems = _batchItems.skip(start).take(_perPage).toList();
+    final compact = _perPage >= 4;
+    final micro = _perPage >= 6;
+
+    return Padding(
+      padding: const EdgeInsets.all(6),
+      child: Column(
+        children: [
+          for (var r = 0; r < rows; r++) ...[
+            if (r > 0 && _cutLines) const DashedCutLine(axis: Axis.horizontal),
+            Expanded(
+              child: Row(
+                children: [
+                  for (var c = 0; c < cols; c++) ...[
+                    if (c > 0 && _cutLines) const DashedCutLine(axis: Axis.vertical),
+                    Expanded(
+                      child: (r * cols + c < pageItems.length)
+                          ? _batchReceiptCell(pageItems[r * cols + c], compact: compact, micro: micro)
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _batchReceiptCell(
+    Map<String, dynamic> item, {
+    required bool compact,
+    required bool micro,
+  }) {
+    final fs = micro ? 6.0 : (compact ? 7.2 : 9.0);
+    final debt = (item['total_debt'] as num?)?.toDouble() ?? 0.0;
+    final overpay = (item['overpayment'] as num?)?.toDouble() ?? 0.0;
+    final pen = (item['penalties_total'] as num?)?.toDouble() ?? 0.0;
+    final qrStr = item['qr_string']?.toString();
+    final svcs = ((item['services'] as List?) ?? const []).whereType<Map>().toList();
+
+    return Container(
+      margin: const EdgeInsets.all(2.5),
+      padding: EdgeInsets.all(micro ? 3.5 : (compact ? 5 : 8)),
+      decoration: BoxDecoration(
+        border: Border.all(color: Colors.grey.shade400, width: 0.6),
+        borderRadius: BorderRadius.circular(2.5),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${item['period_label'] ?? ''} · Л/С ${item['account_number'] ?? '—'}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: fs + 0.6, fontWeight: FontWeight.w800),
+                ),
+                Text(
+                  '${item['fio'] ?? '—'}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: fs, fontWeight: FontWeight.w600),
+                ),
+                Text(
+                  '${item['address'] ?? ''}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: fs - 0.5, color: Colors.black54),
+                ),
+                const SizedBox(height: 2),
+                for (final s in svcs.take(micro ? 3 : (compact ? 5 : 8)))
+                  Text(
+                    '${s['label']}: ${formatMoneyNumber((s['debt_end'] as num?) ?? 0)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: fs - 0.6),
+                  ),
+                const Spacer(),
+                Text(
+                  overpay >= 0.005
+                      ? 'ПЕРЕПЛАТА: ${formatRub(overpay)}'
+                      : (debt >= 0.005
+                          ? 'К ОПЛАТЕ: ${formatRub(debt)}'
+                          : 'ЗАДОЛЖЕННОСТИ НЕТ'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: fs + 0.8,
+                    fontWeight: FontWeight.w800,
+                    color: debt >= 0.005 ? Colors.red.shade800 : Colors.green.shade800,
+                  ),
+                ),
+                if (pen >= 0.005)
+                  Text(
+                    'Пени: ${formatRub(pen)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: fs - 0.8, color: Colors.orange.shade900),
+                  ),
+              ],
+            ),
+          ),
+          if (debt >= 0.005 && qrStr != null && qrStr.isNotEmpty) ...[
+            const SizedBox(width: 3),
+            QrImageView(
+              data: qrStr,
+              size: micro ? 30 : (compact ? 42 : 66),
+              padding: const EdgeInsets.all(1),
+              backgroundColor: Colors.white,
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -605,22 +1134,25 @@ class _ReceiptGenerationScreenState
 
     return IosGlassCard(
       tintColor: accent,
-      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 10),
       child: Row(
         children: [
           _statCol(context, '$total', 'Всего Л/С', accent),
-          Container(width: 0.75, height: 38, color: AppTheme.glassBorder(context)),
-          _statCol(context, '$withDebt', 'С задолж.', orange),
-          Container(width: 0.75, height: 38, color: AppTheme.glassBorder(context)),
-          _statCol(context, '${totalDebt.toStringAsFixed(0)} ₽', 'Общий долг',
-              totalDebt > 0 ? red : AppTheme.green(context)),
+          Container(width: 0.75, height: 34, color: AppTheme.glassBorder(context)),
+          _statCol(context, '$withDebt', 'С долг.', orange),
+          Container(width: 0.75, height: 34, color: AppTheme.glassBorder(context)),
+          _statCol(
+            context,
+            formatRub(totalDebt, trimZeroCents: true),
+            'Общий долг',
+            totalDebt > 0 ? red : AppTheme.green(context),
+          ),
         ],
       ),
     );
   }
 
-  Widget _statCol(
-      BuildContext context, String val, String label, Color color) {
+  Widget _statCol(BuildContext context, String val, String label, Color color) {
     final cs = Theme.of(context).colorScheme;
     return Expanded(
       child: Column(
@@ -629,20 +1161,130 @@ class _ReceiptGenerationScreenState
             val,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: color,
-              fontSize: 19,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -0.3,
+            style: TextStyle(color: color, fontSize: 16, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 2),
+          Text(label, style: TextStyle(color: cs.onSurface.withAlpha(140), fontSize: 11)),
+        ],
+      ),
+    );
+  }
+}
+
+/// Отдельный StatefulWidget для поиска дома с корректным `dispose()` контроллера.
+class _HousePickerSheet extends StatefulWidget {
+  final List<Map<String, dynamic>> locations;
+  final int? selectedId;
+  final ValueChanged<Map<String, dynamic>> onSelected;
+
+  const _HousePickerSheet({
+    required this.locations,
+    this.selectedId,
+    required this.onSelected,
+  });
+
+  @override
+  State<_HousePickerSheet> createState() => _HousePickerSheetState();
+}
+
+class _HousePickerSheetState extends State<_HousePickerSheet> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  late List<Map<String, dynamic>> _filtered;
+
+  @override
+  void initState() {
+    super.initState();
+    _filtered = List.from(widget.locations);
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = AppTheme.accent(context);
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      height: MediaQuery.sizeOf(context).height * 0.76,
+      decoration: BoxDecoration(
+        color: Theme.of(context).scaffoldBackgroundColor,
+        borderRadius: const BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
+      ),
+      child: Column(
+        children: [
+          IosSheetHeader(
+            title: 'Выбор дома',
+            subtitle: pluralRu(_filtered.length, 'дом', 'дома', 'домов'),
+            icon: Icons.apartment_rounded,
+            iconColor: accent,
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+            child: IosSearchBar(
+              controller: _searchCtrl,
+              hintText: 'Поиск дома…',
+              onChanged: (v) {
+                final q = v.toLowerCase();
+                setState(() {
+                  _filtered = widget.locations.where((loc) {
+                    final addr = (loc['address']?.toString() ?? '').toLowerCase();
+                    final name = (loc['name']?.toString() ?? '').toLowerCase();
+                    return addr.contains(q) || name.contains(q);
+                  }).toList();
+                });
+              },
             ),
           ),
-          const SizedBox(height: 3),
-          Text(
-            label,
-            style: TextStyle(
-              color: cs.onSurface.withAlpha(140),
-              fontSize: 11.5,
-            ),
+          Expanded(
+            child: _filtered.isEmpty
+                ? const IosEmptyState(
+                    icon: Icons.search_off_rounded,
+                    title: 'Дома не найдены',
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                    itemCount: _filtered.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 6),
+                    itemBuilder: (_, i) {
+                      final loc = _filtered[i];
+                      final isSelected = widget.selectedId == loc['id'];
+                      return IosGlassCard(
+                        tintColor: isSelected ? accent : null,
+                        onTap: () {
+                          widget.onSelected(loc);
+                          Navigator.pop(context);
+                        },
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                        child: Row(
+                          children: [
+                            IosSquircleIcon(
+                              icon: Icons.apartment_rounded,
+                              color: isSelected ? accent : AppTheme.systemIndigo,
+                              size: 32,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                loc['address']?.toString() ?? '',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                                  color: cs.onSurface,
+                                ),
+                              ),
+                            ),
+                            if (isSelected)
+                              Icon(Icons.check_circle_rounded, color: accent, size: 22),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
           ),
         ],
       ),
