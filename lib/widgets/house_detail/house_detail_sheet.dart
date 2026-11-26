@@ -8,6 +8,7 @@ import '../../models/incident_models.dart';
 import '../../models/location_models.dart';
 import '../../providers/map_providers.dart';
 import '../../screens/accounts_list_screen.dart';
+import '../../screens/announcement_editor_screen.dart';
 import '../../screens/house_structure_screen.dart';
 import '../../services/user_service.dart';
 import '../../utils/app_theme.dart';
@@ -493,6 +494,25 @@ class _HouseDetailSheet extends ConsumerWidget {
                   houseName: loc.name,
                   houseFloors: loc.floors,
                   houseYearBuilt: loc.yearBuilt,
+                ),
+              ),
+            );
+          },
+        ),
+        IosNavTile(
+          icon: Icons.campaign_rounded,
+          iconColor: orange,
+          title: 'Объявление по дому',
+          subtitle: 'Срочное уведомление всем жильцам этого дома',
+          onTap: () {
+            final navigator = Navigator.of(sheetCtx);
+            navigator.pop();
+            navigator.push(
+              MaterialPageRoute(
+                builder: (_) => AnnouncementEditorScreen(
+                  initialTargetType: 'location',
+                  initialLocationId: loc.id,
+                  initialLocationName: loc.name,
                 ),
               ),
             );

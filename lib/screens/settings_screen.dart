@@ -46,6 +46,7 @@ import 'organizations_screen.dart';
 import 'residents_management_screen.dart';
 import 'dossier_review_queue_screen.dart';
 import 'announcements_management_screen.dart';
+import '../services/resident_dossier_service.dart';
 import 'tariffs_screen.dart';
 import 'extra_services_screen.dart';
 import 'billing_screen.dart';
@@ -468,6 +469,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final canUserRead = perms.hasPermission(PermissionKey.userRead);
     final canResidentRead = perms.hasPermission(PermissionKey.residentRead);
     final canDossierRead = perms.hasPermission(PermissionKey.residentDossierRead);
+    final pendingDossiersCount = canDossierRead
+        ? (r.watch(pendingDossiersCountProvider).value ?? 0)
+        : 0;
     final canAnnouncementRead = perms.hasPermission(PermissionKey.announcementRead);
     final canLocationRead = perms.hasPermission(PermissionKey.savedLocationRead);
     final canMcRead = perms.hasPermission(PermissionKey.managementCompanyRead);
@@ -965,6 +969,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       subtitle: 'Очередь проверки анкет, паспортов, ЕГРН, СНИЛС и ИНН',
                       icon: Icons.badge_rounded,
                       iconColor: const Color(0xFF5856D6),
+                      badgeCount: pendingDossiersCount,
                       keywords: const [
                         'досье', 'анкета', 'документы', 'паспорт', 'егрн', 'снилс', 'инн', 'проверка', '152-фз',
                       ],

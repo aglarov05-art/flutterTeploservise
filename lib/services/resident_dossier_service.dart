@@ -114,3 +114,15 @@ class ResidentDossierService {
 final residentDossierServiceProvider = Provider<ResidentDossierService>((ref) {
   return ResidentDossierService(ref.watch(dioProvider));
 });
+
+/// Количество ЛС с непроверенными анкетами/документами для бейджа в «Люди и справочники».
+final pendingDossiersCountProvider = FutureProvider.autoDispose<int>((ref) async {
+  try {
+    final page = await ref
+        .watch(residentDossierServiceProvider)
+        .getQueue(status: 'pending', limit: 1);
+    return page.totalPendingAccounts;
+  } catch (_) {
+    return 0;
+  }
+});

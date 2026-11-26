@@ -1168,6 +1168,21 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    margin: const EdgeInsets.only(bottom: 10),
+                    decoration: BoxDecoration(
+                      color: AppTheme.accent(ctx).withAlpha(20),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppTheme.accent(ctx).withAlpha(70)),
+                    ),
+                    child: const Text(
+                      'Паспорт, СНИЛС, ИНН, дата/место рождения, прописка и доля собственности '
+                      'подтягиваются из досье жильца автоматически (приоритет — подтверждённые; '
+                      'непроверенные анкеты подсвечены в списке пометкой «Анкета не проверена»).',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
                   const Text('Взыскатель', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
                   const SizedBox(height: 8),
                   if (allRequisites.length > 1) ...[
@@ -1963,6 +1978,17 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                       _miniTag('Д.нач', doc['total_debt_start'], cs.onSurface.withAlpha(140)),
                       _miniTag('Перер.', doc['total_recalc'], accent),
                     ],
+                    if (doc['dossier_unverified_warning'] == true)
+                      IosStatusPill(
+                        label: 'Анкета не проверена',
+                        color: orange,
+                        showDot: true,
+                      )
+                    else if (doc['dossier_review_status'] == 'verified')
+                      IosStatusPill(
+                        label: 'Досье ✓',
+                        color: green,
+                      ),
                   ],
                 ),
               ],
