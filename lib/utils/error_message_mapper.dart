@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart'
+    show MissingPluginException, PlatformException;
 import 'io_error_checks.dart';
 import 'network_errors.dart';
 import 'offline_write.dart';
@@ -25,9 +27,16 @@ class ErrorMessageMapper {
   static const String genericFallback =
       'Не удалось выполнить операцию. Попробуйте ещё раз';
 
+  static const String pluginUnavailable =
+      'Системный модуль устройства недоступен. Попробуйте сохранить файл вручную';
+  static const String platformError =
+      'Системная ошибка устройства. Попробуйте ещё раз';
+
   static final RegExp _rawExceptionPattern = RegExp(
     r'(DioException|SocketException|HandshakeException|FormatException|'
     r'HttpException|TimeoutException|ClientException|TlsException|'
+    r'MissingPluginException|PlatformException|UnimplementedError|'
+    r'UnsupportedError|No implementation found for method|'
     r'OS Error|errno\s*=|https?://|Exception:|Error:)',
     caseSensitive: false,
   );
@@ -36,6 +45,16 @@ class ErrorMessageMapper {
   static String map(Object error, {String? fallback}) {
     if (error is OfflineWriteNotPermitted) {
       return offlineNotPermittedMessage;
+    }
+    if (error is MissingPluginException) {
+      return fallback ?? pluginUnavailable;
+    }
+    if (error is PlatformException) {
+      final msg = error.message?.trim();
+      if (msg != null && msg.isNotEmpty && !_looksTechnical(msg)) {
+        return msg;
+      }
+      return fallback ?? platformError;
     }
     if (isSocketException(error)) {
       return noInternet;

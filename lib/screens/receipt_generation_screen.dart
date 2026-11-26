@@ -349,16 +349,31 @@ class _ReceiptGenerationScreenState
       final bytes = await _fetchPdfBytes();
       if (bytes == null || !mounted) return;
       final (_, _, isLandscape) = _gridSpec();
-      final ok = await ref.read(printServiceProvider).printPdf(
+      final fileName = _buildFilename();
+      final result = await ref.read(printServiceProvider).printPdf(
             bytes: bytes,
-            jobName: _buildFilename().replaceAll('.pdf', ''),
+            jobName: fileName.replaceAll('.pdf', ''),
+            fallbackFileName: fileName,
             printer: _selectedPrinter,
             format: isLandscape ? PdfPageFormat.a4.landscape : PdfPageFormat.a4,
           );
       if (!mounted) return;
-      _showSnack(ok ? 'Квитанции отправлены на печать' : 'Печать отменена');
+      _showSnack(
+        result.message,
+        isError: result.isFailed,
+        isWarning: result.usedFallback || result.isCancelled,
+      );
     } catch (e) {
-      if (mounted) _showSnack(ErrorMessageMapper.map(e), isError: true);
+      if (mounted) {
+        _showSnack(
+          ErrorMessageMapper.map(
+            e,
+            fallback:
+                'Не удалось выполнить печать. Сохраните квитанции кнопкой «Скачать PDF».',
+          ),
+          isError: true,
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -393,11 +408,18 @@ class _ReceiptGenerationScreenState
     return '$safe.pdf';
   }
 
-  void _showSnack(String msg, {bool isError = false}) {
+  void _showSnack(
+    String msg, {
+    bool isError = false,
+    bool isWarning = false,
+  }) {
+    final bg = isError
+        ? AppTheme.red(context)
+        : (isWarning ? AppTheme.orange(context) : AppTheme.green(context));
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(msg),
-        backgroundColor: isError ? AppTheme.red(context) : AppTheme.green(context),
+        backgroundColor: bg,
       ),
     );
   }

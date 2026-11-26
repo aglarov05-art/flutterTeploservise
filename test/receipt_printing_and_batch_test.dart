@@ -3,9 +3,11 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/models/cashier_detail_models.dart';
 import 'package:teploservice_flutter/screens/cashier_detail/cashier_receipt_dialog.dart';
@@ -13,6 +15,8 @@ import 'package:teploservice_flutter/screens/receipt_generation_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/print_service.dart';
 import 'package:teploservice_flutter/services/receipt_pdf_generator.dart';
+import 'package:teploservice_flutter/utils/error_message_mapper.dart';
+import 'package:teploservice_flutter/utils/web_print.dart';
 
 class _ReceiptsMockAdapter implements HttpClientAdapter {
   final Map<String, dynamic Function(RequestOptions)> handlers = {};
@@ -263,5 +267,175 @@ void main() {
     await tester.tap(find.byKey(const Key('receipts_nup_8')));
     await tester.pumpAndSettle();
     expect(find.textContaining('10 квитанций → 2 листа А4 при 8 на лист'), findsOneWidget);
+  });
+
+  group('PrintService MissingPluginException & Web fallback protection', () {
+    final sampleBytes = Uint8List.fromList([0x25, 0x50, 0x44, 0x46, 0x2d]);
+
+    test('Native MissingPluginException on layoutPdf falls back to PDF export without raw exception text',
+        () async {
+      String? exportedName;
+      final svc = PrintService(
+        isWebOverride: false,
+        isDesktopOverride: true,
+        infoLoader: () async => const PrintingInfo(
+          canPrint: true,
+          directPrint: true,
+          canListPrinters: true,
+        ),
+        directPrinter: ({
+          required printer,
+          required onLayout,
+          required name,
+          required format,
+        }) async {
+          throw MissingPluginException(
+            'No implementation found for method printPdf on channel net.nfet.printing',
+          );
+        },
+        layoutPrinter: ({
+          required onLayout,
+          required name,
+          required format,
+        }) async {
+          throw MissingPluginException(
+            'No implementation found for method printPdf on channel net.nfet.printing',
+          );
+        },
+        fallbackExporter: ({
+          required bytes,
+          required fileName,
+          mimeType,
+          subject,
+        }) async {
+          exportedName = fileName;
+          return '/tmp/$fileName';
+        },
+      );
+
+      final result = await svc.printPdf(
+        bytes: sampleBytes,
+        jobName: 'Чек_42',
+        fallbackFileName: 'receipt_42.pdf',
+        printer: const Printer(url: 'usb://printer-1', name: 'LaserJet'),
+      );
+
+      expect(result.outcome, PrintOutcome.savedFallback);
+      expect(result.usedFallback, isTrue);
+      expect(exportedName, 'receipt_42.pdf');
+      expect(result.savedPath, '/tmp/receipt_42.pdf');
+      expect(result.message, isNot(contains('MissingPluginException')));
+      expect(result.message, isNot(contains('net.nfet.printing')));
+      expect(result.message, contains('PDF сохранён'));
+    });
+
+    test('Native Printing.info() MissingPluginException & PlatformException trigger safe PDF fallback and empty printers list',
+        () async {
+      var layoutCalled = false;
+      final svc = PrintService(
+        isWebOverride: false,
+        isDesktopOverride: true,
+        infoLoader: () async => throw MissingPluginException(
+          'No implementation found for method printingInfo on channel net.nfet.printing',
+        ),
+        printersLoader: () async => throw PlatformException(
+          code: 'PRINT_ERR',
+          message: 'CUPS unavailable',
+        ),
+        layoutPrinter: ({
+          required onLayout,
+          required name,
+          required format,
+        }) async {
+          layoutCalled = true;
+          return true;
+        },
+        fallbackExporter: ({
+          required bytes,
+          required fileName,
+          mimeType,
+          subject,
+        }) async =>
+            '/Users/test/Downloads/$fileName',
+      );
+
+      expect(await svc.listPrinters(), isEmpty);
+
+      final result = await svc.printPdf(
+        bytes: sampleBytes,
+        jobName: 'Квитанции',
+      );
+      expect(layoutCalled, isFalse);
+      expect(result.outcome, PrintOutcome.savedFallback);
+      expect(result.message, isNot(contains('MissingPluginException')));
+      expect(result.message, contains('Системный модуль печати недоступен'));
+    });
+
+    test('Web printing bypasses MethodChannel and handles printed, openedInTab & downloaded outcomes',
+        () async {
+      var infoCalled = false;
+      var layoutCalled = false;
+
+      PrintService buildWebSvc(WebPrintOutcome outcome) => PrintService(
+            isWebOverride: true,
+            isDesktopOverride: false,
+            infoLoader: () async {
+              infoCalled = true;
+              return PrintingInfo.unavailable;
+            },
+            layoutPrinter: ({
+              required onLayout,
+              required name,
+              required format,
+            }) async {
+              layoutCalled = true;
+              throw MissingPluginException('must not be called on web');
+            },
+            webPrinter: ({required bytes, required fileName}) async => outcome,
+          );
+
+      final printed = await buildWebSvc(WebPrintOutcome.printed).printPdf(
+        bytes: sampleBytes,
+        jobName: 'Чек_1',
+      );
+      expect(printed.outcome, PrintOutcome.printed);
+
+      final tab = await buildWebSvc(WebPrintOutcome.openedInTab).printPdf(
+        bytes: sampleBytes,
+        jobName: 'Чек_1',
+      );
+      expect(tab.outcome, PrintOutcome.openedInTab);
+      expect(tab.usedFallback, isTrue);
+
+      final dl = await buildWebSvc(WebPrintOutcome.downloaded).printPdf(
+        bytes: sampleBytes,
+        jobName: 'Чек_1',
+      );
+      expect(dl.outcome, PrintOutcome.savedFallback);
+      expect(dl.usedFallback, isTrue);
+
+      // На Web никогда не вызываем Printing.info() (CDN!) и MethodChannel layoutPdf.
+      expect(infoCalled, isFalse);
+      expect(layoutCalled, isFalse);
+    });
+
+    test('ErrorMessageMapper never leaks raw MissingPluginException or PlatformException', () {
+      final mappedMissing = ErrorMessageMapper.map(
+        MissingPluginException(
+          'No implementation found for method printPdf on channel net.nfet.printing',
+        ),
+      );
+      expect(mappedMissing, isNot(contains('MissingPluginException')));
+      expect(mappedMissing, isNot(contains('net.nfet.printing')));
+
+      final mappedPlatform = ErrorMessageMapper.map(
+        PlatformException(
+          code: 'NO_PRINTER',
+          message: 'Exception: channel net.nfet.printing failed',
+        ),
+      );
+      expect(mappedPlatform, isNot(contains('PlatformException')));
+      expect(mappedPlatform, isNot(contains('net.nfet.printing')));
+    });
   });
 }

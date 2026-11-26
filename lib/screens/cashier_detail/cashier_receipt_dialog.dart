@@ -193,15 +193,18 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
         sector: _prefs.receiptSector,
         cutLines: _prefs.cutLines,
       );
+      final safeNum =
+          _data!.receiptNumber.replaceAll(RegExp(r'[^\w\-а-яА-ЯёЁ]'), '_');
       final printSvc = ref.read(printServiceProvider);
-      final ok = await printSvc.printPdf(
+      final result = await printSvc.printPdf(
         bytes: bytes,
         jobName: 'Чек_${_data!.receiptNumber}',
+        fallbackFileName: 'receipt_${safeNum}_${_prefs.receiptLayout.code}.pdf',
         printer: _selectedPrinter,
         format: ReceiptPdfGenerator.pageFormatFor(_prefs.receiptLayout),
       );
       if (!mounted) return;
-      if (ok &&
+      if (result.isPrinted &&
           _prefs.autoAdvanceSector &&
           _prefs.receiptLayout.maxSectors > 1) {
         final nextSector =
@@ -209,17 +212,31 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
         await _updatePrefs(_prefs.copyWith(receiptSector: nextSector));
       }
       if (!mounted) return;
+      final bgColor = switch (result.outcome) {
+        PrintOutcome.printed => AppTheme.green(context),
+        PrintOutcome.openedInTab ||
+        PrintOutcome.savedFallback ||
+        PrintOutcome.cancelled =>
+          AppTheme.orange(context),
+        PrintOutcome.failed => AppTheme.red(context),
+      };
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(ok ? 'Чек отправлен на печать' : 'Печать отменена'),
-          backgroundColor: ok ? AppTheme.green(context) : AppTheme.orange(context),
+          content: Text(result.message),
+          backgroundColor: bgColor,
         ),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Ошибка печати: ${ErrorMessageMapper.map(e)}'),
+          content: Text(
+            ErrorMessageMapper.map(
+              e,
+              fallback:
+                  'Не удалось выполнить печать. Сохраните чек кнопкой «Сохранить PDF».',
+            ),
+          ),
           backgroundColor: AppTheme.red(context),
         ),
       );
