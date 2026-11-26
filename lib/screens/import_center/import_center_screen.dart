@@ -1,0 +1,2158 @@
+import 'package:dio/dio.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../models/import_policy_models.dart';
+import '../../models/permission_key.dart';
+import '../../services/accounts_bulk_service.dart';
+import '../../services/base_api_service.dart';
+import '../../services/data_import_service.dart';
+import '../../services/file_export_helper.dart';
+import '../../services/import_center_service.dart';
+import '../../services/import_xls_service.dart';
+import '../../services/permission_service.dart';
+import '../../utils/app_theme.dart';
+import '../../utils/gis_dictionaries.dart';
+import '../../utils/upload_file.dart';
+import '../../widgets/copyable_reasons.dart';
+import '../../widgets/field_update_policy_card.dart';
+import '../../widgets/import_preview_manager.dart';
+import '../../widgets/ios_ui.dart';
+import '../../widgets/missing_house_policy_card.dart';
+import '../address_compare_screen.dart';
+
+/// Единый центр массовой загрузки данных:
+///   Шаг 1: Жилой фонд (МКД)
+///   Шаг 2: Лицевые счета (таблица Excel или шаблон ЛС ГИС)
+///   Шаг 3: Портал ГИС ЖКХ (ОЖФ/ЕЛС/ЛС + сверка, доп. шаблоны ПД/квитирования)
+///   Шаг 4: Биллинг XLS (`baosna` + `2BD9GISTOODN`, начисления и тарифы)
+///   Вкладка 5: Миграция / Прежняя БД (JSON / ZIP дамп)
+class ImportCenterScreen extends ConsumerStatefulWidget {
+  final ImportScenario initialScenario;
+  final String initialGisExtraKind;
+  final bool lockedSingleScenario;
+  final String? customTitle;
+  final int? lockedLocationId;
+  final String? lockedLocationName;
+  final List<UploadFile>? initialFiles;
+
+  const ImportCenterScreen({
+    super.key,
+    this.initialScenario = ImportScenario.mkdTemplate,
+    this.initialGisExtraKind = 'pd',
+    this.lockedSingleScenario = false,
+    this.customTitle,
+    this.lockedLocationId,
+    this.lockedLocationName,
+    this.initialFiles,
+  });
+
+  @override
+  ConsumerState<ImportCenterScreen> createState() => _ImportCenterScreenState();
+}
+
+class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen> {
+  late ImportScenario _scenario;
+  late String _gisExtraKind;
+
+  ImportPolicySchema _schema = ImportPolicySchema.fallback();
+  ImportOverviewStats? _overview;
+  List<BoilerHouseOption> _boilerHouses = const [];
+
+  final Map<String, ImportUpdatePolicy> _policiesByScenario = {};
+  final Map<String, List<SavedPolicyProfile>> _profilesByScenario = {};
+
+  final Map<String, UploadFile> _files = {};
+  UploadFile? _xlsFile2;
+
+  // Общие параметры
+  final _scrollController = ScrollController();
+  int? _selectedBoilerHouseId;
+
+  // Параметры Шага 2 (таблица ЛС)
+  final _numberTemplate = TextEditingController(text: '{house}-{apt}');
+  final _jkuTemplate = TextEditingController(text: 'ЖКУ-{house}-{apt}');
+  final String _premisesType = gisPremisesTypes.first;
+  final String _accountType = gisAccountTypes.first;
+  bool _preferFileNumbers = true;
+  bool _replaceExisting = false;
+
+  // Параметры Шага 4 (XLS)
+  DateTime _selectedPeriod =
+      DateTime(DateTime.now().year, DateTime.now().month, 1);
+  String _tariffService = 'auto';
+  String _tariffServiceOdn = 'auto';
+
+  // Параметры Миграции БД
+  ImportPreview? _dumpPreview;
+
+  // Выполнение и результаты
+  bool _busy = false;
+  bool _busyDryRun = false;
+  bool _busyReconcileOnly = false;
+  double _uploadProgress = 0;
+  String? _error;
+  ImportExecutionResult? _result;
+  ItemOverrides _itemOverrides = const ItemOverrides();
+
+  static const _tariffItems = <DropdownMenuItem<String>>[
+    DropdownMenuItem(value: 'auto', child: Text('Определить автоматически')),
+    DropdownMenuItem(value: 'off', child: Text('Не заводить тарифы')),
+    DropdownMenuItem(value: 'maintenance', child: Text('Техобслуживание')),
+    DropdownMenuItem(value: 'heating', child: Text('Отопление')),
+    DropdownMenuItem(value: 'hot_water', child: Text('ГВС')),
+    DropdownMenuItem(value: 'waste', child: Text('ТБО')),
+    DropdownMenuItem(value: 'odn_electricity', child: Text('ОДН электричество')),
+    DropdownMenuItem(value: 'odn_water', child: Text('ОДН вода')),
+  ];
+
+  static const _gisExtraKinds = <(String, String)>[
+    ('pd', 'Платёжные документы (ПД)'),
+    ('kvit', 'Квитирование'),
+    ('notices', 'Извещения о внесении платы'),
+    ('appeals', 'Обращения граждан'),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _scenario = widget.initialScenario;
+    _gisExtraKind = widget.initialGisExtraKind;
+    if (widget.initialFiles != null) {
+      for (final f in widget.initialFiles!) {
+        _files[f.key] = f;
+      }
+    }
+    _policiesByScenario[_scenario.scenarioTag] = _defaultPolicyFor(_scenario);
+    _bootstrap();
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    _numberTemplate.dispose();
+    _jkuTemplate.dispose();
+    super.dispose();
+  }
+
+  ImportUpdatePolicy _defaultPolicyFor(ImportScenario sc) {
+    final preset = _schema.presetById(sc.defaultPresetId);
+    final base = preset?.policy ?? const ImportUpdatePolicy();
+    return switch (sc) {
+      ImportScenario.mkdTemplate => base.copyWith(
+          missing: base.missing.copyWith(
+            createMissingHouses: true,
+            requireBoilerHouseForNewHouse: false,
+            createMissingAccounts: false,
+          ),
+        ),
+      ImportScenario.gisPortalBundle => base.copyWith(
+          missing: base.missing.copyWith(
+            createMissingHouses: false,
+            requireBoilerHouseForNewHouse: true,
+            createMissingAccounts: false,
+          ),
+        ),
+      _ => base.copyWith(
+          missing: base.missing.copyWith(
+            createMissingHouses: false,
+            requireBoilerHouseForNewHouse: true,
+            createMissingAccounts: true,
+          ),
+        ),
+    };
+  }
+
+  ImportUpdatePolicy get _currentPolicy =>
+      _policiesByScenario[_scenario.scenarioTag] ??
+      _defaultPolicyFor(_scenario);
+
+  List<SavedPolicyProfile> get _currentProfiles =>
+      _profilesByScenario[_scenario.scenarioTag] ?? const [];
+
+  void _setPolicy(ImportUpdatePolicy next, {bool persist = true}) {
+    final tag = _scenario.scenarioTag;
+    setState(() {
+      _policiesByScenario[tag] = next;
+    });
+    if (persist) {
+      ref.read(importPolicyStorageProvider).saveLastPolicy(tag, next);
+    }
+  }
+
+  Future<void> _bootstrap() async {
+    await Future.wait([
+      _loadBoilerHouses(),
+      _loadSchema(),
+      _loadOverview(),
+      _loadSavedForScenario(_scenario),
+    ]);
+  }
+
+  Future<void> _loadSchema() async {
+    try {
+      final loaded =
+          await ref.read(importCenterServiceProvider).getPolicySchema();
+      if (!mounted) return;
+      setState(() => _schema = loaded);
+    } catch (_) {
+      // Используем встроенный fallback.
+    }
+  }
+
+  Future<void> _loadOverview() async {
+    try {
+      final stats =
+          await ref.read(importCenterServiceProvider).getStatusOverview();
+      if (!mounted) return;
+      setState(() => _overview = stats);
+    } catch (_) {
+      // Необязательный индикатор.
+    }
+  }
+
+  Future<void> _loadBoilerHouses() async {
+    try {
+      final response = await ref.read(dioProvider).get(
+        '/boiler-houses/',
+        queryParameters: {'skip': 0, 'limit': 500},
+      );
+      if (response.data is! List) return;
+      final list = (response.data as List)
+          .whereType<Map>()
+          .map(
+            (e) => BoilerHouseOption(
+              id: (e['id'] as num).toInt(),
+              name: e['address']?.toString() ?? 'Котельная #${e['id']}',
+            ),
+          )
+          .toList()
+        ..sort((a, b) => a.name.compareTo(b.name));
+      if (!mounted) return;
+      setState(() => _boilerHouses = list);
+    } catch (_) {
+      // Ошибку списка котельных не считаем фатальной.
+    }
+  }
+
+  Future<void> _loadSavedForScenario(ImportScenario sc) async {
+    final tag = sc.scenarioTag;
+    final storage = ref.read(importPolicyStorageProvider);
+    final last = await storage.loadLastPolicy(tag);
+    final profiles = await storage.loadProfiles(scenarioTag: tag);
+    if (!mounted) return;
+    setState(() {
+      _profilesByScenario[tag] = profiles;
+      if (last != null) {
+        _policiesByScenario[tag] = last;
+      } else {
+        _policiesByScenario.putIfAbsent(tag, () => _defaultPolicyFor(sc));
+      }
+    });
+  }
+
+  void _switchScenario(ImportScenario next) {
+    if (_busy || next == _scenario) return;
+    setState(() {
+      _scenario = next;
+      _files.clear();
+      _xlsFile2 = null;
+      _dumpPreview = null;
+      _result = null;
+      _itemOverrides = const ItemOverrides();
+      _error = null;
+      _replaceExisting = false;
+      _policiesByScenario.putIfAbsent(
+        next.scenarioTag,
+        () => _defaultPolicyFor(next),
+      );
+    });
+    if (_scrollController.hasClients) {
+      _scrollController.jumpTo(0);
+    }
+    _loadSavedForScenario(next);
+  }
+
+  String _boilerName(int? id) {
+    if (id == null) return 'не выбрана';
+    for (final bh in _boilerHouses) {
+      if (bh.id == id) return bh.name;
+    }
+    return 'Котельная #$id';
+  }
+
+  List<String> get _allowedExtensions => switch (_scenario) {
+        ImportScenario.accountsTable => const ['xlsx', 'xlsm'],
+        ImportScenario.billingXls => const ['xls', 'xlsx'],
+        ImportScenario.legacyMigration => const ['json', 'zip'],
+        _ => const ['xlsx', 'xlsm', 'zip'],
+      };
+
+  Future<void> _pickFiles() async {
+    try {
+      final multiple = _scenario == ImportScenario.gisPortalBundle;
+      final picked = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: _allowedExtensions,
+        allowMultiple: multiple,
+        withData: kIsWeb,
+      );
+      if (picked == null || picked.files.isEmpty) return;
+
+      setState(() {
+        if (!multiple) _files.clear();
+        for (final pf in picked.files) {
+          final upload = UploadFile.fromPlatformFile(pf);
+          if (upload != null) _files[upload.key] = upload;
+        }
+        _result = null;
+        _itemOverrides = const ItemOverrides();
+        _dumpPreview = null;
+        _error = (_scenario == ImportScenario.gisPortalBundle &&
+                _files.length > 3)
+            ? 'Выгрузок портала не больше трёх — уберите лишние'
+            : null;
+      });
+
+      if (_scenario == ImportScenario.legacyMigration && _files.isNotEmpty) {
+        await _loadDumpPreview(_files.values.first);
+      }
+    } catch (e) {
+      setState(() => _error = 'Ошибка выбора файла: $e');
+    }
+  }
+
+  Future<void> _pickXlsFile2() async {
+    try {
+      final picked = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['xls', 'xlsx'],
+        withData: kIsWeb,
+      );
+      final pf = picked?.files.single;
+      final upload = pf != null ? UploadFile.fromPlatformFile(pf) : null;
+      if (upload == null) return;
+      setState(() {
+        _xlsFile2 = upload;
+        _result = null;
+        _itemOverrides = const ItemOverrides();
+        _error = null;
+      });
+    } catch (e) {
+      setState(() => _error = 'Ошибка выбора второго файла: $e');
+    }
+  }
+
+  Future<void> _loadDumpPreview(UploadFile file) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final preview =
+          await ref.read(dataImportServiceProvider).previewUpload(file);
+      if (!mounted) return;
+      setState(() => _dumpPreview = preview);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = _errorText(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _downloadAccountsTemplate() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final data = await ref
+          .read(accountsBulkServiceProvider)
+          .downloadTemplateBytes(prefill: true);
+      await FileExportHelper.exportBytes(
+        bytes: data.bytes,
+        fileName: data.fileName,
+        mimeType:
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        subject: 'Шаблон лицевых счетов',
+      );
+    } catch (e) {
+      if (mounted) setState(() => _error = _errorText(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _selectPeriod() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedPeriod,
+      firstDate: DateTime(2020, 1, 1),
+      lastDate: DateTime(2032, 12, 31),
+      helpText: 'Выберите период (месяц)',
+    );
+    if (picked != null) {
+      setState(() {
+        _selectedPeriod = DateTime(picked.year, picked.month, 1);
+      });
+    }
+  }
+
+  String get _periodStr =>
+      '${_selectedPeriod.year}-${_selectedPeriod.month.toString().padLeft(2, '0')}-01';
+
+  bool get _supportsDryRun =>
+      !(_scenario == ImportScenario.gisExtraTemplates &&
+          _gisExtraKind == 'appeals');
+
+  Future<ImportExecutionResult?> _run({
+    required bool dryRun,
+    bool reconcileOnly = false,
+    ItemOverrides? overridesOverride,
+  }) async {
+    if (_files.isEmpty) {
+      setState(() => _error = 'Выберите файл для загрузки');
+      return null;
+    }
+    if (_scenario == ImportScenario.gisPortalBundle && _files.length > 3) {
+      setState(() => _error = 'За раз принимается не больше трёх файлов');
+      return null;
+    }
+    final activeOverrides = overridesOverride ?? _itemOverrides;
+    final policy = _currentPolicy.copyWith(
+      itemOverrides: activeOverrides.isNotEmpty ? activeOverrides : null,
+      clearItemOverrides: activeOverrides.isEmpty,
+    );
+
+    final hasOverrideHouseBoiler = activeOverrides.missingHouseActions.values
+        .any((a) => a.isCreate && a.boilerHouseId != null);
+
+    // Проверка требования котельной при автосоздании домов (вне dry_run / reconcileOnly).
+    if (!dryRun &&
+        !reconcileOnly &&
+        policy.missing.createMissingHouses &&
+        policy.missing.requireBoilerHouseForNewHouse &&
+        _selectedBoilerHouseId == null &&
+        policy.missing.houseBoilerMap.isEmpty &&
+        !hasOverrideHouseBoiler) {
+      setState(() {
+        _error = 'Для автосоздания отсутствующих домов выберите котельную';
+      });
+      return null;
+    }
+
+    if (_scenario == ImportScenario.gisExtraTemplates &&
+        _gisExtraKind == 'appeals' &&
+        _selectedBoilerHouseId == null) {
+      setState(() => _error = 'Для загрузки обращений выберите котельную');
+      return null;
+    }
+
+    // Подтверждение перед реальной записью при overwrite / автосоздании домов / replace.
+    if (!dryRun && !reconcileOnly) {
+      final confirmed = await _confirmApplyIfNeeded(policy);
+      if (!confirmed) return null;
+    }
+
+    setState(() {
+      _busy = true;
+      _busyDryRun = dryRun;
+      _busyReconcileOnly = reconcileOnly;
+      _uploadProgress = 0;
+      _error = null;
+    });
+
+    try {
+      final result = await ref.read(importCenterServiceProvider).execute(
+            scenario: _scenario,
+            files: _files.values.toList(),
+            policy: policy,
+            dryRun: dryRun,
+            boilerHouseId: _selectedBoilerHouseId,
+            forceLocationId: widget.lockedLocationId,
+            numberTemplate: _numberTemplate.text.trim().isEmpty
+                ? '{house}-{apt}'
+                : _numberTemplate.text.trim(),
+            jkuTemplate: _jkuTemplate.text.trim().isEmpty
+                ? null
+                : _jkuTemplate.text.trim(),
+            premisesType: _premisesType,
+            accountType: _accountType,
+            preferFileNumbers: _preferFileNumbers,
+            replaceExisting: _replaceExisting,
+            reconcile: true,
+            reconcileOnly: reconcileOnly,
+            gisExtraKind: _gisExtraKind,
+            xlsFile2: _xlsFile2,
+            periodDate: _periodStr,
+            tariffService: _tariffService,
+            tariffServiceOdn: _tariffServiceOdn,
+            onSendProgress: (sent, total) {
+              if (total > 0 && mounted) {
+                setState(() => _uploadProgress = sent / total);
+              }
+            },
+          );
+      if (!mounted) return result;
+      setState(() {
+        _result = result;
+        if (!dryRun && !reconcileOnly) {
+          _itemOverrides = const ItemOverrides();
+        }
+      });
+
+      if (!dryRun && !reconcileOnly) {
+        _loadOverview();
+      }
+      return result;
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      if (_scenario == ImportScenario.billingXls &&
+          data is Map<String, dynamic> &&
+          data['error_code'] == 'MISSING_DEPENDENCY') {
+        if (mounted) {
+          setState(() => _busy = false);
+          _showInstallDependencyDialog(
+            data['package_name']?.toString() ?? 'xlrd',
+          );
+        }
+        return null;
+      }
+      if (mounted) setState(() => _error = _errorText(e));
+      return null;
+    } catch (e) {
+      if (mounted) setState(() => _error = _errorText(e));
+      return null;
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyDryRun = false;
+          _busyReconcileOnly = false;
+        });
+      }
+    }
+  }
+
+  Future<bool> _confirmApplyIfNeeded(ImportUpdatePolicy policy) async {
+    final entities = _schema.entitiesForScenario(_scenario.scenarioTag);
+    final counts = policy.countModes(entities);
+    final hasOverwrite = counts.overwrite > 0;
+    final createsHouses = policy.missing.createMissingHouses;
+    final previewCreated = _result?.createdHouses ?? const <CreatedHouseItem>[];
+    final previewMissing = _result?.missingHouses ?? const <MissingHouseItem>[];
+
+    // Собираем список домов, которые создадутся при Apply.
+    final plannedNewHouses = <(String addr, String key, int? bhId)>[];
+    if (createsHouses) {
+      if (previewCreated.isNotEmpty) {
+        for (final h in previewCreated) {
+          final mapped = policy.missing.houseBoilerMap[h.addressKey] ??
+              h.boilerHouseId ??
+              _selectedBoilerHouseId;
+          plannedNewHouses.add((h.address, h.addressKey, mapped));
+        }
+      } else if (previewMissing.isNotEmpty) {
+        for (final m in previewMissing) {
+          final mapped = policy.missing.houseBoilerMap[m.addressKey] ??
+              _selectedBoilerHouseId;
+          plannedNewHouses.add((m.address, m.addressKey, mapped));
+        }
+      }
+    }
+
+    final needsConfirm = hasOverwrite ||
+        createsHouses ||
+        _replaceExisting ||
+        _scenario == ImportScenario.legacyMigration;
+    if (!needsConfirm) return true;
+
+    final distinctBoilers = plannedNewHouses.map((e) => e.$3).toSet();
+    final multiHouseSameBoiler =
+        plannedNewHouses.length > 1 && distinctBoilers.length <= 1;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        final orange = AppTheme.orange(ctx);
+        final red = AppTheme.red(ctx);
+        return AlertDialog(
+          key: const ValueKey('import_apply_confirm_dialog'),
+          title: const Text('Подтвердите запись в базу'),
+          content: SizedBox(
+            width: 480,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Сценарий: ${_scenario.title}',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  if (_replaceExisting)
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      margin: const EdgeInsets.only(bottom: 8),
+                      decoration: BoxDecoration(
+                        color: red.withAlpha(24),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: red.withAlpha(90)),
+                      ),
+                      child: Text(
+                        'Включена полная замена счетов домов из файла: отсутствующие в файле счета без платёжной истории будут удалены.',
+                        style: TextStyle(fontSize: 12, color: red),
+                      ),
+                    ),
+                  if (hasOverwrite)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        '• Полей в режиме «Перезаписать»: ${counts.overwrite}. Существующие значения этих реквизитов будут заменены данными из файла.',
+                        style: const TextStyle(fontSize: 12.5),
+                      ),
+                    ),
+                  if (createsHouses) ...[
+                    if (plannedNewHouses.length > 1)
+                      Container(
+                        key: const ValueKey('confirm_multi_house_warning'),
+                        padding: const EdgeInsets.all(10),
+                        margin: const EdgeInsets.only(bottom: 8),
+                        decoration: BoxDecoration(
+                          color: orange.withAlpha(28),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: orange.withAlpha(110)),
+                        ),
+                        child: Text(
+                          multiHouseSameBoiler
+                              ? 'Внимание: будет создано ${plannedNewHouses.length} новых домов, и ВСЕ они привяжутся к одной котельной (${_boilerName(distinctBoilers.firstOrNull)}). Если дома относятся к разным котельным — назначьте их в предпросмотре Dry-Run.'
+                              : 'Внимание: будет создано ${plannedNewHouses.length} новых домов. Проверьте привязку котельных ниже.',
+                          style: TextStyle(fontSize: 12, color: orange),
+                        ),
+                      ),
+                    if (plannedNewHouses.isNotEmpty) ...[
+                      const Text(
+                        'Создаваемые дома и их котельные:',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      for (final h in plannedNewHouses.take(20))
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 3),
+                          child: Text(
+                            '• ${h.$1} → ${_boilerName(h.$3)}',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      if (plannedNewHouses.length > 20)
+                        Text(
+                          '…и ещё ${plannedNewHouses.length - 20}',
+                          style: const TextStyle(fontSize: 11.5),
+                        ),
+                    ] else
+                      Text(
+                        '• Автосоздание отсутствующих домов включено (котельная по умолчанию: ${_boilerName(_selectedBoilerHouseId)}). Рекомендуется сначала нажать «Проверить без записи (Dry-Run)».',
+                        style: const TextStyle(fontSize: 12.5),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              key: const ValueKey('import_apply_confirm_btn'),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Применить'),
+            ),
+          ],
+        );
+      },
+    );
+    return ok == true;
+  }
+
+  Future<void> _showInstallDependencyDialog(String packageName) async {
+    final install = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Зависимость не установлена'),
+        content: Text(
+          'На сервере отсутствует библиотека "$packageName". Установить автоматически?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Установить'),
+          ),
+        ],
+      ),
+    );
+    if (install != true || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await ref.read(importXlsServiceProvider).installDependency(packageName);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Пакет "$packageName" установлен')),
+        );
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = _errorText(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _showXlsHistory() async {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        height: MediaQuery.of(ctx).size.height * 0.72,
+        decoration: BoxDecoration(
+          color: Theme.of(ctx).scaffoldBackgroundColor,
+          borderRadius: const BorderRadius.vertical(
+            top: Radius.circular(AppTheme.sheetCornerRadius),
+          ),
+        ),
+        child: FutureBuilder<List<XlsHistoryEntry>>(
+          future: ref.read(importXlsServiceProvider).getHistory(),
+          builder: (ctx, snap) {
+            final cs = Theme.of(ctx).colorScheme;
+            return Column(
+              children: [
+                const IosSheetHeader(
+                  title: 'История импортов',
+                  icon: Icons.history_rounded,
+                  iconColor: AppTheme.systemMint,
+                ),
+                Expanded(
+                  child: snap.connectionState == ConnectionState.waiting
+                      ? const Center(child: CircularProgressIndicator())
+                      : snap.hasError
+                          ? IosEmptyState(
+                              icon: Icons.error_outline_rounded,
+                              iconColor: AppTheme.red(ctx),
+                              title: 'Ошибка загрузки',
+                              subtitle: '${snap.error}',
+                            )
+                          : Builder(
+                              builder: (_) {
+                                final items = snap.data ?? const [];
+                                if (items.isEmpty) {
+                                  return const IosEmptyState(
+                                    icon: Icons.history_rounded,
+                                    iconColor: AppTheme.systemMint,
+                                    title: 'Импортов ещё не было',
+                                  );
+                                }
+                                return ListView.separated(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(16, 10, 16, 20),
+                                  itemCount: items.length,
+                                  separatorBuilder: (_, _) =>
+                                      const SizedBox(height: 8),
+                                  itemBuilder: (_, i) {
+                                    final row = items[i];
+                                    final updated = row.lastUpdated;
+                                    final updatedShort = updated != null &&
+                                            updated.length >= 16
+                                        ? updated
+                                            .substring(0, 16)
+                                            .replaceFirst('T', ' ')
+                                        : (updated ?? '');
+                                    return IosGlassCard(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 12, vertical: 10),
+                                      child: Row(
+                                        children: [
+                                          const IosSquircleIcon(
+                                            icon: Icons.description_outlined,
+                                            color: AppTheme.systemMint,
+                                            size: 34,
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  row.importSource,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 14,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: cs.onSurface,
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  'Период: ${row.periodDate}${updatedShort.isNotEmpty ? ' · $updatedShort' : ''}',
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    color: cs.onSurface
+                                                        .withAlpha(140),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          IosStatusPill(
+                                            label: '${row.documentsCount} док.',
+                                            color: AppTheme.accent(ctx),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  },
+                                );
+                              },
+                            ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  String _errorText(Object e) {
+    if (e is DioException) {
+      final data = e.response?.data;
+      if (data is Map && data['detail'] != null) {
+        final detail = data['detail'];
+        if (detail is List) {
+          return detail
+              .map((item) => item is Map ? '${item['msg'] ?? item}' : '$item')
+              .join('; ');
+        }
+        return '$detail';
+      }
+      return e.message ?? 'Ошибка сети';
+    }
+    return '$e';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final accent = AppTheme.accent(context);
+    final red = AppTheme.red(context);
+    final canDelete = _scenario == ImportScenario.accountsTable
+        ? ref
+            .watch(permissionStateProvider)
+            .hasPermission(PermissionKey.accountDelete)
+        : false;
+
+    final title = widget.customTitle ?? 'Центр импорта данных';
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(title),
+        actions: [
+          if (_scenario == ImportScenario.billingXls)
+            IconButton(
+              tooltip: 'История импортов',
+              icon: const Icon(Icons.history_rounded),
+              onPressed: _showXlsHistory,
+            ),
+        ],
+      ),
+      body: Center(
+        child: IosAdaptiveBody(
+          child: ListView(
+            controller: _scrollController,
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+            children: [
+              if (_overview != null) ...[
+                _overviewBanner(_overview!, cs, accent),
+                const SizedBox(height: 12),
+              ],
+              if (!widget.lockedSingleScenario) ...[
+                _stepPipelineBar(cs, accent),
+                const SizedBox(height: 12),
+              ],
+              if (_scenario == ImportScenario.accountsTable ||
+                  _scenario == ImportScenario.gisAccountsTemplate) ...[
+                _step2ModeSwitch(),
+                const SizedBox(height: 12),
+              ],
+              if (!widget.lockedSingleScenario &&
+                  (_scenario == ImportScenario.gisPortalBundle ||
+                      _scenario == ImportScenario.gisExtraTemplates)) ...[
+                _step3ModeSwitch(),
+                const SizedBox(height: 12),
+              ],
+              _scenarioIntroCard(cs, accent),
+              const SizedBox(height: 12),
+              _filePickerCard(cs, accent),
+              if (_scenario == ImportScenario.billingXls) ...[
+                const SizedBox(height: 12),
+                _xlsOptionsCard(cs, accent),
+              ],
+              if (_scenario == ImportScenario.accountsTable) ...[
+                const SizedBox(height: 12),
+                _accountsTableOptionsCard(cs, accent, canDelete),
+              ],
+              if (_scenario == ImportScenario.gisExtraTemplates) ...[
+                const SizedBox(height: 12),
+                _gisExtraKindCard(cs),
+              ],
+              if (_scenario == ImportScenario.legacyMigration &&
+                  _dumpPreview != null) ...[
+                const SizedBox(height: 12),
+                _dumpPreviewCard(_dumpPreview!, cs, accent),
+              ],
+              if (_showMissingHouseCard) ...[
+                const SizedBox(height: 12),
+                MissingHousePolicyCard(
+                  missing: _currentPolicy.missing,
+                  boilerHouses: _boilerHouses,
+                  defaultBoilerHouseId: _selectedBoilerHouseId,
+                  enabled: !_busy,
+                  showCreateHousesToggle: true,
+                  showCreateAccountsToggle:
+                      _scenario == ImportScenario.mkdTemplate ||
+                          _scenario == ImportScenario.gisPortalBundle,
+                  createAccountsTitle: _scenario == ImportScenario.mkdTemplate
+                      ? 'Создавать помещения МКД как лицевые счета'
+                      : 'Создавать отсутствующие лицевые счета',
+                  createAccountsSubtitle: _scenario ==
+                          ImportScenario.mkdTemplate
+                      ? 'Выключено по умолчанию, чтобы не плодить ЛС без номера до Шага 2'
+                      : 'По умолчанию выключено — портал только обогащает существующие счета',
+                  onMissingChanged: (m) => _setPolicy(
+                    _currentPolicy.copyWith(missing: m),
+                  ),
+                  onDefaultBoilerHouseChanged: (bhId) =>
+                      setState(() => _selectedBoilerHouseId = bhId),
+                ),
+              ],
+              if (_showPolicyMatrix) ...[
+                const SizedBox(height: 12),
+                FieldUpdatePolicyCard(
+                  schema: _schema,
+                  scenarioTag: _scenario.scenarioTag,
+                  policy: _currentPolicy,
+                  savedProfiles: _currentProfiles,
+                  enabled: !_busy && !_replaceExisting,
+                  onChanged: _setPolicy,
+                  onSaveProfile: (name) async {
+                    final storage = ref.read(importPolicyStorageProvider);
+                    await storage.saveProfile(
+                      name: name,
+                      scenarioTag: _scenario.scenarioTag,
+                      policy: _currentPolicy,
+                    );
+                    await _loadSavedForScenario(_scenario);
+                  },
+                  onDeleteProfile: (id) async {
+                    final storage = ref.read(importPolicyStorageProvider);
+                    await storage.deleteProfile(id);
+                    await _loadSavedForScenario(_scenario);
+                  },
+                ),
+              ],
+              if (_busy && _uploadProgress > 0 && _uploadProgress < 1) ...[
+                const SizedBox(height: 12),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(value: _uploadProgress),
+                ),
+              ],
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                IosGlassCard(
+                  tintColor: red,
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.error_outline_rounded, color: red, size: 20),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _error!,
+                          style: TextStyle(fontSize: 13, color: red),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (_result != null) ...[
+                const SizedBox(height: 14),
+                _resultCard(_result!, cs),
+                if (_result!.hasInteractivePreview) ...[
+                  const SizedBox(height: 14),
+                  ImportPreviewManager(
+                    result: _result!,
+                    overrides: _itemOverrides,
+                    boilerHouses: _boilerHouses,
+                    defaultBoilerHouseId: _selectedBoilerHouseId,
+                    busy: _busy,
+                    busyRecalculate: _busy && _busyDryRun,
+                    onOverridesChanged: (next) =>
+                        setState(() => _itemOverrides = next),
+                    onRecalculatePreview: () => _run(dryRun: true),
+                    onApply: () => _run(dryRun: false),
+                    onOpenFullScreen: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => ImportPreviewFullScreenPage(
+                          title: _scenario.title,
+                          initialResult: _result!,
+                          initialOverrides: _itemOverrides,
+                          boilerHouses: _boilerHouses,
+                          defaultBoilerHouseId: _selectedBoilerHouseId,
+                          onOverridesChanged: (next) {
+                            if (mounted) setState(() => _itemOverrides = next);
+                          },
+                          onRecalculatePreview: (ovr) {
+                            if (mounted) setState(() => _itemOverrides = ovr);
+                            return _run(dryRun: true, overridesOverride: ovr);
+                          },
+                          onApply: (ovr) async {
+                            if (mounted) setState(() => _itemOverrides = ovr);
+                            await _run(dryRun: false, overridesOverride: ovr);
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+              const SizedBox(height: 18),
+              _actionButtons(cs, accent),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  bool get _showMissingHouseCard =>
+      _scenario != ImportScenario.gisExtraTemplates &&
+      widget.lockedLocationId == null;
+
+  bool get _showPolicyMatrix =>
+      !(_scenario == ImportScenario.gisExtraTemplates &&
+          _gisExtraKind == 'appeals');
+
+  Widget _overviewBanner(
+    ImportOverviewStats stats,
+    ColorScheme cs,
+    Color accent,
+  ) {
+    final orange = AppTheme.orange(context);
+    final green = AppTheme.green(context);
+    return IosGlassCard(
+      key: const ValueKey('import_overview_banner'),
+      tintColor: stats.housesTotal == 0 ? orange : accent,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              IosStatusPill(
+                label: 'Домов: ${stats.housesTotal} (котельных: ${stats.housesWithBoiler})',
+                color: stats.housesTotal > 0 ? accent : orange,
+              ),
+              IosStatusPill(
+                label: 'ЛС: ${stats.accountsTotal} (ЕЛС: ${stats.accountsWithEls})',
+                color: stats.accountsTotal > 0 ? green : orange,
+              ),
+              if (stats.lastXlsPeriod != null)
+                IosStatusPill(
+                  label: 'XLS: ${stats.lastXlsPeriod}',
+                  color: AppTheme.systemIndigo,
+                ),
+            ],
+          ),
+          if (stats.housesTotal == 0) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Справочник МКД пуст — начните с Шага 1, чтобы ЛС и XLS привязались к домам без дублей.',
+              style: TextStyle(fontSize: 11.5, color: orange),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _stepPipelineBar(ColorScheme cs, Color accent) {
+    const steps = <(int, String, ImportScenario)>[
+      (0, '1. МКД', ImportScenario.mkdTemplate),
+      (1, '2. ЛС', ImportScenario.accountsTable),
+      (2, '3. ГИС Портал', ImportScenario.gisPortalBundle),
+      (3, '4. XLS', ImportScenario.billingXls),
+      (4, 'Миграция БД', ImportScenario.legacyMigration),
+    ];
+    final currentStep = _scenario.stepIndex;
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (final step in steps)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: ChoiceChip(
+                key: ValueKey('import_step_${step.$1}'),
+                selected: currentStep == step.$1,
+                label: Text(step.$2, style: const TextStyle(fontSize: 12.5)),
+                onSelected: _busy ? null : (_) => _switchScenario(step.$3),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _step2ModeSwitch() {
+    return SegmentedButton<ImportScenario>(
+      segments: const [
+        ButtonSegment(
+          value: ImportScenario.accountsTable,
+          label: Text('Таблица квартир (Excel)'),
+          icon: Icon(Icons.table_chart_outlined, size: 17),
+        ),
+        ButtonSegment(
+          value: ImportScenario.gisAccountsTemplate,
+          label: Text('Шаблон ЛС ГИС'),
+          icon: Icon(Icons.account_balance_outlined, size: 17),
+        ),
+      ],
+      selected: {_scenario},
+      onSelectionChanged: (s) => _switchScenario(s.first),
+    );
+  }
+
+  Widget _step3ModeSwitch() {
+    return SegmentedButton<ImportScenario>(
+      segments: const [
+        ButtonSegment(
+          value: ImportScenario.gisPortalBundle,
+          label: Text('Выгрузки ЛК + сверка'),
+          icon: Icon(Icons.sync_alt_rounded, size: 17),
+        ),
+        ButtonSegment(
+          value: ImportScenario.gisExtraTemplates,
+          label: Text('ПД / Квитир. / Извещения'),
+          icon: Icon(Icons.receipt_long_outlined, size: 17),
+        ),
+      ],
+      selected: {_scenario},
+      onSelectionChanged: (s) => _switchScenario(s.first),
+    );
+  }
+
+  Widget _scenarioIntroCard(ColorScheme cs, Color accent) {
+    final desc = switch (_scenario) {
+      ImportScenario.mkdTemplate =>
+        'Шаг 1. Загрузите шаблон «Сведения о МКД» ГИС ЖКХ: обновит ФИАС, кадастр, площади, этажи, подъезды и лифты.',
+      ImportScenario.accountsTable =>
+        'Шаг 2. Загрузка лицевых счетов из Excel-таблицы квартир. Привязка идёт к существующим домам из Шага 1.',
+      ImportScenario.gisAccountsTemplate =>
+        'Шаг 2. Загрузка шаблона «Лицевые счета» ГИС ЖКХ (Основные сведения, Помещения, Основания). Без сиротских ЛС при выключенном автосоздании домов.',
+      ImportScenario.gisPortalBundle =>
+        'Шаг 3. Приложите до 3 выгрузок ЛК ГИС ЖКХ (ОЖФ, ЕЛС, Экспорт ЛС). Обогатит базу по выбранной политике и создаст двусторонние сверки домов и ЛС.',
+      ImportScenario.gisExtraTemplates =>
+        'Шаг 3. Догрузка шаблонов ПД, квитирования, извещений об оплате и обращений ГИС ЖКХ.',
+      ImportScenario.billingXls =>
+        'Шаг 4. Регулярный импорт биллинга XLS/XLSX (baosna + 2BD9GISTOODN). По умолчанию выбран пресет «Биллинг без порчи ГИС»: ПД обновляются на месте без потери идентификаторов ГИС.',
+      ImportScenario.legacyMigration =>
+        'Разовый перенос данных из выгрузки прежней системы (boilerhouses.json / TeploserviceDump_*.zip) с нормализованным поиском домов без дублей.',
+    };
+    return IosGlassCard(
+      tintColor: accent,
+      padding: const EdgeInsets.all(13),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          IosSquircleIcon(icon: Icons.info_outline_rounded, color: accent, size: 30),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              desc,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.38,
+                color: cs.onSurface.withAlpha(200),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _filePickerCard(ColorScheme cs, Color accent) {
+    final extHint = _allowedExtensions.map((e) => '.$e').join(' / ');
+    final isBundle = _scenario == ImportScenario.gisPortalBundle;
+
+    return IosGlassCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const ValueKey('import_pick_file_btn'),
+                  onPressed: _busy ? null : _pickFiles,
+                  icon: const Icon(Icons.attach_file_rounded),
+                  label: Text(
+                    _files.isEmpty
+                        ? 'Выбрать файл ($extHint)'
+                        : (isBundle
+                            ? 'Добавить файл (выбрано ${_files.length}/3)'
+                            : 'Заменить файл'),
+                  ),
+                ),
+              ),
+              if (_scenario == ImportScenario.accountsTable) ...[
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : _downloadAccountsTemplate,
+                  icon: const Icon(Icons.download_rounded, size: 18),
+                  label: const Text('Шаблон'),
+                ),
+              ],
+            ],
+          ),
+          if (_files.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            for (final entry in _files.entries)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  children: [
+                    Icon(Icons.description_outlined, size: 18, color: accent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        entry.value.name,
+                        style: const TextStyle(fontSize: 13),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IosCircleIconButton(
+                      icon: Icons.close_rounded,
+                      size: 28,
+                      iconSize: 15,
+                      tooltip: 'Убрать',
+                      onPressed: _busy
+                          ? null
+                          : () => setState(() {
+                                _files.remove(entry.key);
+                                _result = null;
+                                _itemOverrides = const ItemOverrides();
+                              }),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+          if (_scenario == ImportScenario.billingXls) ...[
+            const Divider(height: 18),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _busy ? null : _pickXlsFile2,
+                    icon: const Icon(Icons.post_add_rounded, size: 18),
+                    label: Text(
+                      _xlsFile2 == null
+                          ? 'Второй файл 2BD9GISTOODN (необязательно)'
+                          : _xlsFile2!.name,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+                if (_xlsFile2 != null) ...[
+                  const SizedBox(width: 6),
+                  IosCircleIconButton(
+                    icon: Icons.close_rounded,
+                    size: 30,
+                    iconSize: 16,
+                    tooltip: 'Убрать второй файл',
+                    onPressed: _busy
+                        ? null
+                        : () => setState(() => _xlsFile2 = null),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _xlsOptionsCard(ColorScheme cs, Color accent) {
+    return IosGlassCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Период начислений: $_periodStr',
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: _busy ? null : _selectPeriod,
+                icon: const Icon(Icons.calendar_month_rounded, size: 17),
+                label: const Text('Выбрать'),
+              ),
+            ],
+          ),
+          if (_xlsFile2 != null) ...[
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              initialValue: _tariffService,
+              decoration: const InputDecoration(
+                labelText: 'Услуга для колонки «tarif» (2BD9)',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              items: _tariffItems,
+              onChanged: _busy
+                  ? null
+                  : (v) => setState(() => _tariffService = v ?? 'auto'),
+            ),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              initialValue: _tariffServiceOdn,
+              decoration: const InputDecoration(
+                labelText: 'Услуга для колонки «tarif_odn» (2BD9)',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              items: _tariffItems,
+              onChanged: _busy
+                  ? null
+                  : (v) => setState(() => _tariffServiceOdn = v ?? 'auto'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _accountsTableOptionsCard(
+    ColorScheme cs,
+    Color accent,
+    bool canDelete,
+  ) {
+    final orange = AppTheme.orange(context);
+    return IosGlassCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: _numberTemplate,
+            enabled: !_busy,
+            decoration: const InputDecoration(
+              labelText: 'Шаблон номера ЛС (для строк без номера)',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _jkuTemplate,
+            enabled: !_busy,
+            decoration: const InputDecoration(
+              labelText: 'Шаблон ЖКУ (оставьте пустым, чтобы не генерировать)',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 10),
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            value: _preferFileNumbers,
+            onChanged:
+                _busy ? null : (v) => setState(() => _preferFileNumbers = v),
+            title: const Text('Брать номера ЛС/ЖКУ из файла при наличии',
+                style: TextStyle(fontSize: 13)),
+          ),
+          if (canDelete)
+            SwitchListTile.adaptive(
+              key: const ValueKey('import_accounts_replace_switch'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: _replaceExisting,
+              onChanged:
+                  _busy ? null : (v) => setState(() => _replaceExisting = v),
+              title: Text(
+                'Заменить ранее загруженные счета домов из файла',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: _replaceExisting ? orange : cs.onSurface,
+                ),
+              ),
+              subtitle: const Text(
+                'Требует право account.delete. Счета с платежами не удаляются, ГИС-поля сохраняются.',
+                style: TextStyle(fontSize: 11),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _gisExtraKindCard(ColorScheme cs) {
+    return IosGlassCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          DropdownButtonFormField<String>(
+            initialValue: _gisExtraKind,
+            decoration: const InputDecoration(
+              labelText: 'Тип шаблона ГИС ЖКХ',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+            items: [
+              for (final k in _gisExtraKinds)
+                DropdownMenuItem(value: k.$1, child: Text(k.$2)),
+            ],
+            onChanged: _busy
+                ? null
+                : (v) {
+                    if (v != null) {
+                      setState(() {
+                        _gisExtraKind = v;
+                        _result = null;
+                        _itemOverrides = const ItemOverrides();
+                        _error = null;
+                      });
+                    }
+                  },
+          ),
+          if (_gisExtraKind == 'appeals') ...[
+            const SizedBox(height: 10),
+            DropdownButtonFormField<int?>(
+              initialValue: _boilerHouses.any((b) => b.id == _selectedBoilerHouseId)
+                  ? _selectedBoilerHouseId
+                  : null,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: 'Котельная для новых обращений *',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              items: [
+                const DropdownMenuItem<int?>(
+                  value: null,
+                  child: Text('— Выберите котельную —'),
+                ),
+                for (final bh in _boilerHouses)
+                  DropdownMenuItem<int?>(
+                    value: bh.id,
+                    child: Text(bh.name, overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              onChanged: _busy
+                  ? null
+                  : (v) => setState(() => _selectedBoilerHouseId = v),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _dumpPreviewCard(
+    ImportPreview preview,
+    ColorScheme cs,
+    Color accent,
+  ) {
+    return IosGlassCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  preview.formatRu,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              IosStatusPill(label: '${preview.totalRecords} зап.', color: accent),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final e in preview.entities.entries.where((x) => x.value > 0))
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(
+                    '${ImportEntityResult(name: e.key, created: 0, updated: 0, skipped: 0).nameRu}: ${e.value}',
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _actionButtons(ColorScheme cs, Color accent) {
+    final isBundle = _scenario == ImportScenario.gisPortalBundle;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_supportsDryRun) ...[
+          SizedBox(
+            height: 46,
+            child: OutlinedButton.icon(
+              key: const ValueKey('import_center_dry_run_btn'),
+              onPressed: _busy ? null : () => _run(dryRun: true),
+              icon: (_busy && _busyDryRun)
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.fact_check_outlined),
+              label: Text(
+                (_busy && _busyDryRun)
+                    ? 'Проверяю файл без записи…'
+                    : 'Проверить без записи (Dry-Run)',
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
+        SizedBox(
+          height: 50,
+          child: FilledButton.icon(
+            key: ValueKey(
+              isBundle ? 'gis_transfer_run_btn' : 'import_center_apply_btn',
+            ),
+            onPressed: _busy ? null : () => _run(dryRun: false),
+            icon: (_busy && !_busyDryRun && !_busyReconcileOnly)
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : Icon(
+                    isBundle
+                        ? Icons.sync_alt_rounded
+                        : Icons.cloud_upload_rounded,
+                  ),
+            label: Text(
+              (_busy && !_busyDryRun && !_busyReconcileOnly)
+                  ? (isBundle ? 'Переношу и сверяю…' : 'Выполняю загрузку…')
+                  : (isBundle
+                      ? 'Выполнить перенос и сверку'
+                      : 'Применить загрузку'),
+            ),
+          ),
+        ),
+        if (isBundle) ...[
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 46,
+            child: OutlinedButton.icon(
+              key: const ValueKey('gis_transfer_reconcile_only_btn'),
+              onPressed:
+                  _busy ? null : () => _run(dryRun: false, reconcileOnly: true),
+              icon: (_busy && _busyReconcileOnly)
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.compare_arrows_rounded),
+              label: Text(
+                (_busy && _busyReconcileOnly)
+                    ? 'Сверяю с базой…'
+                    : 'Только сверить с базой (без изменения БД)',
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _resultCard(ImportExecutionResult res, ColorScheme cs) {
+    final green = AppTheme.green(context);
+    final accent = AppTheme.accent(context);
+    final orange = AppTheme.orange(context);
+    final red = AppTheme.red(context);
+
+    final headerColor = res.reconcileOnly
+        ? accent
+        : (res.dryRun ? AppTheme.systemIndigo : green);
+    final headerText = res.reconcileOnly
+        ? 'Сверка с ГИС ЖКХ готова (БД не изменялась)'
+        : (res.dryRun
+            ? 'Предпросмотр Dry-Run (БД не изменялась)'
+            : 'Загрузка успешно выполнена');
+
+    final multiHouseWarning = res.createdHouses.length > 1;
+    final createdBoilerIds = res.createdHouses
+        .map(
+          (h) =>
+              _currentPolicy.missing.houseBoilerMap[h.addressKey] ??
+              h.boilerHouseId ??
+              _selectedBoilerHouseId,
+        )
+        .toSet();
+    final sameBoilerForAll = multiHouseWarning && createdBoilerIds.length <= 1;
+
+    return IosGlassCard(
+      key: const ValueKey('import_result_card'),
+      tintColor: headerColor,
+      padding: const EdgeInsets.all(15),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              IosSquircleIcon(
+                icon: res.reconcileOnly
+                    ? Icons.compare_arrows_rounded
+                    : (res.dryRun
+                        ? Icons.fact_check_rounded
+                        : Icons.check_circle_rounded),
+                color: headerColor,
+                size: 32,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  headerText,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: headerColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (!res.reconcileOnly) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                IosStatusPill(
+                  label:
+                      '${res.dryRun ? 'Будет создано' : 'Создано'}: ${res.created}',
+                  color: green,
+                ),
+                IosStatusPill(
+                  label:
+                      '${res.dryRun ? 'Будет обновлено' : 'Обновлено'}: ${res.updated}',
+                  color: accent,
+                ),
+                if (res.skipped > 0)
+                  IosStatusPill(
+                    label: 'Пропущено: ${res.skipped}',
+                    color: orange,
+                  ),
+                if (res.deleted > 0)
+                  IosStatusPill(
+                    label:
+                        '${res.dryRun ? 'Будет удалено' : 'Удалено'}: ${res.deleted}',
+                    color: red,
+                  ),
+              ],
+            ),
+          ],
+
+          // Отсутствующие дома (при create_missing_houses=False)
+          if (res.missingHouses.isNotEmpty) ...[
+            const Divider(height: 22),
+            Container(
+              key: const ValueKey('import_missing_houses_card'),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: orange.withAlpha(24),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: orange.withAlpha(100)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.apartment_rounded, size: 18, color: orange),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Отсутствующие дома в базе (${res.missingHouses.length})',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: orange,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Строки этих домов пропущены. Сначала загрузите МКД на Шаге 1 или включите автосоздание и назначьте котельную каждому дому:',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: cs.onSurface.withAlpha(175),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  for (final m in res.missingHouses.take(20))
+                    _houseBoilerOverrideRow(
+                      address: m.address,
+                      addressKey: m.addressKey,
+                      rowsCount: m.rowsCount,
+                      currentBoilerId:
+                          _currentPolicy.missing.houseBoilerMap[m.addressKey] ??
+                              _selectedBoilerHouseId,
+                      keyPrefix: 'missing_house_boiler',
+                    ),
+                  if (!widget.lockedSingleScenario) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        FilledButton.tonalIcon(
+                          key: const ValueKey('jump_to_step1_mkd_btn'),
+                          onPressed: () =>
+                              _switchScenario(ImportScenario.mkdTemplate),
+                          icon: const Icon(Icons.arrow_back_rounded, size: 16),
+                          label: const Text('Перейти к Шагу 1 (МКД)'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+
+          // Создаваемые / созданные дома + предупреждение при >1 новом доме + per-house котельная
+          if (res.createdHouses.isNotEmpty) ...[
+            const Divider(height: 22),
+            Container(
+              key: const ValueKey('import_created_houses_card'),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: accent.withAlpha(20),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: accent.withAlpha(90)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${res.dryRun ? 'Будут созданы новые дома' : 'Созданы новые дома'} (${res.createdHouses.length})',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: accent,
+                    ),
+                  ),
+                  if (multiHouseWarning) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      key: const ValueKey('multi_house_boiler_warning'),
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: orange.withAlpha(28),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(Icons.warning_amber_rounded,
+                              size: 16, color: orange),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              sameBoilerForAll
+                                  ? 'Все ${res.createdHouses.length} новых дома привяжутся к одной котельной (${_boilerName(createdBoilerIds.firstOrNull)}). Вы можете указать свою котельную для каждого дома ниже перед нажатием «Применить загрузку».'
+                                  : 'Будет создано ${res.createdHouses.length} новых домов. Проверьте назначение котельной для каждого дома ниже.',
+                              style: TextStyle(fontSize: 11.5, color: orange),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  for (final h in res.createdHouses.take(20))
+                    _houseBoilerOverrideRow(
+                      address: h.address,
+                      addressKey: h.addressKey,
+                      rowsCount: h.rowsCount,
+                      currentBoilerId:
+                          _currentPolicy.missing.houseBoilerMap[h.addressKey] ??
+                              h.boilerHouseId ??
+                              _selectedBoilerHouseId,
+                      keyPrefix: 'created_house_boiler',
+                      readOnly: !res.dryRun,
+                      fallbackName: h.boilerHouseName,
+                    ),
+                ],
+              ),
+            ),
+          ],
+
+          // Неоднозначные адреса
+          if (res.ambiguousHouses.isNotEmpty) ...[
+            const Divider(height: 20),
+            Text(
+              'Неоднозначные адреса (${res.ambiguousHouses.length}) — дубли НЕ созданы',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: orange,
+              ),
+            ),
+            const SizedBox(height: 4),
+            for (final a in res.ambiguousHouses.take(15))
+              Text(
+                '• ${a.address} (${a.rowsCount} стр.) → кандидаты: ${a.candidates.join(', ')}',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: cs.onSurface.withAlpha(190),
+                ),
+              ),
+          ],
+
+          // Коллизии уникальных ключей
+          if (res.keyCollisions.isNotEmpty) ...[
+            const Divider(height: 20),
+            Text(
+              'Коллизии уникальных ключей (${res.keyCollisions.length}) — поля пропущены без ошибки',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: orange,
+              ),
+            ),
+            const SizedBox(height: 4),
+            for (final c in res.keyCollisions.take(15))
+              Text(
+                '• ${c.warning.isNotEmpty ? c.warning : '${c.field}: ${c.value}'}',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: cs.onSurface.withAlpha(190),
+                ),
+              ),
+          ],
+
+          // Детализация обновлённых и пропущенных полей
+          if (res.byFieldUpdated.isNotEmpty) ...[
+            const Divider(height: 20),
+            Text(
+              res.dryRun ? 'Какие поля обновятся' : 'Обновлённые поля',
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final e in res.byFieldUpdated.entries.take(24))
+                  Chip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(
+                      '${_schema.fieldLabel(e.key)}: ${e.value}',
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          if (res.byFieldSkipped.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Защищено политикой (пропущено):',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: cs.onSurface.withAlpha(160),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final e in res.byFieldSkipped.entries.take(18))
+                  Chip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(
+                      '${_schema.fieldLabel(e.key)}: ${e.value}',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+
+          // Сессии сверки ГИС ЖКХ
+          if (res.reconciliationSessions.isNotEmpty) ...[
+            const Divider(height: 22),
+            const Text(
+              'Сверки в «Сравнение адресов»',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 8),
+            for (final sess in res.reconciliationSessions)
+              _reconciliationSessionTile(sess, cs, accent, green, orange, red),
+          ],
+
+          if (res.warnings.isNotEmpty) ...[
+            const Divider(height: 20),
+            CopyableReasons(
+              title: 'Замечания (${res.warningsTotal})',
+              items: res.warnings,
+              total: res.warningsTotal,
+            ),
+          ],
+          if (res.errors.isNotEmpty) ...[
+            const Divider(height: 20),
+            CopyableReasons(
+              title: 'Ошибки (${res.errors.length})',
+              items: res.errors,
+            ),
+          ],
+
+          // Переход к следующему шагу после успешного Apply
+          if (!res.dryRun &&
+              !res.reconcileOnly &&
+              !widget.lockedSingleScenario &&
+              _nextScenario != null) ...[
+            const Divider(height: 22),
+            Align(
+              alignment: Alignment.centerRight,
+              child: FilledButton.tonalIcon(
+                onPressed: () => _switchScenario(_nextScenario!),
+                icon: const Icon(Icons.arrow_forward_rounded, size: 17),
+                label: Text('Далее: ${_nextScenario!.title}'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  ImportScenario? get _nextScenario => switch (_scenario) {
+        ImportScenario.mkdTemplate => ImportScenario.accountsTable,
+        ImportScenario.accountsTable ||
+        ImportScenario.gisAccountsTemplate =>
+          ImportScenario.gisPortalBundle,
+        ImportScenario.gisPortalBundle => ImportScenario.billingXls,
+        _ => null,
+      };
+
+  Widget _houseBoilerOverrideRow({
+    required String address,
+    required String addressKey,
+    required int rowsCount,
+    required int? currentBoilerId,
+    required String keyPrefix,
+    bool readOnly = false,
+    String? fallbackName,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final hasValid = _boilerHouses.any((b) => b.id == currentBoilerId);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '• $address ($rowsCount стр.)',
+            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 4),
+          if (readOnly || _boilerHouses.isEmpty)
+            Text(
+              '  Котельная: ${fallbackName ?? _boilerName(currentBoilerId)}',
+              style: TextStyle(
+                fontSize: 11.5,
+                color: cs.onSurface.withAlpha(160),
+              ),
+            )
+          else
+            DropdownButtonFormField<int?>(
+              key: ValueKey('${keyPrefix}_$addressKey'),
+              initialValue: hasValid ? currentBoilerId : null,
+              isExpanded: true,
+              decoration: InputDecoration(
+                isDense: true,
+                labelText: 'Котельная для этого дома',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              ),
+              items: [
+                const DropdownMenuItem<int?>(
+                  value: null,
+                  child: Text('— По умолчанию —'),
+                ),
+                for (final bh in _boilerHouses)
+                  DropdownMenuItem<int?>(
+                    value: bh.id,
+                    child: Text(bh.name, overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              onChanged: _busy
+                  ? null
+                  : (bhId) {
+                      _setPolicy(
+                        _currentPolicy.copyWith(
+                          missing: _currentPolicy.missing.withHouseBoiler(
+                            addressKey,
+                            bhId,
+                          ),
+                        ),
+                        persist: false,
+                      );
+                    },
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _reconciliationSessionTile(
+    Map<String, dynamic> sess,
+    ColorScheme cs,
+    Color accent,
+    Color green,
+    Color orange,
+    Color red,
+  ) {
+    final sid = (sess['session_id'] ?? '').toString();
+    final isAccounts = sess['entity_type'] == 'accounts';
+    final title = (sess['title'] ??
+            (isAccounts
+                ? 'ГИС ЖКХ ↔ База: Лицевые счета'
+                : 'ГИС ЖКХ ↔ База: Дома'))
+        .toString();
+    final stats =
+        (sess['stats'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final auto = (stats['auto'] as num?)?.toInt() ?? 0;
+    final notInDb = (stats['not_found'] as num?)?.toInt() ?? 0;
+    final notInGis = (stats['unmatched_reference'] as num?)?.toInt() ?? 0;
+
+    return Container(
+      key: ValueKey('gis_rec_session_${sess['entity_type']}'),
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: cs.surface.withAlpha(155),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: cs.outlineVariant.withAlpha(110)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    IosStatusPill(label: 'Совпало: $auto', color: green),
+                    IosStatusPill(label: 'Нет в Базе: $notInDb', color: red),
+                    IosStatusPill(label: 'Нет в ГИС: $notInGis', color: orange),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if (sid.isNotEmpty)
+            FilledButton.tonalIcon(
+              key: ValueKey('open_gis_rec_${sess['entity_type']}_btn'),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => AddressCompareScreen(initialSessionId: sid),
+                ),
+              ),
+              icon: const Icon(Icons.open_in_new_rounded, size: 15),
+              label: const Text('Открыть'),
+            ),
+        ],
+      ),
+    );
+  }
+}

@@ -1,0 +1,406 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:teploservice_flutter/models/api_models.dart';
+import 'package:teploservice_flutter/models/import_policy_models.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
+import 'package:teploservice_flutter/models/user_role.dart';
+import 'package:teploservice_flutter/providers/pending_count_provider.dart';
+import 'package:teploservice_flutter/providers/theme_provider.dart';
+import 'package:teploservice_flutter/screens/import_center/import_center_screen.dart';
+import 'package:teploservice_flutter/screens/settings_screen.dart';
+import 'package:teploservice_flutter/services/auth_service.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/device_id_service.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/secure_storage_service.dart';
+import 'package:teploservice_flutter/utils/app_theme.dart';
+import 'package:teploservice_flutter/utils/upload_file.dart';
+
+class _CenterAdapter implements HttpClientAdapter {
+  final List<RequestOptions> requests = [];
+  final Map<String, Object? Function(RequestOptions)> handlers = {};
+
+  void on(String method, String path, Object? Function(RequestOptions) fn) {
+    handlers['$method $path'] = fn;
+  }
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options);
+    if (requestStream != null) {
+      await requestStream.drain<void>();
+    }
+    final key = '${options.method} ${options.path}';
+    final fn = handlers[key];
+    final body = fn != null ? fn(options) : const <String, dynamic>{};
+    return ResponseBody.fromBytes(
+      utf8.encode(jsonEncode(body)),
+      200,
+      headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _FixedPermissions extends PermissionStateNotifier {
+  final PermissionSnapshot _snap;
+  _FixedPermissions(this._snap);
+  @override
+  PermissionSnapshot build() => _snap;
+}
+
+class _FakeAuthService extends AuthService {
+  _FakeAuthService()
+      : super(
+          Dio(),
+          SecureStorageService(),
+          DeviceIdService(SecureStorageService()),
+        );
+
+  @override
+  Future<APIUserResponse> getCurrentUser() async => APIUserResponse(
+        id: 1,
+        username: 'operator',
+        email: 'op@teplo.ru',
+        lastName: 'Иванов',
+        firstName: 'Иван',
+        role: UserRole.admin,
+        isActive: true,
+        createdAt: '2026-01-01T00:00:00Z',
+      );
+}
+
+class _DarkTheme extends ThemeController {
+  @override
+  ThemePreference build() => ThemePreference.dark;
+}
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  Widget wrapApp(
+    _CenterAdapter adapter,
+    Widget child, {
+    PermissionSnapshot? perms,
+  }) {
+    final dio = Dio(BaseOptions(baseUrl: 'https://test.local/api/v1'));
+    dio.httpClientAdapter = adapter;
+    return ProviderScope(
+      overrides: [
+        dioProvider.overrideWithValue(dio),
+        permissionStateProvider.overrideWith(
+          () => _FixedPermissions(
+            perms ??
+                const PermissionSnapshot(
+                  isLoaded: true,
+                  isAdmin: true,
+                  permissions: {
+                    PermissionKey.dataImport: true,
+                    PermissionKey.accountImport: true,
+                    PermissionKey.accountCreate: true,
+                    PermissionKey.accountDelete: true,
+                  },
+                ),
+          ),
+        ),
+      ],
+      child: MaterialApp(theme: AppTheme.darkTheme, home: child),
+    );
+  }
+
+  void setupBaseHandlers(
+    _CenterAdapter adapter, {
+    int housesTotal = 0,
+  }) {
+    adapter.on('GET', '/boiler-houses/', (_) => [
+          {'id': 1, 'address': 'Котельная №1 Север'},
+          {'id': 2, 'address': 'Котельная №2 Юг'},
+        ]);
+    adapter.on('GET', '/import/status-overview', (_) => {
+          'houses_total': housesTotal,
+          'houses_with_boiler': housesTotal,
+          'houses_with_fias': housesTotal,
+          'accounts_total': 10,
+          'accounts_with_location': 10,
+          'accounts_with_els': 8,
+          'accounts_with_jku': 9,
+          'last_xls_period': '2026-09-01',
+        });
+    adapter.on('GET', '/import/policy-schema', (_) => {
+          'catalog': const <String, dynamic>{},
+          'presets': const <dynamic>[],
+        });
+  }
+
+  testWidgets(
+      'Dry-Run shows missing houses and 1-click jump navigates to Step 1 (МКД)',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final adapter = _CenterAdapter();
+    setupBaseHandlers(adapter, housesTotal: 0);
+    adapter.on('POST', '/import/xls', (_) => {
+          'status': 'success',
+          'dry_run': true,
+          'statistics': {'accounts_created': 0, 'accounts_updated': 0},
+          'skipped': 3,
+          'missing_houses': [
+            {
+              'address': 'ул. Новая, д. 7',
+              'address_key': 'новая7',
+              'rows_count': 3,
+            },
+          ],
+          'missing_houses_total': 1,
+          'created_houses': [],
+          'created_houses_total': 0,
+          'by_field_updated': {},
+          'by_field_skipped': {},
+          'warnings': [],
+        });
+
+    await tester.pumpWidget(
+      wrapApp(
+        adapter,
+        ImportCenterScreen(
+          initialScenario: ImportScenario.billingXls,
+          initialFiles: [
+            UploadFile(
+              name: 'baosna.xlsx',
+              bytes: Uint8List.fromList([1, 2, 3]),
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Баннер пустой базы подсказывает начать с Шага 1.
+    expect(find.byKey(const ValueKey('import_overview_banner')), findsOneWidget);
+    expect(find.textContaining('Справочник МКД пуст'), findsOneWidget);
+
+    // Запускаем Dry-Run.
+    final dryBtn = find.byKey(const ValueKey('import_center_dry_run_btn'));
+    await tester.ensureVisible(dryBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(dryBtn);
+    await tester.pumpAndSettle();
+
+    // Показан блок отсутствующих домов и кнопка перехода на Шаг 1.
+    expect(
+      find.byKey(const ValueKey('import_missing_houses_card')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('ул. Новая, д. 7'), findsOneWidget);
+
+    final jumpBtn = find.byKey(const ValueKey('jump_to_step1_mkd_btn'));
+    await tester.ensureVisible(jumpBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(jumpBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Шаг 1. Загрузите шаблон'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Multi-house Dry-Run shows warning, supports per-house house_boiler_map, and sends it on Apply',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final adapter = _CenterAdapter();
+    setupBaseHandlers(adapter, housesTotal: 5);
+
+    adapter.on('POST', '/import/xls', (opts) {
+      final fd = opts.data as FormData;
+      final isDry = fd.fields.any((e) => e.key == 'dry_run' && e.value == 'true');
+      return {
+        'status': 'success',
+        'dry_run': isDry,
+        'statistics': {'accounts_created': 4, 'accounts_updated': 0},
+        'created_houses': [
+          {
+            'address': 'ул. Первая, д. 1',
+            'address_key': 'первая1',
+            'rows_count': 2,
+            'boiler_house_id': 1,
+            'boiler_house_name': 'Котельная №1 Север',
+          },
+          {
+            'address': 'ул. Вторая, д. 2',
+            'address_key': 'вторая2',
+            'rows_count': 2,
+            'boiler_house_id': 1,
+            'boiler_house_name': 'Котельная №1 Север',
+          },
+        ],
+        'created_houses_total': 2,
+        'missing_houses': [],
+        'by_field_updated': {'payment_documents.financial_amounts': 4},
+        'by_field_skipped': {},
+        'warnings': [],
+      };
+    });
+
+    await tester.pumpWidget(
+      wrapApp(
+        adapter,
+        ImportCenterScreen(
+          initialScenario: ImportScenario.billingXls,
+          initialFiles: [
+            UploadFile(
+              name: 'baosna.xlsx',
+              bytes: Uint8List.fromList([7, 8, 9]),
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Включаем автосоздание и выбираем котельную №1 по умолчанию.
+    await tester.tap(find.byKey(const ValueKey('missing_houses_create_switch')));
+    await tester.pumpAndSettle();
+    await tester
+        .tap(find.byKey(const ValueKey('missing_houses_boiler_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Котельная №1 Север').last);
+    await tester.pumpAndSettle();
+
+    // Dry-Run -> предупреждение о >1 новом доме под одной котельной!
+    final dryBtn = find.byKey(const ValueKey('import_center_dry_run_btn'));
+    await tester.ensureVisible(dryBtn);
+    await tester.tap(dryBtn);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('multi_house_boiler_warning')),
+      findsOneWidget,
+    );
+
+    // Переназначаем 2-й дом на Котельную №2 Юг через house_boiler_map!
+    final dd2 = find.byKey(const ValueKey('created_house_boiler_вторая2'));
+    await tester.ensureVisible(dd2);
+    await tester.tap(dd2);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Котельная №2 Юг').last);
+    await tester.pumpAndSettle();
+
+    // Apply -> диалог подтверждения с обоими домами -> подтверждаем.
+    final applyBtn = find.byKey(const ValueKey('import_center_apply_btn'));
+    await tester.ensureVisible(applyBtn);
+    await tester.tap(applyBtn);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('import_apply_confirm_dialog')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('confirm_multi_house_warning')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('import_apply_confirm_btn')));
+    await tester.pumpAndSettle();
+
+    // Проверяем, что в Apply ушёл house_boiler_map с `вторая2: 2` и свежий MultipartFile.
+    final xlsPosts =
+        adapter.requests.where((r) => r.path == '/import/xls').toList();
+    expect(xlsPosts.length, 2);
+    final dryFd = xlsPosts[0].data as FormData;
+    final applyFd = xlsPosts[1].data as FormData;
+    expect(identical(dryFd.files.first.value, applyFd.files.first.value), isFalse);
+
+    final policyStr =
+        applyFd.fields.firstWhere((e) => e.key == 'update_policy').value;
+    final decoded = jsonDecode(policyStr) as Map<String, dynamic>;
+    final map = (decoded['missing'] as Map)['house_boiler_map'] as Map;
+    expect(map['вторая2'], 2);
+  });
+
+  testWidgets(
+      'Permission gate: replace switch requires account.delete on Step 2',
+      (tester) async {
+    final adapter = _CenterAdapter();
+    setupBaseHandlers(adapter, housesTotal: 2);
+
+    await tester.pumpWidget(
+      wrapApp(
+        adapter,
+        const ImportCenterScreen(initialScenario: ImportScenario.accountsTable),
+        perms: const PermissionSnapshot(
+          isLoaded: true,
+          isAdmin: false,
+          permissions: {
+            PermissionKey.accountCreate: true,
+            PermissionKey.accountDelete: false,
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('import_accounts_replace_switch')),
+      findsNothing,
+    );
+  });
+
+  testWidgets(
+      'Permission gate: Settings hides Импорт XLS without data.import / account.import',
+      (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authServiceProvider.overrideWithValue(_FakeAuthService()),
+          permissionStateProvider.overrideWith(
+            () => _FixedPermissions(
+              const PermissionSnapshot(
+                isLoaded: true,
+                isAdmin: false,
+                permissions: {PermissionKey.accountRead: true},
+              ),
+            ),
+          ),
+          pendingCountsProvider.overrideWith(
+            (ref) => Stream.value(const PendingCounts()),
+          ),
+          themeControllerProvider.overrideWith(_DarkTheme.new),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const SettingsScreen(standaloneCategoryId: 'documents'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Платёжные документы'), findsOneWidget);
+    expect(find.text('Импорт XLS'), findsNothing);
+  });
+}

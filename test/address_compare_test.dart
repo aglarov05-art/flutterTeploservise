@@ -459,6 +459,7 @@ class _FakeAddressMatcherService extends AddressMatcherService {
   Future<EnrichmentEstimate> estimateEnrichment({
     required String sessionId,
     required String provider,
+    String scope = 'disputed',
     String dadataMode = 'clean',
     String? llmBaseUrl,
     String? llmModel,
@@ -466,13 +467,14 @@ class _FakeAddressMatcherService extends AddressMatcherService {
     int? maxApiCalls,
   }) async {
     estimateCalls.add('$sessionId:$provider');
-    return const EnrichmentEstimate(
-      provider: 'llm',
-      grayZoneTotal: 80,
+    return EnrichmentEstimate(
+      provider: provider,
+      scope: scope,
+      grayZoneTotal: scope == 'below_100' ? 120 : 80,
       cachedCount: 0,
-      uncachedCount: 80,
+      uncachedCount: scope == 'below_100' ? 120 : 80,
       batchSize: 5,
-      estimatedRequests: 16,
+      estimatedRequests: scope == 'below_100' ? 24 : 16,
       estimatedCostRub: 0,
       maxApiCalls: 200,
       exceedsLimit: false,
@@ -561,12 +563,15 @@ class _FakeAddressMatcherService extends AddressMatcherService {
   Future<ServerDbPreview> previewServerDb({
     String scope = 'all',
     int? boilerHouseId,
+    String entity = 'houses',
   }) async =>
-      const ServerDbPreview(
-        label: 'База адресов сервера (все дома)',
+      ServerDbPreview(
+        label: entity == 'accounts'
+            ? 'База сервера: Лицевые счета'
+            : 'База адресов сервера (все дома)',
         totalCount: 120,
-        columns: ['Адрес', 'ФИАС GUID', 'ID дома'],
-        previewRows: [
+        columns: const ['Адрес', 'ФИАС GUID', 'ID дома'],
+        previewRows: const [
           {'Адрес': 'ул. Абдулхамида Юсупова 4', 'ФИАС GUID': '', 'ID дома': 1},
         ],
       );

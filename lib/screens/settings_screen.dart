@@ -37,6 +37,7 @@ import 'permission_editor_screen.dart';
 import 'profile_screen.dart';
 import 'payment_documents_screen.dart';
 import 'data_import_screen.dart';
+import 'import_center/import_center_screen.dart';
 import 'import_xls_screen.dart';
 import 'activity_monitor_screen.dart';
 import 'gis_screen.dart';
@@ -459,6 +460,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     final canAccountCreate = perms.hasPermission(PermissionKey.accountCreate);
     final canAccountUpdate = perms.hasPermission(PermissionKey.accountUpdate);
+    final canAccountImport = perms.hasPermission(PermissionKey.accountImport);
     final canDataExport = perms.hasPermission(PermissionKey.dataExport);
     final canDataImport = perms.hasPermission(PermissionKey.dataImport);
     final canUserRead = perms.hasPermission(PermissionKey.userRead);
@@ -634,25 +636,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ],
           ),
-          SettingsSubgroup(
-            title: 'Загрузка из таблиц',
-            entries: [
-              SettingsEntry(
-                id: 'import_xls',
-                title: 'Импорт XLS',
-                subtitle: 'Загрузка лицевых счетов и платёжных документов из Excel',
-                icon: Icons.file_upload_outlined,
-                iconColor: Colors.teal,
-                keywords: const [
-                  'xls', 'xlsx', 'excel', 'эксель', 'таблица', 'импорт', 'загрузить файл',
-                ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const OfflineGuard(feature: 'Импорт', child: ImportXlsScreen()),
+          if (canDataImport || canAccountImport)
+            SettingsSubgroup(
+              title: 'Загрузка из таблиц',
+              entries: [
+                SettingsEntry(
+                  id: 'import_xls',
+                  title: 'Импорт XLS',
+                  subtitle: 'Загрузка лицевых счетов и платёжных документов из Excel',
+                  icon: Icons.file_upload_outlined,
+                  iconColor: Colors.teal,
+                  keywords: const [
+                    'xls', 'xlsx', 'excel', 'эксель', 'таблица', 'импорт', 'загрузить файл',
+                  ],
+                  onTap: () => _pushScreen(
+                    hostContext,
+                    const OfflineGuard(feature: 'Импорт', child: ImportXlsScreen()),
+                  ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
           if (canAccountUpdate || canAccountCreate)
             SettingsSubgroup(
               title: 'Обслуживание базы',
@@ -716,7 +719,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   keywords: const [
                     'лицевые счета', 'л/с', 'квартиры', 'массовое создание', 'абоненты',
                   ],
-                  onTap: () => _pushScreen(hostContext, const AccountsMassScreen()),
+                  onTap: () => _pushScreen(
+                    hostContext,
+                    const OfflineGuard(
+                      feature: 'Лицевые счета по квартирам',
+                      child: AccountsMassScreen(),
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -830,14 +839,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       ),
 
       // ── Группа 1: Обмен данными, люди и справочники ────────────────────
-      if (canDataExport || canDataImport)
+      if (canDataExport || canDataImport || canAccountImport || canAccountCreate)
         SettingsCategory(
           id: 'gis_exchange',
           title: 'ГИС ЖКХ и обмен данными',
-          shortSummary: 'Шаблоны портала, импорт JSON и ZIP',
+          shortSummary: 'Центр импорта, шаблоны портала, JSON и ZIP',
           introDescription:
-              'Выгрузка и загрузка официальных шаблонов портала ГИС ЖКХ '
-              'и резервный импорт данных по котельным и домам.',
+              'Единый центр массовой загрузки (МКД → ЛС → Портал ГИС → XLS), '
+              'выгрузка официальных шаблонов ГИС ЖКХ и миграция прежней БД.',
           icon: Icons.account_balance_rounded,
           color: const Color(0xFF00B4A6),
           secondaryColor: const Color(0xFF00837A),
@@ -845,22 +854,41 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           subgroups: [
             SettingsSubgroup(
               title: 'Портал и импорт',
-              footer: 'Официальные шаблоны ГИС ЖКХ и импорт данных из выгрузок.',
+              footer: 'Пошаговый мастер импорта и официальные шаблоны ГИС ЖКХ.',
               entries: [
-                SettingsEntry(
-                  id: 'gis_jkh',
-                  title: 'Интеграция с ГИС ЖКХ',
-                  subtitle: 'Выгрузка и загрузка шаблонов МКД, ЛС, ПД, квитирования',
-                  icon: Icons.account_balance_outlined,
-                  iconColor: Colors.teal,
-                  keywords: const [
-                    'гис', 'жкх', 'мкд', 'шаблон', 'портал', 'квитирование', 'экспорт', 'выгрузка',
-                  ],
-                  onTap: () => _pushScreen(
-                    hostContext,
-                    const OfflineGuard(feature: 'ГИС ЖКХ', child: GisScreen()),
+                if (canDataImport || canAccountImport || canAccountCreate)
+                  SettingsEntry(
+                    id: 'import_center',
+                    title: 'Центр импорта данных',
+                    subtitle: 'Пошаговая загрузка МКД → ЛС → Портал ГИС → XLS и пополевые правила',
+                    icon: Icons.drive_folder_upload_rounded,
+                    iconColor: AppTheme.primaryBlue,
+                    keywords: const [
+                      'центр импорта', 'массовая загрузка', 'импорт', 'мкд', 'лс', 'гис', 'xls', 'миграция',
+                    ],
+                    onTap: () => _pushScreen(
+                      hostContext,
+                      const OfflineGuard(
+                        feature: 'Центр импорта',
+                        child: ImportCenterScreen(),
+                      ),
+                    ),
                   ),
-                ),
+                if (canDataExport || canDataImport)
+                  SettingsEntry(
+                    id: 'gis_jkh',
+                    title: 'Интеграция с ГИС ЖКХ',
+                    subtitle: 'Выгрузка и загрузка шаблонов МКД, ЛС, ПД, квитирования',
+                    icon: Icons.account_balance_outlined,
+                    iconColor: Colors.teal,
+                    keywords: const [
+                      'гис', 'жкх', 'мкд', 'шаблон', 'портал', 'квитирование', 'экспорт', 'выгрузка',
+                    ],
+                    onTap: () => _pushScreen(
+                      hostContext,
+                      const OfflineGuard(feature: 'ГИС ЖКХ', child: GisScreen()),
+                    ),
+                  ),
                 if (canDataImport)
                   SettingsEntry(
                     id: 'data_import',

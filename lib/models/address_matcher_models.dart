@@ -92,12 +92,14 @@ class ServerDbSummary {
   final int totalLocations;
   final int unlinkedLocations;
   final int linkedLocations;
+  final int totalAccounts;
   final List<ServerDbBoilerHouse> boilerHouses;
 
   const ServerDbSummary({
     required this.totalLocations,
     required this.unlinkedLocations,
     required this.linkedLocations,
+    this.totalAccounts = 0,
     required this.boilerHouses,
   });
 
@@ -106,6 +108,7 @@ class ServerDbSummary {
         totalLocations: (json['total_locations'] as num?)?.toInt() ?? 0,
         unlinkedLocations: (json['unlinked_locations'] as num?)?.toInt() ?? 0,
         linkedLocations: (json['linked_locations'] as num?)?.toInt() ?? 0,
+        totalAccounts: (json['total_accounts'] as num?)?.toInt() ?? 0,
         boilerHouses: ((json['boiler_houses'] as List?) ?? const [])
             .map((e) => ServerDbBoilerHouse.fromJson(
                 (e as Map).cast<String, dynamic>()))
@@ -209,8 +212,10 @@ class MatcherSideState {
     return sheets.first;
   }
 
+  bool get isServerKind => kind == 'server_db' || kind == 'server_accounts';
+
   bool get isReady {
-    if (kind == 'server_db') {
+    if (isServerKind) {
       return (serverPreview?.totalCount ?? 1) > 0;
     }
     if (kind == 'template') {
@@ -220,6 +225,9 @@ class MatcherSideState {
   }
 
   String get displayLabel {
+    if (kind == 'server_accounts') {
+      return serverPreview?.label ?? 'База сервера: Лицевые счета';
+    }
     if (kind == 'server_db') {
       return serverPreview?.label ?? 'База адресов сервера';
     }
@@ -312,6 +320,7 @@ class ScoreHistogramBucket {
 class MatcherStats {
   final int total;
   final int auto;
+  final int autoImperfect;
   final int disputed;
   final int disputedInitial;
   final int disputedRemaining;
@@ -320,6 +329,8 @@ class MatcherStats {
   final int notFound;
   final int noAddressData;
   final int skipped;
+  final int referenceTotal;
+  final int unmatchedReference;
   final int collisionRefsCount;
   final int collisionRowsCount;
   final bool canUndo;
@@ -329,6 +340,7 @@ class MatcherStats {
   const MatcherStats({
     this.total = 0,
     this.auto = 0,
+    this.autoImperfect = 0,
     this.disputed = 0,
     this.disputedInitial = 0,
     this.disputedRemaining = 0,
@@ -337,6 +349,8 @@ class MatcherStats {
     this.notFound = 0,
     this.noAddressData = 0,
     this.skipped = 0,
+    this.referenceTotal = 0,
+    this.unmatchedReference = 0,
     this.collisionRefsCount = 0,
     this.collisionRowsCount = 0,
     this.canUndo = false,
@@ -347,6 +361,7 @@ class MatcherStats {
   factory MatcherStats.fromJson(Map<String, dynamic> json) => MatcherStats(
         total: (json['total'] as num?)?.toInt() ?? 0,
         auto: (json['auto'] as num?)?.toInt() ?? 0,
+        autoImperfect: (json['auto_imperfect'] as num?)?.toInt() ?? 0,
         disputed: (json['disputed'] as num?)?.toInt() ?? 0,
         disputedInitial: (json['disputed_initial'] as num?)?.toInt() ?? 0,
         disputedRemaining: (json['disputed_remaining'] as num?)?.toInt() ?? 0,
@@ -355,6 +370,9 @@ class MatcherStats {
         notFound: (json['not_found'] as num?)?.toInt() ?? 0,
         noAddressData: (json['no_address_data'] as num?)?.toInt() ?? 0,
         skipped: (json['skipped'] as num?)?.toInt() ?? 0,
+        referenceTotal: (json['reference_total'] as num?)?.toInt() ?? 0,
+        unmatchedReference:
+            (json['unmatched_reference'] as num?)?.toInt() ?? 0,
         collisionRefsCount: (json['collision_refs_count'] as num?)?.toInt() ?? 0,
         collisionRowsCount: (json['collision_rows_count'] as num?)?.toInt() ?? 0,
         canUndo: json['can_undo'] as bool? ?? false,
@@ -379,6 +397,7 @@ class MatcherSessionInfo {
   final MatcherStats stats;
   final String enrichmentStatus; // idle | running | completed | partial
   final String enrichmentProvider; // '' | llm | dadata
+  final String enrichmentScope; // disputed | below_100
   final String? enrichmentWarning;
   final int enrichedDone;
   final int enrichedRemaining;
@@ -398,6 +417,7 @@ class MatcherSessionInfo {
     required this.stats,
     this.enrichmentStatus = 'idle',
     this.enrichmentProvider = '',
+    this.enrichmentScope = 'disputed',
     this.enrichmentWarning,
     this.enrichedDone = 0,
     this.enrichedRemaining = 0,
@@ -424,6 +444,14 @@ class MatcherSessionInfo {
       (referenceMeta['label'] ?? referenceMeta['filename'] ?? 'Эталон')
           .toString();
 
+  String get entityType =>
+      (sourceMeta['entity_type'] ?? referenceMeta['entity_type'] ?? 'houses')
+          .toString();
+
+  bool get isAccountsSession => entityType == 'accounts';
+
+  bool get isGisReconciliation => sourceMeta['origin'] == 'gis_portal_bundle';
+
   factory MatcherSessionInfo.fromJson(Map<String, dynamic> json) =>
       MatcherSessionInfo(
         sessionId: json['session_id'] as String? ?? '',
@@ -443,6 +471,7 @@ class MatcherSessionInfo {
         ),
         enrichmentStatus: json['enrichment_status'] as String? ?? 'idle',
         enrichmentProvider: json['enrichment_provider'] as String? ?? '',
+        enrichmentScope: json['enrichment_scope'] as String? ?? 'disputed',
         enrichmentWarning: json['enrichment_warning'] as String?,
         enrichedDone: (json['enriched_done'] as num?)?.toInt() ?? 0,
         enrichedRemaining: (json['enriched_remaining'] as num?)?.toInt() ?? 0,
@@ -496,6 +525,7 @@ class MatcherRowItem {
   final int rowIndex;
   final String rawAddress;
   final String? workingQuery;
+  final Map<String, dynamic> originalRow;
   final Map<String, dynamic> parsed;
   final List<MatcherCandidate> topCandidates;
   final double margin;
@@ -520,6 +550,7 @@ class MatcherRowItem {
     required this.rowIndex,
     required this.rawAddress,
     this.workingQuery,
+    this.originalRow = const {},
     required this.parsed,
     required this.topCandidates,
     required this.margin,
@@ -549,6 +580,8 @@ class MatcherRowItem {
         rowIndex: (json['row_index'] as num?)?.toInt() ?? 0,
         rawAddress: json['raw_address'] as String? ?? '',
         workingQuery: json['working_query'] as String?,
+        originalRow:
+            (json['original_row'] as Map?)?.cast<String, dynamic>() ?? const {},
         parsed: (json['parsed'] as Map?)?.cast<String, dynamic>() ?? const {},
         topCandidates: ((json['top_candidates'] as List?) ?? const [])
             .map((e) =>
@@ -660,8 +693,57 @@ class MatcherReferenceItem {
       );
 }
 
+class MatcherUnmatchedReferenceItem {
+  final int refIndex;
+  final String rawAddress;
+  final Map<String, dynamic> extraFields;
+  final Map<String, dynamic> meta;
+
+  const MatcherUnmatchedReferenceItem({
+    required this.refIndex,
+    required this.rawAddress,
+    this.extraFields = const {},
+    this.meta = const {},
+  });
+
+  factory MatcherUnmatchedReferenceItem.fromJson(Map<String, dynamic> json) =>
+      MatcherUnmatchedReferenceItem(
+        refIndex: (json['ref_index'] as num?)?.toInt() ?? 0,
+        rawAddress: json['raw_address'] as String? ?? '',
+        extraFields:
+            (json['extra_fields'] as Map?)?.cast<String, dynamic>() ?? const {},
+        meta: (json['meta'] as Map?)?.cast<String, dynamic>() ?? const {},
+      );
+}
+
+class MatcherUnmatchedReferencePage {
+  final int total;
+  final int offset;
+  final int limit;
+  final List<MatcherUnmatchedReferenceItem> items;
+
+  const MatcherUnmatchedReferencePage({
+    required this.total,
+    required this.offset,
+    required this.limit,
+    required this.items,
+  });
+
+  factory MatcherUnmatchedReferencePage.fromJson(Map<String, dynamic> json) =>
+      MatcherUnmatchedReferencePage(
+        total: (json['total'] as num?)?.toInt() ?? 0,
+        offset: (json['offset'] as num?)?.toInt() ?? 0,
+        limit: (json['limit'] as num?)?.toInt() ?? 50,
+        items: ((json['items'] as List?) ?? const [])
+            .map((e) => MatcherUnmatchedReferenceItem.fromJson(
+                (e as Map).cast<String, dynamic>()))
+            .toList(),
+      );
+}
+
 class EnrichmentEstimate {
   final String provider;
+  final String scope;
   final int grayZoneTotal;
   final int cachedCount;
   final int uncachedCount;
@@ -673,6 +755,7 @@ class EnrichmentEstimate {
 
   const EnrichmentEstimate({
     required this.provider,
+    this.scope = 'disputed',
     required this.grayZoneTotal,
     required this.cachedCount,
     required this.uncachedCount,
@@ -686,6 +769,7 @@ class EnrichmentEstimate {
   factory EnrichmentEstimate.fromJson(Map<String, dynamic> json) =>
       EnrichmentEstimate(
         provider: json['provider'] as String? ?? 'llm',
+        scope: json['scope'] as String? ?? 'disputed',
         grayZoneTotal: (json['gray_zone_total'] as num?)?.toInt() ?? 0,
         cachedCount: (json['cached_count'] as num?)?.toInt() ?? 0,
         uncachedCount: (json['uncached_count'] as num?)?.toInt() ?? 0,
@@ -854,6 +938,8 @@ class ExportSchemaData {
   final int serverDbMatchedCount;
   final int serverDbTotalLocations;
   final int totalRows;
+  final int referenceTotal;
+  final int unmatchedReference;
   final List<ExportColumnMeta> sourceColumns;
   final List<ExportColumnMeta> resultColumns;
   final List<ExportColumnMeta> referenceColumns;
@@ -873,6 +959,8 @@ class ExportSchemaData {
     this.serverDbMatchedCount = 0,
     this.serverDbTotalLocations = 0,
     required this.totalRows,
+    this.referenceTotal = 0,
+    this.unmatchedReference = 0,
     required this.sourceColumns,
     required this.resultColumns,
     required this.referenceColumns,
@@ -911,6 +999,9 @@ class ExportSchemaData {
         serverDbTotalLocations:
             (json['server_db_total_locations'] as num?)?.toInt() ?? 0,
         totalRows: (json['total_rows'] as num?)?.toInt() ?? 0,
+        referenceTotal: (json['reference_total'] as num?)?.toInt() ?? 0,
+        unmatchedReference:
+            (json['unmatched_reference'] as num?)?.toInt() ?? 0,
         sourceColumns: ((json['source_columns'] as List?) ?? const [])
             .map((e) =>
                 ExportColumnMeta.fromJson((e as Map).cast<String, dynamic>()))
@@ -938,6 +1029,7 @@ class ExportConfigPayload {
   final List<String>? onlyStatuses;
   final bool highlight;
   final bool includeSummary;
+  final bool? includeUnmatchedReference;
 
   const ExportConfigPayload({
     required this.sourceColumns,
@@ -947,6 +1039,7 @@ class ExportConfigPayload {
     this.onlyStatuses,
     this.highlight = true,
     this.includeSummary = true,
+    this.includeUnmatchedReference,
   });
 
   Map<String, dynamic> toJson() => {
@@ -958,5 +1051,7 @@ class ExportConfigPayload {
           'only_statuses': onlyStatuses,
         'highlight': highlight,
         'include_summary': includeSummary,
+        if (includeUnmatchedReference != null)
+          'include_unmatched_reference': includeUnmatchedReference,
       };
 }

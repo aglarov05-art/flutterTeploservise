@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../models/import_policy_models.dart';
 import '../utils/safe_filename.dart';
 import '../utils/upload_file.dart';
 import 'base_api_service.dart';
@@ -482,32 +483,62 @@ class AccountsBulkService {
         fillEmpty: fillEmpty,
       );
 
-  Future<BulkResult> importUploadFile({
+  Future<Map<String, dynamic>> importUploadFileRaw({
     required UploadFile file,
     int? defaultLocationId,
+    int? forceLocationId,
     required String numberTemplate,
     String? jkuTemplate,
     required String premisesType,
     required String accountType,
+    String? entranceNumber,
+    String? premisesCharacteristic,
     bool preferFileNumbers = true,
     bool replaceExisting = false,
     bool dryRun = false,
     Set<String> updateFields = const {},
     bool fillEmpty = true,
+    ImportUpdatePolicy? updatePolicy,
+    bool? createMissingHouses,
+    int? boilerHouseId,
+    int? previewLimit,
   }) async {
-    final form = FormData.fromMap({
+    final formMap = <String, dynamic>{
+      // Пересоздаём MultipartFile на каждый вызов (Dry-Run -> Apply).
       'file': await file.toMultipartFile(),
-    });
+    };
+    if (updatePolicy != null) {
+      formMap['update_policy'] = updatePolicy.toJsonString();
+    }
+    if (dryRun) {
+      formMap['dry_run'] = 'true';
+      if (previewLimit != null) {
+        formMap['preview_limit'] = '$previewLimit';
+      }
+    }
+    if (createMissingHouses != null) {
+      formMap['create_missing_houses'] = '$createMissingHouses';
+    }
+    if (boilerHouseId != null) {
+      formMap['boiler_house_id'] = '$boilerHouseId';
+    }
+    final form = FormData.fromMap(formMap);
     final response = await _dio.post(
       '/accounts/import-apartments/file',
       data: form,
       queryParameters: {
         'default_location_id': ?defaultLocationId,
+        'force_location_id': ?forceLocationId,
         'number_template': numberTemplate,
         if (jkuTemplate != null && jkuTemplate.isNotEmpty)
           'jku_template': jkuTemplate,
         'premises_type': premisesType,
         'account_type': accountType,
+        if (entranceNumber != null && entranceNumber.isNotEmpty)
+          'entrance_number': entranceNumber,
+        if (premisesCharacteristic != null &&
+            premisesCharacteristic.isNotEmpty)
+          'premises_characteristic': premisesCharacteristic,
         'prefer_file_numbers': preferFileNumbers,
         'replace_existing': replaceExisting,
         'dry_run': dryRun,
@@ -515,23 +546,57 @@ class AccountsBulkService {
         // существующие пропускаются.
         if (updateFields.isNotEmpty) 'update_fields': updateFields.join(','),
         'fill_empty': fillEmpty,
+        'create_missing_houses': ?createMissingHouses,
+        'boiler_house_id': ?boilerHouseId,
       },
       options: Options(receiveTimeout: _long, sendTimeout: _long),
     );
-    final result = BulkResult.fromJson((response.data as Map).cast());
-
-    // СТРАХОВКА ОТ СТАРОГО БЭКЕНДА.
-    //
-    // FastAPI молча отбрасывает неизвестные query-параметры: сервер без
-    // поддержки замены принял бы запрос, проигнорировал
-    // `replace_existing` и ДОБАВИЛ счета к прежним вместо замены.
-    // Ответ такого сервера не содержит `replaced`, поэтому ловим это
-    // здесь и говорим прямо, вместо того чтобы показать «создано N» и
-    // оставить дубли в базе.
-    if (replaceExisting && !result.replaced) {
+    final raw = (response.data as Map).cast<String, dynamic>();
+    if (replaceExisting && raw['replaced'] != true) {
       throw const BulkReplaceUnsupported();
     }
-    return result;
+    return raw;
+  }
+
+  Future<BulkResult> importUploadFile({
+    required UploadFile file,
+    int? defaultLocationId,
+    int? forceLocationId,
+    required String numberTemplate,
+    String? jkuTemplate,
+    required String premisesType,
+    required String accountType,
+    String? entranceNumber,
+    String? premisesCharacteristic,
+    bool preferFileNumbers = true,
+    bool replaceExisting = false,
+    bool dryRun = false,
+    Set<String> updateFields = const {},
+    bool fillEmpty = true,
+    ImportUpdatePolicy? updatePolicy,
+    bool? createMissingHouses,
+    int? boilerHouseId,
+  }) async {
+    final raw = await importUploadFileRaw(
+      file: file,
+      defaultLocationId: defaultLocationId,
+      forceLocationId: forceLocationId,
+      numberTemplate: numberTemplate,
+      jkuTemplate: jkuTemplate,
+      premisesType: premisesType,
+      accountType: accountType,
+      entranceNumber: entranceNumber,
+      premisesCharacteristic: premisesCharacteristic,
+      preferFileNumbers: preferFileNumbers,
+      replaceExisting: replaceExisting,
+      dryRun: dryRun,
+      updateFields: updateFields,
+      fillEmpty: fillEmpty,
+      updatePolicy: updatePolicy,
+      createMissingHouses: createMissingHouses,
+      boilerHouseId: boilerHouseId,
+    );
+    return BulkResult.fromJson(raw);
   }
 
   /// Полная очистка лицевых счетов выбранных домов.

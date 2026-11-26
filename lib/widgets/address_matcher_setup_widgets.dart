@@ -136,40 +136,72 @@ class _SourceSelectorCardState extends State<SourceSelectorCard> {
                     icon: Icon(Icons.description_outlined, size: 16),
                   ),
               ],
-              selected: {side.kind},
+              selected: {side.isServerKind ? 'server_db' : side.kind},
               onSelectionChanged: (sel) => widget.onSelectKind(sel.first),
             ),
           ),
           const SizedBox(height: 12),
 
-          if (side.kind == 'server_db') ...[
+          if (side.isServerKind) ...[
+            if ((sdb?.totalAccounts ?? 0) > 0 || side.kind == 'server_accounts') ...[
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<String>(
+                  segments: [
+                    ButtonSegment(
+                      value: 'server_db',
+                      label: Text('Дома (${sdb?.totalLocations ?? 0})'),
+                      icon: const Icon(Icons.apartment_rounded, size: 15),
+                    ),
+                    ButtonSegment(
+                      value: 'server_accounts',
+                      label: Text('Лицевые счета (${sdb?.totalAccounts ?? 0})'),
+                      icon: const Icon(Icons.badge_outlined, size: 15),
+                    ),
+                  ],
+                  selected: {side.kind},
+                  onSelectionChanged: (sel) => widget.onSelectKind(sel.first),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
             DropdownButtonFormField<String>(
-              key: ValueKey('scope_${widget.isSource}_${side.serverScope}'),
+              key: ValueKey(
+                'scope_${widget.isSource}_${side.kind}_${side.serverScope}',
+              ),
               isExpanded: true,
               initialValue: side.serverScope,
-              decoration: const InputDecoration(
-                labelText: 'Какие дома взять с сервера',
+              decoration: InputDecoration(
+                labelText: side.kind == 'server_accounts'
+                    ? 'Какие лицевые счета взять с сервера'
+                    : 'Какие дома взять с сервера',
                 isDense: true,
               ),
               items: [
                 DropdownMenuItem(
                   value: 'all',
                   child: Text(
-                    'Все дома организации (${sdb?.totalLocations ?? 0})',
+                    side.kind == 'server_accounts'
+                        ? 'Все лицевые счета (${sdb?.totalAccounts ?? 0})'
+                        : 'Все дома организации (${sdb?.totalLocations ?? 0})',
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 DropdownMenuItem(
                   value: 'unlinked',
                   child: Text(
-                    'Только без котельной (${sdb?.unlinkedLocations ?? 0})',
+                    side.kind == 'server_accounts'
+                        ? 'По домам без котельной'
+                        : 'Только без котельной (${sdb?.unlinkedLocations ?? 0})',
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 DropdownMenuItem(
                   value: 'linked',
                   child: Text(
-                    'Только с котельной (${sdb?.linkedLocations ?? 0})',
+                    side.kind == 'server_accounts'
+                        ? 'По домам с котельной'
+                        : 'Только с котельной (${sdb?.linkedLocations ?? 0})',
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
@@ -208,7 +240,9 @@ class _SourceSelectorCardState extends State<SourceSelectorCard> {
                 children: [
                   Expanded(
                     child: Text(
-                      'Найдено на сервере: ${side.serverPreview!.totalCount} домов',
+                      side.kind == 'server_accounts'
+                          ? 'Найдено на сервере: ${side.serverPreview!.totalCount} ЛС'
+                          : 'Найдено на сервере: ${side.serverPreview!.totalCount} домов',
                       style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,

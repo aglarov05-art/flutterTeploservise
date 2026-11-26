@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../models/import_policy_models.dart';
 import '../utils/safe_filename.dart';
 import '../utils/upload_file.dart';
 
@@ -382,24 +383,65 @@ class GisService {
   Future<Map<String, dynamic>> importPortalBundle(
     List<String> filePaths, {
     bool fillEmptyOnly = true,
+    bool reconcile = true,
+    bool reconcileOnly = false,
   }) =>
       importPortalBundleFiles(
         filePaths.map(UploadFile.fromPath).toList(),
         fillEmptyOnly: fillEmptyOnly,
+        reconcile: reconcile,
+        reconcileOnly: reconcileOnly,
       );
 
   Future<Map<String, dynamic>> importPortalBundleFiles(
     List<UploadFile> files, {
     bool fillEmptyOnly = true,
+    bool reconcile = true,
+    bool reconcileOnly = false,
+    int? boilerHouseId,
+    ImportUpdatePolicy? updatePolicy,
+    bool? createMissingHouses,
+    bool? createMissingAccounts,
+    bool dryRun = false,
+    int? previewLimit,
   }) async {
     final form = FormData();
     for (final file in files) {
+      // Пересоздаём MultipartFile на каждый вызов (Dry-Run -> Apply безопасно на Web/IO).
       form.files.add(MapEntry('files', await file.toMultipartFile()));
+    }
+    if (updatePolicy != null) {
+      form.fields.add(MapEntry('update_policy', updatePolicy.toJsonString()));
+    }
+    if (dryRun) {
+      form.fields.add(const MapEntry('dry_run', 'true'));
+      if (previewLimit != null) {
+        form.fields.add(MapEntry('preview_limit', '$previewLimit'));
+      }
+    }
+    if (boilerHouseId != null) {
+      form.fields.add(MapEntry('boiler_house_id', '$boilerHouseId'));
+    }
+    if (createMissingHouses != null) {
+      form.fields
+          .add(MapEntry('create_missing_houses', '$createMissingHouses'));
+    }
+    if (createMissingAccounts != null) {
+      form.fields
+          .add(MapEntry('create_missing_accounts', '$createMissingAccounts'));
     }
     final response = await _dio.post(
       '/gis/import/portal-bundle',
       data: form,
-      queryParameters: {'fill_empty_only': fillEmptyOnly},
+      queryParameters: {
+        'fill_empty_only': fillEmptyOnly,
+        'reconcile': reconcile,
+        'reconcile_only': reconcileOnly,
+        'boiler_house_id': ?boilerHouseId,
+        'create_missing_houses': ?createMissingHouses,
+        'create_missing_accounts': ?createMissingAccounts,
+        if (dryRun) 'dry_run': true,
+      },
       // Три выгрузки по полтораста строк разбираются не мгновенно.
       options: Options(
         receiveTimeout: const Duration(minutes: 10),
@@ -414,19 +456,32 @@ class GisService {
     String filePath, {
     bool fillEmptyOnly = false,
     int? boilerHouseId,
+    ImportUpdatePolicy? updatePolicy,
+    bool? createMissingHouses,
+    bool? createMissingAccounts,
+    bool dryRun = false,
   }) =>
       importUpload(
         kind,
         UploadFile.fromPath(filePath),
         fillEmptyOnly: fillEmptyOnly,
         boilerHouseId: boilerHouseId,
+        updatePolicy: updatePolicy,
+        createMissingHouses: createMissingHouses,
+        createMissingAccounts: createMissingAccounts,
+        dryRun: dryRun,
       );
 
-  Future<GisImportResult> importUpload(
+  Future<Map<String, dynamic>> importUploadRaw(
     String kind,
     UploadFile file, {
     bool fillEmptyOnly = false,
     int? boilerHouseId,
+    ImportUpdatePolicy? updatePolicy,
+    bool? createMissingHouses,
+    bool? createMissingAccounts,
+    bool dryRun = false,
+    int? previewLimit,
   }) async {
     final endpoint = {
       'mkd': '/gis/import/houses',
@@ -444,9 +499,29 @@ class GisService {
       throw ArgumentError('Неизвестный тип шаблона: $kind');
     }
 
-    final form = FormData.fromMap({
+    final formMap = <String, dynamic>{
       'file': await file.toMultipartFile(),
-    });
+    };
+    if (updatePolicy != null) {
+      formMap['update_policy'] = updatePolicy.toJsonString();
+    }
+    if (dryRun) {
+      formMap['dry_run'] = 'true';
+      if (previewLimit != null) {
+        formMap['preview_limit'] = '$previewLimit';
+      }
+    }
+    if (boilerHouseId != null) {
+      formMap['boiler_house_id'] = '$boilerHouseId';
+    }
+    if (createMissingHouses != null) {
+      formMap['create_missing_houses'] = '$createMissingHouses';
+    }
+    if (createMissingAccounts != null) {
+      formMap['create_missing_accounts'] = '$createMissingAccounts';
+    }
+
+    final form = FormData.fromMap(formMap);
     final response = await _dio.post(
       endpoint,
       data: form,
@@ -455,6 +530,9 @@ class GisService {
         // `?` — элемент опускается, когда значение null: котельную
         // передаём только если оператор её выбрал.
         'boiler_house_id': ?boilerHouseId,
+        'create_missing_houses': ?createMissingHouses,
+        'create_missing_accounts': ?createMissingAccounts,
+        if (dryRun) 'dry_run': true,
       },
       // Разбор большого файла на сервере (10k+ ЛС) может занять несколько минут.
       options: Options(
@@ -462,7 +540,30 @@ class GisService {
         receiveTimeout: const Duration(minutes: 10),
       ),
     );
-    return GisImportResult.fromJson(response.data as Map<String, dynamic>);
+    return (response.data as Map).cast<String, dynamic>();
+  }
+
+  Future<GisImportResult> importUpload(
+    String kind,
+    UploadFile file, {
+    bool fillEmptyOnly = false,
+    int? boilerHouseId,
+    ImportUpdatePolicy? updatePolicy,
+    bool? createMissingHouses,
+    bool? createMissingAccounts,
+    bool dryRun = false,
+  }) async {
+    final raw = await importUploadRaw(
+      kind,
+      file,
+      fillEmptyOnly: fillEmptyOnly,
+      boilerHouseId: boilerHouseId,
+      updatePolicy: updatePolicy,
+      createMissingHouses: createMissingHouses,
+      createMissingAccounts: createMissingAccounts,
+      dryRun: dryRun,
+    );
+    return GisImportResult.fromJson(raw);
   }
 
   // ───────── «Экспорт плана работ» (PFRPLAN) ─────────

@@ -5,13 +5,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/gis_details_models.dart';
+import '../models/import_policy_models.dart';
+import '../models/permission_key.dart';
+import '../services/accounts_bulk_service.dart';
 import '../services/base_api_service.dart';
 import '../services/gis_details_service.dart';
+import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/upload_file.dart';
-import '../widgets/account_update_options_card.dart';
 import '../widgets/copyable_reasons.dart';
+import '../widgets/field_update_policy_card.dart';
 import '../widgets/ios_ui.dart';
 
 /// Откуда брать номера квартир.
@@ -74,12 +78,9 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
   Map<String, dynamic>? _result;
   String? _error;
 
-  /// Из файла: дополнять пустые поля уже существующих счетов (по
-  /// умолчанию — повторная загрузка дополняет базу, а не дублирует).
-  bool _fillEmpty = true;
-
-  /// Из файла: поля существующих счетов, перезаписываемые значениями файла.
-  final Set<String> _updateFields = {};
+  /// Гранулярная политика обновления полей существующих счетов (3 состояния на поле).
+  ImportUpdatePolicy _updatePolicy =
+      ImportPolicySchema.fallback().presetById('safe_fill_empty')!.policy;
 
   /// Из файла: полная замена ранее загруженных счетов дома. Удаляет
   /// записи — поэтому выключено и подтверждается отдельно.
@@ -233,72 +234,56 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
       // `force_location_id` держит счета в этом доме: экран открыт из
       // его карточки, и колонка «Адрес дома» не должна разносить их по
       // другим домам.
-      final response = _source == _Source.file
-          ? await dio.post(
-              '/accounts/import-apartments/file',
-              data: FormData.fromMap({
-                'file': await _selectedFile!.toMultipartFile(),
-              }),
-              queryParameters: {
-                'force_location_id': widget.locationId,
-                'number_template': _numberTemplate.text.trim(),
-                if (_jkuTemplate.text.trim().isNotEmpty)
-                  'jku_template': _jkuTemplate.text.trim(),
-                'premises_type': _premisesType,
-                'account_type': _accountType,
-                if (_entrance.text.trim().isNotEmpty)
-                  'entrance_number': _entrance.text.trim(),
-                if (_premisesCharacteristic != null)
-                  'premises_characteristic': _premisesCharacteristic,
-                'prefer_file_numbers': true,
-                'dry_run': dryRun,
-                'replace_existing': replace,
-                // Правила для уже существующих счетов. При замене поля не
-                // выбираются: перезаписывается всё.
-                'fill_empty': _fillEmpty,
-                if (!replace && _updateFields.isNotEmpty)
-                  'update_fields': _updateFields.join(','),
-              },
-              options: Options(
-                receiveTimeout: const Duration(minutes: 5),
-                sendTimeout: const Duration(minutes: 5),
-              ),
-            )
-          : await dio.post(
-              '/accounts/bulk-generate',
-              data: {
-                'location_id': widget.locationId,
-                if (_source == _Source.range)
-                  'range_from': int.tryParse(_from.text.trim()),
-                if (_source == _Source.range)
-                  'range_to': int.tryParse(_to.text.trim()),
-                if (_source == _Source.list) 'apartments': _apartments,
-                'number_template': _numberTemplate.text.trim(),
-                if (_jkuTemplate.text.trim().isNotEmpty)
-                  'jku_template': _jkuTemplate.text.trim(),
-                'premises_type': _premisesType,
-                'account_type': _accountType,
-                if (_entrance.text.trim().isNotEmpty)
-                  'entrance_number': _entrance.text.trim(),
-                if (_premisesCharacteristic != null)
-                  'premises_characteristic': _premisesCharacteristic,
-                if (_paymentShare.text.trim().isNotEmpty)
-                  'payment_share': double.tryParse(
-                      _paymentShare.text.trim().replaceAll(',', '.')),
-                if (_area.text.trim().isNotEmpty)
-                  'area':
-                      double.tryParse(_area.text.trim().replaceAll(',', '.')),
-                'dry_run': dryRun,
-              },
-              options: Options(receiveTimeout: const Duration(minutes: 5)),
+      final Map<String, dynamic> data;
+      if (_source == _Source.file) {
+        data = await ref.read(accountsBulkServiceProvider).importUploadFileRaw(
+              file: _selectedFile!,
+              forceLocationId: widget.locationId,
+              numberTemplate: _numberTemplate.text.trim(),
+              jkuTemplate: _jkuTemplate.text.trim().isNotEmpty
+                  ? _jkuTemplate.text.trim()
+                  : null,
+              premisesType: _premisesType,
+              accountType: _accountType,
+              entranceNumber: _entrance.text.trim().isNotEmpty
+                  ? _entrance.text.trim()
+                  : null,
+              premisesCharacteristic: _premisesCharacteristic,
+              preferFileNumbers: true,
+              dryRun: dryRun,
+              replaceExisting: replace,
+              updatePolicy: replace ? null : _updatePolicy,
             );
-      final data = (response.data as Map).cast<String, dynamic>();
-      // Старый сервер молча проигнорировал бы `replace_existing` и ДОБАВИЛ
-      // счета к прежним. Его ответ без `replaced` — говорим об этом прямо.
-      if (replace && data['replaced'] != true) {
-        setState(() => _error = 'Сервер не поддерживает замену счетов — '
-            'обновите сервер. Ничего не заменено${dryRun ? '' : ', но счета могли добавиться'}.');
-        return;
+      } else {
+        final response = await dio.post(
+          '/accounts/bulk-generate',
+          data: {
+            'location_id': widget.locationId,
+            if (_source == _Source.range)
+              'range_from': int.tryParse(_from.text.trim()),
+            if (_source == _Source.range)
+              'range_to': int.tryParse(_to.text.trim()),
+            if (_source == _Source.list) 'apartments': _apartments,
+            'number_template': _numberTemplate.text.trim(),
+            if (_jkuTemplate.text.trim().isNotEmpty)
+              'jku_template': _jkuTemplate.text.trim(),
+            'premises_type': _premisesType,
+            'account_type': _accountType,
+            if (_entrance.text.trim().isNotEmpty)
+              'entrance_number': _entrance.text.trim(),
+            if (_premisesCharacteristic != null)
+              'premises_characteristic': _premisesCharacteristic,
+            if (_paymentShare.text.trim().isNotEmpty)
+              'payment_share': double.tryParse(
+                  _paymentShare.text.trim().replaceAll(',', '.')),
+            if (_area.text.trim().isNotEmpty)
+              'area':
+                  double.tryParse(_area.text.trim().replaceAll(',', '.')),
+            'dry_run': dryRun,
+          },
+          options: Options(receiveTimeout: const Duration(minutes: 5)),
+        );
+        data = (response.data as Map).cast<String, dynamic>();
       }
       setState(() => _result = data);
     } catch (e) {
@@ -382,17 +367,19 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
           else ...[
             _filePicker(cs),
             _replaceSwitch(cs),
-            if (!_replaceExisting)
-              AccountUpdateOptionsCard(
-                fields: _updateFields,
-                fillEmpty: _fillEmpty,
+            if (!_replaceExisting) ...[
+              const SizedBox(height: 10),
+              FieldUpdatePolicyCard(
+                schema: ImportPolicySchema.fallback(),
+                scenarioTag: 'apartments',
+                policy: _updatePolicy,
                 enabled: !_busy,
-                onFillEmptyChanged: (v) => setState(() {
-                  _fillEmpty = v;
+                onChanged: (next) => setState(() {
+                  _updatePolicy = next;
                   _result = null;
                 }),
-                onFieldsChanged: () => setState(() => _result = null),
               ),
+            ],
             const SizedBox(height: 12),
           ],
 
@@ -851,8 +838,13 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
   }
 
   /// Полная замена ранее загруженных счетов дома — единственное место
-  /// экрана, которое УДАЛЯЕТ записи, поэтому оранжевым и выключено.
+  /// экрана, которое УДАЛЯЕТ записи, поэтому оранжевым, выключено и
+  /// показывается строго при наличии права `account.delete`.
   Widget _replaceSwitch(ColorScheme cs) {
+    final canDelete = ref
+        .watch(permissionStateProvider)
+        .hasPermission(PermissionKey.accountDelete);
+    if (!canDelete) return const SizedBox.shrink();
     return IosGlassCard(
       tintColor: _replaceExisting ? AppTheme.orange(context) : null,
       margin: const EdgeInsets.only(top: 6),

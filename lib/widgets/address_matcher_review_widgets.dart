@@ -98,6 +98,42 @@ class ResultsRowTile extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 5),
+                    if (item.originalRow['ЕЛС'] != null ||
+                        item.originalRow['ИЖКУ'] != null ||
+                        item.originalRow['ФИО'] != null) ...[
+                      Builder(
+                        builder: (_) {
+                          final bits = <String>[];
+                          final els =
+                              (item.originalRow['ЕЛС'] ?? '').toString().trim();
+                          final jku = (item.originalRow['ИЖКУ'] ?? '')
+                              .toString()
+                              .trim();
+                          final fio =
+                              (item.originalRow['ФИО'] ?? '').toString().trim();
+                          final status = (item.originalRow['Статус'] ?? '')
+                              .toString()
+                              .trim();
+                          if (els.isNotEmpty) bits.add('ЕЛС: $els');
+                          if (jku.isNotEmpty) bits.add('ИЖКУ: $jku');
+                          if (fio.isNotEmpty) bits.add(fio);
+                          if (status.isNotEmpty) bits.add(status);
+                          if (bits.isEmpty) return const SizedBox.shrink();
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 5),
+                            child: Text(
+                              bits.join(' · '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: onSurface.withAlpha(145),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
 
                     // Стало (итоговый адрес — жирный шрифт + бейдж статуса)
                     Wrap(

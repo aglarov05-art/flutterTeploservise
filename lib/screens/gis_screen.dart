@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/boiler_house_models.dart';
+import '../models/import_policy_models.dart';
 import '../models/permission_key.dart';
 import '../services/base_api_service.dart';
 import '../services/boiler_house_service.dart';
@@ -19,6 +20,7 @@ import '../utils/upload_file.dart';
 import '../widgets/ios_ui.dart';
 import 'gis_transfer_screen.dart';
 import 'gis_executors_screen.dart';
+import 'import_center/import_center_screen.dart';
 
 /// Допустимые расширения для загрузки шаблонов и выгрузок ГИС ЖКХ
 /// (включая `.zip`-архивы напрямую с портала без предварительной распаковки).
@@ -34,14 +36,6 @@ final gisBoilerHousesProvider =
   ref.watch(currentOrganizationProvider); // сброс кэша при смене организации
   return ref.watch(boilerHouseServiceProvider).getAllBoilerHouses();
 });
-
-/// Ответ диалога загрузки: режим заполнения и выбранная котельная.
-class _ImportOptions {
-  final bool fillEmptyOnly;
-  final int? boilerHouseId;
-
-  const _ImportOptions(this.fillEmptyOnly, this.boilerHouseId);
-}
 
 /// Период выгрузки ответов на обращения: «с какого по какой месяц».
 class _AnswersRange {
@@ -318,46 +312,6 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     }
   }
 
-  // ─────────────────────────── импорт ───────────────────────────
-
-  Future<void> _import(String kind, String title) async {
-    final picked = await FilePicker.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: gisImportAllowedExtensions,
-      dialogTitle: 'Выберите файл (.xlsx, .xlsm) или архив (.zip)',
-      withData: kIsWeb,
-    );
-    final platformFile = picked?.files.single;
-    final upload =
-        platformFile != null ? UploadFile.fromPlatformFile(platformFile) : null;
-    if (upload == null) return;
-
-    // Режим спрашиваем ПОСЛЕ выбора файла: до него вопрос непонятен, а
-    // отменить выбор файла всё равно можно кнопкой «Отмена».
-    // Котельную — только у шаблонов, которые создают дома.
-    final options = await _askImportMode(
-      title,
-      withBoilerHouse: kind == 'mkd' || kind == 'ls' || kind == 'appeals',
-      boilerHouseRequired: kind == 'appeals',
-    );
-    if (options == null) return;
-
-    setState(() => _busyKind = 'import_$kind');
-    try {
-      final result = await ref.read(gisServiceProvider).importUpload(
-            kind,
-            upload,
-            fillEmptyOnly: options.fillEmptyOnly,
-            boilerHouseId: options.boilerHouseId,
-          );
-      if (mounted) await _showResult(title, result);
-    } catch (e) {
-      _toast(_errorText(e), isError: true);
-    } finally {
-      if (mounted) setState(() => _busyKind = null);
-    }
-  }
-
   /// Период выгрузки ответов: месяц «с» и месяц «по».
   ///
   /// Фильтр по дате ОБРАЩЕНИЯ, а не ответа: оператор мыслит периодом
@@ -448,228 +402,6 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   String _dmy(DateTime d) =>
       '${d.day.toString().padLeft(2, '0')}.'
       '${d.month.toString().padLeft(2, '0')}.${d.year}';
-
-  /// Что делать с полями, которые уже заполнены в приложении.
-  ///
-  /// Возвращает `true` — только дополнять пустые, `false` — обновить
-  /// всё из файла, `null` — оператор отменил загрузку.
-  ///
-  /// По умолчанию выбрано обновление: шаблон правят именно для того,
-  /// чтобы массово поменять данные, и «дополнять пустые» в этом случае
-  /// выглядело бы как будто загрузка ничего не сделала.
-  /// [withBoilerHouse] — показать выбор котельной: он нужен шаблонам
-  /// МКД и ЛС, которые могут создавать дома. Для ПД и квитирования
-  /// домов не появляется, и поле было бы лишним.
-  Future<_ImportOptions?> _askImportMode(
-    String title, {
-    bool withBoilerHouse = false,
-    // Для обращений котельная ОБЯЗАТЕЛЬНА: у инцидента она обязательное
-    // поле, а портал о котельных не знает. Без неё загружать некуда.
-    bool boilerHouseRequired = false,
-  }) async {
-    var fillEmptyOnly = false;
-    int? boilerHouseId;
-    return showDialog<_ImportOptions>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialog) => AlertDialog(
-          title: Text(title),
-          content: SingleChildScrollView(
-            child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (withBoilerHouse) ...[
-                Text(
-                  boilerHouseRequired
-                      ? 'В какую котельную отнести обращения?'
-                      : 'В какую котельную добавить дома из файла?',
-                  style: const TextStyle(fontSize: 13),
-                ),
-                const SizedBox(height: 8),
-                // Дом из файла, которого ещё нет в приложении, без
-                // котельной не попадёт ни в её список, ни в выгрузку
-                // для портала — поэтому выбор здесь, а не потом в
-                // карточке каждого дома.
-                Consumer(
-                  builder: (ctx, ref2, _) {
-                    final houses = ref2.watch(gisBoilerHousesProvider);
-                    return houses.when(
-                      loading: () => const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 8),
-                        child: LinearProgressIndicator(),
-                      ),
-                      error: (e, _) => Text(
-                        'Не удалось загрузить котельные: $e',
-                        style: TextStyle(
-                            fontSize: 12, color: AppTheme.red(ctx)),
-                      ),
-                      data: (list) => DropdownButtonFormField<int?>(
-                        initialValue: boilerHouseId,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Котельная',
-                          isDense: true,
-                        ),
-                        items: [
-                          // Для обращений варианта «не привязывать» нет:
-                          // инцидент без котельной создать нельзя.
-                          if (!boilerHouseRequired)
-                            const DropdownMenuItem<int?>(
-                              value: null,
-                              child: Text('Не привязывать',
-                                  style: TextStyle(fontSize: 13)),
-                            ),
-                          for (final h in list)
-                            DropdownMenuItem<int?>(
-                              value: h.id,
-                              child: Text(h.address,
-                                  style: const TextStyle(fontSize: 13),
-                                  overflow: TextOverflow.ellipsis),
-                            ),
-                        ],
-                        onChanged: (v) => setDialog(() => boilerHouseId = v),
-                      ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Новый дом создаётся с координатами по умолчанию — '
-                  'поправьте его место на карте.',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: Theme.of(ctx).colorScheme.onSurface.withAlpha(140),
-                  ),
-                ),
-                const Divider(height: 20),
-              ],
-              const Text(
-                'Как поступить с полями, которые уже заполнены в приложении?',
-                style: TextStyle(fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              RadioGroup<bool>(
-                groupValue: fillEmptyOnly,
-                onChanged: (v) => setDialog(() => fillEmptyOnly = v ?? false),
-                child: const Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    RadioListTile<bool>(
-                      contentPadding: EdgeInsets.zero,
-                      value: false,
-                      title: Text('Обновить все данные из файла'),
-                      subtitle: Text(
-                        'файл — источник истины: заполненные поля заменяются',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                    ),
-                    RadioListTile<bool>(
-                      contentPadding: EdgeInsets.zero,
-                      value: true,
-                      title: Text('Только дополнить пустые'),
-                      subtitle: Text(
-                        'введённое в приложении остаётся как есть',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Пустая ячейка в файле не очищает поле ни в одном режиме.',
-                style: TextStyle(
-                  fontSize: 11,
-                  color: Theme.of(ctx).colorScheme.onSurface.withAlpha(140),
-                ),
-              ),
-            ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Отмена'),
-            ),
-            FilledButton(
-              onPressed: (boilerHouseRequired && boilerHouseId == null)
-                  ? null
-                  : () => Navigator.of(ctx)
-                      .pop(_ImportOptions(fillEmptyOnly, boilerHouseId)),
-              child: const Text('Загрузить'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _showResult(String title, GisImportResult r) async {
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _stat('Создано', r.created, AppTheme.green(ctx)),
-              _stat('Обновлено', r.updated, AppTheme.accent(ctx)),
-              if (r.skipped > 0)
-                _stat('Пропущено', r.skipped, AppTheme.orange(ctx)),
-              if (r.errorsTotal > 0)
-                _stat('Ошибок', r.errorsTotal, AppTheme.red(ctx)),
-              if (r.warnings.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                const Text('Замечания:',
-                    style: TextStyle(fontWeight: FontWeight.w600)),
-                const SizedBox(height: 4),
-                ...r.warnings.take(20).map(
-                      (w) => Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Text('• $w', style: const TextStyle(fontSize: 12)),
-                      ),
-                    ),
-              ],
-              if (r.errors.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Text('Ошибки:',
-                    style: TextStyle(
-                        fontWeight: FontWeight.w600, color: AppTheme.red(ctx))),
-                const SizedBox(height: 4),
-                ...r.errors.take(20).map(
-                      (e) => Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Text('• $e', style: const TextStyle(fontSize: 12)),
-                      ),
-                    ),
-              ],
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('Закрыть')),
-        ],
-      ),
-    );
-  }
-
-  Widget _stat(String label, int value, Color color) => Padding(
-        padding: const EdgeInsets.only(bottom: 6),
-        child: Row(
-          children: [
-            Container(width: 8, height: 8,
-                decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
-            const SizedBox(width: 8),
-            Text('$label: ', style: const TextStyle(fontSize: 13)),
-            Text('$value',
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-          ],
-        ),
-      );
 
   /// Пояснение под заголовком карточки шаблона.
   String? _templateHint(String kind) {
@@ -1074,20 +806,20 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                           ? () => setState(() => _pdPeriod = null)
                           : null,
                       onExport: () => _export(t.kind, t.title),
-                      onImport: () => _import(t.kind, t.title),
+                      onImport: () => _openImportCenterForKind(t.kind),
                       onBlank: () => _downloadBlank(t.kind, t.title),
                     ),
                 ],
                 // Перечень работ и услуг: шаблон собирается из данных домов,
                 // а не из /gis/templates, поэтому отдельной карточкой.
-                if (canExport) ...[
+                if (canExport || canImport) ...[
                   const SizedBox(height: 12),
                   const IosSectionHeader('Работы и услуги по домам'),
-                  _worksExportEntry(),
+                  _worksExportEntry(canExport: canExport, canImport: canImport),
                   const SizedBox(height: 10),
-                  _workPlansExportEntry(),
+                  _workPlansExportEntry(canExport: canExport, canImport: canImport),
                   const SizedBox(height: 10),
-                  _workReportsExportEntry(),
+                  _workReportsExportEntry(canExport: canExport, canImport: canImport),
                 ],
               ],
             ),
@@ -1207,7 +939,27 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     );
   }
 
-  Widget _worksExportEntry() {
+  void _openImportCenterForKind(String kind) {
+    final (ImportScenario scenario, String extraKind) = switch (kind) {
+      'mkd' => (ImportScenario.mkdTemplate, 'pd'),
+      'ls' => (ImportScenario.gisAccountsTemplate, 'pd'),
+      'pd' || 'kvit' || 'notices' || 'appeals' => (
+          ImportScenario.gisExtraTemplates,
+          kind,
+        ),
+      _ => (ImportScenario.gisPortalBundle, 'pd'),
+    };
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ImportCenterScreen(
+          initialScenario: scenario,
+          initialGisExtraKind: extraKind,
+        ),
+      ),
+    );
+  }
+
+  Widget _worksExportEntry({required bool canExport, required bool canImport}) {
     final isBusy = _busyKind == 'export_works';
     final isUploading = _busyKind == 'upload_works_templates';
     final cs = Theme.of(context).colorScheme;
@@ -1247,40 +999,43 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                 onPressed: _showWorksSummary,
               ),
               const SizedBox(width: 6),
-              isBusy
-                  ? const SizedBox(
-                      width: 36, height: 36,
-                      child: Padding(
-                        padding: EdgeInsets.all(8),
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ))
-                  : IosCircleIconButton(
-                      icon: Icons.file_download_outlined,
-                      tooltip: 'Выгрузить',
-                      onPressed: _busy
-                          ? null
-                          : () => _export('works', 'Перечень работ и услуг'),
-                    ),
+              if (canExport)
+                isBusy
+                    ? const SizedBox(
+                        width: 36, height: 36,
+                        child: Padding(
+                          padding: EdgeInsets.all(8),
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ))
+                    : IosCircleIconButton(
+                        icon: Icons.file_download_outlined,
+                        tooltip: 'Выгрузить',
+                        onPressed: _busy
+                            ? null
+                            : () => _export('works', 'Перечень работ и услуг'),
+                      ),
             ],
           ),
-          const SizedBox(height: 12),
-          // Кнопка загрузки пустых шаблонов с портала.
-          SizedBox(
-            width: double.infinity,
-            child: isUploading
-                ? const Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(8),
-                      child: SizedBox(
-                          width: 24, height: 24,
-                          child: CircularProgressIndicator(strokeWidth: 2)),
-                    ))
-                : OutlinedButton.icon(
-                    onPressed: _busy ? null : _uploadWorksTemplates,
-                    icon: const Icon(Icons.upload_file, size: 18),
-                    label: const Text('Загрузить шаблоны с портала'),
-                  ),
-          ),
+          if (canImport) ...[
+            const SizedBox(height: 12),
+            // Кнопка загрузки пустых шаблонов с портала.
+            SizedBox(
+              width: double.infinity,
+              child: isUploading
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(8),
+                        child: SizedBox(
+                            width: 24, height: 24,
+                            child: CircularProgressIndicator(strokeWidth: 2)),
+                      ))
+                  : OutlinedButton.icon(
+                      onPressed: _busy ? null : _uploadWorksTemplates,
+                      icon: const Icon(Icons.upload_file, size: 18),
+                      label: const Text('Загрузить шаблоны с портала'),
+                    ),
+            ),
+          ],
           // Список привязанных шаблонов перечня работ
           FutureBuilder<Map<String, dynamic>>(
             future: service.worksTemplatesStatus(),
@@ -1399,7 +1154,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     }
   }
 
-  Widget _workPlansExportEntry() {
+  Widget _workPlansExportEntry({required bool canExport, required bool canImport}) {
     final isBusy = _busyKind == 'export_work_plans';
     final isUploading = _busyKind == 'upload_plan_templates';
     final cs = Theme.of(context).colorScheme;
@@ -1435,44 +1190,47 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                 ),
               ),
               const SizedBox(width: 8),
-              isBusy
-                  ? const SizedBox(
-                      width: 36,
-                      height: 36,
-                      child: Padding(
-                        padding: EdgeInsets.all(8),
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ))
-                  : IosCircleIconButton(
-                      icon: Icons.file_download_outlined,
-                      tooltip: 'Выгрузить',
-                      onPressed: _busy
-                          ? null
-                          : () =>
-                              _export('work_plans', 'План работ и услуг'),
-                    ),
+              if (canExport)
+                isBusy
+                    ? const SizedBox(
+                        width: 36,
+                        height: 36,
+                        child: Padding(
+                          padding: EdgeInsets.all(8),
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ))
+                    : IosCircleIconButton(
+                        icon: Icons.file_download_outlined,
+                        tooltip: 'Выгрузить',
+                        onPressed: _busy
+                            ? null
+                            : () =>
+                                _export('work_plans', 'План работ и услуг'),
+                      ),
             ],
           ),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: isUploading
-                ? const Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(8),
-                      child: SizedBox(
-                          width: 24,
-                          height: 24,
-                          child:
-                              CircularProgressIndicator(strokeWidth: 2)),
-                    ))
-                : OutlinedButton.icon(
-                    onPressed: _busy ? null : _uploadPlanTemplates,
-                    icon: const Icon(Icons.upload_file, size: 18),
-                    label:
-                        const Text('Загрузить шаблоны с портала'),
-                  ),
-          ),
+          if (canImport) ...[
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: isUploading
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(8),
+                        child: SizedBox(
+                            width: 24,
+                            height: 24,
+                            child:
+                                CircularProgressIndicator(strokeWidth: 2)),
+                      ))
+                  : OutlinedButton.icon(
+                      onPressed: _busy ? null : _uploadPlanTemplates,
+                      icon: const Icon(Icons.upload_file, size: 18),
+                      label:
+                          const Text('Загрузить шаблоны с портала'),
+                    ),
+            ),
+          ],
           // Список привязанных шаблонов
           FutureBuilder<Map<String, dynamic>>(
             future: service.planTemplatesStatus(),
@@ -1828,7 +1586,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
 
   // ───────── Фиксация работ и услуг (PFRCOMP_v2) ─────────
 
-  Widget _workReportsExportEntry() {
+  Widget _workReportsExportEntry({required bool canExport, required bool canImport}) {
     final isBusy = _busyKind == 'export_work_reports';
     final isUploading = _busyKind == 'upload_report_templates';
     final cs = Theme.of(context).colorScheme;
@@ -1864,44 +1622,47 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                 ),
               ),
               const SizedBox(width: 8),
-              isBusy
-                  ? const SizedBox(
-                      width: 36,
-                      height: 36,
-                      child: Padding(
-                        padding: EdgeInsets.all(8),
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ))
-                  : IosCircleIconButton(
-                      icon: Icons.file_download_outlined,
-                      tooltip: 'Выгрузить',
-                      onPressed: _busy
-                          ? null
-                          : () =>
-                              _export('work_reports', 'Фиксация работ и услуг'),
-                    ),
+              if (canExport)
+                isBusy
+                    ? const SizedBox(
+                        width: 36,
+                        height: 36,
+                        child: Padding(
+                          padding: EdgeInsets.all(8),
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ))
+                    : IosCircleIconButton(
+                        icon: Icons.file_download_outlined,
+                        tooltip: 'Выгрузить',
+                        onPressed: _busy
+                            ? null
+                            : () =>
+                                _export('work_reports', 'Фиксация работ и услуг'),
+                      ),
             ],
           ),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: isUploading
-                ? const Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(8),
-                      child: SizedBox(
-                          width: 24,
-                          height: 24,
-                          child:
-                              CircularProgressIndicator(strokeWidth: 2)),
-                    ))
-                : OutlinedButton.icon(
-                    onPressed: _busy ? null : _uploadReportTemplates,
-                    icon: const Icon(Icons.upload_file, size: 18),
-                    label:
-                        const Text('Загрузить шаблоны с портала'),
-                  ),
-          ),
+          if (canImport) ...[
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: isUploading
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(8),
+                        child: SizedBox(
+                            width: 24,
+                            height: 24,
+                            child:
+                                CircularProgressIndicator(strokeWidth: 2)),
+                      ))
+                  : OutlinedButton.icon(
+                      onPressed: _busy ? null : _uploadReportTemplates,
+                      icon: const Icon(Icons.upload_file, size: 18),
+                      label:
+                          const Text('Загрузить шаблоны с портала'),
+                    ),
+            ),
+          ],
           // Список привязанных шаблонов
           FutureBuilder<Map<String, dynamic>>(
             future: service.reportTemplatesStatus(),
@@ -2468,7 +2229,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     return IosGlassCard(
       onTap: busy || _busy
           ? null
-          : () => _import('notices', 'Сведения о внесённой плате'),
+          : () => _openImportCenterForKind('notices'),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       child: Row(
         children: [

@@ -70,11 +70,13 @@ class AddressMatcherService {
   Future<ServerDbPreview> previewServerDb({
     String scope = 'all',
     int? boilerHouseId,
+    String entity = 'houses',
   }) async {
     final resp = await _dio.get(
       '/address-matcher/server-db/preview',
       queryParameters: {
         'scope': scope,
+        'entity': entity,
         'boiler_house_id': ?boilerHouseId,
       },
     );
@@ -268,9 +270,29 @@ class AddressMatcherService {
         .toList();
   }
 
+  Future<MatcherUnmatchedReferencePage> getUnmatchedReference({
+    required String sessionId,
+    String query = '',
+    int offset = 0,
+    int limit = 50,
+  }) async {
+    final resp = await _dio.get(
+      '/address-matcher/sessions/$sessionId/unmatched-reference',
+      queryParameters: {
+        if (query.isNotEmpty) 'q': query,
+        'offset': offset,
+        'limit': limit,
+      },
+    );
+    return MatcherUnmatchedReferencePage.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
   Future<EnrichmentEstimate> estimateEnrichment({
     required String sessionId,
     required String provider, // 'llm' | 'dadata'
+    String scope = 'disputed', // 'disputed' | 'below_100'
     String dadataMode = 'clean',
     String? llmBaseUrl,
     String? llmModel,
@@ -281,6 +303,7 @@ class AddressMatcherService {
       '/address-matcher/sessions/$sessionId/enrichment-estimate',
       queryParameters: {
         'provider': provider,
+        'scope': scope,
         'dadata_mode': dadataMode,
         if (llmBaseUrl != null && llmBaseUrl.isNotEmpty)
           'llm_base_url': llmBaseUrl,
@@ -337,6 +360,7 @@ class AddressMatcherService {
   Future<void> startEnrichment({
     required String sessionId,
     required String provider,
+    String scope = 'disputed',
     String? llmApiKey,
     String? llmBaseUrl,
     String? llmModel,
@@ -350,6 +374,7 @@ class AddressMatcherService {
       '/address-matcher/sessions/$sessionId/enrich',
       data: {
         'provider': provider,
+        'scope': scope,
         'confirmed': true,
         if (llmApiKey != null && llmApiKey.isNotEmpty) 'llm_api_key': llmApiKey,
         if (llmBaseUrl != null && llmBaseUrl.isNotEmpty)
@@ -427,6 +452,7 @@ class AddressMatcherService {
     required String sessionId,
     required bool colorHighlight,
     required bool includeSummary,
+    bool? includeUnmatchedReference,
     List<String>? onlyStatuses,
     void Function(int received, int total)? onReceiveProgress,
   }) async {
@@ -435,6 +461,7 @@ class AddressMatcherService {
       queryParameters: {
         'color_highlight': colorHighlight,
         'include_summary': includeSummary,
+        'include_unmatched_reference': ?includeUnmatchedReference,
         if (onlyStatuses != null && onlyStatuses.isNotEmpty)
           'only_statuses': onlyStatuses.join(','),
       },
@@ -458,6 +485,7 @@ class AddressMatcherService {
     required String sessionId,
     required bool colorHighlight,
     required bool includeSummary,
+    bool? includeUnmatchedReference,
     List<String>? onlyStatuses,
     void Function(int received, int total)? onReceiveProgress,
   }) async {
@@ -465,6 +493,7 @@ class AddressMatcherService {
       sessionId: sessionId,
       colorHighlight: colorHighlight,
       includeSummary: includeSummary,
+      includeUnmatchedReference: includeUnmatchedReference,
       onlyStatuses: onlyStatuses,
       onReceiveProgress: onReceiveProgress,
     );

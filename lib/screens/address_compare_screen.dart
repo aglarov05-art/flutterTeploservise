@@ -23,6 +23,7 @@ import '../widgets/address_matcher_setup_widgets.dart';
 import '../widgets/address_matcher_widgets.dart';
 import '../widgets/ai_data_consent_dialog.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/review_common_widgets.dart';
 
 /// Экран «Сравнение адресов» — спокойный 3-шаговый сценарий:
 ///   Шаг 1. Выбор списков (файл ↔ база сервера / два файла / шаблоны + недавние проверки)
@@ -35,6 +36,9 @@ class AddressCompareScreen extends ConsumerStatefulWidget {
   static const int maxUploadBytes = 60 * 1024 * 1024; // 60 МБ
   static const int uploadProgressThresholdBytes = 15 * 1024 * 1024; // 15 МБ
 
+  /// Опциональный ID существующей сессии для немедленного открытия (например, из ГИС ЖКХ).
+  final String? initialSessionId;
+
   /// Опциональная подмена диалога выбора файла (используется в widget-тестах).
   final Future<PlatformFile?> Function()? filePickerOverride;
 
@@ -44,6 +48,7 @@ class AddressCompareScreen extends ConsumerStatefulWidget {
 
   const AddressCompareScreen({
     super.key,
+    this.initialSessionId,
     this.filePickerOverride,
     this.fileSaveOverride,
   });
@@ -144,6 +149,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
   List<MatcherRowItem> _resultsItems = [];
   int _resultsTotal = 0;
   bool _loadingResults = false;
+  List<MatcherUnmatchedReferenceItem> _unmatchedRefItems = [];
+  int _unmatchedRefTotal = 0;
+  bool _loadingUnmatchedRef = false;
   final Set<int> _selectedRowIds = {};
   MatcherRowItem? _quickEditItem;
 
@@ -169,6 +177,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
   double? _exportProgress;
   bool _exportColorHighlight = true;
   bool _exportIncludeSummary = true;
+  bool _exportIncludeUnmatchedRef = false;
   ExportSchemaData? _exportSchema;
   String? _exportSchemaSessionId;
   bool _loadingExportSchema = false;
@@ -304,8 +313,25 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
         _loadingMeta = false;
       });
 
-      if (_reference.kind == 'server_db') {
+      if (_reference.isServerKind) {
         await _refreshServerPreview(isSource: false);
+      }
+
+      final targetSid = widget.initialSessionId?.trim();
+      if (targetSid != null && targetSid.isNotEmpty && mounted) {
+        MatcherSessionInfo? found;
+        for (final s in sessions) {
+          if (s.sessionId == targetSid) {
+            found = s;
+            break;
+          }
+        }
+        try {
+          found ??= await svc.getSessionStatus(targetSid);
+        } catch (_) {}
+        if (found != null && mounted) {
+          await _openExistingSession(found);
+        }
       }
     } catch (e) {
       if (!mounted) return;
@@ -510,6 +536,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
           await ref.read(addressMatcherServiceProvider).previewServerDb(
                 scope: side.serverScope,
                 boilerHouseId: side.boilerHouseId,
+                entity: side.kind == 'server_accounts' ? 'accounts' : 'houses',
               );
       if (!mounted) return;
       setState(() {
@@ -560,9 +587,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     required bool isSource,
     required String nextKind,
   }) async {
-    if (nextKind == 'server_db') {
+    if (nextKind == 'server_db' || nextKind == 'server_accounts') {
       setState(() {
-        const next = MatcherSideState(kind: 'server_db', serverScope: 'all');
+        final next = MatcherSideState(kind: nextKind, serverScope: 'all');
         if (isSource) {
           _source = next;
         } else {
@@ -695,6 +722,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
             // По умолчанию открываем «Нужно проверить», если есть спорные строки!
             if (jumpToStep2OnDone) {
               setState(() {
+                _exportIncludeUnmatchedRef =
+                    info.isGisReconciliation || info.stats.unmatchedReference > 0;
                 _resultsFilter =
                     info.stats.disputedRemaining > 0 ? 'DISPUTED' : 'all';
                 _resultsPage = 0;
@@ -768,9 +797,19 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
       }
       _session = info;
       _dismissedPartialBanner = false;
+      _exportIncludeUnmatchedRef =
+          info.isGisReconciliation || info.stats.unmatchedReference > 0;
       // Открываем первой вкладку «Нужно проверить», если есть спорные!
-      _resultsFilter = info.stats.disputedRemaining > 0 ? 'DISPUTED' : 'all';
+      _resultsFilter = info.stats.disputedRemaining > 0
+          ? 'DISPUTED'
+          : (info.isGisReconciliation &&
+                  info.stats.notFound == 0 &&
+                  info.stats.unmatchedReference > 0
+              ? 'UNMATCHED_REF'
+              : 'all');
       _resultsPage = 0;
+      _unmatchedRefItems = [];
+      _unmatchedRefTotal = 0;
       _moderationIndex = 0;
       _quickEditItem = null;
       _selectedRowIds.clear();
@@ -837,6 +876,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
   Future<void> _loadResultsItems() async {
     final sid = _session?.sessionId;
     if (sid == null) return;
+    if (_resultsFilter == 'UNMATCHED_REF') {
+      await _loadUnmatchedReferenceItems();
+      return;
+    }
     setState(() => _loadingResults = true);
     try {
       final page = await ref.read(addressMatcherServiceProvider).getItems(
@@ -855,6 +898,229 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     } catch (_) {
       if (mounted) setState(() => _loadingResults = false);
     }
+  }
+
+  Future<void> _loadUnmatchedReferenceItems() async {
+    final sid = _session?.sessionId;
+    if (sid == null) return;
+    setState(() => _loadingUnmatchedRef = true);
+    try {
+      final page =
+          await ref.read(addressMatcherServiceProvider).getUnmatchedReference(
+                sessionId: sid,
+                query: _resultsQuery,
+                offset: _resultsPage * _resultsPageSize,
+                limit: _resultsPageSize,
+              );
+      if (!mounted) return;
+      setState(() {
+        _unmatchedRefItems = page.items;
+        _unmatchedRefTotal = page.total;
+        _loadingUnmatchedRef = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingUnmatchedRef = false);
+    }
+  }
+
+  Future<void> _openLinkSourceRowDialog(
+    MatcherUnmatchedReferenceItem unm,
+    MatcherSessionInfo sess,
+  ) async {
+    final searchCtrl = TextEditingController();
+    List<MatcherRowItem> candidates = [];
+    bool loading = true;
+    bool linking = false;
+
+    Future<void> runSearch(
+      String query,
+      void Function(VoidCallback) setDialogState,
+    ) async {
+      setDialogState(() => loading = true);
+      try {
+        final svc = ref.read(addressMatcherServiceProvider);
+        // Сначала ищем по ненайденным/спорным, при наличии запроса — по всем строкам источника
+        final page = await svc.getItems(
+          sessionId: sess.sessionId,
+          status: query.trim().isEmpty ? 'NOT_FOUND' : 'all',
+          query: query.trim(),
+          offset: 0,
+          limit: 30,
+        );
+        var items = page.items;
+        if (items.isEmpty && query.trim().isEmpty) {
+          final fallback = await svc.getItems(
+            sessionId: sess.sessionId,
+            status: 'all',
+            offset: 0,
+            limit: 30,
+          );
+          items = fallback.items;
+        }
+        setDialogState(() {
+          candidates = items;
+          loading = false;
+        });
+      } catch (_) {
+        setDialogState(() => loading = false);
+      }
+    }
+
+    bool initialized = false;
+    await showDialog<void>(
+      context: context,
+      builder: (dlgCtx) => StatefulBuilder(
+        builder: (dlgCtx, setDialogState) {
+          if (!initialized) {
+            initialized = true;
+            Future.microtask(() => runSearch('', setDialogState));
+          }
+          return AlertDialog(
+            title: Text(
+              sess.isGisReconciliation
+                  ? 'Привязать запись Базы к строке из ГИС ЖКХ'
+                  : 'Привязать запись эталона к строке источника',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+            content: SizedBox(
+              width: 540,
+              height: 420,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppTheme.accent(dlgCtx).withAlpha(18),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      unm.rawAddress,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: searchCtrl,
+                    decoration: InputDecoration(
+                      hintText: sess.isAccountsSession
+                          ? 'Поиск строки в ГИС (номер ЛС, адрес, ФИО)...'
+                          : 'Поиск строки в источнике (улица, дом)...',
+                      prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                      isDense: true,
+                    ),
+                    onChanged: (q) => runSearch(q, setDialogState),
+                  ),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: loading
+                        ? const Center(child: CircularProgressIndicator())
+                        : candidates.isEmpty
+                            ? const Center(
+                                child: Text(
+                                  'Подходящих строк в проверяемом списке не найдено',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(fontSize: 13),
+                                ),
+                              )
+                            : ListView.separated(
+                                itemCount: candidates.length,
+                                separatorBuilder: (_, _) =>
+                                    const Divider(height: 1),
+                                itemBuilder: (_, idx) {
+                                  final row = candidates[idx];
+                                  return ListTile(
+                                    dense: true,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                        horizontal: 4, vertical: 2),
+                                    title: Text(
+                                      '#${row.rowIndex + 1} · ${row.rawAddress}',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600),
+                                    ),
+                                    subtitle: Text(
+                                      row.effectiveStatus == 'NOT_FOUND'
+                                          ? 'Сейчас: Нет в Базе'
+                                          : 'Сейчас: ${row.effectiveRefRaw ?? row.effectiveStatus}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 11.5),
+                                    ),
+                                    trailing: FilledButton.tonal(
+                                      onPressed: linking
+                                          ? null
+                                          : () async {
+                                              setDialogState(
+                                                  () => linking = true);
+                                              try {
+                                                final resp = await ref
+                                                    .read(
+                                                        addressMatcherServiceProvider)
+                                                    .patchRow(
+                                                      sessionId: sess.sessionId,
+                                                      rowIndex: row.rowIndex,
+                                                      action: 'PICK_REFERENCE',
+                                                      refIndex: unm.refIndex,
+                                                    );
+                                                if (!mounted) return;
+                                                if (resp['stats'] is Map) {
+                                                  _updateSessionStats(
+                                                    MatcherStats.fromJson(
+                                                      (resp['stats'] as Map)
+                                                          .cast<String,
+                                                              dynamic>(),
+                                                    ),
+                                                  );
+                                                }
+                                                if (dlgCtx.mounted) {
+                                                  Navigator.of(dlgCtx).pop();
+                                                }
+                                                await Future.wait([
+                                                  _loadUnmatchedReferenceItems(),
+                                                  _loadModerationQueue(),
+                                                ]);
+                                                _showSnack(
+                                                  'Связано со строкой #${row.rowIndex + 1}',
+                                                  showUndo: true,
+                                                );
+                                              } catch (e) {
+                                                setDialogState(
+                                                    () => linking = false);
+                                                if (mounted) {
+                                                  _showSnack(
+                                                    'Ошибка привязки: ${_errText(e)}',
+                                                    isError: true,
+                                                  );
+                                                }
+                                              }
+                                            },
+                                      child: const Text('Связать'),
+                                    ),
+                                  );
+                                },
+                              ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dlgCtx).pop(),
+                child: const Text('Закрыть'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    searchCtrl.dispose();
   }
 
   Future<void> _loadModerationQueue() async {
@@ -1265,6 +1531,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
         stats: newStats,
         enrichmentStatus: _session!.enrichmentStatus,
         enrichmentProvider: _session!.enrichmentProvider,
+        enrichmentScope: _session!.enrichmentScope,
         enrichmentWarning: _session!.enrichmentWarning,
         enrichedDone: _session!.enrichedDone,
         enrichedRemaining: _session!.enrichedRemaining,
@@ -1642,21 +1909,21 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
 
   // ── Подтверждение запуска ИИ / DaData (без жаргона Cost Guard) ───────────
 
-  Future<void> _openAiOrDaDataPicker() async {
+  Future<void> _openAiOrDaDataPicker({String? initialScope}) async {
     final hasLlm = _llmKeySavedLocally || _llmServerConfigured;
     final hasDd = _dadataKeysSavedLocally;
     if (hasLlm && !hasDd) {
-      await _openLaunchConfirmDialog('llm');
+      await _openLaunchConfirmDialog('llm', initialScope: initialScope);
       return;
     }
     if (hasDd && !hasLlm) {
-      await _openLaunchConfirmDialog('dadata');
+      await _openLaunchConfirmDialog('dadata', initialScope: initialScope);
       return;
     }
     final choice = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Как проверить спорные адреса?'),
+        title: const Text('Как проверить адреса?'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1697,15 +1964,19 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
       ),
     );
     if (choice != null && mounted) {
-      await _openLaunchConfirmDialog(choice);
+      await _openLaunchConfirmDialog(choice, initialScope: initialScope);
     }
   }
 
-  Future<void> _openLaunchConfirmDialog(String provider) async {
-    final sid = _session?.sessionId;
-    if (sid == null) return;
+  Future<void> _openLaunchConfirmDialog(
+    String provider, {
+    String? initialScope,
+  }) async {
+    final sess = _session;
+    final sid = sess?.sessionId;
+    if (sid == null || sess == null) return;
 
-    // App Store Review Guideline 5.1.2(i): перед первой передачей спорных адресов
+    // App Store Review Guideline 5.1.2(i): перед первой передачей адресов
     // внешнему ИИ / DaData запрашиваем явное согласие пользователя.
     final storage = ref.read(secureStorageServiceProvider);
     final hasConsent = await storage.getAiDataConsent(provider);
@@ -1743,113 +2014,230 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
       if (stored.hasLlmKey) _llmKeyCtrl.text = stored.llmApiKey;
     }
 
+    var selectedScope = initialScope ??
+        (sess.stats.disputedRemaining > 0 ? 'disputed' : 'below_100');
+
+    Future<EnrichmentEstimate> fetchEstimate(String scope) =>
+        ref.read(addressMatcherServiceProvider).estimateEnrichment(
+              sessionId: sid,
+              provider: provider,
+              scope: scope,
+              dadataMode: _dadataMode,
+              llmBaseUrl: _llmUrlCtrl.text.trim(),
+              llmModel: _llmModelCtrl.text.trim(),
+              maxApiCalls: maxCalls,
+            );
+
     try {
-      final est = await ref
-          .read(addressMatcherServiceProvider)
-          .estimateEnrichment(
-            sessionId: sid,
-            provider: provider,
-            dadataMode: _dadataMode,
-            llmBaseUrl: _llmUrlCtrl.text.trim(),
-            llmModel: _llmModelCtrl.text.trim(),
-            maxApiCalls: maxCalls,
-          );
+      var est = await fetchEstimate(selectedScope);
       if (!mounted) return;
+      var loadingEstimate = false;
 
       final confirmed = await showDialog<bool>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(
-            provider == 'llm'
-                ? 'Подтверждение запуска нейросети'
-                : 'Подтверждение запуска DaData',
-          ),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Спорных адресов к проверке: ${est.grayZoneTotal}'),
-                Text('Уже проверено ранее (бесплатно): ${est.cachedCount}'),
-                Text('Будет отправлено запросов: ${est.estimatedRequests}'),
-                const SizedBox(height: 6),
-                Text(
-                  est.estimatedCostRub <= 0
-                      ? 'Ориентировочная стоимость: бесплатно'
-                      : 'Ориентировочная стоимость: ~${est.estimatedCostRub.toStringAsFixed(2)} ₽',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Лимит запросов за запуск: ${est.maxApiCalls}',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: est.exceedsLimit
-                        ? AppTheme.orange(ctx)
-                        : Theme.of(ctx).colorScheme.onSurface.withAlpha(165),
-                  ),
-                ),
-                if (est.exceedsLimit)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text(
-                      'Будут обработаны первые ${est.maxApiCalls} запросов — остальные останутся на ручную проверку.',
-                      style: TextStyle(
-                        color: AppTheme.orange(ctx),
-                        fontSize: 12,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            Future<void> changeScope(String nextScope) async {
+              if (nextScope == selectedScope) return;
+              setDialogState(() {
+                selectedScope = nextScope;
+                loadingEstimate = true;
+              });
+              try {
+                final updated = await fetchEstimate(nextScope);
+                if (ctx.mounted) {
+                  setDialogState(() {
+                    est = updated;
+                    loadingEstimate = false;
+                  });
+                }
+              } catch (e) {
+                if (ctx.mounted) {
+                  setDialogState(() => loadingEstimate = false);
+                }
+                if (mounted) {
+                  _showSnack('Ошибка расчёта сметы: ${_errText(e)}',
+                      isError: true);
+                }
+              }
+            }
+
+            return AlertDialog(
+              title: Text(
+                provider == 'llm'
+                    ? 'Подтверждение запуска нейросети'
+                    : 'Подтверждение запуска DaData',
+              ),
+              content: SizedBox(
+                width: 460,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Какие строки проверить:',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
-                    ),
-                  ),
-                const SizedBox(height: 10),
-                if (provider == 'llm' &&
-                    _llmKeyCtrl.text.trim().isEmpty &&
-                    !_llmServerConfigured)
-                  TextField(
-                    controller: _llmKeyCtrl,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'API-ключ нейросети',
-                      isDense: true,
-                    ),
-                  ),
-                if (provider == 'dadata' &&
-                    _dadataKeyCtrl.text.trim().isEmpty) ...[
-                  TextField(
-                    controller: _dadataKeyCtrl,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'DaData API Token',
-                      isDense: true,
-                    ),
-                  ),
-                  if (_dadataMode == 'clean') ...[
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: _dadataSecretCtrl,
-                      obscureText: true,
-                      decoration: const InputDecoration(
-                        labelText: 'DaData Secret Key',
-                        isDense: true,
+                      const SizedBox(height: 6),
+                      RadioGroup<String>(
+                        groupValue: selectedScope,
+                        onChanged: (v) {
+                          if (v != null && !loadingEstimate) changeScope(v);
+                        },
+                        child: Column(
+                          children: [
+                            RadioListTile<String>(
+                              key: const ValueKey('enrich_scope_disputed'),
+                              value: 'disputed',
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text(
+                                'Только спорные',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              subtitle: Text(
+                                'Спорные (${sess.stats.disputedRemaining}) и пограничные',
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                            ),
+                            RadioListTile<String>(
+                              key: const ValueKey('enrich_scope_below_100'),
+                              value: 'below_100',
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text(
+                                'Все без 100% совпадения (< 100%)',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              subtitle: Text(
+                                'Спорные + авто-совпадения 95–99% (${sess.stats.autoImperfect}) для перепроверки',
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
-                ],
+                      const Divider(height: 16),
+                      if (loadingEstimate)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 14),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 16,
+                                height: 16,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              ),
+                              SizedBox(width: 10),
+                              Text('Считаем количество строк и запросов...'),
+                            ],
+                          ),
+                        )
+                      else ...[
+                        Text(
+                          selectedScope == 'below_100'
+                              ? 'Строк без 100% совпадения к проверке: ${est.grayZoneTotal}'
+                              : 'Спорных адресов к проверке: ${est.grayZoneTotal}',
+                        ),
+                        Text(
+                            'Уже проверено ранее (бесплатно): ${est.cachedCount}'),
+                        Text(
+                            'Будет отправлено запросов: ${est.estimatedRequests}'),
+                        const SizedBox(height: 6),
+                        Text(
+                          est.estimatedCostRub <= 0
+                              ? 'Ориентировочная стоимость: бесплатно'
+                              : 'Ориентировочная стоимость: ~${est.estimatedCostRub.toStringAsFixed(2)} ₽',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Лимит запросов за запуск: ${est.maxApiCalls}',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: est.exceedsLimit
+                                ? AppTheme.orange(ctx)
+                                : Theme.of(ctx)
+                                    .colorScheme
+                                    .onSurface
+                                    .withAlpha(165),
+                          ),
+                        ),
+                        if (est.exceedsLimit)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(
+                              'Будут обработаны первые ${est.maxApiCalls} запросов — остальные можно продолжить следующим запуском.',
+                              style: TextStyle(
+                                color: AppTheme.orange(ctx),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                      ],
+                      const SizedBox(height: 10),
+                      if (provider == 'llm' &&
+                          _llmKeyCtrl.text.trim().isEmpty &&
+                          !_llmServerConfigured)
+                        TextField(
+                          controller: _llmKeyCtrl,
+                          obscureText: true,
+                          decoration: const InputDecoration(
+                            labelText: 'API-ключ нейросети',
+                            isDense: true,
+                          ),
+                        ),
+                      if (provider == 'dadata' &&
+                          _dadataKeyCtrl.text.trim().isEmpty) ...[
+                        TextField(
+                          controller: _dadataKeyCtrl,
+                          obscureText: true,
+                          decoration: const InputDecoration(
+                            labelText: 'DaData API Token',
+                            isDense: true,
+                          ),
+                        ),
+                        if (_dadataMode == 'clean') ...[
+                          const SizedBox(height: 8),
+                          TextField(
+                            controller: _dadataSecretCtrl,
+                            obscureText: true,
+                            decoration: const InputDecoration(
+                              labelText: 'DaData Secret Key',
+                              isDense: true,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Отмена'),
+                ),
+                FilledButton(
+                  onPressed: (loadingEstimate || est.grayZoneTotal == 0)
+                      ? null
+                      : () => Navigator.pop(ctx, true),
+                  child: const Text('Запустить проверку'),
+                ),
               ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Отмена'),
-            ),
-            FilledButton(
-              onPressed: est.grayZoneTotal == 0
-                  ? null
-                  : () => Navigator.pop(ctx, true),
-              child: const Text('Запустить проверку'),
-            ),
-          ],
+            );
+          },
         ),
       );
 
@@ -1858,6 +2246,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
       await ref.read(addressMatcherServiceProvider).startEnrichment(
             sessionId: sid,
             provider: provider,
+            scope: selectedScope,
             llmApiKey: _cleanKeyInput(_llmKeyCtrl.text),
             llmBaseUrl: _llmUrlCtrl.text.trim(),
             llmModel: _llmModelCtrl.text.trim(),
@@ -2154,6 +2543,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
               onlyStatuses: onlyStatuses,
               highlight: _exportColorHighlight,
               includeSummary: _exportIncludeSummary,
+              includeUnmatchedReference: _exportIncludeUnmatchedRef,
             ),
             onReceiveProgress: (received, total) {
               if (!mounted) return;
@@ -2169,6 +2559,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
             sessionId: sess.sessionId,
             colorHighlight: _exportColorHighlight,
             includeSummary: _exportIncludeSummary,
+            includeUnmatchedReference: _exportIncludeUnmatchedRef,
             onlyStatuses: onlyStatuses,
             onReceiveProgress: (received, total) {
               if (!mounted) return;
@@ -2204,6 +2595,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
             onlyStatuses: onlyStatuses,
             highlight: _exportColorHighlight,
             includeSummary: _exportIncludeSummary,
+            includeUnmatchedReference: _exportIncludeUnmatchedRef,
           ),
           onReceiveProgress: (received, total) {
             if (!mounted) return;
@@ -2219,6 +2611,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
           sessionId: sess.sessionId,
           colorHighlight: _exportColorHighlight,
           includeSummary: _exportIncludeSummary,
+          includeUnmatchedReference: _exportIncludeUnmatchedRef,
           onlyStatuses: onlyStatuses,
           onReceiveProgress: (received, total) {
             if (!mounted) return;
@@ -2496,8 +2889,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     final green = AppTheme.green(context);
 
     final isFileVsServer = (_source.kind == 'upload' &&
-            _reference.kind == 'server_db') ||
-        (_source.kind == 'server_db' && _reference.kind == 'upload');
+            _reference.isServerKind) ||
+        (_source.isServerKind && _reference.kind == 'upload');
     final isTwoFiles = _source.kind == 'upload' && _reference.kind == 'upload';
 
     return ListView(
@@ -2671,16 +3064,16 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
             ),
           ),
 
-        // Недавние проверки (компактный блок — до 5 последних)
+        // Недавние проверки (до 8 последних — включая автосверки ГИС ЖКХ)
         if (_recentSessions.isNotEmpty) ...[
           const SizedBox(height: 24),
           const IosSectionHeader('Недавние проверки'),
           IosGlassCard(
             child: Column(
               children: [
-                for (int i = 0; i < _recentSessions.take(5).length; i++) ...[
+                for (int i = 0; i < _recentSessions.take(8).length; i++) ...[
                   _buildRecentSessionTile(_recentSessions[i], accent, green),
-                  if (i < _recentSessions.take(5).length - 1)
+                  if (i < _recentSessions.take(8).length - 1)
                     const Divider(height: 1),
                 ],
               ],
@@ -2868,9 +3261,12 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
                   onPressed: () {
                     if (sess.enrichmentProvider == 'llm' ||
                         sess.enrichmentProvider == 'dadata') {
-                      _openLaunchConfirmDialog(sess.enrichmentProvider);
+                      _openLaunchConfirmDialog(
+                        sess.enrichmentProvider,
+                        initialScope: sess.enrichmentScope,
+                      );
                     } else {
-                      _openAiOrDaDataPicker();
+                      _openAiOrDaDataPicker(initialScope: sess.enrichmentScope);
                     }
                   },
                   icon: const Icon(Icons.play_arrow_rounded, size: 18),
@@ -2909,14 +3305,43 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     final frac =
         st.disputedInitial > 0 ? resolved / st.disputedInitial : 1.0;
     final dtStr = _formatSessionDate(s.createdAt);
+    final badgeColor =
+        s.isAccountsSession ? AppTheme.systemIndigo : accent;
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-      title: Text(
-        '${s.sourceLabel} → ${s.referenceLabel}',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+      title: Row(
+        children: [
+          if (s.isGisReconciliation || s.isAccountsSession) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              margin: const EdgeInsets.only(right: 7),
+              decoration: BoxDecoration(
+                color: badgeColor.withAlpha(26),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: badgeColor.withAlpha(90)),
+              ),
+              child: Text(
+                s.isGisReconciliation
+                    ? (s.isAccountsSession ? 'ГИС · ЛС' : 'ГИС · Дома')
+                    : 'Лицевые счета',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: badgeColor,
+                ),
+              ),
+            ),
+          ],
+          Expanded(
+            child: Text(
+              '${s.sourceLabel} → ${s.referenceLabel}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+            ),
+          ),
+        ],
       ),
       subtitle: Padding(
         padding: const EdgeInsets.only(top: 5),
@@ -2925,8 +3350,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
           children: [
             Text(
               '${dtStr.isNotEmpty ? '$dtStr · ' : ''}'
-              '${st.disputedInitial > 0 ? 'Проверено $resolved из ${st.disputedInitial}' : 'Все адреса разобраны'} · '
-              'Всего: ${st.total}',
+              '${s.isGisReconciliation ? 'Совпало: ${st.auto + st.manual} · Нет в Базе: ${st.notFound} · Нет в ГИС: ${st.unmatchedReference}' : '${st.disputedInitial > 0 ? 'Проверено $resolved из ${st.disputedInitial}' : 'Все адреса разобраны'} · Всего: ${st.total}'}',
               style: const TextStyle(fontSize: 12),
             ),
             const SizedBox(height: 5),
@@ -2976,8 +3400,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     final isWide = width >= 960;
     final green = AppTheme.green(context);
     final accent = AppTheme.accent(context);
-    final showSplitDrawer =
-        isWide && _reviewViewMode == 'table' && _quickEditItem != null;
+    final showSplitDrawer = isWide &&
+        _reviewViewMode == 'table' &&
+        _resultsFilter != 'UNMATCHED_REF' &&
+        _quickEditItem != null;
 
     return Focus(
       focusNode: _workspaceFocusNode,
@@ -3101,17 +3527,24 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
                                     const Icon(Icons.redo_rounded, size: 16),
                                 label: const Text('Повторить'),
                               ),
-                              if (st.disputedRemaining > 0 &&
+                              if ((st.disputedRemaining > 0 ||
+                                      st.autoImperfect > 0 ||
+                                      st.notFound > 0) &&
                                   _hasAnyIntegrationConfigured)
                                 FilledButton.tonalIcon(
+                                  key: const ValueKey('open_ai_dadata_btn'),
                                   style: FilledButton.styleFrom(
                                     visualDensity: VisualDensity.compact,
                                   ),
                                   onPressed: _openAiOrDaDataPicker,
                                   icon: const Icon(Icons.auto_awesome_rounded,
                                       size: 16),
-                                  label: const Text(
-                                    'Проверить спорные через ИИ / DaData',
+                                  label: Text(
+                                    st.disputedRemaining > 0
+                                        ? 'Проверить через ИИ / DaData'
+                                        : (st.autoImperfect > 0
+                                            ? 'Проверить < 100% через ИИ / DaData (${st.autoImperfect})'
+                                            : 'Проверить через ИИ / DaData'),
                                   ),
                                 ),
                             ],
@@ -3131,6 +3564,20 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
                               count: st.disputedRemaining,
                               color: AppTheme.orange(context),
                             ),
+                            if (sess.isGisReconciliation) ...[
+                              _filterPill(
+                                key: 'NOT_FOUND',
+                                label: 'Нет в Базе',
+                                count: st.notFound,
+                                color: AppTheme.red(context),
+                              ),
+                              _filterPill(
+                                key: 'UNMATCHED_REF',
+                                label: 'Нет в ГИС',
+                                count: st.unmatchedReference,
+                                color: AppTheme.systemIndigo,
+                              ),
+                            ],
                             _filterPill(
                               key: 'all',
                               label: 'Все',
@@ -3156,12 +3603,21 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
                                 count: st.customText,
                                 color: accent,
                               ),
-                            _filterPill(
-                              key: 'NOT_FOUND',
-                              label: 'Не найдено',
-                              count: st.notFound,
-                              color: AppTheme.red(context),
-                            ),
+                            if (!sess.isGisReconciliation) ...[
+                              _filterPill(
+                                key: 'NOT_FOUND',
+                                label: 'Не найдено',
+                                count: st.notFound,
+                                color: AppTheme.red(context),
+                              ),
+                              if (st.unmatchedReference > 0)
+                                _filterPill(
+                                  key: 'UNMATCHED_REF',
+                                  label: 'Только в эталоне',
+                                  count: st.unmatchedReference,
+                                  color: AppTheme.systemIndigo,
+                                ),
+                            ],
                             if (st.noAddressData > 0)
                               _filterPill(
                                 key: 'NO_ADDRESS_DATA',
@@ -3194,7 +3650,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
                             child: TextField(
                               controller: _resultsSearchCtrl,
                               decoration: InputDecoration(
-                                hintText: 'Поиск по адресу...',
+                                hintText: sess.isAccountsSession
+                                    ? 'Поиск по ЛС, ЕЛС, ИЖКУ, адресу, ФИО...'
+                                    : 'Поиск по адресу...',
                                 prefixIcon: const Icon(Icons.search_rounded,
                                     size: 19),
                                 suffixIcon: _resultsQuery.isNotEmpty
@@ -3321,8 +3779,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
                 ),
                 const SizedBox(height: 12),
 
-                // Контент выбранного вида: Таблица / Карточки / По улицам
-                if (_reviewViewMode == 'table')
+                // Контент выбранного вида: Таблица / Карточки / По улицам (или «Нет в ГИС»)
+                if (_resultsFilter == 'UNMATCHED_REF')
+                  _buildUnmatchedReferenceView(sess)
+                else if (_reviewViewMode == 'table')
                   _buildTableView()
                 else if (_reviewViewMode == 'card')
                   _buildCardView()
@@ -3402,34 +3862,213 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     required Color color,
   }) {
     final active = _resultsFilter == key;
-    return Padding(
-      padding: const EdgeInsets.only(right: 6),
-      child: ChoiceChip(
-        selected: active,
-        selectedColor: color.withAlpha(38),
-        side: BorderSide(
-          color: active ? color.withAlpha(140) : AppTheme.glassBorder(context),
-          width: active ? 1.1 : 0.75,
-        ),
-        label: Text(
-          '$label ($count)',
-          style: TextStyle(
-            fontSize: 12.5,
-            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-            color: active
-                ? color
-                : Theme.of(context).colorScheme.onSurface.withAlpha(205),
+    return ReviewFilterPillChip(
+      label: label,
+      count: count,
+      color: color,
+      active: active,
+      onTap: () {
+        setState(() {
+          _resultsFilter = key;
+          _resultsPage = 0;
+          _selectedRowIds.clear();
+          if (key == 'UNMATCHED_REF') {
+            _quickEditItem = null;
+          }
+        });
+        _loadResultsItems();
+      },
+    );
+  }
+
+  Widget _buildUnmatchedReferenceView(MatcherSessionInfo sess) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final accent = AppTheme.accent(context);
+    final totalPages =
+        (_unmatchedRefTotal / _resultsPageSize).ceil().clamp(1, 9999);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        IosGlassCard(
+          tintColor: AppTheme.systemIndigo,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              const Icon(Icons.info_outline_rounded,
+                  size: 18, color: AppTheme.systemIndigo),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  sess.isGisReconciliation
+                      ? (sess.isAccountsSession
+                          ? 'Лицевые счета, которые есть в Базе приложения, но отсутствуют в выгрузке ГИС ЖКХ. При привязке к строке из ГИС запись сразу исчезнет из этого списка.'
+                          : 'Дома, которые есть в Базе приложения, но отсутствуют в выгрузке ГИС ЖКХ. При привязке к строке из ГИС запись сразу исчезнет из этого списка.')
+                      : 'Записи эталонного справочника, которым не нашлось пары в проверяемом списке.',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: onSurface.withAlpha(205),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
-        onSelected: (_) {
-          setState(() {
-            _resultsFilter = key;
-            _resultsPage = 0;
-            _selectedRowIds.clear();
-          });
-          _loadResultsItems();
-        },
-      ),
+        const SizedBox(height: 10),
+        if (_loadingUnmatchedRef)
+          const Padding(
+            padding: EdgeInsets.all(32),
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else if (_unmatchedRefItems.isEmpty)
+          IosGlassCard(
+            padding: const EdgeInsets.all(28),
+            child: Center(
+              child: Text(
+                _resultsQuery.trim().isNotEmpty
+                    ? 'По запросу «$_resultsQuery» ничего не найдено'
+                    : (sess.isGisReconciliation
+                        ? 'Все записи Базы найдены в ГИС ЖКХ!'
+                        : 'Несопоставленных записей эталона нет'),
+                style: TextStyle(
+                  fontSize: 14,
+                  color: onSurface.withAlpha(165),
+                ),
+              ),
+            ),
+          )
+        else
+          IosGlassCard(
+            child: Column(
+              children: [
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  child: Row(
+                    children: [
+                      Text(
+                        'Показано ${_unmatchedRefItems.length} из $_unmatchedRefTotal записей базы',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: onSurface.withAlpha(155),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                for (int i = 0; i < _unmatchedRefItems.length; i++) ...[
+                  Builder(
+                    builder: (_) {
+                      final unm = _unmatchedRefItems[i];
+                      final extra = unm.extraFields;
+                      final details = <String>[];
+                      for (final col in const [
+                        'Номер ЛС',
+                        'ЕЛС',
+                        'ИЖКУ',
+                        'Помещение',
+                        'ФИО',
+                        'Котельная',
+                        'Кадастровый номер',
+                        'ФИАС GUID',
+                      ]) {
+                        final v = (extra[col] ?? '').toString().trim();
+                        if (v.isNotEmpty) details.add('$col: $v');
+                      }
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 10),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    unm.rawAddress,
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  if (details.isNotEmpty) ...[
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      details.join(' · '),
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: onSurface.withAlpha(160),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                foregroundColor: accent,
+                              ),
+                              onPressed: () =>
+                                  _openLinkSourceRowDialog(unm, sess),
+                              icon: const Icon(Icons.link_rounded, size: 16),
+                              label: Text(
+                                sess.isGisReconciliation
+                                    ? 'Привязать к ГИС'
+                                    : 'Привязать',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                  if (i < _unmatchedRefItems.length - 1)
+                    const Divider(height: 1),
+                ],
+              ],
+            ),
+          ),
+        if (totalPages > 1) ...[
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              OutlinedButton.icon(
+                onPressed: _resultsPage > 0
+                    ? () {
+                        setState(() => _resultsPage--);
+                        _loadUnmatchedReferenceItems();
+                      }
+                    : null,
+                icon: const Icon(Icons.chevron_left_rounded),
+                label: const Text('Назад'),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: Text(
+                  'Страница ${_resultsPage + 1} из $totalPages',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: _resultsPage + 1 < totalPages
+                    ? () {
+                        setState(() => _resultsPage++);
+                        _loadUnmatchedReferenceItems();
+                      }
+                    : null,
+                icon: const Icon(Icons.chevron_right_rounded),
+                label: const Text('Вперёд'),
+              ),
+            ],
+          ),
+        ],
+      ],
     );
   }
 
@@ -3814,7 +4453,19 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
                         st.manual + st.customText,
                         accent,
                       ),
-                      _summaryMetric('Не найдено', st.notFound, red),
+                      _summaryMetric(
+                        sess.isGisReconciliation ? 'Нет в Базе' : 'Не найдено',
+                        st.notFound,
+                        red,
+                      ),
+                      if (sess.isGisReconciliation || st.unmatchedReference > 0)
+                        _summaryMetric(
+                          sess.isGisReconciliation
+                              ? 'Нет в ГИС (только в Базе)'
+                              : 'Только в эталоне',
+                          st.unmatchedReference,
+                          AppTheme.systemIndigo,
+                        ),
                     ],
                   ),
                   if (st.disputedRemaining > 0) ...[
@@ -4002,6 +4653,25 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
                     onChanged: (v) =>
                         setState(() => _exportIncludeSummary = v),
                   ),
+                  if (sess.isGisReconciliation || st.unmatchedReference > 0)
+                    SwitchListTile.adaptive(
+                      key: const ValueKey('export_include_unmatched_ref_switch'),
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        sess.isGisReconciliation
+                            ? 'Добавить лист «Нет в ГИС (только в базе)» (${st.unmatchedReference})'
+                            : 'Добавить лист «Только в эталоне» (${st.unmatchedReference})',
+                      ),
+                      subtitle: Text(
+                        sess.isGisReconciliation
+                            ? 'Записи из Базы приложения, которых не хватило в выгрузке ГИС ЖКХ'
+                            : 'Записи из эталона, не попавшие в проверяемый список',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      value: _exportIncludeUnmatchedRef,
+                      onChanged: (v) =>
+                          setState(() => _exportIncludeUnmatchedRef = v),
+                    ),
                   const SizedBox(height: 14),
                   if (_exporting) ...[
                     LinearProgressIndicator(

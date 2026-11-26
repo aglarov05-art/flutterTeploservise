@@ -16,6 +16,7 @@ import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
 import '../widgets/bulk_fields_sheet.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/offline_guard.dart';
 import 'account_form_screen.dart';
 import 'accounts_bulk_screen.dart';
 import 'account_gis_screen.dart';
@@ -833,9 +834,12 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
     final changed = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (_) => AccountsBulkScreen(
-          locationId: widget.locationId,
-          locationName: _locationName,
+        builder: (_) => OfflineGuard(
+          feature: 'Массовое создание ЛС',
+          child: AccountsBulkScreen(
+            locationId: widget.locationId,
+            locationName: _locationName,
+          ),
         ),
       ),
     );

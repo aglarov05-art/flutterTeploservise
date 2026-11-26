@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../models/address_matcher_models.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
+import 'review_common_widgets.dart';
 
 /// Человекочитаемые подписи, цвета статусов и очистка технического жаргона
 /// для модуля «Сравнение адресов».
@@ -121,39 +122,15 @@ class AddressStatusBadge extends StatelessWidget {
     final label = compact
         ? AddressMatcherLabels.statusShortLabel(status)
         : AddressMatcherLabels.statusLabel(status);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final text = confidence != null && confidence! > 0
+        ? '$label · ${confidence!.toStringAsFixed(0)}%'
+        : label;
 
-    return Container(
-      padding: EdgeInsets.symmetric(
-        horizontal: compact ? 8 : 10,
-        vertical: compact ? 3 : 4,
-      ),
-      decoration: BoxDecoration(
-        color: color.withAlpha(isDark ? 34 : 22),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withAlpha(isDark ? 95 : 75), width: 0.7),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            AddressMatcherLabels.statusIcon(status),
-            size: compact ? 13 : 14,
-            color: color,
-          ),
-          const SizedBox(width: 4),
-          Text(
-            confidence != null && confidence! > 0
-                ? '$label · ${confidence!.toStringAsFixed(0)}%'
-                : label,
-            style: TextStyle(
-              color: color,
-              fontSize: compact ? 11 : 11.5,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ],
-      ),
+    return ReviewStatusBadge(
+      label: text,
+      icon: AddressMatcherLabels.statusIcon(status),
+      color: color,
+      compact: compact,
     );
   }
 }

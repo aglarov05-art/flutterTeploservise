@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../models/import_policy_models.dart';
 import '../utils/upload_file.dart';
 import 'base_api_service.dart';
 
@@ -133,20 +134,62 @@ class DataImportService {
   }) =>
       uploadFile(UploadFile.fromPath(filePath), onProgress: onProgress);
 
-  Future<ImportResult> uploadFile(
+  Future<Map<String, dynamic>> uploadFileRaw(
     UploadFile file, {
+    ImportUpdatePolicy? updatePolicy,
+    bool? createMissingHouses,
+    int? boilerHouseId,
+    bool dryRun = false,
+    int? previewLimit,
     void Function(int sent, int total)? onProgress,
   }) async {
-    final form = FormData.fromMap({
+    final formMap = <String, dynamic>{
+      // Пересоздаём MultipartFile на каждый вызов (Dry-Run -> Apply).
       'file': await file.toMultipartFile(),
-    });
+      'dry_run': dryRun.toString(),
+    };
+    if (previewLimit != null && dryRun) {
+      formMap['preview_limit'] = previewLimit.toString();
+    }
+    if (updatePolicy != null) {
+      formMap['update_policy'] = updatePolicy.toJsonString();
+    }
+    if (createMissingHouses != null) {
+      formMap['create_missing_houses'] = createMissingHouses.toString();
+    }
+    if (boilerHouseId != null) {
+      formMap['boiler_house_id'] = boilerHouseId.toString();
+    }
+    final form = FormData.fromMap(formMap);
     final r = await _dio.post(
       '/data-import/upload',
       data: form,
       onSendProgress: onProgress,
       // 11 000 записей пишутся больше минуты — таймаут по умолчанию мал.
-      options: Options(receiveTimeout: const Duration(minutes: 10)),
+      options: Options(
+        sendTimeout: const Duration(minutes: 5),
+        receiveTimeout: const Duration(minutes: 10),
+      ),
     );
-    return ImportResult.fromJson((r.data as Map).cast<String, dynamic>());
+    return (r.data as Map).cast<String, dynamic>();
+  }
+
+  Future<ImportResult> uploadFile(
+    UploadFile file, {
+    ImportUpdatePolicy? updatePolicy,
+    bool? createMissingHouses,
+    int? boilerHouseId,
+    bool dryRun = false,
+    void Function(int sent, int total)? onProgress,
+  }) async {
+    final raw = await uploadFileRaw(
+      file,
+      updatePolicy: updatePolicy,
+      createMissingHouses: createMissingHouses,
+      boilerHouseId: boilerHouseId,
+      dryRun: dryRun,
+      onProgress: onProgress,
+    );
+    return ImportResult.fromJson(raw);
   }
 }

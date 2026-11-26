@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../models/import_policy_models.dart';
 import '../models/permission_key.dart';
 import '../services/accounts_bulk_service.dart';
 import '../services/file_export_helper.dart';
@@ -12,9 +13,10 @@ import '../utils/address_search_helper.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/upload_file.dart';
-import '../widgets/account_update_options_card.dart';
 import '../widgets/copyable_reasons.dart';
+import '../widgets/field_update_policy_card.dart';
 import '../widgets/ios_ui.dart';
+import 'import_center/import_center_screen.dart';
 
 /// Откуда брать помещения.
 enum _Mode {
@@ -64,15 +66,9 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
   /// замена удаляет записи — такое не должно включаться само.
   bool _replaceExisting = false;
 
-  /// Поля существующих счетов, которые обновить из файла. Пусто —
-  /// существующие помещения пропускаются. Коды = `ALLOWED_UPDATE_FIELDS`
-  /// на бэкенде.
-  final Set<String> _updateFields = {};
-
-  /// Дополнять пустые поля существующих счетов данными файла. Включено
-  /// по умолчанию: повторная загрузка дополняет базу, а не создаёт дубли
-  /// и не затирает заполненное.
-  bool _fillEmpty = true;
+  /// Гранулярная политика обновления полей существующих счетов (3 состояния на поле).
+  ImportUpdatePolicy _updatePolicy =
+      ImportPolicySchema.fallback().presetById('safe_fill_empty')!.policy;
   String _premisesType = gisPremisesTypes.first;
   String _accountType = gisAccountTypes.first;
 
@@ -602,8 +598,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
               replaceExisting: _replaceExisting,
               dryRun: dryRun,
               // При замене поля не выбираются: перезаписывается всё.
-              updateFields: _replaceExisting ? const {} : _updateFields,
-              fillEmpty: _fillEmpty,
+              updatePolicy: _replaceExisting ? null : _updatePolicy,
             )
           : await service.generateByHouses(
               locationIds: _selected.toList(),
@@ -1209,19 +1204,41 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
     );
   }
 
-  /// Что делать с уже существующими счетами: дополнять пустое и/или
-  /// перезаписать выбранные поля. Общий виджет с экраном одного дома —
-  /// правила должны совпадать.
+  /// Что делать с уже существующими счетами: единая гранулярная политика
+  /// обновления полей + быстрый переход в пошаговый Центр импорта.
   Widget _buildUpdateFieldsCard() {
-    return AccountUpdateOptionsCard(
-      fields: _updateFields,
-      fillEmpty: _fillEmpty,
-      enabled: !_busy,
-      onFillEmptyChanged: (v) => setState(() {
-        _fillEmpty = v;
-        _result = null;
-      }),
-      onFieldsChanged: () => setState(() => _result = null),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 10),
+        FieldUpdatePolicyCard(
+          schema: ImportPolicySchema.fallback(),
+          scenarioTag: 'apartments',
+          policy: _updatePolicy,
+          enabled: !_busy,
+          onChanged: (next) => setState(() {
+            _updatePolicy = next;
+            _result = null;
+          }),
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton.icon(
+            onPressed: _busy
+                ? null
+                : () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const ImportCenterScreen(
+                          initialScenario: ImportScenario.accountsTable,
+                        ),
+                      ),
+                    ),
+            icon: const Icon(Icons.drive_folder_upload_rounded, size: 17),
+            label: const Text('Открыть пошаговый Центр импорта'),
+          ),
+        ),
+      ],
     );
   }
 
