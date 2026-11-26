@@ -685,6 +685,30 @@ class _AnnouncementEditorScreenState
             ],
           ),
         ),
+        const SizedBox(height: 18),
+        SizedBox(
+          width: double.infinity,
+          height: 52,
+          child: FilledButton.icon(
+            onPressed: _saving ? null : _submit,
+            icon: _saving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : Icon(
+                    _isEditing ? Icons.save_rounded : Icons.campaign_rounded,
+                  ),
+            label: Text(
+              _isEditing ? 'Сохранить изменения' : 'Опубликовать объявление',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -702,117 +726,143 @@ class _AnnouncementEditorScreenState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const IosSectionHeader('Предпросмотр на экране жильца'),
-        Container(
-          decoration: BoxDecoration(
-            color: const Color(0xFF111318),
-            borderRadius: BorderRadius.circular(32),
-            border: Border.all(color: accent, width: 3),
-            boxShadow: [
-              BoxShadow(
-                color: accent.withAlpha(70),
-                blurRadius: 20,
-                offset: const Offset(0, 8),
-              ),
-            ],
+        const IosSectionHeader('Предпросмотр экрана жильца (макет)'),
+        Padding(
+          padding: const EdgeInsets.only(left: 4, bottom: 8),
+          child: Text(
+            'Только макет — так объявление откроется у жильца. Чтобы отправить, нажмите «Опубликовать».',
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.onSurface.withAlpha(150),
+            ),
           ),
-          padding: const EdgeInsets.fromLTRB(18, 22, 18, 22),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: accent.withAlpha(45),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      announcementPriorityLabel(_priority).toUpperCase(),
-                      style: TextStyle(
-                        color: accent,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 11,
-                        letterSpacing: 0.6,
+        ),
+        IgnorePointer(
+          child: Container(
+            decoration: BoxDecoration(
+              color: const Color(0xFF111318),
+              borderRadius: BorderRadius.circular(32),
+              border: Border.all(color: accent, width: 3),
+              boxShadow: [
+                BoxShadow(
+                  color: accent.withAlpha(70),
+                  blurRadius: 20,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            padding: const EdgeInsets.fromLTRB(18, 22, 18, 22),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: accent.withAlpha(45),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        announcementPriorityLabel(_priority).toUpperCase(),
+                        style: TextStyle(
+                          color: accent,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 11,
+                          letterSpacing: 0.6,
+                        ),
                       ),
                     ),
+                    const Text(
+                      'Макет · 1 из 1',
+                      style: TextStyle(color: Colors.white54, fontSize: 12),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 18),
+                Center(
+                  child: Container(
+                    width: 64,
+                    height: 64,
+                    decoration: BoxDecoration(
+                      color: accent.withAlpha(40),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(icon, color: accent, size: 34),
                   ),
-                  const Text(
-                    '1 из 1',
-                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'СООБЩЕНИЕ ОТ УПРАВЛЯЮЩЕЙ КОМПАНИИ',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: Colors.white60,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.8,
                   ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              Center(
-                child: Container(
-                  width: 64,
-                  height: 64,
-                  decoration: BoxDecoration(
-                    color: accent.withAlpha(40),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(icon, color: accent, size: 34),
                 ),
-              ),
-              const SizedBox(height: 14),
-              const Text(
-                'СООБЩЕНИЕ ОТ УПРАВЛЯЮЩЕЙ КОМПАНИИ',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Colors.white60,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.8,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                title,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 21,
-                  fontWeight: FontWeight.w800,
-                  height: 1.2,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: Colors.white.withAlpha(14),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Text(
-                  body,
+                const SizedBox(height: 10),
+                Text(
+                  title,
+                  textAlign: TextAlign.center,
                   style: const TextStyle(
                     color: Colors.white,
-                    fontSize: 15,
-                    height: 1.4,
+                    fontSize: 21,
+                    fontWeight: FontWeight.w800,
+                    height: 1.2,
                   ),
                 ),
-              ),
-              const SizedBox(height: 18),
-              FilledButton(
-                onPressed: () {},
-                style: FilledButton.styleFrom(
-                  backgroundColor: accent,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withAlpha(14),
                     borderRadius: BorderRadius.circular(14),
                   ),
+                  child: Text(
+                    body,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      height: 1.4,
+                    ),
+                  ),
                 ),
-                child: const Text(
-                  'Ознакомлен / Понятно',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                const SizedBox(height: 18),
+                Container(
+                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
+                  decoration: BoxDecoration(
+                    color: accent.withAlpha(210),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: const Column(
+                    children: [
+                      Text(
+                        'Ознакомлен / Понятно',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 16,
+                        ),
+                      ),
+                      SizedBox(height: 2),
+                      Text(
+                        'Кнопка в приложении жильца (макет)',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white70,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ],

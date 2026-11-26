@@ -4,7 +4,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/gis_details_models.dart';
+import '../models/permission_key.dart';
 import '../services/gis_details_service.dart';
+import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/select_with_custom_input.dart';
@@ -148,21 +150,25 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
           ],
         ),
         actions: [
-          IosCircleIconButton(
-            icon: Icons.campaign_rounded,
-            iconColor: AppTheme.orange(context),
-            tooltip: 'Объявление по дому',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => AnnouncementEditorScreen(
-                  initialTargetType: 'location',
-                  initialLocationId: widget.locationId,
-                  initialLocationName: widget.houseName,
+          if (ref
+              .watch(permissionStateProvider)
+              .hasPermission(PermissionKey.announcementCreate)) ...[
+            IosCircleIconButton(
+              icon: Icons.campaign_rounded,
+              iconColor: AppTheme.orange(context),
+              tooltip: 'Объявление по дому',
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => AnnouncementEditorScreen(
+                    initialTargetType: 'location',
+                    initialLocationId: widget.locationId,
+                    initialLocationName: widget.houseName,
+                  ),
                 ),
               ),
             ),
-          ),
-          const SizedBox(width: 6),
+            const SizedBox(width: 6),
+          ],
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
             tooltip: 'Обновить',

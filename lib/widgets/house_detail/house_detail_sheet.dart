@@ -6,10 +6,12 @@ import '../../models/api_models.dart';
 import '../../models/boiler_house_models.dart';
 import '../../models/incident_models.dart';
 import '../../models/location_models.dart';
+import '../../models/permission_key.dart';
 import '../../providers/map_providers.dart';
 import '../../screens/accounts_list_screen.dart';
 import '../../screens/announcement_editor_screen.dart';
 import '../../screens/house_structure_screen.dart';
+import '../../services/permission_service.dart';
 import '../../services/user_service.dart';
 import '../../utils/app_theme.dart';
 import '../house_incident_form_dialog.dart';
@@ -173,6 +175,9 @@ class _HouseDetailSheet extends ConsumerWidget {
     };
 
     final accountsCount = loc.accountsCount ?? loc.accounts?.length ?? 0;
+    final canCreateAnnouncement = ref
+        .watch(permissionStateProvider)
+        .hasPermission(PermissionKey.announcementCreate);
 
     return DraggableScrollableSheet(
       initialChildSize: 0.9,
@@ -214,6 +219,7 @@ class _HouseDetailSheet extends ConsumerWidget {
           accountsCount: accountsCount,
           houseActiveIncidentsCount: houseActiveIncidents.length,
           houseTotalIncidentsCount: houseAllIncidents.length,
+          canCreateAnnouncement: canCreateAnnouncement,
         );
 
         final boilerCard = linkedBH != null
@@ -440,6 +446,7 @@ class _HouseDetailSheet extends ConsumerWidget {
     required int accountsCount,
     required int houseActiveIncidentsCount,
     required int houseTotalIncidentsCount,
+    required bool canCreateAnnouncement,
   }) {
     final accent = AppTheme.accent(sheetCtx);
     final orange = AppTheme.orange(sheetCtx);
@@ -499,25 +506,26 @@ class _HouseDetailSheet extends ConsumerWidget {
             );
           },
         ),
-        IosNavTile(
-          icon: Icons.campaign_rounded,
-          iconColor: orange,
-          title: 'Объявление по дому',
-          subtitle: 'Срочное уведомление всем жильцам этого дома',
-          onTap: () {
-            final navigator = Navigator.of(sheetCtx);
-            navigator.pop();
-            navigator.push(
-              MaterialPageRoute(
-                builder: (_) => AnnouncementEditorScreen(
-                  initialTargetType: 'location',
-                  initialLocationId: loc.id,
-                  initialLocationName: loc.name,
+        if (canCreateAnnouncement)
+          IosNavTile(
+            icon: Icons.campaign_rounded,
+            iconColor: orange,
+            title: 'Объявление по дому',
+            subtitle: 'Срочное уведомление всем жильцам этого дома',
+            onTap: () {
+              final navigator = Navigator.of(sheetCtx);
+              navigator.pop();
+              navigator.push(
+                MaterialPageRoute(
+                  builder: (_) => AnnouncementEditorScreen(
+                    initialTargetType: 'location',
+                    initialLocationId: loc.id,
+                    initialLocationName: loc.name,
+                  ),
                 ),
-              ),
-            );
-          },
-        ),
+              );
+            },
+          ),
         IosNavTile(
           icon: Icons.warning_amber_rounded,
           iconColor: houseActiveIncidentsCount > 0 ? red : orange,

@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/gis_details_models.dart';
+import '../models/permission_key.dart';
 import '../services/gis_details_service.dart';
+import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 import 'announcement_editor_screen.dart';
@@ -141,45 +143,71 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen> {
                       child: ListView(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
                         children: [
-                          IosGlassCard(
-                            margin: const EdgeInsets.only(bottom: 14),
-                            child: Column(
-                              children: [
-                                IosNavTile(
-                                  icon: Icons.badge_rounded,
-                                  iconColor: AppTheme.accent(context),
-                                  title: 'Досье жильца и документы',
-                                  subtitle:
-                                      'Анкета, паспорт, СНИЛС, ИНН, ЕГРН и сканы',
-                                  onTap: () => Navigator.of(context).push(
-                                    MaterialPageRoute(
-                                      builder: (_) => ResidentDossierScreen(
-                                        accountId: widget.accountId,
-                                        accountTitle: widget.accountTitle,
+                          if (ref
+                                  .watch(permissionStateProvider)
+                                  .hasPermission(
+                                      PermissionKey.residentDossierRead) ||
+                              ref
+                                  .watch(permissionStateProvider)
+                                  .hasPermission(
+                                      PermissionKey.announcementCreate))
+                            IosGlassCard(
+                              margin: const EdgeInsets.only(bottom: 14),
+                              child: Column(
+                                children: [
+                                  if (ref
+                                      .watch(permissionStateProvider)
+                                      .hasPermission(
+                                          PermissionKey.residentDossierRead))
+                                    IosNavTile(
+                                      icon: Icons.badge_rounded,
+                                      iconColor: AppTheme.accent(context),
+                                      title: 'Досье жильца и документы',
+                                      subtitle:
+                                          'Анкета, паспорт, СНИЛС, ИНН, ЕГРН и сканы',
+                                      onTap: () => Navigator.of(context).push(
+                                        MaterialPageRoute(
+                                          builder: (_) => ResidentDossierScreen(
+                                            accountId: widget.accountId,
+                                            accountTitle: widget.accountTitle,
+                                          ),
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ),
-                                const Divider(height: 1, indent: 56),
-                                IosNavTile(
-                                  icon: Icons.campaign_rounded,
-                                  iconColor: AppTheme.orange(context),
-                                  title: 'Отправить объявление этому жильцу',
-                                  subtitle:
-                                      'Срочное уведомление на экран телефона жильца',
-                                  onTap: () => Navigator.of(context).push(
-                                    MaterialPageRoute(
-                                      builder: (_) => AnnouncementEditorScreen(
-                                        initialTargetType: 'account',
-                                        initialAccountId: widget.accountId,
-                                        initialAccountLabel: widget.accountTitle,
+                                  if (ref
+                                          .watch(permissionStateProvider)
+                                          .hasPermission(PermissionKey
+                                              .residentDossierRead) &&
+                                      ref
+                                          .watch(permissionStateProvider)
+                                          .hasPermission(
+                                              PermissionKey.announcementCreate))
+                                    const Divider(height: 1, indent: 56),
+                                  if (ref
+                                      .watch(permissionStateProvider)
+                                      .hasPermission(
+                                          PermissionKey.announcementCreate))
+                                    IosNavTile(
+                                      icon: Icons.campaign_rounded,
+                                      iconColor: AppTheme.orange(context),
+                                      title: 'Отправить объявление этому жильцу',
+                                      subtitle:
+                                          'Срочное уведомление на экран телефона жильца',
+                                      onTap: () => Navigator.of(context).push(
+                                        MaterialPageRoute(
+                                          builder: (_) =>
+                                              AnnouncementEditorScreen(
+                                            initialTargetType: 'account',
+                                            initialAccountId: widget.accountId,
+                                            initialAccountLabel:
+                                                widget.accountTitle,
+                                          ),
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
-                          ),
                           IosGlassCard(
                             margin: const EdgeInsets.only(bottom: 20),
                             child: IosNavTile(
