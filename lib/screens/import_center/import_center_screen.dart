@@ -1294,7 +1294,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen> {
                     icon: const Icon(Icons.post_add_rounded, size: 18),
                     label: Text(
                       _xlsFile2 == null
-                          ? 'Второй файл 2BD9GISTOODN (необязательно)'
+                          ? 'Реестр оплат BD9GISTO / 2BD9GISTOODN (необязательно)'
                           : _xlsFile2!.name,
                       overflow: TextOverflow.ellipsis,
                     ),

@@ -11,6 +11,7 @@ import 'package:teploservice_flutter/models/cashier_detail_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
+import 'package:teploservice_flutter/screens/cashier_detail/cashier_unified_history.dart';
 import 'package:teploservice_flutter/screens/cashier_detail_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
@@ -818,5 +819,60 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(Duration.zero);
+  });
+
+  testWidgets('XLS details card formats BD9GISTO period_start/period_end, payment_date, and opl_vsego',
+      (tester) async {
+    final details = CashierDocumentDetails.fromJson({
+      'id': 77,
+      'account_id': 10,
+      'period_date': '2026-10-01',
+      'account': {'id': 10, 'account_number': '00102700250', 'fio': 'Тест'},
+      'services': const [],
+      'summary': const {'debt_start': 0, 'charged': 0, 'paid': 0, 'recalc': 0, 'debt_end': 0},
+      'ledger': const [],
+      'period_coverage': const [],
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: CashierUnifiedHistory(
+              details: details,
+              operationsPage: null,
+              operationsLoading: false,
+              xlsDetails: const [
+                {
+                  'period_start': null,
+                  'period_end': '2026-04-01',
+                  'payment_date': '2026-10-02',
+                  'sumopl': 3515.0,
+                  'opl_vsego': 3515.0,
+                },
+                {
+                  'period_start': '2026-07-01',
+                  'period_end': '2026-12-01',
+                  'payment_date': '2026-10-02',
+                  'sumopl': 6163.2,
+                  'opl_vsego': 6163.2,
+                },
+              ],
+              onLoadOperations: () {},
+              onOpenPeriodDoc: (_) {},
+              onOpenReceipt: ({txGroupId, operationId}) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Детализация из XLS (2 записи)'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('по Апрель 2026 · Оплата 02.10.2026'), findsOneWidget);
+    expect(find.text('3 515,00 ₽'), findsOneWidget);
+    expect(find.text('Июль 2026 — Декабрь 2026 · Оплата 02.10.2026'), findsOneWidget);
+    expect(find.text('6 163,20 ₽'), findsOneWidget);
   });
 }

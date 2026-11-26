@@ -177,59 +177,14 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                           itemCount: widget.xlsDetails.length > 20
                               ? 20
                               : widget.xlsDetails.length,
-                          itemBuilder: (_, idx) {
-                            final row = widget.xlsDetails[idx];
-                            return Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 4),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      '${formatPeriodRu(row['period_date']?.toString())} · '
-                                      '${row['service_name'] ?? row['tariff_name'] ?? 'Начисление'}',
-                                      style: const TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w500),
-                                    ),
-                                  ),
-                                  Text(
-                                    formatRub(
-                                        (row['charged'] as num?)?.toDouble() ??
-                                            (row['amount'] as num?)?.toDouble() ??
-                                            0),
-                                    style: const TextStyle(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w700),
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
+                          itemBuilder: (_, idx) =>
+                              _buildXlsDetailRow(widget.xlsDetails[idx]),
                         ),
                       ),
                     )
                   else
                     for (final row in widget.xlsDetails.take(20))
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                '${formatPeriodRu(row['period_date']?.toString())} · '
-                                '${row['service_name'] ?? row['tariff_name'] ?? 'Начисление'}',
-                                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
-                              ),
-                            ),
-                            Text(
-                              formatRub((row['charged'] as num?)?.toDouble() ??
-                                  (row['amount'] as num?)?.toDouble() ??
-                                  0),
-                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-                            ),
-                          ],
-                        ),
-                      ),
+                      _buildXlsDetailRow(row),
                 ],
               ],
             ),
@@ -1077,6 +1032,57 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                   label: const Text('Чек', style: TextStyle(fontSize: 12)),
                 ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _formatXlsDetailPeriod(Map<String, dynamic> row) {
+    final start = row['period_start']?.toString().trim();
+    final end = row['period_end']?.toString().trim();
+    if (start != null && start.isNotEmpty && end != null && end.isNotEmpty) {
+      if (start == end) return formatPeriodRu(start);
+      return '${formatPeriodRu(start)} — ${formatPeriodRu(end)}';
+    }
+    if (end != null && end.isNotEmpty) {
+      return 'по ${formatPeriodRu(end)}';
+    }
+    if (start != null && start.isNotEmpty) {
+      return 'с ${formatPeriodRu(start)}';
+    }
+    return formatPeriodRu(row['period_date']?.toString());
+  }
+
+  Widget _buildXlsDetailRow(Map<String, dynamic> row) {
+    final periodLabel = _formatXlsDetailPeriod(row);
+    final payDateRaw = row['payment_date']?.toString().trim();
+    final payDateStr = (payDateRaw != null && payDateRaw.isNotEmpty)
+        ? formatDateRu(payDateRaw)
+        : null;
+    final hasRegistryAmount = row['opl_vsego'] != null || row['sumopl'] != null;
+    final amount = (row['opl_vsego'] as num?)?.toDouble() ??
+        (row['sumopl'] as num?)?.toDouble() ??
+        (row['charged'] as num?)?.toDouble() ??
+        (row['amount'] as num?)?.toDouble() ??
+        0;
+    final subtitle = hasRegistryAmount
+        ? (payDateStr != null ? 'Оплата $payDateStr' : 'Оплата XLS')
+        : (row['service_name'] ?? row['tariff_name'] ?? 'Начисление').toString();
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              '$periodLabel · $subtitle',
+              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+            ),
+          ),
+          Text(
+            formatRub(amount),
+            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
           ),
         ],
       ),
