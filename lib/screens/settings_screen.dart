@@ -2712,14 +2712,15 @@ class UserProfileScreen extends ConsumerWidget {
 
   const UserProfileScreen({super.key, required this.user});
 
-  String _getFullName() {
-    final parts = [user.lastName, user.firstName, user.middleName]
+  String _getFullName([APIUserResponse? target]) {
+    final u = target ?? user;
+    final parts = [u.lastName, u.firstName, u.middleName]
         .where((s) => s != null && s.trim().isNotEmpty)
         .map((s) => s!.trim())
         .toList();
     if (parts.isNotEmpty) return parts.join(' ');
-    if (user.fullName?.trim().isNotEmpty == true) return user.fullName!.trim();
-    return user.username;
+    if (u.fullName?.trim().isNotEmpty == true) return u.fullName!.trim();
+    return u.username;
   }
 
 
@@ -2785,9 +2786,10 @@ class UserProfileScreen extends ConsumerWidget {
     }
   }
 
-  void _showFullscreenAvatar(BuildContext context) {
-    if (user.avatarUrl == null || user.avatarUrl!.isEmpty) return;
-    final fullUrl = AvatarCacheService.buildAvatarUrl(user.avatarUrl!);
+  void _showFullscreenAvatar(BuildContext context, [APIUserResponse? target]) {
+    final u = target ?? user;
+    if (u.avatarUrl == null || u.avatarUrl!.isEmpty) return;
+    final fullUrl = AvatarCacheService.buildAvatarUrl(u.avatarUrl!);
     Navigator.of(context).push(
       PageRouteBuilder(
         opaque: false,
@@ -2802,7 +2804,7 @@ class UserProfileScreen extends ConsumerWidget {
                 onTap: () => Navigator.pop(context),
                 child: Center(
                   child: Hero(
-                    tag: 'admin_avatar_${user.id}',
+                    tag: 'admin_avatar_${u.id}',
                     child: CachedNetworkImage(
                       imageUrl: fullUrl,
                       fit: BoxFit.contain,
@@ -2829,12 +2831,15 @@ class UserProfileScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // Подписываемся на presence — UI перестраивается при смене онлайн/оффлайн
+    // и после редактирования профиля.
     final usersState = ref.watch(usersWithPresenceProvider);
-    final isOnline = usersState.isUserOnline(user.id);
-    final lastSeen = usersState.lastSeenFor(user.id);
-    final hasLocation = usersState.hasLocationFor(user.id);
-    final lat = usersState.lastLatFor(user.id) ?? 0;
-    final lng = usersState.lastLngFor(user.id) ?? 0;
+    final currentUser =
+        usersState.users.where((u) => u.id == user.id).firstOrNull ?? user;
+    final isOnline = usersState.isUserOnline(currentUser.id);
+    final lastSeen = usersState.lastSeenFor(currentUser.id);
+    final hasLocation = usersState.hasLocationFor(currentUser.id);
+    final lat = usersState.lastLatFor(currentUser.id) ?? 0;
+    final lng = usersState.lastLngFor(currentUser.id) ?? 0;
 
     // Определяем текст «Последний вход»
     final lastSeenText = TimeFormatter.formatActivitySummary(
@@ -2908,13 +2913,13 @@ class UserProfileScreen extends ConsumerWidget {
                 Stack(
                   children: [
                     GestureDetector(
-                      onTap: () => _showFullscreenAvatar(context),
+                      onTap: () => _showFullscreenAvatar(context, currentUser),
                       child: Hero(
-                        tag: 'admin_avatar_${user.id}',
+                        tag: 'admin_avatar_${currentUser.id}',
                         child: UserAvatarWidget(
-                          avatarUrl: user.avatarUrl,
-                          displayName: _getFullName(),
-                          userId: user.id,
+                          avatarUrl: currentUser.avatarUrl,
+                          displayName: _getFullName(currentUser),
+                          userId: currentUser.id,
                           radius: 40,
                         ),
                       ),
@@ -2941,7 +2946,7 @@ class UserProfileScreen extends ConsumerWidget {
 
                 // Name
                 Text(
-                  _getFullName(),
+                  _getFullName(currentUser),
                   style: TextStyle(
                     color: Theme.of(context).colorScheme.onSurface,
                     fontSize: 20,
@@ -2952,19 +2957,19 @@ class UserProfileScreen extends ConsumerWidget {
                 const SizedBox(height: 4),
 
                 // Position
-                if (user.position?.isNotEmpty == true)
+                if (currentUser.position?.isNotEmpty == true)
                   Text(
-                    user.position!,
+                    currentUser.position!,
                     style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 15),
                   ),
                 const SizedBox(height: 10),
 
                 // Online status indicator
                 IosStatusPill(
-                  label: isOnline ? 'Онлайн' : (user.isActive ? 'Оффлайн' : 'Заблокирован'),
+                  label: isOnline ? 'Онлайн' : (currentUser.isActive ? 'Оффлайн' : 'Заблокирован'),
                   color: isOnline
                       ? AppTheme.green(context)
-                      : (user.isActive
+                      : (currentUser.isActive
                           ? Theme.of(context).colorScheme.onSurface.withAlpha(140)
                           : AppTheme.red(context)),
                   showDot: isOnline,
@@ -2978,7 +2983,7 @@ class UserProfileScreen extends ConsumerWidget {
                   children: [
                     if (perms.hasPermission(PermissionKey.userUpdate))
                       _buildActionButton(context, Icons.edit_rounded, 'Редакт.', AppTheme.green(context), () {
-                        _showEditUserDialog(context, ref, user);
+                        _showEditUserDialog(context, currentUser);
                       }),
                     _buildActionButton(
                       context,
@@ -2995,14 +3000,14 @@ class UserProfileScreen extends ConsumerWidget {
                     ),
                     if (perms.hasPermission(PermissionKey.userUpdate))
                       _buildActionButton(context, Icons.vpn_key_rounded, 'Пароль', AppTheme.orange(context), () {
-                        _showChangePasswordDialog(context, ref, user);
+                        _showChangePasswordDialog(context, ref, currentUser);
                       }),
                     if (perms.hasPermission(PermissionKey.actionLogRead))
                       _buildActionButton(context, Icons.article_rounded, 'Журнал', Colors.purpleAccent, () {
                         Navigator.push(
                           context,
                           MaterialPageRoute(
-                            builder: (_) => ActionLogListScreen(initialUserId: user.id),
+                            builder: (_) => ActionLogListScreen(initialUserId: currentUser.id),
                           ),
                         );
                       }),
@@ -3028,8 +3033,8 @@ class UserProfileScreen extends ConsumerWidget {
                             context,
                             MaterialPageRoute(
                               builder: (_) => PermissionEditorScreen(
-                                userId: user.id,
-                                userName: _getFullName(),
+                                userId: currentUser.id,
+                                userName: _getFullName(currentUser),
                               ),
                             ),
                           );
@@ -3049,20 +3054,32 @@ class UserProfileScreen extends ConsumerWidget {
                 IosGlassCard(
                   child: Column(
                     children: [
-                      _buildDataRow(context, 'ФИО', _getFullName()),
+                      _buildDataRow(context, 'Логин', currentUser.username),
                       _buildRowDivider(context),
-                      _buildDataRow(context, 'Должность', user.position ?? '—'),
+                      _buildDataRow(context, 'Email', currentUser.email.isNotEmpty ? currentUser.email : '—'),
                       _buildRowDivider(context),
-                      _buildDataRow(context, 'Роль', user.role.title),
+                      _buildDataRow(context, 'ФИО', _getFullName(currentUser)),
+                      if (currentUser.phoneNumber?.trim().isNotEmpty == true) ...[
+                        _buildRowDivider(context),
+                        _buildDataRow(context, 'Телефон', currentUser.phoneNumber!.trim()),
+                      ],
+                      _buildRowDivider(context),
+                      _buildDataRow(context, 'Должность', currentUser.position?.trim().isNotEmpty == true ? currentUser.position!.trim() : '—'),
+                      _buildRowDivider(context),
+                      _buildDataRow(context, 'Роль', currentUser.role.title),
                       _buildRowDivider(context),
                       _buildDataRow(
                         context,
                         'Offline-доступ',
-                        user.canEditOffline ? 'Включён' : 'Отключён',
-                        valueColor: user.canEditOffline ? AppTheme.green(context) : AppTheme.red(context),
+                        currentUser.canEditOffline ? 'Включён' : 'Отключён',
+                        valueColor: currentUser.canEditOffline ? AppTheme.green(context) : AppTheme.red(context),
                       ),
+                      if (currentUser.notes?.trim().isNotEmpty == true) ...[
+                        _buildRowDivider(context),
+                        _buildDataRow(context, 'Заметки', currentUser.notes!.trim()),
+                      ],
                       _buildRowDivider(context),
-                      _buildDataRow(context, 'Создан', _formatDate(user.createdAt)),
+                      _buildDataRow(context, 'Создан', _formatDate(currentUser.createdAt)),
                       _buildRowDivider(context),
                       _buildDataRow(
                         context,
@@ -3578,302 +3595,51 @@ class UserProfileScreen extends ConsumerWidget {
   }
 
   // ═══════════════════════════════════════════════════
-  // Edit User Dialog
+  // Edit User Sheet (единый iOS 27.2.1 стиль с CreateUserSheet)
   // ═══════════════════════════════════════════════════
 
-  static void _showEditUserDialog(BuildContext context, WidgetRef ref, APIUserResponse user) {
-    final usernameCtrl = TextEditingController(text: user.username);
-    final emailCtrl = TextEditingController(text: user.email);
-    final lastNameCtrl = TextEditingController(text: user.lastName ?? '');
-    final firstNameCtrl = TextEditingController(text: user.firstName ?? '');
-    final middleNameCtrl = TextEditingController(text: user.middleName ?? '');
-    final phoneCtrl = TextEditingController(text: user.phoneNumber ?? '');
-    final positionCtrl = TextEditingController(text: user.position ?? '');
-    final notesCtrl = TextEditingController(text: '');
-    UserRole selectedRole = user.role;
-    bool canEditOffline = user.canEditOffline;
-    bool isLoading = false;
-    String? errorMessage;
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          Widget buildField(
-            TextEditingController controller,
-            String label,
-            TextInputType keyboardType, {
-            bool autocapitalize = true,
-            int maxLines = 1,
-          }) {
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: TextField(
-                controller: controller,
-                keyboardType: keyboardType,
-                maxLines: maxLines,
-                textCapitalization: autocapitalize ? TextCapitalization.words : TextCapitalization.none,
-                style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15),
-                decoration: InputDecoration(
-                  labelText: label,
-                  isDense: true,
-                ),
-              ),
-            );
-          }
-
-          return AlertDialog(
-            backgroundColor: Theme.of(context).colorScheme.surface,
-            title: Text('Редактирование: ${user.username}', style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w600, fontSize: 16)),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (errorMessage != null)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(8),
-                      margin: const EdgeInsets.only(bottom: 12),
-                      decoration: BoxDecoration(
-                        color: AppTheme.red(ctx).withAlpha(20),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(errorMessage!, style: TextStyle(color: AppTheme.red(ctx), fontSize: 13)),
-                    ),
-                  buildField(usernameCtrl, 'Логин', TextInputType.text, autocapitalize: false),
-                  buildField(emailCtrl, 'Email', TextInputType.emailAddress, autocapitalize: false),
-                  buildField(lastNameCtrl, 'Фамилия', TextInputType.name),
-                  buildField(firstNameCtrl, 'Имя', TextInputType.name),
-                  buildField(middleNameCtrl, 'Отчество', TextInputType.name),
-                  buildField(phoneCtrl, 'Телефон', TextInputType.phone),
-                  buildField(positionCtrl, 'Должность', TextInputType.text),
-                  buildField(notesCtrl, 'Заметки', TextInputType.multiline, maxLines: 2),
-                  const SizedBox(height: 8),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: Theme.of(context).colorScheme.onSurface.withAlpha(40)),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<UserRole>(
-                        value: selectedRole,
-                        isExpanded: true,
-                        dropdownColor: Theme.of(context).colorScheme.surface,
-                        style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15),
-                        items: UserRole.values.map((r) => DropdownMenuItem(
-                          value: r,
-                          child: Text(r.title),
-                        )).toList(),
-                        onChanged: (r) {
-                          if (r != null) setDialogState(() => selectedRole = r);
-                        },
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  // Offline-доступ Switch
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: Theme.of(context).colorScheme.onSurface.withAlpha(40)),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Offline-доступ',
-                                style: TextStyle(
-                                  color: Theme.of(context).colorScheme.onSurface,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                              Text(
-                                'Редактирование без интернета',
-                                style: TextStyle(
-                                  color: Theme.of(context).colorScheme.onSurface.withAlpha(130),
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Switch.adaptive(
-                          value: canEditOffline,
-                          onChanged: (v) => setDialogState(() => canEditOffline = v),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: isLoading ? null : () => Navigator.pop(ctx),
-                child: const Text('Отмена'),
-              ),
-              ElevatedButton(
-                onPressed: isLoading ? null : () async {
-                  setDialogState(() { isLoading = true; errorMessage = null; });
-
-                  try {
-                    final userService = ref.read(userServiceProvider);
-                    await userService.updateUserByAdmin(
-                      userId: user.id,
-                      username: usernameCtrl.text.trim() != user.username ? usernameCtrl.text.trim() : null,
-                      email: emailCtrl.text.trim() != user.email ? emailCtrl.text.trim() : null,
-                      lastName: lastNameCtrl.text.trim(),
-                      firstName: firstNameCtrl.text.trim(),
-                      middleName: middleNameCtrl.text.trim(),
-                      phoneNumber: phoneCtrl.text.trim(),
-                      position: positionCtrl.text.trim(),
-                      notes: notesCtrl.text.trim().isNotEmpty ? notesCtrl.text.trim() : null,
-                      role: selectedRole != user.role ? selectedRole.serverValue : null,
-                      canEditOffline: canEditOffline != user.canEditOffline ? canEditOffline : null,
-                    );
-
-                    if (ctx.mounted) Navigator.pop(ctx);
-                    ref.read(usersWithPresenceProvider.notifier).refresh();
-
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text('Пользователь ${usernameCtrl.text.trim()} обновлён'),
-                          backgroundColor: AppTheme.green(context),
-                        ),
-                      );
-                    }
-                  } on DioException catch (e) {
-                    final detail = e.response?.data is Map ? (e.response?.data['detail'] ?? e.message) : e.message;
-                    setDialogState(() {
-                      isLoading = false;
-                      errorMessage = detail?.toString() ?? 'Ошибка сервера';
-                    });
-                  } catch (e) {
-                    setDialogState(() {
-                      isLoading = false;
-                      errorMessage = e.toString();
-                    });
-                  }
-                },
-                style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accent(ctx)),
-                child: isLoading
-                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                    : const Text('Сохранить', style: TextStyle(color: Colors.white)),
-              ),
-            ],
-          );
-        },
-      ),
-    );
+  static Future<void> _showEditUserDialog(
+    BuildContext context,
+    APIUserResponse user,
+  ) async {
+    final updated = await showEditUserSheet(context, user);
+    if (updated != null && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Пользователь ${updated.username} обновлён'),
+          backgroundColor: AppTheme.green(context),
+        ),
+      );
+    }
   }
 
   // ═══════════════════════════════════════════════════
-  // Change Password Dialog
+  // Change Password Sheet (единый iOS 27.2.1 стиль)
   // ═══════════════════════════════════════════════════
 
-  static void _showChangePasswordDialog(BuildContext context, WidgetRef ref, APIUserResponse user) {
-    final passwordCtrl = TextEditingController();
-    bool isLoading = false;
-    String? errorMessage;
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          return AlertDialog(
-            backgroundColor: Theme.of(context).colorScheme.surface,
-            title: Text('Сменить пароль: ${user.username}', style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w600, fontSize: 16)),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (errorMessage != null)
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(8),
-                    margin: const EdgeInsets.only(bottom: 12),
-                    decoration: BoxDecoration(
-                      color: AppTheme.red(ctx).withAlpha(20),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(errorMessage!, style: TextStyle(color: AppTheme.red(ctx), fontSize: 13)),
-                  ),
-                TextField(
-                  controller: passwordCtrl,
-                  obscureText: true,
-                  style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15),
-                  decoration: const InputDecoration(
-                    labelText: 'Новый пароль',
-                    helperText: 'Минимум 8 символов, заглавная, строчная, цифра',
-                    isDense: true,
-                  ),
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: isLoading ? null : () => Navigator.pop(ctx),
-                child: const Text('Отмена'),
-              ),
-              ElevatedButton(
-                onPressed: isLoading ? null : () async {
-                  final password = passwordCtrl.text;
-                  if (password.length < 8) {
-                    setDialogState(() => errorMessage = 'Пароль должен содержать минимум 8 символов');
-                    return;
-                  }
-
-                  setDialogState(() { isLoading = true; errorMessage = null; });
-
-                  try {
-                    final userService = ref.read(userServiceProvider);
-                    await userService.changeUserPasswordByAdmin(
-                      userId: user.id,
-                      newPassword: password,
-                    );
-
-                    if (ctx.mounted) Navigator.pop(ctx);
-
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text('Пароль ${user.username} изменён'),
-                          backgroundColor: AppTheme.green(context),
-                        ),
-                      );
-                    }
-                  } on DioException catch (e) {
-                    final detail = e.response?.data is Map ? (e.response?.data['detail'] ?? e.message) : e.message;
-                    setDialogState(() {
-                      isLoading = false;
-                      errorMessage = detail?.toString() ?? 'Ошибка сервера';
-                    });
-                  } catch (e) {
-                    setDialogState(() {
-                      isLoading = false;
-                      errorMessage = e.toString();
-                    });
-                  }
-                },
-                style: ElevatedButton.styleFrom(backgroundColor: AppTheme.orange(ctx)),
-                child: isLoading
-                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                    : const Text('Сменить', style: TextStyle(color: Colors.white)),
-              ),
-            ],
-          );
-        },
-      ),
+  static Future<void> _showChangePasswordDialog(
+    BuildContext context,
+    WidgetRef ref,
+    APIUserResponse user,
+  ) async {
+    final changed = await showAdminChangePasswordSheet(
+      context,
+      subtitle: '@${user.username}',
+      onSave: (newPassword) async {
+        await ref.read(userServiceProvider).changeUserPasswordByAdmin(
+              userId: user.id,
+              newPassword: newPassword,
+            );
+      },
     );
+    if (changed && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Пароль ${user.username} изменён'),
+          backgroundColor: AppTheme.green(context),
+        ),
+      );
+    }
   }
 
   // ═══════════════════════════════════════════════════
