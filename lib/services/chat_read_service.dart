@@ -46,6 +46,17 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
   /// прочитанными и не заставляют карточку мигать после выхода.
   final Map<int, int> _openIncidentRefs = {};
 
+  /// Инциденты, по которым `POST /chat/mark-read` сейчас выполняется на сервере.
+  /// Защищает от гонки, когда параллельный `fetchAll()` возвращает старый счётчик.
+  final Set<int> _pendingMarkRead = {};
+
+  /// Монотонный счётчик локальных мутаций по каждому инциденту (increment / markAsRead / clear),
+  /// чтобы опоздавший ответ `fetchAll()`, стартовавший ДО прихода WS-сообщения или прочтения,
+  /// никогда не затирал более свежее состояние (не обрывал мигание и не воскрешал прочитанное).
+  int _seq = 0;
+  final Map<int, int> _lastLocalMutationSeq = {};
+  final Map<int, DateTime> _recentlyReadAt = {};
+
   @override
   Map<int, int> build() => {};
 
@@ -68,27 +79,77 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
     }
   }
 
+  /// Локально убрать счётчик (например, при завершении или удалении инцидента).
+  void clearIncident(int incidentId) {
+    _lastLocalMutationSeq[incidentId] = ++_seq;
+    _recentlyReadAt[incidentId] = DateTime.now();
+    if (state.containsKey(incidentId)) {
+      final newState = Map<int, int>.from(state);
+      newState.remove(incidentId);
+      state = newState;
+    }
+  }
+
   /// Сбросить локальное состояние (logout / смена организации).
   void reset() {
     _openIncidentRefs.clear();
+    _pendingMarkRead.clear();
+    _lastLocalMutationSeq.clear();
+    _recentlyReadAt.clear();
+    _seq = 0;
     if (state.isNotEmpty) {
       state = {};
     }
   }
 
-  /// Загрузить все счётчики с сервера
+  /// Загрузить все счётчики с сервера (с защитой от гонок с WS и markAsRead).
   Future<void> fetchAll() async {
+    final fetchStartSeq = _seq;
     try {
       final service = ref.read(chatReadServiceProvider);
       final items = await service.getUnreadCounts();
 
-      final Map<int, int> counts = {};
+      final now = DateTime.now();
+      _recentlyReadAt.removeWhere((_, ts) => now.difference(ts).inSeconds >= 5);
+
+      final Map<int, int> serverCounts = {};
       for (final item in items) {
-        if (item.unreadCount > 0 && !isIncidentOpen(item.incidentId)) {
-          counts[item.incidentId] = item.unreadCount;
+        if (item.unreadCount > 0) {
+          serverCounts[item.incidentId] = item.unreadCount;
         }
       }
-      state = counts;
+
+      final Map<int, int> merged = {};
+      final allIds = <int>{...serverCounts.keys, ...state.keys};
+
+      for (final id in allIds) {
+        if (isIncidentOpen(id) || _pendingMarkRead.contains(id)) {
+          continue;
+        }
+        final mutatedAfterStart = (_lastLocalMutationSeq[id] ?? 0) > fetchStartSeq;
+        final srv = serverCounts[id] ?? 0;
+        final loc = state[id] ?? 0;
+
+        if (mutatedAfterStart) {
+          // Во время полёта fetchAll() по этому инциденту уже пришло WS-сообщение
+          // или сработал markAsRead — сохраняем более свежее локальное состояние.
+          if (loc > 0) {
+            merged[id] = loc > srv ? loc : srv;
+          }
+          continue;
+        }
+
+        if (_recentlyReadAt.containsKey(id) && loc == 0) {
+          // Только что успешно пометили прочитанным — не даём старому ответу воскресить бейдж.
+          continue;
+        }
+
+        if (srv > 0) {
+          merged[id] = srv;
+        }
+      }
+
+      state = merged;
     } catch (e) {
       // ignore: avoid_print
       print('❌ [ChatRead] Failed to fetch unread counts: $e');
@@ -97,6 +158,10 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
 
   /// Пометить инцидент как прочитанный
   Future<void> markAsRead(int incidentId) async {
+    _pendingMarkRead.add(incidentId);
+    _lastLocalMutationSeq[incidentId] = ++_seq;
+    _recentlyReadAt[incidentId] = DateTime.now();
+
     // Оптимистичное обновление UI
     if (state.containsKey(incidentId)) {
       final newState = Map<int, int>.from(state);
@@ -107,10 +172,16 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
     try {
       final service = ref.read(chatReadServiceProvider);
       await service.markAsRead(incidentId);
+      _recentlyReadAt[incidentId] = DateTime.now();
     } catch (e) {
       // ignore: avoid_print
       print('❌ [ChatRead] Failed to mark as read: $e');
+      _recentlyReadAt.remove(incidentId);
+      _pendingMarkRead.remove(incidentId);
       await fetchAll();
+      return;
+    } finally {
+      _pendingMarkRead.remove(incidentId);
     }
   }
 
@@ -127,6 +198,8 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
 
   /// Увеличить счётчик (при получении нового комментария через WebSocket)
   void incrementUnread(int incidentId) {
+    _recentlyReadAt.remove(incidentId);
+    _lastLocalMutationSeq[incidentId] = ++_seq;
     final newState = Map<int, int>.from(state);
     newState[incidentId] = (newState[incidentId] ?? 0) + 1;
     state = newState;

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/incident_models.dart';
+import '../providers/incident_providers.dart';
 import '../services/chat_read_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
@@ -34,7 +36,17 @@ class _MainTabsScreenState extends ConsumerState<MainTabsScreen> {
   @override
   Widget build(BuildContext context) {
     final unreadCounts = ref.watch(unreadCountsProvider);
-    final hasUnread = unreadCounts.values.any((c) => c > 0);
+    final activeIds = ref.watch(allIncidentsProvider).whenOrNull(
+      data: (incidents) => incidents
+          .where((i) =>
+              i.status != IncidentStatus.resolved &&
+              i.status != IncidentStatus.closed)
+          .map((i) => i.id)
+          .toSet(),
+    );
+    final hasUnread = activeIds != null
+        ? unreadCounts.entries.any((e) => e.value > 0 && activeIds.contains(e.key))
+        : unreadCounts.values.any((c) => c > 0);
     final accent = AppTheme.accent(context);
 
     return Scaffold(

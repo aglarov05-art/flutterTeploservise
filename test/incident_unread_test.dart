@@ -64,6 +64,17 @@ void main() {
         );
         expect(hasNonZeroShake, isTrue, reason: 'карточка должна подёргиваться при unreadChatCount > 0');
 
+        // Через 1.8 с (второй цикл repeat) подёргивание не прекращается до открытия инцидента!
+        await tester.pump(const Duration(milliseconds: 1800));
+        final transformsCycle2 = tester.widgetList<Transform>(
+          find.descendant(of: find.byType(IncidentCard), matching: find.byType(Transform)),
+        );
+        expect(
+          transformsCycle2.any((t) => t.transform.getTranslation().x.abs() > 0.01),
+          isTrue,
+          reason: 'подёргивание не должно прекращаться до прочтения (второй цикл)',
+        );
+
         // После входа в карточку unreadChatCount -> 0: бейдж и анимация исчезают
         unreadCount.value = 0;
         await tester.pump();
@@ -81,7 +92,7 @@ void main() {
     );
   });
 
-  group('UnreadCountsNotifier open-incident lifecycle', () {
+  group('UnreadCountsNotifier open-incident lifecycle & race protection', () {
     test('инкрементирует счётчик закрытого инцидента, очищает при входе и не мигает для открытого', () async {
       final fakeService = _FakeChatReadService(
         stubItems: [
@@ -126,6 +137,43 @@ void main() {
       notifier.leaveIncident(10);
       notifier.handleIncomingComment(10);
       expect(container.read(unreadCountsProvider)[10], 1);
+
+      // Очистка при завершении инцидента мгновенно снимает мигание
+      notifier.clearIncident(10);
+      expect(container.read(unreadCountsProvider).containsKey(10), isFalse);
+    });
+
+    test('устаревший fetchAll() не стирает свежее WS-сообщение и не воскрешает прочитанный инцидент', () async {
+      final staleService = _FakeChatReadService(
+        stubItems: [
+          UnreadCountItem(
+            incidentId: 20,
+            unreadCount: 1,
+            totalComments: 3,
+            maxCommentId: 30,
+            lastReadCommentId: 29,
+          ),
+        ],
+      );
+      final container = ProviderContainer(
+        overrides: [
+          chatReadServiceProvider.overrideWithValue(staleService),
+        ],
+      );
+      addTearDown(container.dispose);
+      final notifier = container.read(unreadCountsProvider.notifier);
+
+      // 1) Пришло свежее WS-сообщение по инциденту 99 во время полёта fetchAll (где 99 ещё нет)
+      final fetchFuture = notifier.fetchAll();
+      notifier.handleIncomingComment(99);
+      await fetchFuture;
+      expect(container.read(unreadCountsProvider)[99], 1);
+
+      // 2) Пользователь прочитал инцидент 20 — повторный устаревший fetchAll() не должен его воскресить
+      await notifier.enterIncident(20);
+      notifier.leaveIncident(20);
+      await notifier.fetchAll();
+      expect(container.read(unreadCountsProvider).containsKey(20), isFalse);
     });
   });
 }

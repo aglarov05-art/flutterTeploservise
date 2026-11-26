@@ -687,5 +687,37 @@ void main() {
         expect(String.fromCharCodes(bytes.take(4)), '%PDF');
       }
     });
+
+    testWidgets('CashierReceiptDialog uses fullscreen readable mobile layout on smartphones (<680px)',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: CashierReceiptDialog(
+              docId: 42,
+              latestPaymentTxGroupId: 'grp-901',
+              preloadedData: _sampleReceipt(),
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('mobile_receipt_dialog')), findsOneWidget);
+      expect(find.byKey(const Key('mobile_receipt_sheet')), findsOneWidget);
+      expect(find.textContaining('ИТОГО ОПЛАЧЕНО:'), findsOneWidget);
+      expect(find.byKey(const Key('receipt_save_pdf_btn')), findsOneWidget);
+      expect(find.byKey(const Key('receipt_print_btn')), findsOneWidget);
+
+      // Переключение на вкладку «Настройки печати» открывает 7 форматов и поле кассира
+      await tester.tap(find.text('Настройки печати'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('receipt_cashier_name_field')), findsOneWidget);
+      expect(find.byKey(const Key('receipt_layout_a4_quarter')), findsOneWidget);
+    });
   });
 }

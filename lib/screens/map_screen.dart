@@ -824,16 +824,27 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     const SizedBox(height: 12),
                     Consumer(
                       builder: (context, ref, _) {
-                        // Live count of active incidents
-                        final activeCount = ref.watch(allIncidentsProvider).whenOrNull(
+                        // Live active incidents (исключаем resolved/closed)
+                        final activeIncidents = ref.watch(allIncidentsProvider).whenOrNull(
                           data: (incidents) => incidents.where((i) {
                             final s = i.status;
                             return s != IncidentStatus.resolved && s != IncidentStatus.closed;
-                          }).length,
-                        ) ?? 0;
+                          }).toList(),
+                        );
+                        final activeCount = activeIncidents?.length ?? 0;
 
                         final unreadCounts = ref.watch(unreadCountsProvider);
-                        final totalUnread = unreadCounts.values.fold(0, (a, b) => a + b);
+                        // Считаем непрочитанные ТОЛЬКО по активным инцидентам, чтобы
+                        // закрытые/удалённые инциденты никогда не заставляли кнопку мигать.
+                        final int totalUnread;
+                        if (activeIncidents != null) {
+                          final activeIds = activeIncidents.map((i) => i.id).toSet();
+                          totalUnread = unreadCounts.entries
+                              .where((e) => e.value > 0 && activeIds.contains(e.key))
+                              .fold(0, (a, e) => a + e.value);
+                        } else {
+                          totalUnread = unreadCounts.values.fold(0, (a, b) => a + b);
+                        }
 
                         Widget button = _buildTopButton(
                           label: 'Инциденты',
@@ -845,7 +856,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
                             Navigator.push(
                               context,
                               MaterialPageRoute(builder: (context) => const IncidentListScreen()),
-                            );
+                            ).then((_) {
+                              if (mounted) {
+                                ref.read(unreadCountsProvider.notifier).fetchAll();
+                              }
+                            });
                           },
                         );
 
@@ -4331,32 +4346,30 @@ class _UnreadShakeWrapperState extends State<_UnreadShakeWrapper>
     with SingleTickerProviderStateMixin {
   late AnimationController _controller;
   late Animation<double> _animation;
-  Timer? _timer;
 
   @override
   void initState() {
     super.initState();
+    // Единый непрерывный цикл через Ticker (без Timer.periodic),
+    // чтобы дёргание никогда не обрывалось до прочтения и мгновенно исчезало после.
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 400),
+      duration: const Duration(milliseconds: 2200),
     );
     _animation = TweenSequence<double>([
-      TweenSequenceItem(tween: Tween(begin: 0, end: -3), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: -3, end: 3), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: 3, end: -2), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: -2, end: 2), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: 2, end: 0), weight: 1),
-    ]).animate(CurvedAnimation(parent: _controller, curve: Curves.easeInOut));
+      TweenSequenceItem(tween: Tween(begin: 0, end: -3.5), weight: 4),
+      TweenSequenceItem(tween: Tween(begin: -3.5, end: 3.5), weight: 4),
+      TweenSequenceItem(tween: Tween(begin: 3.5, end: -2.5), weight: 4),
+      TweenSequenceItem(tween: Tween(begin: -2.5, end: 2.5), weight: 4),
+      TweenSequenceItem(tween: Tween(begin: 2.5, end: 0), weight: 4),
+      TweenSequenceItem(tween: ConstantTween<double>(0.0), weight: 80),
+    ]).animate(CurvedAnimation(parent: _controller, curve: Curves.linear));
 
-    _controller.forward(from: 0);
-    _timer = Timer.periodic(const Duration(seconds: 3), (_) {
-      if (mounted) _controller.forward(from: 0);
-    });
+    _controller.repeat();
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
     _controller.dispose();
     super.dispose();
   }

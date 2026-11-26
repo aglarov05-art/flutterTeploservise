@@ -59,6 +59,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
   bool _busy = false;
   String? _busyAction; // 'print' | 'save'
   late String _scopeMode; // 'operation' | 'document'
+  int _mobileTab = 0; // 0 = Чек (читаемый бланк), 1 = Настройки печати
 
   PrintPreferences _prefs = const PrintPreferences();
   Printer? _selectedPrinter;
@@ -326,6 +327,11 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
+    final isMobile = size.width < 680;
+    if (isMobile) {
+      return _buildMobileDialog(context);
+    }
+
     final isWide = size.width >= 860;
     final dialogW = (size.width - 28).clamp(320.0, 1080.0);
     final dialogH = (size.height - 48).clamp(460.0, 800.0);
@@ -499,6 +505,614 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                 ],
               ),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMobileDialog(BuildContext context) {
+    final activeData = _effectiveData;
+    final accent = AppTheme.accent(context);
+    final surface = Theme.of(context).colorScheme.surface;
+
+    return Dialog(
+      key: const Key('mobile_receipt_dialog'),
+      insetPadding: EdgeInsets.zero,
+      shape: const RoundedRectangleBorder(),
+      backgroundColor: surface,
+      child: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Шапка (строка 1): иконка + заголовок + закрыть — никогда не сжимается по 1 букве
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 6, 6),
+              child: Row(
+                children: [
+                  IosSquircleIcon(
+                    icon: Icons.receipt_long_rounded,
+                    color: AppTheme.green(context),
+                    size: 30,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          activeData != null
+                              ? '${activeData.totalPaid >= 0.005 ? 'Чек' : 'Квитанция'} ${activeData.receiptNumber}'
+                              : 'Печать чека об оплате',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                        ),
+                        Text(
+                          '${_prefs.receiptLayout.label}'
+                          '${_prefs.receiptLayout.maxSectors > 1 ? ' · сектор ${_prefs.receiptSector}' : ''}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: Theme.of(context).colorScheme.onSurface.withAlpha(155),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+            ),
+
+            // Строка 2 (если есть переключение оплаты / месяца) — на всю ширину
+            if (_canSwitchScope)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<String>(
+                    key: const Key('receipt_scope_toggle'),
+                    showSelectedIcon: false,
+                    style: SegmentedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    segments: [
+                      ButtonSegment(
+                        value: 'operation',
+                        label: Text(
+                          _hasExplicitOperation ? 'Оплата' : 'Последняя оплата',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      const ButtonSegment(
+                        value: 'document',
+                        label: Text(
+                          'Весь месяц',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ],
+                    selected: {_scopeMode},
+                    onSelectionChanged: _busy
+                        ? null
+                        : (s) {
+                            setState(() => _scopeMode = s.first);
+                            _loadReceipt();
+                          },
+                  ),
+                ),
+              ),
+
+            // Строка 3: переключатель «Чек» / «Настройки печати»
+            if (!_loading && _error == null && activeData != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<int>(
+                    key: const Key('mobile_receipt_tab_toggle'),
+                    showSelectedIcon: false,
+                    style: SegmentedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    segments: const [
+                      ButtonSegment(
+                        value: 0,
+                        icon: Icon(Icons.receipt_outlined, size: 16),
+                        label: Text('Чек', style: TextStyle(fontSize: 12.5)),
+                      ),
+                      ButtonSegment(
+                        value: 1,
+                        icon: Icon(Icons.tune_rounded, size: 16),
+                        label: Text('Настройки печати', style: TextStyle(fontSize: 12.5)),
+                      ),
+                    ],
+                    selected: {_mobileTab},
+                    onSelectionChanged: (s) => setState(() => _mobileTab = s.first),
+                  ),
+                ),
+              ),
+
+            const Divider(height: 1),
+
+            // Основное содержимое
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _error != null
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(_error!, textAlign: TextAlign.center),
+                                const SizedBox(height: 10),
+                                FilledButton.tonal(
+                                  onPressed: _loadReceipt,
+                                  child: const Text('Повторить'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : _mobileTab == 0
+                          ? SingleChildScrollView(
+                              padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  _buildMobileReadableReceiptSheet(context, activeData!),
+                                  const SizedBox(height: 10),
+                                  InkWell(
+                                    onTap: () => setState(() => _mobileTab = 1),
+                                    borderRadius: BorderRadius.circular(12),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 10,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: AppTheme.subtleFill(context),
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                          color: AppTheme.glassBorder(context),
+                                        ),
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Icon(Icons.tune_rounded, size: 18, color: accent),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              'Формат: ${_prefs.receiptLayout.label}'
+                                              '${_prefs.receiptLayout.maxSectors > 1 ? ' · сектор ${_prefs.receiptSector}' : ''}'
+                                              '${(activeData.cashierName ?? '').isNotEmpty ? ' · Кассир: ${activeData.cashierName}' : ''}',
+                                              style: const TextStyle(
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                          Text(
+                                            'Изменить',
+                                            style: TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: accent,
+                                            ),
+                                          ),
+                                          Icon(
+                                            Icons.chevron_right_rounded,
+                                            size: 18,
+                                            color: accent,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : SingleChildScrollView(
+                              padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  _buildControlsColumn(context),
+                                  const SizedBox(height: 12),
+                                  SizedBox(
+                                    height: 380,
+                                    child: _buildPreviewArea(context),
+                                  ),
+                                ],
+                              ),
+                            ),
+            ),
+
+            // Нижняя панель кнопок — 2 ровные крупные кнопки на всю ширину
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const Key('receipt_save_pdf_btn'),
+                      onPressed: (_busy || activeData == null) ? null : _handleSavePdf,
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      icon: _busy && _busyAction == 'save'
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.download_rounded, size: 18),
+                      label: const Text(
+                        'Сохранить PDF',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton.icon(
+                      key: const Key('receipt_print_btn'),
+                      onPressed: (_busy || activeData == null) ? null : _handlePrint,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppTheme.green(context),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      icon: _busy && _busyAction == 'print'
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            )
+                          : const Icon(Icons.print_rounded, size: 18),
+                      label: const Text(
+                        'Печать',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Крупный читаемый бланк чека для смартфонов (повторяет единую структуру PDF).
+  Widget _buildMobileReadableReceiptSheet(
+    BuildContext context,
+    ReceiptDataModel d,
+  ) {
+    final hasPayment = d.totalPaid >= 0.005;
+    final titlePrefix = hasPayment ? 'ЧЕК' : 'КВИТАНЦИЯ';
+    final cashier = (d.cashierName ?? '').trim();
+    final svcs = d.services.where((s) {
+      if (d.receiptScope == 'operation' && hasPayment) {
+        return s.paid >= 0.005;
+      }
+      return s.debtStart.abs() >= 0.005 ||
+          s.charged.abs() >= 0.005 ||
+          s.recalc.abs() >= 0.005 ||
+          s.paid.abs() >= 0.005 ||
+          s.debtEnd.abs() >= 0.005;
+    }).toList();
+    final bankParts = <String>[
+      if ((d.org['bank_name'] ?? '').trim().isNotEmpty)
+        'Банк: ${d.org['bank_name']!.trim()}',
+      if ((d.org['bik'] ?? '').trim().isNotEmpty) 'БИК ${d.org['bik']!.trim()}',
+      if ((d.org['account_number'] ?? '').trim().isNotEmpty)
+        'Р/с ${d.org['account_number']!.trim()}',
+      if ((d.org['corr_account'] ?? '').trim().isNotEmpty)
+        'К/с ${d.org['corr_account']!.trim()}',
+    ];
+
+    const ink = Color(0xFF14171F);
+    const muted = Color(0xFF5A6270);
+
+    return Container(
+      key: const Key('mobile_receipt_sheet'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.grey.shade300),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(18),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: DefaultTextStyle(
+        style: const TextStyle(color: ink, fontSize: 13, height: 1.35),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Организация
+            Text(
+              d.org['name']?.isNotEmpty == true
+                  ? d.org['name']!
+                  : 'Управляющая организация',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w800,
+                color: ink,
+              ),
+            ),
+            if ((d.org['inn'] ?? '').isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  'ИНН ${d.org['inn']}'
+                  '${(d.org['kpp'] ?? '').isNotEmpty ? ' / КПП ${d.org['kpp']}' : ''}'
+                  '${(d.org['phone'] ?? '').isNotEmpty ? ' · ${d.org['phone']}' : ''}',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 11.5, color: muted),
+                ),
+              ),
+            const Divider(height: 16, color: Color(0xFFD9DEE7)),
+
+            // Номер и дата
+            Text(
+              '$titlePrefix ${d.receiptNumber}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w800,
+                color: ink,
+              ),
+            ),
+            Text(
+              'Дата: ${formatDateRu(d.paymentDate ?? d.periodDate)}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 12, color: muted),
+            ),
+            if (d.isOfflinePending) ...[
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.orange.shade50,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: Colors.orange.shade400),
+                ),
+                child: Text(
+                  'ПРИНЯТО ОФЛАЙН (ОЖИДАЕТ СИНХРОНИЗАЦИИ)',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.orange.shade900,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+
+            // Абонент
+            Text(
+              'Л/С: ${d.accountNumber ?? '—'} · ${d.periodLabel}'
+              '${d.area != null && d.area! > 0 ? ' · ${d.area!.toStringAsFixed(1)} м²' : ''}',
+              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 2),
+            Text('Плательщик: ${d.fio ?? '—'}'),
+            if ((d.address ?? '').isNotEmpty)
+              Text('Адрес: ${d.address!}', style: const TextStyle(fontSize: 12.5, color: muted)),
+            if (cashier.isNotEmpty)
+              Text('Кассир: $cashier', style: const TextStyle(fontSize: 12.5, color: muted)),
+
+            const Divider(height: 18, color: Color(0xFFD9DEE7)),
+
+            // Услуги (крупно и без сжатия колонок)
+            for (final s in svcs) ...[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Expanded(
+                    child: Text(
+                      s.label,
+                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  Text(
+                    formatRub(s.paid >= 0.005 ? s.paid : s.debtEnd),
+                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'Нач: ${formatMoneyNumber(s.debtStart)} · Начисл: ${formatMoneyNumber(s.charged)}'
+                '${s.recalc.abs() >= 0.005 ? ' · Перер: ${formatMoneyNumber(s.recalc, showSign: true)}' : ''}'
+                ' · Оплач: ${formatMoneyNumber(s.paid)}'
+                ' · Итого: ${formatMoneyNumber(s.debtEnd)}',
+                style: const TextStyle(fontSize: 11.5, color: muted),
+              ),
+              const SizedBox(height: 6),
+            ],
+
+            const Divider(height: 16, thickness: 1.2, color: Color(0xFFBFC6D4)),
+
+            // Главный итог
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    hasPayment
+                        ? 'ИТОГО ОПЛАЧЕНО:'
+                        : (d.totalDebt >= 0.005 ? 'ИТОГО К ОПЛАТЕ:' : 'ЗАДОЛЖЕННОСТИ НЕТ:'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  formatRub(
+                    hasPayment
+                        ? d.totalPaid
+                        : (d.totalDebt >= 0.005 ? d.totalDebt : 0.0),
+                  ),
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w900,
+                    color: hasPayment
+                        ? Colors.green.shade800
+                        : (d.totalDebt >= 0.005 ? Colors.red.shade800 : Colors.green.shade800),
+                  ),
+                ),
+              ],
+            ),
+
+            // Оплаченные периоды
+            if (d.paidMonthsBreakdown.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'Оплачено за периоды:',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+              ),
+              for (final m in d.paidMonthsBreakdown)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    '• ${m.periodLabel} — ${formatRub(m.amount)}'
+                    '${m.status == 'partial' ? ' (ост. ${formatRub(m.remaining)})' : ''}',
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
+                ),
+            ],
+
+            // Перерасчёты
+            if (d.recalcLines.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              for (final rl in d.recalcLines)
+                Text(
+                  '${rl['label']} ${rl['value']}'.trim(),
+                  style: const TextStyle(fontSize: 12.5),
+                ),
+            ],
+
+            // Переплата — ровно 1 раз
+            if (d.advanceBreakdown != null) ...[
+              const SizedBox(height: 8),
+              Container(
+                key: const Key('receipt_advance_box'),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEAF7F1),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFF8BD0B2)),
+                ),
+                child: Text(
+                  d.advanceBreakdown!.text,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.teal.shade900,
+                  ),
+                ),
+              ),
+            ],
+
+            // Долг по периодам
+            if (d.totalDebt >= 0.005 &&
+                (d.debtBreakdown.isNotEmpty || d.debtPeriodLabel.isNotEmpty)) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'Задолженность за периоды:',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+              ),
+              if (d.debtBreakdown.isNotEmpty)
+                for (final b in d.debtBreakdown)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      '• ${b.displayLabel} — ${formatRub(b.amount)}',
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
+                  )
+              else
+                Text(d.debtPeriodLabel, style: const TextStyle(fontSize: 12.5)),
+            ],
+
+            // Итоговое сальдо после оплаты (без дублирования переплаты)
+            if (d.balanceAfterPayment != null &&
+                hasPayment &&
+                d.advanceBreakdown == null) ...[
+              const SizedBox(height: 8),
+              Text(
+                d.balanceAfterPayment!.label,
+                key: const Key('receipt_balance_after_text'),
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+              ),
+            ],
+
+            if (d.penaltiesTotal >= 0.005) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Неустойки/пени (справочно): ${formatRub(d.penaltiesTotal)}',
+                style: const TextStyle(fontSize: 12, color: muted),
+              ),
+            ],
+
+            // QR-код при наличии долга
+            if (d.totalDebt >= 0.005 &&
+                d.qrString != null &&
+                d.qrString!.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Center(
+                child: Column(
+                  children: [
+                    QrImageView(
+                      data: d.qrString!,
+                      size: 164,
+                      padding: const EdgeInsets.all(6),
+                      backgroundColor: Colors.white,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${hasPayment ? 'Остаток' : 'К оплате'}: ${formatRub(d.totalDebt)}',
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+
+            // Банковские реквизиты
+            if (bankParts.isNotEmpty) ...[
+              const Divider(height: 18, color: Color(0xFFE3E7EE)),
+              Text(
+                bankParts.join(' · '),
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 11, color: muted),
+              ),
+            ],
           ],
         ),
       ),

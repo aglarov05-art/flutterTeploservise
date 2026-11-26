@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import '../utils/app_theme.dart';
 import 'ios_ui.dart';
@@ -81,17 +80,15 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
   late AnimationController _pulseController;
   late Animation<double> _pulseAnimation;
 
-  // Shake animation for overdue
+  // Непрерывная анимация подёргивания просроченных (через Ticker repeat, без Timer)
   late AnimationController _shakeController;
   late Animation<double> _shakeAnimation;
-  Timer? _shakeTimer;
 
-  // Shake + blink pulse animation for unread chat messages
+  // Непрерывная анимация мигания + подёргивания для непрочитанных сообщений чата
   late AnimationController _unreadPulseController;
   late Animation<double> _unreadPulseAnimation;
   late AnimationController _unreadShakeController;
   late Animation<double> _unreadShakeAnimation;
-  Timer? _unreadShakeTimer;
 
   @override
   void initState() {
@@ -106,116 +103,97 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
 
     _shakeController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 360),
+      duration: const Duration(milliseconds: 2000),
     );
     _shakeAnimation = TweenSequence<double>([
-      TweenSequenceItem(tween: Tween(begin: 0, end: -4), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: -4, end: 4), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: 4, end: -3), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: -3, end: 3), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: 3, end: -1.5), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: -1.5, end: 0), weight: 1),
-    ]).animate(CurvedAnimation(parent: _shakeController, curve: Curves.easeInOut));
+      TweenSequenceItem(tween: Tween(begin: 0, end: -4), weight: 3),
+      TweenSequenceItem(tween: Tween(begin: -4, end: 4), weight: 3),
+      TweenSequenceItem(tween: Tween(begin: 4, end: -3), weight: 3),
+      TweenSequenceItem(tween: Tween(begin: -3, end: 3), weight: 3),
+      TweenSequenceItem(tween: Tween(begin: 3, end: -1.5), weight: 3),
+      TweenSequenceItem(tween: Tween(begin: -1.5, end: 0), weight: 3),
+      TweenSequenceItem(tween: ConstantTween<double>(0.0), weight: 82),
+    ]).animate(CurvedAnimation(parent: _shakeController, curve: Curves.linear));
 
     _unreadPulseController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1100),
+      duration: const Duration(milliseconds: 950),
     );
     _unreadPulseAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
       CurvedAnimation(parent: _unreadPulseController, curve: Curves.easeInOut),
     );
 
+    // Единый цикл 1800ms: первые ~450ms — чёткое подёргивание, затем пауза ~1350ms.
+    // За счёт AnimationController.repeat() анимация гарантированно не прекращается
+    // сама до момента прочтения (unreadChatCount == 0).
     _unreadShakeController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 420),
+      duration: const Duration(milliseconds: 1800),
     );
     _unreadShakeAnimation = TweenSequence<double>([
-      TweenSequenceItem(tween: Tween(begin: 0, end: -4.5), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: -4.5, end: 4.5), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: 4.5, end: -3), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: -3, end: 3), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: 3, end: -1.5), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: -1.5, end: 0), weight: 1),
-    ]).animate(CurvedAnimation(parent: _unreadShakeController, curve: Curves.easeInOut));
+      TweenSequenceItem(tween: Tween(begin: 0, end: -5), weight: 4),
+      TweenSequenceItem(tween: Tween(begin: -5, end: 5), weight: 4),
+      TweenSequenceItem(tween: Tween(begin: 5, end: -3.5), weight: 4),
+      TweenSequenceItem(tween: Tween(begin: -3.5, end: 3.5), weight: 4),
+      TweenSequenceItem(tween: Tween(begin: 3.5, end: -1.5), weight: 4),
+      TweenSequenceItem(tween: Tween(begin: -1.5, end: 0), weight: 4),
+      TweenSequenceItem(tween: ConstantTween<double>(0.0), weight: 76),
+    ]).animate(CurvedAnimation(parent: _unreadShakeController, curve: Curves.linear));
 
+    _syncAnimations();
+  }
+
+  void _syncAnimations({bool bumpUnreadShake = false}) {
     if (widget.isOverdue) {
-      _pulseController.repeat(reverse: true);
-      _startShakeLoop();
-    }
-
-    if (widget.unreadChatCount > 0) {
-      _unreadPulseController.repeat(reverse: true);
-      _startUnreadShakeLoop();
-    }
-  }
-
-  void _startShakeLoop() {
-    _shakeController.forward(from: 0);
-    _shakeTimer?.cancel();
-    _shakeTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-      if (mounted && widget.isOverdue) {
-        _shakeController.forward(from: 0);
+      if (!_pulseController.isAnimating) {
+        _pulseController.repeat(reverse: true);
       }
-    });
-  }
-
-  void _stopShakeLoop() {
-    _shakeTimer?.cancel();
-    _shakeTimer = null;
-    _shakeController.reset();
-  }
-
-  void _startUnreadShakeLoop() {
-    _unreadShakeController.forward(from: 0);
-    _unreadShakeTimer?.cancel();
-    _unreadShakeTimer = Timer.periodic(const Duration(milliseconds: 2400), (_) {
-      if (mounted && widget.unreadChatCount > 0) {
-        _unreadShakeController.forward(from: 0);
+      if (!_shakeController.isAnimating) {
+        _shakeController.repeat();
       }
-    });
-  }
-
-  void _stopUnreadShakeLoop() {
-    _unreadShakeTimer?.cancel();
-    _unreadShakeTimer = null;
-    _unreadShakeController.reset();
-    _unreadPulseController.stop();
-    _unreadPulseController.reset();
-  }
-
-  @override
-  void didUpdateWidget(covariant IncidentCard oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.isOverdue && !_pulseController.isAnimating) {
-      _pulseController.repeat(reverse: true);
-      _startShakeLoop();
-    } else if (!widget.isOverdue && _pulseController.isAnimating) {
-      _pulseController.stop();
-      _pulseController.reset();
-      _stopShakeLoop();
+    } else {
+      if (_pulseController.isAnimating || _pulseController.value != 0.0) {
+        _pulseController.stop();
+        _pulseController.reset();
+      }
+      if (_shakeController.isAnimating || _shakeController.value != 0.0) {
+        _shakeController.stop();
+        _shakeController.reset();
+      }
     }
 
     if (widget.unreadChatCount > 0) {
       if (!_unreadPulseController.isAnimating) {
         _unreadPulseController.repeat(reverse: true);
       }
-      if (oldWidget.unreadChatCount == 0) {
-        _startUnreadShakeLoop();
-      } else if (widget.unreadChatCount > oldWidget.unreadChatCount) {
-        // Пришло ещё одно сообщение — сразу подёргиваем карточку
-        _unreadShakeController.forward(from: 0);
+      if (bumpUnreadShake) {
+        _unreadShakeController.reset();
+        _unreadShakeController.repeat();
+      } else if (!_unreadShakeController.isAnimating) {
+        _unreadShakeController.repeat();
       }
-    } else if (widget.unreadChatCount == 0 &&
-        (oldWidget.unreadChatCount > 0 || _unreadPulseController.isAnimating)) {
-      _stopUnreadShakeLoop();
+    } else {
+      if (_unreadPulseController.isAnimating || _unreadPulseController.value != 0.0) {
+        _unreadPulseController.stop();
+        _unreadPulseController.reset();
+      }
+      if (_unreadShakeController.isAnimating || _unreadShakeController.value != 0.0) {
+        _unreadShakeController.stop();
+        _unreadShakeController.reset();
+      }
     }
   }
 
   @override
+  void didUpdateWidget(covariant IncidentCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final gotMoreUnread = widget.unreadChatCount > oldWidget.unreadChatCount;
+    _syncAnimations(bumpUnreadShake: gotMoreUnread);
+  }
+
+  @override
   void dispose() {
-    _shakeTimer?.cancel();
     _shakeController.dispose();
-    _unreadShakeTimer?.cancel();
     _unreadShakeController.dispose();
     _unreadPulseController.dispose();
     _pulseController.dispose();
@@ -433,9 +411,8 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
 
     if (widget.isOverdue || hasUnread) {
       // Если есть непрочитанные сообщения в чате — карточка целиком подёргивается
-      // и мигает синим акцентным свечением/рамкой до входа в карточку.
-      // При одновременной просрочке сохраняем оранжевое свечение просрочки.
-      final useUnreadHighlight = hasUnread && !widget.isOverdue;
+      // и мигает синим акцентным свечением/рамкой до момента входа в карточку.
+      final useUnreadHighlight = hasUnread;
       final activeShake = useUnreadHighlight ? _unreadShakeAnimation : _shakeAnimation;
       final activePulse = useUnreadHighlight ? _unreadPulseAnimation : _pulseAnimation;
       final glowColor =
@@ -459,15 +436,15 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                 borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius + 2),
                 border: useUnreadHighlight
                     ? Border.all(
-                        color: glowColor.withAlpha((70 + 150 * v).toInt()),
-                        width: 1.5,
+                        color: glowColor.withAlpha((85 + 160 * v).toInt()),
+                        width: 2.0,
                       )
                     : null,
                 boxShadow: [
                   BoxShadow(
-                    color: glowColor.withAlpha(((useUnreadHighlight ? 115 : 72) * v).toInt()),
-                    blurRadius: 8 + (8 * v),
-                    spreadRadius: (useUnreadHighlight ? 1.8 : 1.0) * v,
+                    color: glowColor.withAlpha(((useUnreadHighlight ? 130 : 72) * v).toInt()),
+                    blurRadius: 8 + (10 * v),
+                    spreadRadius: (useUnreadHighlight ? 2.0 : 1.0) * v,
                   ),
                 ],
               ),

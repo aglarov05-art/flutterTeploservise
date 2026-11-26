@@ -530,11 +530,13 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
 
     final unreadCounts = ref.watch(unreadCountsProvider);
 
-    // Сортируем: непрочитанные чаты наверх (stable sort)
+    // Сортируем: непрочитанные активные чаты наверх (stable sort)
     final sorted = List<IncidentViewModel>.from(viewModels);
     sorted.sort((a, b) {
-      final aUnread = (unreadCounts[a.raw.id] ?? 0) > 0 ? 0 : 1;
-      final bUnread = (unreadCounts[b.raw.id] ?? 0) > 0 ? 0 : 1;
+      final aDone = a.raw.status == IncidentStatus.resolved || a.raw.status == IncidentStatus.closed;
+      final bDone = b.raw.status == IncidentStatus.resolved || b.raw.status == IncidentStatus.closed;
+      final aUnread = (!aDone && (unreadCounts[a.raw.id] ?? 0) > 0) ? 0 : 1;
+      final bUnread = (!bDone && (unreadCounts[b.raw.id] ?? 0) > 0) ? 0 : 1;
       return aUnread.compareTo(bUnread);
     });
 
@@ -763,7 +765,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       lastChatMessageText: vm.lastChatMessageText,
       lastChatMessageAuthor: vm.lastChatMessageAuthor,
       lastChatMessageTime: vm.lastChatMessageTime,
-      unreadChatCount: unreadCounts[inc.id] ?? 0,
+      unreadChatCount: isDone ? 0 : (unreadCounts[inc.id] ?? 0),
       incidentId: inc.id,
       onTap: () {
         Navigator.push(
