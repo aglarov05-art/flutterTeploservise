@@ -198,17 +198,30 @@ class CashierUndoSummary {
     this.description,
   });
 
-  factory CashierUndoSummary.fromJson(Map<String, dynamic> j) =>
-      CashierUndoSummary(
-        operationId: j['operation_id'] != null ? _toInt(j['operation_id']) : null,
-        txGroupId: j['tx_group_id']?.toString(),
-        operationType: (j['operation_type'] ?? '').toString(),
-        typeLabel: (j['type_label'] ?? j['operation_type'] ?? '').toString(),
-        totalAmount: _toDouble(j['total_amount'] ?? j['amount']),
-        servicesCount: _toInt(j['services_count'], 1),
-        createdAt: j['created_at']?.toString(),
-        description: j['description']?.toString(),
-      );
+  factory CashierUndoSummary.fromJson(Map<String, dynamic> j) {
+    int? opId = j['operation_id'] != null ? _toInt(j['operation_id']) : null;
+    final svcsRaw = j['services'];
+    if (opId == null && svcsRaw is List && svcsRaw.isNotEmpty) {
+      final first = svcsRaw.first;
+      if (first is Map && first['id'] != null) {
+        opId = _toInt(first['id']);
+      }
+    }
+    final rawLabel = j['operation_label'] ?? j['type_label'] ?? j['operation_type'] ?? '';
+    final rawCount = j['items_count'] ??
+        j['services_count'] ??
+        (svcsRaw is List && svcsRaw.isNotEmpty ? svcsRaw.length : 1);
+    return CashierUndoSummary(
+      operationId: opId,
+      txGroupId: j['tx_group_id']?.toString(),
+      operationType: (j['operation_type'] ?? '').toString(),
+      typeLabel: rawLabel.toString(),
+      totalAmount: _toDouble(j['total_amount'] ?? j['amount']),
+      servicesCount: _toInt(rawCount, 1),
+      createdAt: j['created_at']?.toString(),
+      description: (j['description'] ?? j['note'])?.toString(),
+    );
+  }
 }
 
 class CashierAdvanceState {

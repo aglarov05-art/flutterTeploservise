@@ -60,6 +60,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   late CashierPaySubMode _paySubMode;
   late String _selectedService;
   String _correctField = 'debt_end';
+  String _undoRedoTarget = 'undo'; // 'undo' | 'redo'
   bool _capToDebt = false;
   bool _recalcIsMinus = true;
   DateTime _paymentDate = DateTime.now();
@@ -246,13 +247,19 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         };
 
       case CashierPanelMode.undoRedo:
+        if (_undoRedoTarget == 'redo' && widget.details.redoAvailable) {
+          return {'operation': 'redo'};
+        }
+        if (_undoRedoTarget == 'undo' && widget.details.undoAvailable) {
+          return {'operation': 'undo'};
+        }
         if (widget.details.undoAvailable) {
           return {'operation': 'undo'};
         }
         if (widget.details.redoAvailable) {
           return {'operation': 'redo'};
         }
-        return {'operation': 'undo'};
+        return {'operation': _undoRedoTarget};
     }
   }
 
@@ -1142,6 +1149,11 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   ) {
     final canUndo = widget.details.undoAvailable && !isOffline;
     final canRedo = widget.details.redoAvailable && !isOffline;
+    final activeTarget =
+        (_undoRedoTarget == 'redo' && widget.details.redoAvailable) ||
+                !widget.details.undoAvailable && widget.details.redoAvailable
+            ? 'redo'
+            : 'undo';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1158,10 +1170,30 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
               style: TextStyle(fontSize: 12, color: orange, fontWeight: FontWeight.w600),
             ),
           ),
+        SegmentedButton<String>(
+          key: const Key('cashier_undo_redo_target_toggle'),
+          segments: const [
+            ButtonSegment(value: 'undo', label: Text('Предпросмотр Undo', style: TextStyle(fontSize: 11.5))),
+            ButtonSegment(value: 'redo', label: Text('Предпросмотр Redo', style: TextStyle(fontSize: 11.5))),
+          ],
+          selected: {activeTarget},
+          onSelectionChanged: _busy
+              ? null
+              : (s) {
+                  setState(() {
+                    _undoRedoTarget = s.first;
+                    _preview = null;
+                    _previewError = null;
+                  });
+                  _schedulePreview(immediate: true);
+                },
+        ),
+        const SizedBox(height: 8),
         if (widget.details.lastUndoableSummary != null)
           Text(
             'Последняя активная: ${widget.details.lastUndoableSummary!.typeLabel} · '
-            '${formatRub(widget.details.lastUndoableSummary!.totalAmount)}',
+            '${formatRub(widget.details.lastUndoableSummary!.totalAmount)}'
+            '${widget.details.lastUndoableSummary!.servicesCount > 1 ? ' (${pluralRu(widget.details.lastUndoableSummary!.servicesCount, 'услуга', 'услуги', 'услуг')})' : ''}',
             style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
           ),
         if (widget.details.lastRedoableSummary != null)
@@ -1169,7 +1201,8 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             padding: const EdgeInsets.only(top: 4),
             child: Text(
               'Доступно восстановление: ${widget.details.lastRedoableSummary!.typeLabel} · '
-              '${formatRub(widget.details.lastRedoableSummary!.totalAmount)}',
+              '${formatRub(widget.details.lastRedoableSummary!.totalAmount)}'
+              '${widget.details.lastRedoableSummary!.servicesCount > 1 ? ' (${pluralRu(widget.details.lastRedoableSummary!.servicesCount, 'услуга', 'услуги', 'услуг')})' : ''}',
               style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: accent),
             ),
           ),

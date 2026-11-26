@@ -476,4 +476,24 @@ void main() {
     expect(localDebt.qrString, startsWith('ST00011|'));
     expect(localDebt.qrBytesBase64, isNotEmpty);
   });
+
+  test('CashierUndoSummary.fromJson parses backend operation_label, items_count & services[0].id', () {
+    final s = CashierUndoSummary.fromJson({
+      'tx_group_id': 'op:40789',
+      'operation_type': 'payment',
+      'operation_label': 'Оплата',
+      'total_amount': 538.31,
+      'items_count': 3,
+      'services': [
+        {'id': 40789, 'service': 'odn_electricity', 'amount': 538.31},
+      ],
+      'note': 'Касса №1',
+    });
+    expect(s.operationId, 40789);
+    expect(s.txGroupId, 'op:40789');
+    expect(s.typeLabel, 'Оплата');
+    expect(s.servicesCount, 3);
+    expect(s.totalAmount, closeTo(538.31, 0.001));
+    expect(s.description, 'Касса №1');
+  });
 }

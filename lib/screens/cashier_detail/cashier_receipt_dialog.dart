@@ -29,6 +29,8 @@ class CashierReceiptDialog extends ConsumerStatefulWidget {
   final int docId;
   final String? initialTxGroupId;
   final int? initialOperationId;
+  final String? latestPaymentTxGroupId;
+  final int? latestPaymentOperationId;
   final ReceiptDataModel? preloadedData;
   final CashierDocumentDetails? fallbackDetails;
   final bool hasPendingOfflinePayments;
@@ -38,6 +40,8 @@ class CashierReceiptDialog extends ConsumerStatefulWidget {
     required this.docId,
     this.initialTxGroupId,
     this.initialOperationId,
+    this.latestPaymentTxGroupId,
+    this.latestPaymentOperationId,
     this.preloadedData,
     this.fallbackDetails,
     this.hasPendingOfflinePayments = false,
@@ -58,10 +62,24 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
   PrintPreferences _prefs = const PrintPreferences();
   Printer? _selectedPrinter;
 
+  bool get _hasExplicitOperation =>
+      widget.initialTxGroupId != null || widget.initialOperationId != null;
+
+  bool get _hasLatestPayment =>
+      widget.latestPaymentTxGroupId != null || widget.latestPaymentOperationId != null;
+
+  bool get _canSwitchScope => _hasExplicitOperation || _hasLatestPayment;
+
+  String? get _activeTxGroupId =>
+      _hasExplicitOperation ? widget.initialTxGroupId : widget.latestPaymentTxGroupId;
+
+  int? get _activeOperationId =>
+      _hasExplicitOperation ? widget.initialOperationId : widget.latestPaymentOperationId;
+
   @override
   void initState() {
     super.initState();
-    _scopeMode = (widget.initialTxGroupId != null || widget.initialOperationId != null)
+    _scopeMode = (_hasExplicitOperation || _hasLatestPayment)
         ? 'operation'
         : 'document';
     _init();
@@ -111,8 +129,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
       _error = null;
     });
     final isOffline = ref.read(isOfflineProvider);
-    final useOp = _scopeMode == 'operation' &&
-        (widget.initialTxGroupId != null || widget.initialOperationId != null);
+    final useOp = _scopeMode == 'operation' && _canSwitchScope;
 
     // Если офлайн или по документу есть неотправленные локальные оплаты
     // и запрашивается сводный чек — строим честный чек с локальными суммами
@@ -132,8 +149,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
     try {
       final data = await ref.read(cashierServiceProvider).getReceiptData(
             widget.docId,
-            txGroupId: useOp ? widget.initialTxGroupId : null,
-            operationId: useOp ? widget.initialOperationId : null,
+            txGroupId: useOp ? _activeTxGroupId : null,
+            operationId: useOp ? _activeOperationId : null,
           );
       if (mounted) {
         setState(() {
@@ -294,13 +311,23 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                       ],
                     ),
                   ),
-                  if (widget.initialTxGroupId != null || widget.initialOperationId != null)
+                  if (_canSwitchScope)
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: SegmentedButton<String>(
-                        segments: const [
-                          ButtonSegment(value: 'operation', label: Text('Оплата', style: TextStyle(fontSize: 11.5))),
-                          ButtonSegment(value: 'document', label: Text('Весь месяц', style: TextStyle(fontSize: 11.5))),
+                        key: const Key('receipt_scope_toggle'),
+                        segments: [
+                          ButtonSegment(
+                            value: 'operation',
+                            label: Text(
+                              _hasExplicitOperation ? 'Оплата' : 'Последняя оплата',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                          const ButtonSegment(
+                            value: 'document',
+                            label: Text('Весь месяц', style: TextStyle(fontSize: 11.5)),
+                          ),
                         ],
                         selected: {_scopeMode},
                         onSelectionChanged: _busy

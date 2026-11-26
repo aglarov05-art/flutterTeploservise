@@ -278,12 +278,49 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         ref.read(outboxDocItemsProvider(widget.docId)).value ?? const <OfflineOutboxDb>[];
     final effective = d.withPendingOutbox(pendingOps);
     final hasPendingPay = _pendingPaymentSum(pendingOps) > 0.004;
+
+    // Если чек открывается из шапки документа (без явной операции из журнала),
+    // находим последнюю активную оплату этого документа, чтобы кассир мог
+    // переключиться между «Последняя оплата» и «Весь месяц».
+    String? latestPayTx;
+    int? latestPayOpId;
+    if (txGroupId == null && operationId == null) {
+      final ops = _operationsPage?.operations ?? const <CashierOperationItem>[];
+      for (final op in ops) {
+        if (op.operationType == 'payment' && !op.isUndone) {
+          latestPayTx = op.txGroupId;
+          latestPayOpId = op.id;
+          break;
+        }
+      }
+      if (latestPayTx == null &&
+          latestPayOpId == null &&
+          d.lastUndoableSummary?.operationType == 'payment') {
+        latestPayTx = d.lastUndoableSummary!.txGroupId;
+        latestPayOpId = d.lastUndoableSummary!.operationId;
+      }
+      if (latestPayTx == null && latestPayOpId == null) {
+        for (final ev in d.ledger.reversed) {
+          if (ev.kind == 'payment' &&
+              ev.docId == widget.docId &&
+              !ev.isPendingLocal &&
+              (ev.txGroupId != null || ev.operationId != null)) {
+            latestPayTx = ev.txGroupId;
+            latestPayOpId = ev.operationId;
+            break;
+          }
+        }
+      }
+    }
+
     await showDialog<void>(
       context: context,
       builder: (ctx) => CashierReceiptDialog(
         docId: widget.docId,
         initialTxGroupId: txGroupId,
         initialOperationId: operationId,
+        latestPaymentTxGroupId: latestPayTx,
+        latestPaymentOperationId: latestPayOpId,
         fallbackDetails: effective,
         hasPendingOfflinePayments: hasPendingPay,
       ),
