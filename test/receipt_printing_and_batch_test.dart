@@ -68,11 +68,13 @@ ReceiptDataModel _sampleReceipt({bool offline = false}) => ReceiptDataModel(
         ReceiptServiceLine(
           key: 'maintenance',
           label: 'Техобслуживание',
+          debtStart: 1200.0,
           charged: 1800.0,
           paid: 3500.0,
           debtEnd: -500.0,
         ),
       ],
+      totalDebtStart: 1200.0,
       totalPaid: 3500.0,
       totalCharged: 1800.0,
       totalDebt: 0.0,
@@ -96,9 +98,13 @@ ReceiptDataModel _sampleReceipt({bool offline = false}) => ReceiptDataModel(
       ],
       advanceBreakdown: const AdvanceBreakdown(
         amount: 500.0,
+        monthlyCharge: 1800.0,
+        fullMonthsCount: 0,
+        remainder: 500.0,
         targetPeriodDate: '2026-11-01',
         targetPeriodLabel: 'Ноябрь 2026',
-        text: 'Аванс / переплата (в счёт Ноябрь 2026 и будущих начислений): 500,00 ₽',
+        monthsLabel: 'Ноябрь 2026 (частично)',
+        text: 'Переплата (аванс в счёт Ноябрь 2026, частично): 500,00 ₽',
       ),
       balanceAfterPayment: const BalanceAfterPayment(
         debtBefore: 3000.0,
@@ -498,5 +504,179 @@ void main() {
         }
       },
     );
+  });
+
+  group('Advance months breakdown & detailed PDF receipt', () {
+    test('ReceiptDataModel.fromLocalDetails computes exact advance months (Nov, Dec 2026) and unpaid wording', () {
+      final overpaidDetails = CashierDocumentDetails.fromJson({
+        'id': 208748,
+        'account_id': 100,
+        'account_number': '00103500100',
+        'fio': 'Зияутдинов Залимхан Гасанович',
+        'address': 'ул. КРАСНОЯРСКАЯ, д. 35, кв. 10',
+        'area': 54.0,
+        'period_date': '2026-10-01',
+        'services': [
+          {
+            'key': 'maintenance',
+            'label': 'Техобслуживание',
+            'debt_start': 1062.0,
+            'charged': 1062.0,
+            'paid': 4248.0,
+            'recalc': 0.0,
+            'debt_end': -2124.0,
+          },
+        ],
+        'totals': {
+          'debt_start': 1062.0,
+          'charged': 1062.0,
+          'paid': 4248.0,
+          'recalc': 0.0,
+          'debt_end': -2124.0,
+        },
+      });
+
+      final overpaidModel = ReceiptDataModel.fromLocalDetails(
+        overpaidDetails,
+        isOfflinePending: false,
+      );
+      expect(overpaidModel.totalDebtStart, 1062.0);
+      expect(overpaidModel.services.first.debtStart, 1062.0);
+      expect(overpaidModel.advanceBreakdown, isNotNull);
+      expect(overpaidModel.advanceBreakdown!.fullMonthsCount, 2);
+      expect(overpaidModel.advanceBreakdown!.monthsLabel, 'Ноябрь, Декабрь 2026');
+      expect(
+        overpaidModel.advanceBreakdown!.text,
+        'Переплата (аванс за Ноябрь, Декабрь 2026): 2 124,00 ₽',
+      );
+      expect(overpaidModel.advanceBreakdown!.coveredMonths.length, 2);
+
+      final unpaidDetails = CashierDocumentDetails.fromJson({
+        'id': 208748,
+        'account_id': 100,
+        'account_number': '00103500100',
+        'fio': 'Зияутдинов Залимхан Гасанович',
+        'address': 'ул. КРАСНОЯРСКАЯ, д. 35, кв. 10',
+        'area': 54.0,
+        'period_date': '2026-10-01',
+        'services': [
+          {
+            'key': 'maintenance',
+            'label': 'Техобслуживание',
+            'debt_start': 1062.0,
+            'charged': 1062.0,
+            'paid': 0.0,
+            'recalc': 0.0,
+            'debt_end': 2124.0,
+          },
+        ],
+        'totals': {
+          'debt_start': 1062.0,
+          'charged': 1062.0,
+          'paid': 0.0,
+          'recalc': 0.0,
+          'debt_end': 2124.0,
+        },
+      });
+
+      final unpaidModel = ReceiptDataModel.fromLocalDetails(
+        unpaidDetails,
+        isOfflinePending: false,
+      );
+      expect(unpaidModel.balanceAfterPayment!.label, 'Итого к оплате (долг): 2 124,00 ₽');
+      expect(unpaidModel.debtBreakdown.length, 2);
+      expect(unpaidModel.debtBreakdown.last.periodLabel, 'Октябрь 2026');
+    });
+
+    test('ReceiptDataModel.fromJson parses full breakdown fields and generates detailed PDF in all layouts', () async {
+      final fontBytes = File('assets/fonts/Roboto-Regular.ttf').readAsBytesSync();
+      final cyrillicFont = pw.Font.ttf(fontBytes.buffer.asByteData());
+
+      final model = ReceiptDataModel.fromJson({
+        'doc_id': 208748,
+        'receipt_scope': 'document',
+        'receipt_number': 'Ч-208748',
+        'payment_date': '2026-10-01',
+        'account_number': '00103500100',
+        'fio': 'Зияутдинов Залимхан Гасанович',
+        'address': 'ул. КРАСНОЯРСКАЯ, д. 35, кв. 10',
+        'area': 54.0,
+        'period_date': '2026-10-01',
+        'period_label': 'Октябрь 2026',
+        'services': [
+          {
+            'key': 'maintenance',
+            'label': 'Техобслуживание',
+            'debt_start': 1062.0,
+            'charged': 1062.0,
+            'recalc': -100.0,
+            'paid': 0.0,
+            'debt_end': 2024.0,
+          },
+        ],
+        'total_debt_start': 1062.0,
+        'total_charged': 1062.0,
+        'total_recalc': -100.0,
+        'total_paid': 0.0,
+        'total_debt': 2024.0,
+        'overpayment': 0.0,
+        'debt_period_label': 'Сентябрь — Октябрь 2026',
+        'debt_breakdown': [
+          {
+            'kind': 'period',
+            'period_date': '2026-09-01',
+            'period_label': 'Сентябрь 2026',
+            'amount': 962.0,
+            'obligation': 1062.0,
+            'is_full_period': false,
+          },
+          {
+            'kind': 'period',
+            'period_date': '2026-10-01',
+            'period_label': 'Октябрь 2026',
+            'amount': 1062.0,
+            'obligation': 1062.0,
+            'is_full_period': true,
+          },
+        ],
+        'recalc_lines': [
+          {'label': 'Учтён перерасчёт:', 'value': '-100,00 ₽ (Сентябрь 2026)'},
+        ],
+        'balance_after_payment': {
+          'debt_before': 2024.0,
+          'paid_amount': 0.0,
+          'balance_after': 2024.0,
+          'status': 'debt',
+          'label': 'Итого к оплате (долг): 2 024,00 ₽',
+        },
+        'org': {
+          'name': 'ООО УК "Стандарт-Сервис"',
+          'inn': '0571014230',
+          'kpp': '0571014230',
+          'bank_name': 'ПАО Сбербанк',
+          'bik': '040702615',
+          'account_number': '40702810160320001234',
+          'corr_account': '30101810907020000615',
+        },
+      });
+
+      expect(model.totalDebtStart, 1062.0);
+      expect(model.totalRecalc, -100.0);
+      expect(model.services.first.debtStart, 1062.0);
+      expect(model.services.first.recalc, -100.0);
+      expect(model.debtBreakdown.length, 2);
+
+      for (final layout in ReceiptPrintLayout.values) {
+        final bytes = await ReceiptPdfGenerator.generate(
+          data: model,
+          layout: layout,
+          sector: 1,
+          cutLines: true,
+          overrideFont: cyrillicFont,
+        );
+        expect(bytes.length, greaterThan(400), reason: layout.code);
+        expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+      }
+    });
   });
 }

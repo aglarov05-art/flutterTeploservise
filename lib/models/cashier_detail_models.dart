@@ -1028,24 +1028,221 @@ class PaidMonthBreakdown {
       );
 }
 
+class AdvanceCoveredMonth {
+  final String? periodDate;
+  final String periodLabel;
+  final double amount;
+  final bool isFull;
+
+  const AdvanceCoveredMonth({
+    this.periodDate,
+    required this.periodLabel,
+    required this.amount,
+    this.isFull = true,
+  });
+
+  factory AdvanceCoveredMonth.fromJson(Map<String, dynamic> j) =>
+      AdvanceCoveredMonth(
+        periodDate: j['period_date']?.toString(),
+        periodLabel: (j['period_label'] ?? '—').toString(),
+        amount: _toDouble(j['amount']),
+        isFull: j['is_full'] != false,
+      );
+}
+
 class AdvanceBreakdown {
   final double amount;
+  final double monthlyCharge;
+  final int fullMonthsCount;
+  final double remainder;
   final String? targetPeriodDate;
   final String? targetPeriodLabel;
+  final String? monthsLabel;
+  final List<AdvanceCoveredMonth> coveredMonths;
   final String text;
 
   const AdvanceBreakdown({
     required this.amount,
+    this.monthlyCharge = 0.0,
+    this.fullMonthsCount = 0,
+    this.remainder = 0.0,
     this.targetPeriodDate,
     this.targetPeriodLabel,
+    this.monthsLabel,
+    this.coveredMonths = const [],
     required this.text,
   });
 
   factory AdvanceBreakdown.fromJson(Map<String, dynamic> j) => AdvanceBreakdown(
         amount: _toDouble(j['amount']),
+        monthlyCharge: _toDouble(j['monthly_charge']),
+        fullMonthsCount: _toInt(j['full_months_count']),
+        remainder: _toDouble(j['remainder']),
         targetPeriodDate: j['target_period_date']?.toString(),
         targetPeriodLabel: j['target_period_label']?.toString(),
+        monthsLabel: j['months_label']?.toString(),
+        coveredMonths: ((j['covered_months'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => AdvanceCoveredMonth.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
         text: (j['text'] ?? '').toString(),
+      );
+}
+
+String _formatAdvanceMonthsLabelRu(List<DateTime> months) {
+  if (months.isEmpty) return '';
+  if (months.length == 1) {
+    final m = months.first;
+    return '${monthsRu[m.month]} ${m.year}';
+  }
+  if (months.length <= 3) {
+    final groups = <String>[];
+    var i = 0;
+    while (i < months.length) {
+      final yr = months[i].year;
+      final sameYear = <String>[];
+      while (i < months.length && months[i].year == yr) {
+        sameYear.add(monthsRu[months[i].month]);
+        i++;
+      }
+      groups.add('${sameYear.join(', ')} $yr');
+    }
+    return groups.join(', ');
+  }
+  final first = months.first;
+  final last = months.last;
+  if (first.year == last.year) {
+    return '${monthsRu[first.month]} — ${monthsRu[last.month]} ${last.year}';
+  }
+  return '${monthsRu[first.month]} ${first.year} — ${monthsRu[last.month]} ${last.year}';
+}
+
+AdvanceBreakdown _buildLocalAdvanceBreakdown(
+  DateTime? docPeriod,
+  double overpayment,
+  double monthlyCharge,
+) {
+  final amt = _round2(overpayment);
+  final charge = _round2(monthlyCharge);
+  final nxt = docPeriod != null ? DateTime(docPeriod.year, docPeriod.month + 1, 1) : null;
+  final nxtIso = nxt != null
+      ? '${nxt.year.toString().padLeft(4, '0')}-${nxt.month.toString().padLeft(2, '0')}-01'
+      : '';
+  final nxtLabel = nxt != null ? '${monthsRu[nxt.month]} ${nxt.year}' : null;
+
+  if (nxt != null && charge >= 0.005) {
+    final fullCount = ((amt + 0.005) ~/ charge);
+    var remainder = _round2(amt - fullCount * charge);
+    if (remainder < 0.01) remainder = 0.0;
+
+    final fullDates = <DateTime>[];
+    var cur = nxt;
+    final cap = fullCount > 60 ? 60 : fullCount;
+    for (var i = 0; i < cap; i++) {
+      fullDates.add(cur);
+      cur = DateTime(cur.year, cur.month + 1, 1);
+    }
+    final partialDate = remainder >= 0.01 ? cur : null;
+
+    final covered = <AdvanceCoveredMonth>[
+      for (final d in fullDates.take(24))
+        AdvanceCoveredMonth(
+          periodDate:
+              '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-01',
+          periodLabel: '${monthsRu[d.month]} ${d.year}',
+          amount: charge,
+          isFull: true,
+        ),
+    ];
+    if (partialDate != null && covered.length < 24) {
+      covered.add(
+        AdvanceCoveredMonth(
+          periodDate:
+              '${partialDate.year.toString().padLeft(4, '0')}-${partialDate.month.toString().padLeft(2, '0')}-01',
+          periodLabel: '${monthsRu[partialDate.month]} ${partialDate.year}',
+          amount: remainder,
+          isFull: false,
+        ),
+      );
+    }
+
+    String monthsLabel;
+    String text;
+    if (fullCount >= 1 && remainder < 0.01) {
+      monthsLabel = fullCount > fullDates.length
+          ? 'с $nxtLabel ($fullCount мес.)'
+          : _formatAdvanceMonthsLabelRu(fullDates);
+      text = 'Переплата (аванс за $monthsLabel): ${formatRub(amt)}';
+    } else if (fullCount >= 1 && partialDate != null) {
+      final fullLbl = fullCount > fullDates.length
+          ? 'с $nxtLabel ($fullCount мес.)'
+          : _formatAdvanceMonthsLabelRu(fullDates);
+      final partLbl = '${monthsRu[partialDate.month]} ${partialDate.year}';
+      monthsLabel = '$fullLbl и частично $partLbl';
+      text = 'Переплата (аванс за $monthsLabel): ${formatRub(amt)}';
+    } else {
+      monthsLabel = '$nxtLabel (частично)';
+      text = 'Переплата (аванс в счёт $nxtLabel, частично): ${formatRub(amt)}';
+    }
+
+    return AdvanceBreakdown(
+      amount: amt,
+      monthlyCharge: charge,
+      fullMonthsCount: fullCount,
+      remainder: remainder,
+      targetPeriodDate: nxtIso,
+      targetPeriodLabel: nxtLabel,
+      monthsLabel: monthsLabel,
+      coveredMonths: covered,
+      text: text,
+    );
+  }
+
+  return AdvanceBreakdown(
+    amount: amt,
+    monthlyCharge: charge,
+    fullMonthsCount: 0,
+    remainder: amt,
+    targetPeriodDate: nxtIso,
+    targetPeriodLabel: nxtLabel ?? 'будущие периоды',
+    monthsLabel: nxtLabel,
+    coveredMonths: const [],
+    text: nxtLabel != null
+        ? 'Аванс / переплата (в счёт $nxtLabel и будущих начислений): ${formatRub(amt)}'
+        : 'Аванс / переплата (в счёт будущих начислений): ${formatRub(amt)}',
+  );
+}
+
+class ReceiptDebtItem {
+  final String kind; // period | prior | adjustment
+  final String? periodDate;
+  final String periodLabel;
+  final double amount;
+  final double obligation;
+  final bool isFullPeriod;
+
+  const ReceiptDebtItem({
+    required this.kind,
+    this.periodDate,
+    required this.periodLabel,
+    required this.amount,
+    this.obligation = 0.0,
+    this.isFullPeriod = true,
+  });
+
+  String get displayLabel {
+    if (kind == 'prior') return 'Входящая задолженность (до начала учёта)';
+    if (kind == 'adjustment') return 'Корректировка ($periodLabel)';
+    return periodLabel;
+  }
+
+  factory ReceiptDebtItem.fromJson(Map<String, dynamic> j) => ReceiptDebtItem(
+        kind: (j['kind'] ?? 'period').toString(),
+        periodDate: j['period_date']?.toString(),
+        periodLabel: (j['period_label'] ?? '—').toString(),
+        amount: _toDouble(j['amount']),
+        obligation: _toDouble(j['obligation']),
+        isFullPeriod: j['is_full_period'] != false,
       );
 }
 
@@ -1077,14 +1274,18 @@ class BalanceAfterPayment {
 class ReceiptServiceLine {
   final String key;
   final String label;
+  final double debtStart;
   final double charged;
+  final double recalc;
   final double paid;
   final double debtEnd;
 
   const ReceiptServiceLine({
     required this.key,
     required this.label,
+    this.debtStart = 0.0,
     required this.charged,
+    this.recalc = 0.0,
     required this.paid,
     required this.debtEnd,
   });
@@ -1093,7 +1294,9 @@ class ReceiptServiceLine {
       ReceiptServiceLine(
         key: (j['key'] ?? '').toString(),
         label: (j['label'] ?? j['key'] ?? '').toString(),
+        debtStart: _toDouble(j['debt_start']),
         charged: _toDouble(j['charged']),
+        recalc: _toDouble(j['recalc']),
         paid: _toDouble(j['paid']),
         debtEnd: _toDouble(j['debt_end']),
       );
@@ -1113,8 +1316,10 @@ class ReceiptDataModel {
   final String? periodDate;
   final String periodLabel;
   final List<ReceiptServiceLine> services;
+  final double totalDebtStart;
   final double totalPaid;
   final double totalCharged;
+  final double totalRecalc;
   final double totalDebt;
   final double overpayment;
   final double penaltiesTotal;
@@ -1124,6 +1329,7 @@ class ReceiptDataModel {
   final List<Map<String, String>> paymentPeriodLines;
   final List<Map<String, String>> recalcLines;
   final String debtPeriodLabel;
+  final List<ReceiptDebtItem> debtBreakdown;
   final String? qrString;
   final String? qrBytesBase64;
   final double qrAmount;
@@ -1145,8 +1351,10 @@ class ReceiptDataModel {
     this.periodDate,
     required this.periodLabel,
     required this.services,
+    this.totalDebtStart = 0.0,
     required this.totalPaid,
     required this.totalCharged,
+    this.totalRecalc = 0.0,
     required this.totalDebt,
     required this.overpayment,
     this.penaltiesTotal = 0.0,
@@ -1156,6 +1364,7 @@ class ReceiptDataModel {
     required this.paymentPeriodLines,
     required this.recalcLines,
     required this.debtPeriodLabel,
+    this.debtBreakdown = const [],
     this.qrString,
     this.qrBytesBase64,
     required this.qrAmount,
@@ -1188,8 +1397,10 @@ class ReceiptDataModel {
           .whereType<Map>()
           .map((e) => ReceiptServiceLine.fromJson(Map<String, dynamic>.from(e)))
           .toList(),
+      totalDebtStart: _toDouble(j['total_debt_start']),
       totalPaid: _toDouble(j['total_paid']),
       totalCharged: _toDouble(j['total_charged']),
+      totalRecalc: _toDouble(j['total_recalc']),
       totalDebt: _toDouble(j['total_debt']),
       overpayment: _toDouble(j['overpayment']),
       penaltiesTotal: _toDouble(j['penalties_total']),
@@ -1222,6 +1433,10 @@ class ReceiptDataModel {
               })
           .toList(),
       debtPeriodLabel: (j['debt_period_label'] ?? '').toString(),
+      debtBreakdown: ((j['debt_breakdown'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => ReceiptDebtItem.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
       qrString: j['qr_string']?.toString(),
       qrBytesBase64: j['qr_bytes']?.toString(),
       qrAmount: _toDouble(j['qr_amount'] ?? j['total_debt']),
@@ -1239,8 +1454,10 @@ class ReceiptDataModel {
     bool isOfflinePending = true,
   }) {
     final periodLabel = formatPeriodRu(details.periodDate);
+    final totalDebtStart = _round2(details.totals.debtStart);
     final totalPaid = _round2(details.totals.paid);
     final totalCharged = _round2(details.totals.charged);
+    final totalRecalc = _round2(details.totals.recalc);
     final rawDebtEnd = _round2(details.totals.debtEnd);
     final totalDebt = rawDebtEnd > 0.004 ? rawDebtEnd : 0.0;
     final overpayment = rawDebtEnd < -0.004 ? _round2(-rawDebtEnd) : 0.0;
@@ -1265,22 +1482,8 @@ class ReceiptDataModel {
 
     AdvanceBreakdown? adv;
     if (overpayment > 0.004) {
-      String targetLabel = 'будущие периоды';
-      String targetIso = '';
       final dt = DateTime.tryParse(details.periodDate ?? '');
-      if (dt != null) {
-        final nextMonth = DateTime(dt.year, dt.month + 1, 1);
-        targetIso =
-            '${nextMonth.year.toString().padLeft(4, '0')}-${nextMonth.month.toString().padLeft(2, '0')}-01';
-        targetLabel = formatPeriodRu(targetIso);
-      }
-      adv = AdvanceBreakdown(
-        amount: overpayment,
-        targetPeriodDate: targetIso,
-        targetPeriodLabel: targetLabel,
-        text:
-            'Аванс / переплата (в счёт $targetLabel и будущих начислений): ${formatRub(overpayment)}',
-      );
+      adv = _buildLocalAdvanceBreakdown(dt, overpayment, totalCharged);
     }
 
     final balanceAfter = BalanceAfterPayment(
@@ -1291,25 +1494,71 @@ class ReceiptDataModel {
           ? 'overpaid'
           : (rawDebtEnd > 0.004 ? 'debt' : 'paid'),
       label: rawDebtEnd < -0.004
-          ? 'Переплата (аванс) после оплаты: ${formatRub(overpayment)}'
+          ? (totalPaid < 0.005
+              ? 'Переплата (аванс): ${formatRub(overpayment)}'
+              : 'Переплата (аванс) после оплаты: ${formatRub(overpayment)}')
           : (rawDebtEnd > 0.004
-              ? 'Остаток долга после оплаты: ${formatRub(totalDebt)}'
+              ? (totalPaid < 0.005
+                  ? 'Итого к оплате (долг): ${formatRub(totalDebt)}'
+                  : 'Остаток долга после оплаты: ${formatRub(totalDebt)}')
               : 'Задолженность полностью погашена (0,00 ₽)'),
     );
 
     final lines = <ReceiptServiceLine>[
       for (final s in details.services)
-        if (s.paid.abs() > 0.004 ||
+        if (s.debtStart.abs() > 0.004 ||
             s.charged.abs() > 0.004 ||
+            s.recalc.abs() > 0.004 ||
+            s.paid.abs() > 0.004 ||
             s.debtEnd.abs() > 0.004)
           ReceiptServiceLine(
             key: s.key,
             label: s.label,
+            debtStart: s.debtStart,
             charged: s.charged,
+            recalc: s.recalc,
             paid: s.paid,
             debtEnd: s.debtEnd,
           ),
     ];
+
+    final localDebtBreakdown = <ReceiptDebtItem>[];
+    if (totalDebt >= 0.005 && details.periodDate != null) {
+      final priorPart = _round2(totalDebt - totalCharged);
+      if (priorPart >= 0.005 && totalCharged >= 0.005) {
+        localDebtBreakdown.add(
+          ReceiptDebtItem(
+            kind: 'prior',
+            periodDate: null,
+            periodLabel: 'предыдущие периоды',
+            amount: priorPart,
+            obligation: priorPart,
+            isFullPeriod: true,
+          ),
+        );
+        localDebtBreakdown.add(
+          ReceiptDebtItem(
+            kind: 'period',
+            periodDate: details.periodDate,
+            periodLabel: periodLabel,
+            amount: totalCharged,
+            obligation: totalCharged,
+            isFullPeriod: true,
+          ),
+        );
+      } else {
+        localDebtBreakdown.add(
+          ReceiptDebtItem(
+            kind: 'period',
+            periodDate: details.periodDate,
+            periodLabel: periodLabel,
+            amount: totalDebt,
+            obligation: totalCharged > 0.004 ? totalCharged : totalDebt,
+            isFullPeriod: totalDebt + 0.01 >= totalCharged,
+          ),
+        );
+      }
+    }
 
     final orgMap = <String, String>{};
     if (orgRequisites != null) {
@@ -1349,8 +1598,10 @@ class ReceiptDataModel {
       periodDate: details.periodDate,
       periodLabel: periodLabel,
       services: lines,
+      totalDebtStart: totalDebtStart,
       totalPaid: totalPaid,
       totalCharged: totalCharged,
+      totalRecalc: totalRecalc,
       totalDebt: totalDebt,
       overpayment: overpayment,
       penaltiesTotal: details.penaltiesSummary.total,
@@ -1359,7 +1610,8 @@ class ReceiptDataModel {
       balanceAfterPayment: balanceAfter,
       paymentPeriodLines: const [],
       recalcLines: const [],
-      debtPeriodLabel: periodLabel,
+      debtPeriodLabel: totalDebt >= 0.005 ? periodLabel : '',
+      debtBreakdown: localDebtBreakdown,
       qrString: qr?.qrString,
       qrBytesBase64: qr?.qrBytesBase64,
       qrAmount: totalDebt,

@@ -358,27 +358,50 @@ class ReceiptPdfGenerator {
             pw.Text(data.fio ?? '—', style: pw.TextStyle(fontSize: fs)),
             if ((data.address ?? '').isNotEmpty)
               pw.Text(data.address!, style: pw.TextStyle(fontSize: fs - 0.5)),
-            pw.Text('Период: ${data.periodLabel}', style: pw.TextStyle(fontSize: fs - 0.5)),
+            pw.Text(
+              'Период: ${data.periodLabel}'
+              '${data.area != null && data.area! > 0 ? ' · ${data.area!.toStringAsFixed(1)} м²' : ''}',
+              style: pw.TextStyle(fontSize: fs - 0.5),
+            ),
             pw.Divider(thickness: 0.5),
-            for (final s in _visibleServices(data))
+            for (final s in _visibleServices(data)) ...[
               pw.Row(
                 mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                 children: [
                   pw.Expanded(
-                    child: pw.Text(s.label, style: pw.TextStyle(fontSize: fs - 0.3)),
+                    child: pw.Text(s.label, style: pw.TextStyle(fontSize: fs - 0.2, fontWeight: pw.FontWeight.bold)),
                   ),
                   pw.Text(
-                    formatRub(s.paid > 0.004 ? s.paid : s.debtEnd),
-                    style: pw.TextStyle(fontSize: fs - 0.3, fontWeight: pw.FontWeight.bold),
+                    formatRub(s.paid >= 0.005 ? s.paid : s.debtEnd),
+                    style: pw.TextStyle(fontSize: fs - 0.2, fontWeight: pw.FontWeight.bold),
                   ),
                 ],
               ),
+              pw.Text(
+                'Нач: ${formatMoneyNumber(s.debtStart)} · Начисл: ${formatMoneyNumber(s.charged)}'
+                '${s.recalc.abs() >= 0.005 ? ' · Перер: ${formatMoneyNumber(s.recalc, showSign: true)}' : ''}'
+                ' · Ост: ${s.debtEnd <= -0.005 ? 'ав. ${formatMoneyNumber(s.debtEnd.abs())}' : formatMoneyNumber(s.debtEnd)}',
+                style: pw.TextStyle(fontSize: fs - 1.0, color: PdfColors.grey700),
+              ),
+            ],
             pw.Divider(thickness: 0.6),
             pw.Row(
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               children: [
-                pw.Text('ОПЛАЧЕНО:', style: pw.TextStyle(fontSize: fs + 1, fontWeight: pw.FontWeight.bold)),
-                pw.Text(formatRub(data.totalPaid), style: pw.TextStyle(fontSize: fs + 1, fontWeight: pw.FontWeight.bold)),
+                pw.Text(
+                  data.totalPaid >= 0.005
+                      ? 'ОПЛАЧЕНО:'
+                      : (data.totalDebt >= 0.005 ? 'К ОПЛАТЕ:' : 'САЛЬДО:'),
+                  style: pw.TextStyle(fontSize: fs + 1, fontWeight: pw.FontWeight.bold),
+                ),
+                pw.Text(
+                  formatRub(
+                    data.totalPaid >= 0.005
+                        ? data.totalPaid
+                        : (data.totalDebt >= 0.005 ? data.totalDebt : -data.overpayment),
+                  ),
+                  style: pw.TextStyle(fontSize: fs + 1, fontWeight: pw.FontWeight.bold),
+                ),
               ],
             ),
             if (data.paidMonthsBreakdown.isNotEmpty) ...[
@@ -388,6 +411,14 @@ class ReceiptPdfGenerator {
                 pw.Text(
                   '• ${m.periodLabel}: ${formatRub(m.amount)}'
                   '${m.status == 'partial' ? ' (ост. ${formatRub(m.remaining)})' : ''}',
+                  style: pw.TextStyle(fontSize: fs - 0.5),
+                ),
+            ],
+            if (data.recalcLines.isNotEmpty) ...[
+              pw.SizedBox(height: 2),
+              for (final rl in data.recalcLines.take(3))
+                pw.Text(
+                  '${rl['label']} ${rl['value']}'.trim(),
                   style: pw.TextStyle(fontSize: fs - 0.5),
                 ),
             ],
@@ -404,7 +435,20 @@ class ReceiptPdfGenerator {
                 ),
               ),
             ],
-            if (data.balanceAfterPayment != null) ...[
+            if (data.totalDebt >= 0.005 &&
+                (data.debtBreakdown.isNotEmpty || data.debtPeriodLabel.isNotEmpty)) ...[
+              pw.SizedBox(height: 3),
+              pw.Text('Задолженность за:', style: pw.TextStyle(fontSize: fs - 0.3, fontWeight: pw.FontWeight.bold)),
+              if (data.debtBreakdown.isNotEmpty)
+                for (final b in data.debtBreakdown.take(6))
+                  pw.Text(
+                    '• ${b.displayLabel}: ${formatRub(b.amount)}',
+                    style: pw.TextStyle(fontSize: fs - 0.5),
+                  )
+              else
+                pw.Text(data.debtPeriodLabel, style: pw.TextStyle(fontSize: fs - 0.5)),
+            ],
+            if (data.balanceAfterPayment != null && data.totalPaid >= 0.005) ...[
               pw.SizedBox(height: 3),
               pw.Text(
                 data.balanceAfterPayment!.label,
@@ -431,9 +475,32 @@ class ReceiptPdfGenerator {
   }
 
   static List<ReceiptServiceLine> _visibleServices(ReceiptDataModel data) {
-    final paidOnes = data.services.where((s) => s.paid >= 0.005).toList();
-    if (paidOnes.isNotEmpty) return paidOnes;
-    return data.services;
+    if (data.receiptScope == 'operation') {
+      final paidOnes = data.services.where((s) => s.paid >= 0.005).toList();
+      if (paidOnes.isNotEmpty) return paidOnes;
+    }
+    final nonZero = data.services
+        .where((s) =>
+            s.debtStart.abs() >= 0.005 ||
+            s.charged.abs() >= 0.005 ||
+            s.recalc.abs() >= 0.005 ||
+            s.paid.abs() >= 0.005 ||
+            s.debtEnd.abs() >= 0.005)
+        .toList();
+    return nonZero.isNotEmpty ? nonZero : data.services;
+  }
+
+  static String _bankFooterLine(Map<String, String> org) {
+    final parts = <String>[];
+    final bank = (org['bank_name'] ?? '').trim();
+    final bik = (org['bik'] ?? '').trim();
+    final acc = (org['account_number'] ?? '').trim();
+    final corr = (org['corr_account'] ?? '').trim();
+    if (bank.isNotEmpty) parts.add('Банк: $bank');
+    if (bik.isNotEmpty) parts.add('БИК $bik');
+    if (acc.isNotEmpty) parts.add('Р/с $acc');
+    if (corr.isNotEmpty) parts.add('К/с $corr');
+    return parts.join(' · ');
   }
 
   static pw.Widget _receiptBlock(
@@ -443,12 +510,62 @@ class ReceiptPdfGenerator {
     bool fullPage = false,
     String? copyBadge,
   }) {
-    final fs = fullPage ? 9.5 : (compact ? 6.6 : 8.0);
-    final titleFs = fullPage ? 12.0 : (compact ? 8.0 : 9.8);
+    final fs = fullPage ? 9.2 : (compact ? 6.2 : 7.8);
+    final titleFs = fullPage ? 11.8 : (compact ? 7.6 : 9.4);
     final svcs = _visibleServices(data);
+    final hasRecalc = svcs.any((s) => s.recalc.abs() >= 0.005) ||
+        data.totalRecalc.abs() >= 0.005;
+    final tableFs = fullPage
+        ? 8.4
+        : (compact ? (hasRecalc ? 5.2 : 5.5) : (hasRecalc ? 6.8 : 7.2));
+    final cellPadH = compact ? 1.8 : 3.0;
+    final cellPadV = compact ? 1.6 : 2.2;
+    final hasPayment = data.totalPaid >= 0.005;
+    final docTitlePrefix = hasPayment ? 'ЧЕК' : 'КВИТАНЦИЯ';
+
+    final sumStart = svcs.isNotEmpty
+        ? svcs.fold<double>(0.0, (a, s) => a + s.debtStart)
+        : data.totalDebtStart;
+    final sumCharged = svcs.isNotEmpty
+        ? svcs.fold<double>(0.0, (a, s) => a + s.charged)
+        : data.totalCharged;
+    final sumRecalc = svcs.isNotEmpty
+        ? svcs.fold<double>(0.0, (a, s) => a + s.recalc)
+        : data.totalRecalc;
+    final sumPaid = svcs.isNotEmpty
+        ? svcs.fold<double>(0.0, (a, s) => a + s.paid)
+        : data.totalPaid;
+    final sumEnd = data.overpayment >= 0.005 ? -data.overpayment : data.totalDebt;
+
+    String fmtEndCell(double val) {
+      if (val <= -0.005) {
+        return compact
+            ? '−${formatMoneyNumber(val.abs())}'
+            : 'Аванс ${formatMoneyNumber(val.abs())}';
+      }
+      return formatMoneyNumber(val);
+    }
+
+    final bankLine = _bankFooterLine(data.org);
+    final colWidths = hasRecalc
+        ? const <int, pw.TableColumnWidth>{
+            0: pw.FlexColumnWidth(2.7),
+            1: pw.FlexColumnWidth(1.4),
+            2: pw.FlexColumnWidth(1.4),
+            3: pw.FlexColumnWidth(1.3),
+            4: pw.FlexColumnWidth(1.4),
+            5: pw.FlexColumnWidth(1.6),
+          }
+        : const <int, pw.TableColumnWidth>{
+            0: pw.FlexColumnWidth(3.0),
+            1: pw.FlexColumnWidth(1.5),
+            2: pw.FlexColumnWidth(1.5),
+            3: pw.FlexColumnWidth(1.5),
+            4: pw.FlexColumnWidth(1.75),
+          };
 
     return pw.Container(
-      padding: pw.EdgeInsets.all(compact ? 5 : 9),
+      padding: pw.EdgeInsets.all(compact ? 4.5 : 8.5),
       decoration: pw.BoxDecoration(
         border: pw.Border.all(color: PdfColors.grey500, width: 0.6),
         borderRadius: pw.BorderRadius.circular(3),
@@ -456,7 +573,7 @@ class ReceiptPdfGenerator {
       child: pw.Column(
         crossAxisAlignment: pw.CrossAxisAlignment.stretch,
         children: [
-          // Шапка организации + номер чека
+          // Шапка организации + номер документа
           pw.Row(
             crossAxisAlignment: pw.CrossAxisAlignment.start,
             children: [
@@ -484,7 +601,7 @@ class ReceiptPdfGenerator {
                 crossAxisAlignment: pw.CrossAxisAlignment.end,
                 children: [
                   pw.Text(
-                    'ЧЕК ${data.receiptNumber}',
+                    '$docTitlePrefix ${data.receiptNumber}',
                     style: pw.TextStyle(fontSize: titleFs - 0.4, fontWeight: pw.FontWeight.bold),
                   ),
                   pw.Text(
@@ -504,69 +621,87 @@ class ReceiptPdfGenerator {
             pw.SizedBox(height: 3),
             _offlineStampPdf(fs - 0.4),
           ],
-          pw.Divider(height: compact ? 6 : 9, thickness: 0.5),
+          pw.Divider(height: compact ? 5 : 8, thickness: 0.5),
 
           // Данные абонента
-          pw.Row(
+          pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
             children: [
-              pw.Expanded(
-                child: pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Text(
-                      'Л/С: ${data.accountNumber ?? '—'} · ${data.periodLabel}',
-                      style: pw.TextStyle(fontSize: fs + 0.4, fontWeight: pw.FontWeight.bold),
-                    ),
-                    pw.Text('Плательщик: ${data.fio ?? '—'}', style: pw.TextStyle(fontSize: fs)),
-                    if ((data.address ?? '').isNotEmpty)
-                      pw.Text('Адрес: ${data.address}', style: pw.TextStyle(fontSize: fs - 0.3)),
-                    if ((data.cashierName ?? '').isNotEmpty)
-                      pw.Text('Кассир: ${data.cashierName}', style: pw.TextStyle(fontSize: fs - 0.5, color: PdfColors.grey700)),
-                  ],
-                ),
+              pw.Text(
+                'Л/С: ${data.accountNumber ?? '—'} · ${data.periodLabel}'
+                '${data.area != null && data.area! > 0 ? ' · ${data.area!.toStringAsFixed(1)} м²' : ''}',
+                style: pw.TextStyle(fontSize: fs + 0.3, fontWeight: pw.FontWeight.bold),
               ),
+              pw.Text('Плательщик: ${data.fio ?? '—'}', style: pw.TextStyle(fontSize: fs)),
+              if ((data.address ?? '').isNotEmpty)
+                pw.Text('Адрес: ${data.address}', style: pw.TextStyle(fontSize: fs - 0.3)),
+              if ((data.cashierName ?? '').isNotEmpty)
+                pw.Text('Кассир: ${data.cashierName}', style: pw.TextStyle(fontSize: fs - 0.5, color: PdfColors.grey700)),
             ],
           ),
-          pw.SizedBox(height: compact ? 4 : 7),
+          pw.SizedBox(height: compact ? 3.5 : 6),
 
-          // Таблица услуг
+          // Полная таблица услуг с долгом на начало, начислением, перерасчётом, оплатой и остатком
           if (svcs.isNotEmpty) ...[
             pw.Table(
               border: pw.TableBorder.all(color: PdfColors.grey400, width: 0.4),
-              columnWidths: const {
-                0: pw.FlexColumnWidth(4),
-                1: pw.FlexColumnWidth(2),
-                2: pw.FlexColumnWidth(2),
-              },
+              columnWidths: colWidths,
               children: [
                 pw.TableRow(
                   decoration: const pw.BoxDecoration(color: PdfColors.grey200),
                   children: [
-                    _cell('Услуга', fs - 0.3, bold: true),
-                    _cell('Оплачено', fs - 0.3, bold: true, align: pw.TextAlign.right),
-                    _cell('Остаток', fs - 0.3, bold: true, align: pw.TextAlign.right),
+                    _cell('Услуга', tableFs, bold: true, padH: cellPadH, padV: cellPadV),
+                    _cell(compact ? 'Нач.' : 'Долг нач.', tableFs, bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
+                    _cell('Начисл.', tableFs, bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
+                    if (hasRecalc)
+                      _cell('Перер.', tableFs, bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
+                    _cell('Оплач.', tableFs, bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
+                    _cell('Итого', tableFs, bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
                   ],
                 ),
                 for (final s in svcs.take(compact ? 6 : 12))
                   pw.TableRow(
                     children: [
-                      _cell(s.label, fs - 0.3),
-                      _cell(formatMoneyNumber(s.paid), fs - 0.3, align: pw.TextAlign.right),
-                      _cell(
-                        s.debtEnd <= -0.005
-                            ? 'Аванс ${formatMoneyNumber(s.debtEnd.abs())}'
-                            : formatMoneyNumber(s.debtEnd),
-                        fs - 0.3,
-                        align: pw.TextAlign.right,
-                      ),
+                      _cell(s.label, tableFs, padH: cellPadH, padV: cellPadV),
+                      _cell(formatMoneyNumber(s.debtStart), tableFs, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
+                      _cell(formatMoneyNumber(s.charged), tableFs, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
+                      if (hasRecalc)
+                        _cell(
+                          s.recalc.abs() >= 0.005 ? formatMoneyNumber(s.recalc, showSign: true) : '0,00',
+                          tableFs,
+                          align: pw.TextAlign.right,
+                          padH: cellPadH,
+                          padV: cellPadV,
+                        ),
+                      _cell(formatMoneyNumber(s.paid), tableFs, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
+                      _cell(fmtEndCell(s.debtEnd), tableFs, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
                     ],
                   ),
+                pw.TableRow(
+                  decoration: const pw.BoxDecoration(color: PdfColors.grey100),
+                  children: [
+                    _cell('ИТОГО', tableFs, bold: true, padH: cellPadH, padV: cellPadV),
+                    _cell(formatMoneyNumber(sumStart), tableFs, bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
+                    _cell(formatMoneyNumber(sumCharged), tableFs, bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
+                    if (hasRecalc)
+                      _cell(
+                        sumRecalc.abs() >= 0.005 ? formatMoneyNumber(sumRecalc, showSign: true) : '0,00',
+                        tableFs,
+                        bold: true,
+                        align: pw.TextAlign.right,
+                        padH: cellPadH,
+                        padV: cellPadV,
+                      ),
+                    _cell(formatMoneyNumber(sumPaid), tableFs, bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
+                    _cell(fmtEndCell(sumEnd), tableFs, bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
+                  ],
+                ),
               ],
             ),
-            pw.SizedBox(height: compact ? 4 : 7),
+            pw.SizedBox(height: compact ? 3.5 : 6),
           ],
 
-          // Нижний блок: слева оплаченные месяцы + аванс + сальдо, справа QR
+          // Нижний блок: слева оплаченные/неоплаченные периоды + перерасчёт + аванс + сальдо, справа QR
           pw.Expanded(
             child: pw.Row(
               crossAxisAlignment: pw.CrossAxisAlignment.start,
@@ -576,11 +711,17 @@ class ReceiptPdfGenerator {
                     crossAxisAlignment: pw.CrossAxisAlignment.start,
                     children: [
                       pw.Text(
-                        'ИТОГО ОПЛАЧЕНО: ${formatRub(data.totalPaid)}',
-                        style: pw.TextStyle(fontSize: titleFs - 0.4, fontWeight: pw.FontWeight.bold),
+                        hasPayment
+                            ? 'ИТОГО ОПЛАЧЕНО: ${formatRub(data.totalPaid)}'
+                            : (data.totalDebt >= 0.005
+                                ? 'ИТОГО К ОПЛАТЕ: ${formatRub(data.totalDebt)}'
+                                : (data.overpayment >= 0.005
+                                    ? 'ПЕРЕПЛАТА (АВАНС): ${formatRub(data.overpayment)}'
+                                    : 'ЗАДОЛЖЕННОСТИ НЕТ (0,00 ₽)')),
+                        style: pw.TextStyle(fontSize: titleFs - 0.5, fontWeight: pw.FontWeight.bold),
                       ),
                       if (data.paidMonthsBreakdown.isNotEmpty) ...[
-                        pw.SizedBox(height: 3),
+                        pw.SizedBox(height: 2.5),
                         pw.Text(
                           'Оплачено за периоды:',
                           style: pw.TextStyle(fontSize: fs - 0.2, fontWeight: pw.FontWeight.bold),
@@ -592,17 +733,25 @@ class ReceiptPdfGenerator {
                             style: pw.TextStyle(fontSize: fs - 0.4),
                           ),
                       ] else if (data.paymentPeriodLines.isNotEmpty) ...[
-                        pw.SizedBox(height: 3),
+                        pw.SizedBox(height: 2.5),
                         for (final l in data.paymentPeriodLines.take(3))
                           pw.Text(
                             '${l['label']} ${l['value']}',
                             style: pw.TextStyle(fontSize: fs - 0.4),
                           ),
                       ],
+                      if (data.recalcLines.isNotEmpty) ...[
+                        pw.SizedBox(height: 2),
+                        for (final rl in data.recalcLines.take(compact ? 2 : 4))
+                          pw.Text(
+                            '${rl['label']} ${rl['value']}'.trim(),
+                            style: pw.TextStyle(fontSize: fs - 0.4),
+                          ),
+                      ],
                       if (data.advanceBreakdown != null) ...[
-                        pw.SizedBox(height: 3),
+                        pw.SizedBox(height: 2.5),
                         pw.Container(
-                          padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 2.5),
+                          padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 2.2),
                           decoration: pw.BoxDecoration(
                             color: PdfColors.grey100,
                             border: pw.Border.all(color: PdfColors.grey600, width: 0.5),
@@ -613,8 +762,33 @@ class ReceiptPdfGenerator {
                           ),
                         ),
                       ],
-                      if (data.balanceAfterPayment != null) ...[
-                        pw.SizedBox(height: 3),
+                      if (data.totalDebt >= 0.005 &&
+                          (data.debtBreakdown.isNotEmpty || data.debtPeriodLabel.isNotEmpty)) ...[
+                        pw.SizedBox(height: 2.5),
+                        pw.Text(
+                          'Задолженность за периоды:',
+                          style: pw.TextStyle(fontSize: fs - 0.2, fontWeight: pw.FontWeight.bold),
+                        ),
+                        if (data.debtBreakdown.isNotEmpty) ...[
+                          for (final b in data.debtBreakdown.take(compact ? 4 : 10))
+                            pw.Text(
+                              '• ${b.displayLabel} — ${formatRub(b.amount)}'
+                              '${b.kind == 'period' && !b.isFullPeriod ? ' (остаток)' : ''}',
+                              style: pw.TextStyle(fontSize: fs - 0.4),
+                            ),
+                          if (data.debtBreakdown.length > (compact ? 4 : 10))
+                            pw.Text(
+                              '…и ещё ${data.debtBreakdown.length - (compact ? 4 : 10)} пер.',
+                              style: pw.TextStyle(fontSize: fs - 0.5, color: PdfColors.grey700),
+                            ),
+                        ] else
+                          pw.Text(
+                            data.debtPeriodLabel,
+                            style: pw.TextStyle(fontSize: fs - 0.4),
+                          ),
+                      ],
+                      if (data.balanceAfterPayment != null && hasPayment) ...[
+                        pw.SizedBox(height: 2.5),
                         pw.Text(
                           data.balanceAfterPayment!.label,
                           style: pw.TextStyle(fontSize: fs - 0.1, fontWeight: pw.FontWeight.bold),
@@ -628,20 +802,29 @@ class ReceiptPdfGenerator {
                             style: pw.TextStyle(fontSize: fs - 0.6, color: PdfColors.grey700),
                           ),
                         ),
-                      pw.Spacer(),
-                      if ((data.org['account_number'] ?? '').isNotEmpty)
-                        pw.Text(
-                          'Р/с ${data.org['account_number']} · БИК ${data.org['bik'] ?? ''}',
-                          style: pw.TextStyle(fontSize: fs - 1.0, color: PdfColors.grey700),
-                        ),
                     ],
                   ),
                 ),
-                pw.SizedBox(width: 6),
+                pw.SizedBox(width: 5),
                 _qrSection(data, qrSize, fs - 0.8),
               ],
             ),
           ),
+
+          // Подвал с полными банковскими реквизитами
+          if (bankLine.isNotEmpty) ...[
+            pw.SizedBox(height: 2),
+            pw.Container(
+              padding: const pw.EdgeInsets.only(top: 2.5),
+              decoration: const pw.BoxDecoration(
+                border: pw.Border(top: pw.BorderSide(color: PdfColors.grey300, width: 0.4)),
+              ),
+              child: pw.Text(
+                bankLine,
+                style: pw.TextStyle(fontSize: fs - 1.0, color: PdfColors.grey700),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -659,7 +842,7 @@ class ReceiptPdfGenerator {
             pdfQrCode(bytes, size: size),
             pw.SizedBox(height: 2),
             pw.Text(
-              'Остаток: ${formatRub(data.totalDebt)}',
+              '${data.totalPaid >= 0.005 ? 'Остаток' : 'К оплате'}: ${formatRub(data.totalDebt)}',
               style: pw.TextStyle(fontSize: fs, fontWeight: pw.FontWeight.bold),
             ),
           ],
@@ -706,9 +889,11 @@ class ReceiptPdfGenerator {
     double fs, {
     bool bold = false,
     pw.TextAlign align = pw.TextAlign.left,
+    double padH = 3,
+    double padV = 2,
   }) {
     return pw.Padding(
-      padding: const pw.EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+      padding: pw.EdgeInsets.symmetric(horizontal: padH, vertical: padV),
       child: pw.Text(
         text,
         textAlign: align,

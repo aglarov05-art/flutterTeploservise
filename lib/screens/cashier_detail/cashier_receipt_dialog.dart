@@ -506,8 +506,18 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                 children: [
                   Expanded(
                     child: Text(
-                      'Оплачено: ${formatRub(d.totalPaid)}',
-                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: green),
+                      d.totalPaid >= 0.005
+                          ? 'Оплачено: ${formatRub(d.totalPaid)}'
+                          : (d.totalDebt >= 0.005
+                              ? 'К оплате: ${formatRub(d.totalDebt)}'
+                              : 'Оплачено: ${formatRub(d.totalPaid)}'),
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: d.totalPaid >= 0.005
+                            ? green
+                            : (d.totalDebt >= 0.005 ? AppTheme.red(context) : green),
+                      ),
                     ),
                   ),
                   if (d.isOfflinePending)
@@ -524,6 +534,19 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                     ),
                 ],
               ),
+              if (d.totalDebtStart.abs() >= 0.005 ||
+                  d.totalCharged.abs() >= 0.005 ||
+                  d.totalRecalc.abs() >= 0.005) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Долг нач.: ${formatRub(d.totalDebtStart)} · Начисл.: ${formatRub(d.totalCharged)}'
+                  '${d.totalRecalc.abs() >= 0.005 ? ' · Перер.: ${formatRub(d.totalRecalc, showSign: true)}' : ''}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: Theme.of(context).colorScheme.onSurface.withAlpha(170),
+                  ),
+                ),
+              ],
               if (d.paidMonthsBreakdown.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 const Text(
@@ -538,6 +561,14 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                       '${m.status == 'partial' ? ' (частично, остаток ${formatRub(m.remaining)})' : ''}',
                       style: const TextStyle(fontSize: 12),
                     ),
+                  ),
+              ],
+              if (d.recalcLines.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                for (final rl in d.recalcLines)
+                  Text(
+                    '${rl['label']} ${rl['value']}'.trim(),
+                    style: const TextStyle(fontSize: 11.5),
                   ),
               ],
               if (d.advanceBreakdown != null) ...[
@@ -555,6 +586,25 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                     style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                   ),
                 ),
+              ],
+              if (d.totalDebt >= 0.005 &&
+                  (d.debtBreakdown.isNotEmpty || d.debtPeriodLabel.isNotEmpty)) ...[
+                const SizedBox(height: 6),
+                const Text(
+                  'Задолженность за периоды:',
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                ),
+                if (d.debtBreakdown.isNotEmpty)
+                  for (final b in d.debtBreakdown)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        '• ${b.displayLabel}: ${formatRub(b.amount)}',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    )
+                else
+                  Text(d.debtPeriodLabel, style: const TextStyle(fontSize: 12)),
               ],
               if (d.balanceAfterPayment != null) ...[
                 const SizedBox(height: 6),
@@ -884,8 +934,18 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
             Text(d.address!, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: fs - 0.5, color: Colors.black54)),
           const SizedBox(height: 3),
           Text(
-            'ОПЛАЧЕНО: ${formatRub(d.totalPaid)}',
-            style: TextStyle(fontSize: fs + 1, fontWeight: FontWeight.w800, color: Colors.green.shade800),
+            d.totalPaid >= 0.005
+                ? 'ОПЛАЧЕНО: ${formatRub(d.totalPaid)}'
+                : (d.totalDebt >= 0.005
+                    ? 'К ОПЛАТЕ: ${formatRub(d.totalDebt)}'
+                    : 'ЗАДОЛЖЕННОСТИ НЕТ'),
+            style: TextStyle(
+              fontSize: fs + 1,
+              fontWeight: FontWeight.w800,
+              color: d.totalPaid >= 0.005
+                  ? Colors.green.shade800
+                  : (d.totalDebt >= 0.005 ? Colors.red.shade800 : Colors.green.shade800),
+            ),
           ),
           Expanded(
             child: Row(
@@ -895,6 +955,13 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (d.totalDebtStart.abs() >= 0.005 || d.totalCharged.abs() >= 0.005)
+                        Text(
+                          'Нач: ${formatMoneyNumber(d.totalDebtStart)} · Начисл: ${formatMoneyNumber(d.totalCharged)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: fs - 0.6, color: Colors.black54),
+                        ),
                       for (final m in d.paidMonthsBreakdown.take(compact ? 3 : 6))
                         Text(
                           '• ${m.shortLabel}: ${formatRub(m.amount)}',
@@ -904,12 +971,30 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                         ),
                       if (d.advanceBreakdown != null)
                         Text(
-                          'Аванс: ${formatRub(d.advanceBreakdown!.amount)}',
-                          maxLines: 1,
+                          d.advanceBreakdown!.monthsLabel != null &&
+                                  d.advanceBreakdown!.monthsLabel!.isNotEmpty
+                              ? 'Переплата (${d.advanceBreakdown!.monthsLabel}): ${formatRub(d.advanceBreakdown!.amount)}'
+                              : 'Аванс: ${formatRub(d.advanceBreakdown!.amount)}',
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: fs - 0.3, fontWeight: FontWeight.w700, color: Colors.teal.shade800),
                         ),
-                      if (d.balanceAfterPayment != null)
+                      if (d.totalDebt >= 0.005 && d.debtBreakdown.isNotEmpty)
+                        for (final b in d.debtBreakdown.take(compact ? 2 : 5))
+                          Text(
+                            'Долг: ${b.displayLabel} — ${formatRub(b.amount)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: fs - 0.5, color: Colors.red.shade900),
+                          )
+                      else if (d.totalDebt >= 0.005 && d.debtPeriodLabel.isNotEmpty)
+                        Text(
+                          'За периоды: ${d.debtPeriodLabel}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: fs - 0.5, color: Colors.red.shade900),
+                        ),
+                      if (d.balanceAfterPayment != null && d.totalPaid >= 0.005)
                         Text(
                           d.balanceAfterPayment!.label,
                           maxLines: 2,
