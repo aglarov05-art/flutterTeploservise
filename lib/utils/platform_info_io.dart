@@ -51,16 +51,22 @@ Future<void> deleteFileIfExists(String path) async {
 
 Future<void> revealFileInExplorer(String path) async {
   if (Platform.isWindows) {
-    await Process.run('explorer', ['/select,', path]);
+    try {
+      final winPath = path.replaceAll('/', '\\');
+      await Process.run('explorer.exe', ['/select,$winPath']);
+    } catch (_) {}
   }
 }
 
 Future<void> openFolderNative(String path) async {
-  if (Platform.isWindows) {
-    await Process.run('explorer', [path]);
-  } else if (Platform.isMacOS) {
-    await Process.run('open', [path]);
-  }
+  try {
+    if (Platform.isWindows) {
+      final winPath = path.replaceAll('/', '\\');
+      await Process.run('explorer.exe', [winPath]);
+    } else if (Platform.isMacOS) {
+      await Process.run('open', [path]);
+    }
+  } catch (_) {}
 }
 
 void initGlobalHttpOverrides() {

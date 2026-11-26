@@ -77,7 +77,10 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   bool _previewLoading = false;
   String? _previewError;
   String? _validationError;
+  String? _amountFieldError;
+  String? _noteFieldError;
   bool _busy = false;
+  String? _busyUndoRedoAction; // 'undo' | 'redo'
   Timer? _debounce;
   CancelToken? _previewCancel;
 
@@ -312,11 +315,16 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
   Future<void> _pickPaymentDate() async {
+    final first = DateTime(2000);
+    final last = DateTime.now().add(const Duration(days: 365));
+    var initial = _paymentDate;
+    if (initial.isBefore(first)) initial = first;
+    if (initial.isAfter(last)) initial = last;
     final picked = await showDatePicker(
       context: context,
-      initialDate: _paymentDate,
-      firstDate: DateTime(2015),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
+      initialDate: initial,
+      firstDate: first,
+      lastDate: last,
     );
     if (picked != null && mounted) {
       setState(() => _paymentDate = picked);
@@ -328,7 +336,11 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   Future<void> _submit({String? overrideUndoRedo}) async {
     if (_busy) return;
     _debounce?.cancel();
-    setState(() => _validationError = null);
+    setState(() {
+      _validationError = null;
+      _amountFieldError = null;
+      _noteFieldError = null;
+    });
 
     final svc = ref.read(cashierServiceProvider);
     final docId = widget.details.id;
@@ -337,19 +349,32 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     final note = _noteCtrl.text.trim();
     final payDateIso = _isoDate(_paymentDate);
 
-    // ── Валидация ──
+    // ── Валидация с привязкой errorText к конкретному полю ──
     if (_mode == CashierPanelMode.correct) {
-      if (note.length < 3) {
-        setState(() => _validationError = 'Укажите причину корректировки (минимум 3 символа)');
-        return;
-      }
+      String? valErr;
+      String? noteErr;
       if (parseMoneyInput(_correctValueCtrl.text) == null) {
-        setState(() => _validationError = 'Введите корректное числовое значение');
+        valErr = 'Введите корректное числовое значение';
+      }
+      if (note.length < 3) {
+        noteErr = 'Укажите причину корректировки (минимум 3 символа)';
+      }
+      if (valErr != null || noteErr != null) {
+        setState(() {
+          _amountFieldError = valErr;
+          _noteFieldError = noteErr;
+          _validationError = valErr ?? noteErr;
+        });
         return;
       }
     }
 
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _busyUndoRedoAction = _mode == CashierPanelMode.undoRedo
+          ? (overrideUndoRedo ?? (widget.details.undoAvailable ? 'undo' : 'redo'))
+          : null;
+    });
     try {
       String successMsg = 'Операция выполнена';
       String? receiptTxGroupId;
@@ -359,7 +384,8 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           final amt = parseMoneyInput(_smartAmountCtrl.text);
           if (amt == null || amt < 0.005) {
             setState(() {
-              _validationError = 'Введите сумму оплаты больше 0';
+              _amountFieldError = 'Введите сумму оплаты больше 0';
+              _validationError = _amountFieldError;
               _busy = false;
             });
             return;
@@ -407,7 +433,8 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           final amt = parseMoneyInput(_serviceAmountCtrl.text);
           if (amt == null || amt < 0.005) {
             setState(() {
-              _validationError = 'Введите сумму оплаты по услуге больше 0';
+              _amountFieldError = 'Введите сумму оплаты по услуге больше 0';
+              _validationError = _amountFieldError;
               _busy = false;
             });
             return;
@@ -486,7 +513,8 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         final raw = parseMoneyInput(_recalcAmountCtrl.text);
         if (raw == null || raw.abs() < 0.005) {
           setState(() {
-            _validationError = 'Сумма перерасчёта должна отличаться от 0';
+            _amountFieldError = 'Сумма перерасчёта должна отличаться от 0';
+            _validationError = _amountFieldError;
             _busy = false;
           });
           return;
@@ -517,7 +545,8 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         final amt = parseMoneyInput(_chargeAmountCtrl.text);
         if (amt == null || amt < 0.005) {
           setState(() {
-            _validationError = 'Сумма начисления должна быть больше 0';
+            _amountFieldError = 'Сумма начисления должна быть больше 0';
+            _validationError = _amountFieldError;
             _busy = false;
           });
           return;
@@ -550,6 +579,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           'service': _selectedService,
           'field': _correctField,
           'value': val,
+          'payment_date': payDateIso,
           'note': note,
           'client_tx_id': txId,
           'client_created_at': createdAtUtc.toIso8601String(),
@@ -607,7 +637,12 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       if (!mounted) return;
       setState(() => _validationError = ErrorMessageMapper.map(e));
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyUndoRedoAction = null;
+        });
+      }
     }
   }
 
@@ -730,6 +765,8 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                               setState(() {
                                 _mode = m;
                                 _validationError = null;
+                                _amountFieldError = null;
+                                _noteFieldError = null;
                                 _preview = null;
                                 _previewError = null;
                                 if (m == CashierPanelMode.correct) {
@@ -746,43 +783,52 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           const SizedBox(height: 12),
 
           // Тело выбранной операции
-          if (_mode == CashierPanelMode.pay) _buildPayForm(context, accent, green),
+          if (_mode == CashierPanelMode.pay) _buildPayForm(context, accent, green, orange, isOffline),
           if (_mode == CashierPanelMode.recalc) _buildRecalcForm(context, green, orange),
           if (_mode == CashierPanelMode.charge) _buildChargeForm(context),
           if (_mode == CashierPanelMode.correct) _buildCorrectForm(context, orange),
           if (_mode == CashierPanelMode.undoRedo) _buildUndoRedoForm(context, orange, accent, isOffline),
 
-          // Общие поля (дата операции + примечание) кроме Undo/Redo
+          // Общие поля (примечание + дата платежа/операции) кроме Undo/Redo
           if (_mode != CashierPanelMode.undoRedo) ...[
             const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    key: const Key('cashier_note_field'),
-                    controller: _noteCtrl,
-                    enabled: !_busy,
-                    decoration: InputDecoration(
-                      labelText: _mode == CashierPanelMode.correct
-                          ? 'Причина корректировки (обязательно, ≥ 3 симв.)'
-                          : 'Примечание (необязательно)',
-                      isDense: true,
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                  ),
+            TextField(
+              key: const Key('cashier_note_field'),
+              controller: _noteCtrl,
+              enabled: !_busy,
+              onChanged: (_) {
+                if (_noteFieldError != null) {
+                  setState(() => _noteFieldError = null);
+                }
+              },
+              decoration: InputDecoration(
+                labelText: _mode == CashierPanelMode.correct
+                    ? 'Причина корректировки (обязательно, ≥ 3 симв.)'
+                    : 'Примечание (необязательно)',
+                errorText: _noteFieldError,
+                isDense: true,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+            const SizedBox(height: 8),
+            InkWell(
+              key: const Key('cashier_operation_date_btn'),
+              onTap: _busy ? null : _pickPaymentDate,
+              borderRadius: BorderRadius.circular(12),
+              child: InputDecorator(
+                decoration: InputDecoration(
+                  labelText: _mode == CashierPanelMode.pay
+                      ? 'Дата платежа'
+                      : 'Дата операции',
+                  prefixIcon: const Icon(Icons.calendar_today_rounded, size: 16),
+                  isDense: true,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                 ),
-                if (_mode != CashierPanelMode.correct) ...[
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    onPressed: _busy ? null : _pickPaymentDate,
-                    icon: const Icon(Icons.calendar_today_rounded, size: 15),
-                    label: Text(
-                      formatDateRu(_isoDate(_paymentDate)),
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                  ),
-                ],
-              ],
+                child: Text(
+                  formatDateRu(_isoDate(_paymentDate)),
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              ),
             ),
           ],
 
@@ -844,7 +890,13 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     );
   }
 
-  Widget _buildPayForm(BuildContext context, Color accent, Color green) {
+  Widget _buildPayForm(
+    BuildContext context,
+    Color accent,
+    Color green,
+    Color orange,
+    bool isOffline,
+  ) {
     final debt = widget.details.totals.debtEnd;
     final charged = widget.details.totals.charged;
 
@@ -873,6 +925,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                   setState(() {
                     _paySubMode = s.first;
                     _validationError = null;
+                    _amountFieldError = null;
                     _preview = null;
                   });
                   _schedulePreview(immediate: true);
@@ -880,6 +933,30 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         ),
         const SizedBox(height: 10),
         if (_paySubMode == CashierPaySubMode.smart) ...[
+          if (isOffline)
+            Container(
+              key: const Key('cashier_smart_offline_banner'),
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.all(9),
+              decoration: BoxDecoration(
+                color: orange.withAlpha(24),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: orange.withAlpha(110)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.cloud_off_rounded, size: 15, color: orange),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      'Офлайн-режим: предпросмотр распределения «Одной суммой» недоступен. Платёж будет сохранён в очередь отправки.',
+                      style: TextStyle(fontSize: 11.5, color: orange, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           TextField(
             key: const Key('cashier_smart_amount_field'),
             controller: _smartAmountCtrl,
@@ -889,10 +966,16 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
               labelText: 'Сумма оплаты (₽)',
               hintText: debt > 0 ? debt.toStringAsFixed(2) : '0.00',
               suffixText: '₽',
+              errorText: _amountFieldError,
               isDense: true,
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
             ),
-            onChanged: (_) => _schedulePreview(),
+            onChanged: (_) {
+              if (_amountFieldError != null) {
+                setState(() => _amountFieldError = null);
+              }
+              _schedulePreview();
+            },
           ),
           const SizedBox(height: 8),
           Wrap(
@@ -954,10 +1037,16 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             decoration: InputDecoration(
               labelText: 'Сумма оплаты по услуге',
               suffixText: '₽',
+              errorText: _amountFieldError,
               isDense: true,
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
             ),
-            onChanged: (_) => _schedulePreview(),
+            onChanged: (_) {
+              if (_amountFieldError != null) {
+                setState(() => _amountFieldError = null);
+              }
+              _schedulePreview();
+            },
           ),
           if (_currentServiceRow != null && _currentServiceRow!.hasDebt) ...[
             const SizedBox(height: 6),
@@ -1056,10 +1145,16 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             labelText: _recalcIsMinus ? 'Сумма списания (₽)' : 'Сумма доначисления (₽)',
             prefixText: _recalcIsMinus ? '− ' : '+ ',
             suffixText: '₽',
+            errorText: _amountFieldError,
             isDense: true,
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
           ),
-          onChanged: (_) => _schedulePreview(),
+          onChanged: (_) {
+            if (_amountFieldError != null) {
+              setState(() => _amountFieldError = null);
+            }
+            _schedulePreview();
+          },
         ),
       ],
     );
@@ -1079,10 +1174,16 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           decoration: InputDecoration(
             labelText: 'Сумма дополнительного начисления (> 0)',
             suffixText: '₽',
+            errorText: _amountFieldError,
             isDense: true,
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
           ),
-          onChanged: (_) => _schedulePreview(),
+          onChanged: (_) {
+            if (_amountFieldError != null) {
+              setState(() => _amountFieldError = null);
+            }
+            _schedulePreview();
+          },
         ),
       ],
     );
@@ -1132,10 +1233,16 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           decoration: InputDecoration(
             labelText: 'Новое значение поля (₽)',
             suffixText: '₽',
+            errorText: _amountFieldError,
             isDense: true,
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
           ),
-          onChanged: (_) => _schedulePreview(),
+          onChanged: (_) {
+            if (_amountFieldError != null) {
+              setState(() => _amountFieldError = null);
+            }
+            _schedulePreview();
+          },
         ),
       ],
     );
@@ -1213,7 +1320,13 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
               child: FilledButton.tonalIcon(
                 key: const Key('cashier_undo_btn'),
                 onPressed: (_busy || !canUndo) ? null : () => _submit(overrideUndoRedo: 'undo'),
-                icon: const Icon(Icons.undo_rounded, size: 17),
+                icon: _busy && _busyUndoRedoAction == 'undo'
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.undo_rounded, size: 17),
                 label: const Text('Отменить'),
               ),
             ),
@@ -1222,7 +1335,13 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
               child: FilledButton.tonalIcon(
                 key: const Key('cashier_redo_btn'),
                 onPressed: (_busy || !canRedo) ? null : () => _submit(overrideUndoRedo: 'redo'),
-                icon: const Icon(Icons.redo_rounded, size: 17),
+                icon: _busy && _busyUndoRedoAction == 'redo'
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.redo_rounded, size: 17),
                 label: const Text('Повторить'),
               ),
             ),

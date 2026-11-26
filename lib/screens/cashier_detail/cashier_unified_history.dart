@@ -658,7 +658,8 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Показаны ${page.operations.length} из ${page.total} операций.',
+                    'Показано ${page.operations.length} из ${page.total} '
+                    '(${pluralRu(page.total, 'операция', 'операции', 'операций')}).',
                     style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                   ),
                 ),

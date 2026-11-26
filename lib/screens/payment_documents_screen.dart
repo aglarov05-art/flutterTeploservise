@@ -2365,11 +2365,16 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                       subtitle: Text(_formatPeriod(periodStr)),
                       trailing: const Icon(Icons.edit_calendar_rounded),
                       onTap: () async {
+                        final first = DateTime(2000);
+                        final last = DateTime(2035);
+                        var initial = periodDate;
+                        if (initial.isBefore(first)) initial = first;
+                        if (initial.isAfter(last)) initial = last;
                         final picked = await showDatePicker(
                           context: ctx,
-                          initialDate: periodDate,
-                          firstDate: DateTime(2020),
-                          lastDate: DateTime(2035),
+                          initialDate: initial,
+                          firstDate: first,
+                          lastDate: last,
                         );
                         if (picked != null) {
                           setDlg(() => periodDate = DateTime(picked.year, picked.month, 1));

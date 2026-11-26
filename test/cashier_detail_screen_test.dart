@@ -496,4 +496,114 @@ void main() {
     expect(s.totalAmount, closeTo(538.31, 0.001));
     expect(s.description, 'Касса №1');
   });
+
+  testWidgets('Service click, hide-zero toggle, date labels, field errorText, no double-minus & offline guards',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+
+    final adapter = _MockAdapter();
+    adapter.handlers['GET /payment-documents/77/details'] =
+        (_) => _sampleDetails(isLatestPeriod: true);
+    adapter.handlers['GET /import/xls-details/12'] = (_) => [];
+
+    final dio = Dio(BaseOptions(baseUrl: ''))..httpClientAdapter = adapter;
+
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        databaseProvider.overrideWithValue(db),
+        dioProvider.overrideWithValue(dio),
+        isOfflineProvider.overrideWithValue(true),
+        outboxActorScopeProvider.overrideWithValue(
+          const OutboxActorScope(organizationId: 1, userId: 1),
+        ),
+        outboxSyncActivityProvider.overrideWith(
+          (_) => const Stream<OutboxSyncActivity>.empty(),
+        ),
+        permissionStateProvider.overrideWith(
+          () => _StubPermNotifier(const PermissionSnapshot(
+            isLoaded: true,
+            permissions: {
+              PermissionKey.accountRead: true,
+              PermissionKey.accountCreate: true,
+              PermissionKey.accountUpdate: true,
+              PermissionKey.accountDelete: true,
+            },
+          )),
+        ),
+      ],
+      child: const MaterialApp(home: CashierDetailScreen(docId: 77)),
+    ));
+    await tester.pumpAndSettle();
+
+    // 1. Offline indicators: баннер на «Одной суммой» + подсказки на онлайн-кнопках AppBar
+    expect(find.byKey(const Key('cashier_smart_offline_banner')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('cashier_appbar_gis_btn')));
+    await tester.pump();
+    expect(find.textContaining('Сведения ГИС ЖКХ недоступны без интернета'), findsOneWidget);
+
+    // 2. Тумблер «Скрыть нулевые (1)» скрывает пустую доп. услугу «Парковка»
+    expect(find.byKey(const Key('cashier_service_row_parking')), findsOneWidget);
+    final hideZeroChip = find.byKey(const Key('cashier_hide_zero_services_chip'));
+    expect(hideZeroChip, findsOneWidget);
+    await tester.tap(hideZeroChip);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('cashier_service_row_parking')), findsNothing);
+    await tester.tap(hideZeroChip);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('cashier_service_row_parking')), findsOneWidget);
+
+    // 3. Вкладка «По месяцам»: нет двойного минуса в формуле перерасчёта (-200 -> "− 200,00 ₽")
+    await tester.ensureVisible(find.byKey(const Key('history_tab_months')));
+    await tester.tap(find.byKey(const Key('history_tab_months')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сентябрь 2026').last);
+    await tester.pumpAndSettle();
+    final formulaText =
+        (tester.widget<Text>(find.byKey(const Key('period_formula_77')))).data ?? '';
+    expect(formulaText, contains('− 200,00 ₽'));
+    expect(formulaText, isNot(contains('− −')));
+    expect(formulaText, isNot(contains('− -')));
+
+    // 4. Клик по строке услуги открывает вкладку «По услуге» с предвыбранной услугой
+    await tester.ensureVisible(find.byKey(const Key('cashier_service_row_parking')));
+    await tester.tap(find.byKey(const Key('cashier_service_row_parking')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('cashier_service_amount_field')), findsOneWidget);
+    expect(find.text('Дата платежа'), findsOneWidget);
+
+    // 5. Переключение на «Корректировка»: подпись «Дата операции» и field errorText при note < 3 симв.
+    await tester.ensureVisible(find.byKey(const Key('cashier_mode_correct')));
+    await tester.tap(find.byKey(const Key('cashier_mode_correct')));
+    await tester.pumpAndSettle();
+    expect(find.text('Дата операции'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('cashier_note_field')), '  ab  ');
+    await tester.ensureVisible(find.byKey(const Key('cashier_sheet_submit_btn')));
+    await tester.tap(find.byKey(const Key('cashier_sheet_submit_btn')));
+    await tester.pumpAndSettle();
+    final noteField =
+        tester.widget<TextField>(find.byKey(const Key('cashier_note_field')));
+    expect(noteField.decoration?.errorText, contains('минимум 3 символа'));
+
+    // 6. Переключение на «Перерасчёт»: подпись «Дата операции» и errorText при 0
+    await tester.ensureVisible(find.byKey(const Key('cashier_mode_recalc')));
+    await tester.tap(find.byKey(const Key('cashier_mode_recalc')));
+    await tester.pumpAndSettle();
+    expect(find.text('Дата операции'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('cashier_recalc_amount_field')), '0');
+    await tester.ensureVisible(find.byKey(const Key('cashier_sheet_submit_btn')));
+    await tester.tap(find.byKey(const Key('cashier_sheet_submit_btn')));
+    await tester.pumpAndSettle();
+    final recalcField =
+        tester.widget<TextField>(find.byKey(const Key('cashier_recalc_amount_field')));
+    expect(recalcField.decoration?.errorText, contains('отличаться от 0'));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
 }

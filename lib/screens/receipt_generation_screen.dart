@@ -72,6 +72,7 @@ class _ReceiptGenerationScreenState
   int _previewPage = 1;
 
   bool _busy = false;
+  String? _busyAction; // 'print' | 'download'
 
   @override
   void initState() {
@@ -232,6 +233,7 @@ class _ReceiptGenerationScreenState
     try {
       final params = <String, dynamic>{
         'per_page': _perPage,
+        'template': _selectedTemplate,
         'only_debtors': _onlyDebtors,
         if (_periodYmParam() != null) 'period': _periodYmParam(),
         if (_selectedOrg != null) 'org_id': _selectedOrg!['id'],
@@ -249,7 +251,8 @@ class _ReceiptGenerationScreenState
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
-      final totalPages = items.isEmpty ? 1 : (items.length / _perPage).ceil();
+      final totalPages =
+          items.isEmpty ? 1 : (items.length / _effectivePerPage).ceil();
       setState(() {
         _batchItems = items;
         _qrReady = data['qr_ready'] != false && data['qr_valid'] != false;
@@ -269,14 +272,18 @@ class _ReceiptGenerationScreenState
     }
   }
 
+  /// Эффективное число квитанций на лист (как в backend: `compact` + 1 → 2 на лист).
+  int get _effectivePerPage =>
+      (_selectedTemplate == 'compact' && _perPage == 1) ? 2 : _perPage;
+
   int get _totalPages {
     if (_batchItems.isEmpty) return 0;
-    return (_batchItems.length / _perPage).ceil();
+    return (_batchItems.length / _effectivePerPage).ceil();
   }
 
   (int cols, int rows, bool isLandscape) _gridSpec() {
     final orient = _orientation;
-    return switch (_perPage) {
+    return switch (_effectivePerPage) {
       1 => orient == 'landscape' ? (1, 1, true) : (1, 1, false),
       2 => orient == 'landscape' ? (2, 1, true) : (1, 2, false),
       4 => orient == 'landscape' ? (2, 2, true) : (2, 2, false),
@@ -344,7 +351,10 @@ class _ReceiptGenerationScreenState
 
   Future<void> _handlePrintBatch() async {
     if (_busy) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _busyAction = 'print';
+    });
     try {
       final bytes = await _fetchPdfBytes();
       if (bytes == null || !mounted) return;
@@ -375,13 +385,21 @@ class _ReceiptGenerationScreenState
         );
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyAction = null;
+        });
+      }
     }
   }
 
   Future<void> _handleDownloadPdf() async {
     if (_busy) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _busyAction = 'download';
+    });
     try {
       final bytes = await _fetchPdfBytes();
       if (bytes == null || !mounted) return;
@@ -396,7 +414,12 @@ class _ReceiptGenerationScreenState
     } catch (e) {
       if (mounted) _showSnack(ErrorMessageMapper.map(e), isError: true);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyAction = null;
+        });
+      }
     }
   }
 
@@ -732,7 +755,16 @@ class _ReceiptGenerationScreenState
                       ),
                   ],
                   onChanged: (v) {
-                    if (v != null) setState(() => _selectedTemplate = v);
+                    if (v == null) return;
+                    setState(() {
+                      _selectedTemplate = v;
+                      _previewPage = 1;
+                      if (_batchItems.isNotEmpty) {
+                        _pageToCtrl.text =
+                            '${(_batchItems.length / _effectivePerPage).ceil()}';
+                      }
+                    });
+                    if (_batchItems.isNotEmpty) _loadBatchPreview();
                   },
                 ),
                 const SizedBox(height: 6),
@@ -912,7 +944,7 @@ class _ReceiptGenerationScreenState
               backgroundColor: green,
               padding: const EdgeInsets.symmetric(vertical: 13),
             ),
-            icon: _busy
+            icon: _busy && _busyAction == 'print'
                 ? const SizedBox(
                     width: 16,
                     height: 16,
@@ -930,7 +962,13 @@ class _ReceiptGenerationScreenState
             style: OutlinedButton.styleFrom(
               padding: const EdgeInsets.symmetric(vertical: 13),
             ),
-            icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
+            icon: _busy && _busyAction == 'download'
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.picture_as_pdf_rounded, size: 18),
             label: const Text('Скачать PDF', style: TextStyle(fontWeight: FontWeight.w700)),
           ),
         ),
@@ -966,7 +1004,7 @@ class _ReceiptGenerationScreenState
                   count == 0
                       ? 'Выберите дом или Л/С для расчёта листов А4 и предпросмотра'
                       : '${pluralRu(count, 'квитанция', 'квитанции', 'квитанций')} → '
-                        '${pluralRu(sheets, 'лист', 'листа', 'листов')} А4 при $_perPage на лист'
+                        '${pluralRu(sheets, 'лист', 'листа', 'листов')} А4 при $_effectivePerPage на лист'
                         '${savedSheets > 0 ? ' · экономия ${pluralRu(savedSheets, 'лист', 'листа', 'листов')}' : ''}',
                   key: const Key('receipts_paper_summary_text'),
                   style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
@@ -1033,10 +1071,11 @@ class _ReceiptGenerationScreenState
   }
 
   Widget _buildNupSheetWidget(int cols, int rows) {
-    final start = (_previewPage - 1) * _perPage;
-    final pageItems = _batchItems.skip(start).take(_perPage).toList();
-    final compact = _perPage >= 4;
-    final micro = _perPage >= 6;
+    final perSheet = _effectivePerPage;
+    final start = (_previewPage - 1) * perSheet;
+    final pageItems = _batchItems.skip(start).take(perSheet).toList();
+    final compact = perSheet >= 4;
+    final micro = perSheet >= 6;
 
     return Padding(
       padding: const EdgeInsets.all(6),
@@ -1109,13 +1148,41 @@ class _ReceiptGenerationScreenState
                   style: TextStyle(fontSize: fs - 0.5, color: Colors.black54),
                 ),
                 const SizedBox(height: 2),
-                for (final s in svcs.take(micro ? 3 : (compact ? 5 : 8)))
+                if (_selectedTemplate == 'bank') ...[
                   Text(
-                    '${s['label']}: ${formatMoneyNumber((s['debt_end'] as num?) ?? 0)}',
+                    'Получатель: ${_selectedOrg?['org_name'] ?? 'УК'}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: fs - 0.6),
+                    style: TextStyle(fontSize: fs - 0.4, fontWeight: FontWeight.w700),
                   ),
+                  Text(
+                    'ИНН ${_selectedOrg?['inn'] ?? '—'} · БИК ${_selectedOrg?['bik'] ?? '—'}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: fs - 0.7, color: Colors.black87),
+                  ),
+                  Text(
+                    'Подпись плательщика __________',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: fs - 0.8, color: Colors.black54),
+                  ),
+                ] else if (_selectedTemplate == 'compact') ...[
+                  Text(
+                    'Сводка сальдо (без таблицы услуг)',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: fs - 0.6, color: Colors.black54),
+                  ),
+                ] else ...[
+                  for (final s in svcs.take(micro ? 3 : (compact ? 5 : 8)))
+                    Text(
+                      '${s['label']}: ${formatMoneyNumber((s['debt_end'] as num?) ?? 0)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: fs - 0.6),
+                    ),
+                ],
                 const Spacer(),
                 Text(
                   overpay >= 0.005

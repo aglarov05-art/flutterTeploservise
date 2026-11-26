@@ -57,6 +57,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
   bool _loading = true;
   String? _error;
   bool _busy = false;
+  String? _busyAction; // 'print' | 'save'
   late String _scopeMode; // 'operation' | 'document'
 
   PrintPreferences _prefs = const PrintPreferences();
@@ -185,7 +186,10 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
 
   Future<void> _handlePrint() async {
     if (_busy || _data == null) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _busyAction = 'print';
+    });
     try {
       final bytes = await ReceiptPdfGenerator.generate(
         data: _data!,
@@ -241,13 +245,21 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
         ),
       );
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyAction = null;
+        });
+      }
     }
   }
 
   Future<void> _handleSavePdf() async {
     if (_busy || _data == null) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _busyAction = 'save';
+    });
     try {
       final bytes = await ReceiptPdfGenerator.generate(
         data: _data!,
@@ -278,7 +290,12 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
         ),
       );
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyAction = null;
+        });
+      }
     }
   }
 
@@ -429,7 +446,13 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                   OutlinedButton.icon(
                     key: const Key('receipt_save_pdf_btn'),
                     onPressed: (_busy || _data == null) ? null : _handleSavePdf,
-                    icon: const Icon(Icons.download_rounded, size: 18),
+                    icon: _busy && _busyAction == 'save'
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.download_rounded, size: 18),
                     label: const Text('Сохранить PDF'),
                   ),
                   const Spacer(),
@@ -440,7 +463,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                       backgroundColor: AppTheme.green(context),
                       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                     ),
-                    icon: _busy
+                    icon: _busy && _busyAction == 'print'
                         ? const SizedBox(
                             width: 16,
                             height: 16,

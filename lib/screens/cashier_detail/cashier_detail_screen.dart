@@ -55,6 +55,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   bool _servedFromCache = false;
   DateTime? _cachedAt;
   bool _downloadingServerPdf = false;
+  bool _deletingDocument = false;
+  bool _deleteDialogOpen = false;
+  bool _receiptDialogOpen = false;
 
   String? _selectedServiceKey;
   CashierPanelMode _desktopPanelMode = CashierPanelMode.pay;
@@ -196,6 +199,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   }
 
   Future<void> _deleteDocument() async {
+    if (_deletingDocument || _deleteDialogOpen) return;
     if (ref.read(isOfflineProvider)) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -208,18 +212,25 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     final d = _details;
     final accNum = d?.accountNumber ?? '';
     final period = d?.periodDate ?? '';
-    final ok = await showIosConfirmDialog(
-      context,
-      title: 'Удалить платёжный документ?',
-      message: 'Документ №${widget.docId}'
-          '${accNum.isNotEmpty ? ' (Л/С $accNum' : ''}'
-          '${period.isNotEmpty ? ', период $period)' : (accNum.isNotEmpty ? ')' : '')} '
-          'будет удалён безвозвратно.',
-      confirmLabel: 'Удалить',
-      isDestructive: true,
-      icon: Icons.delete_outline_rounded,
-    );
+    _deleteDialogOpen = true;
+    final bool ok;
+    try {
+      ok = await showIosConfirmDialog(
+        context,
+        title: 'Удалить платёжный документ?',
+        message: 'Документ №${widget.docId}'
+            '${accNum.isNotEmpty ? ' (Л/С $accNum' : ''}'
+            '${period.isNotEmpty ? ', период $period)' : (accNum.isNotEmpty ? ')' : '')} '
+            'будет удалён безвозвратно.',
+        confirmLabel: 'Удалить',
+        isDestructive: true,
+        icon: Icons.delete_outline_rounded,
+      );
+    } finally {
+      _deleteDialogOpen = false;
+    }
     if (!ok || !mounted) return;
+    setState(() => _deletingDocument = true);
     try {
       await ref.read(cashierServiceProvider).deleteDocument(widget.docId);
       if (!mounted) return;
@@ -238,10 +249,21 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
           backgroundColor: AppTheme.red(context),
         ),
       );
+    } finally {
+      if (mounted) setState(() => _deletingDocument = false);
     }
   }
 
   void _openGisExtras() {
+    if (ref.read(isOfflineProvider)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Сведения ГИС ЖКХ недоступны без интернета'),
+          backgroundColor: AppTheme.orange(context),
+        ),
+      );
+      return;
+    }
     final d = _details;
     if (d == null) return;
     final title = [
@@ -272,59 +294,65 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
 
   /// Открывает диалог печати чека (7 шаблонов + выбор сектора + принтер + WYSIWYG-превью).
   Future<void> _openReceiptDialog({String? txGroupId, int? operationId}) async {
+    if (_receiptDialogOpen) return;
     final d = _details;
     if (d == null) return;
-    final pendingOps =
-        ref.read(outboxDocItemsProvider(widget.docId)).value ?? const <OfflineOutboxDb>[];
-    final effective = d.withPendingOutbox(pendingOps);
-    final hasPendingPay = _pendingPaymentSum(pendingOps) > 0.004;
+    _receiptDialogOpen = true;
+    try {
+      final pendingOps =
+          ref.read(outboxDocItemsProvider(widget.docId)).value ?? const <OfflineOutboxDb>[];
+      final effective = d.withPendingOutbox(pendingOps);
+      final hasPendingPay = _pendingPaymentSum(pendingOps) > 0.004;
 
-    // Если чек открывается из шапки документа (без явной операции из журнала),
-    // находим последнюю активную оплату этого документа, чтобы кассир мог
-    // переключиться между «Последняя оплата» и «Весь месяц».
-    String? latestPayTx;
-    int? latestPayOpId;
-    if (txGroupId == null && operationId == null) {
-      final ops = _operationsPage?.operations ?? const <CashierOperationItem>[];
-      for (final op in ops) {
-        if (op.operationType == 'payment' && !op.isUndone) {
-          latestPayTx = op.txGroupId;
-          latestPayOpId = op.id;
-          break;
-        }
-      }
-      if (latestPayTx == null &&
-          latestPayOpId == null &&
-          d.lastUndoableSummary?.operationType == 'payment') {
-        latestPayTx = d.lastUndoableSummary!.txGroupId;
-        latestPayOpId = d.lastUndoableSummary!.operationId;
-      }
-      if (latestPayTx == null && latestPayOpId == null) {
-        for (final ev in d.ledger.reversed) {
-          if (ev.kind == 'payment' &&
-              ev.docId == widget.docId &&
-              !ev.isPendingLocal &&
-              (ev.txGroupId != null || ev.operationId != null)) {
-            latestPayTx = ev.txGroupId;
-            latestPayOpId = ev.operationId;
+      // Если чек открывается из шапки документа (без явной операции из журнала),
+      // находим последнюю активную оплату этого документа, чтобы кассир мог
+      // переключиться между «Последняя оплата» и «Весь месяц».
+      String? latestPayTx;
+      int? latestPayOpId;
+      if (txGroupId == null && operationId == null) {
+        final ops = _operationsPage?.operations ?? const <CashierOperationItem>[];
+        for (final op in ops) {
+          if (op.operationType == 'payment' && !op.isUndone) {
+            latestPayTx = op.txGroupId;
+            latestPayOpId = op.id;
             break;
           }
         }
+        if (latestPayTx == null &&
+            latestPayOpId == null &&
+            d.lastUndoableSummary?.operationType == 'payment') {
+          latestPayTx = d.lastUndoableSummary!.txGroupId;
+          latestPayOpId = d.lastUndoableSummary!.operationId;
+        }
+        if (latestPayTx == null && latestPayOpId == null) {
+          for (final ev in d.ledger.reversed) {
+            if (ev.kind == 'payment' &&
+                ev.docId == widget.docId &&
+                !ev.isPendingLocal &&
+                (ev.txGroupId != null || ev.operationId != null)) {
+              latestPayTx = ev.txGroupId;
+              latestPayOpId = ev.operationId;
+              break;
+            }
+          }
+        }
       }
-    }
 
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => CashierReceiptDialog(
-        docId: widget.docId,
-        initialTxGroupId: txGroupId,
-        initialOperationId: operationId,
-        latestPaymentTxGroupId: latestPayTx,
-        latestPaymentOperationId: latestPayOpId,
-        fallbackDetails: effective,
-        hasPendingOfflinePayments: hasPendingPay,
-      ),
-    );
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => CashierReceiptDialog(
+          docId: widget.docId,
+          initialTxGroupId: txGroupId,
+          initialOperationId: operationId,
+          latestPaymentTxGroupId: latestPayTx,
+          latestPaymentOperationId: latestPayOpId,
+          fallbackDetails: effective,
+          hasPendingOfflinePayments: hasPendingPay,
+        ),
+      );
+    } finally {
+      _receiptDialogOpen = false;
+    }
   }
 
   void _openMobileOperationSheet({
@@ -414,11 +442,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     final canCreate = perms.hasPermission(PermissionKey.accountCreate);
     final canUpdate = perms.hasPermission(PermissionKey.accountUpdate);
     final canDelete = perms.hasPermission(PermissionKey.accountDelete);
+    final isOffline = ref.watch(isOfflineProvider);
 
     final pendingOps =
         ref.watch(outboxDocItemsProvider(widget.docId)).value ?? const <OfflineOutboxDb>[];
     final effectiveDetails = _details?.withPendingOutbox(pendingOps);
     final pendingPaidSum = _pendingPaymentSum(pendingOps);
+    final offlineMutedColor = Theme.of(context).colorScheme.onSurface.withAlpha(90);
 
     return LayoutBuilder(builder: (context, constraints) {
       final isSplit = constraints.maxWidth >= 960;
@@ -429,23 +459,42 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
           title: const Text('Карточка документа'),
           actions: [
             const CashierOutboxHeaderChip(),
-            IosCircleIconButton(
-              icon: Icons.picture_as_pdf_rounded,
-              tooltip: 'Квитанция PDF',
-              onPressed: (_details == null || _downloadingServerPdf)
-                  ? null
-                  : _downloadServerReceiptPreview,
-            ),
+            if (_downloadingServerPdf)
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10),
+                child: SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              )
+            else
+              IosCircleIconButton(
+                key: const Key('cashier_appbar_pdf_btn'),
+                icon: isOffline
+                    ? Icons.cloud_off_rounded
+                    : Icons.picture_as_pdf_rounded,
+                iconColor: isOffline ? offlineMutedColor : null,
+                tooltip: isOffline
+                    ? 'Квитанция PDF (недоступно офлайн)'
+                    : 'Квитанция PDF',
+                onPressed: _details == null ? null : _downloadServerReceiptPreview,
+              ),
             const SizedBox(width: 6),
             IosCircleIconButton(
+              key: const Key('cashier_appbar_receipt_btn'),
               icon: Icons.receipt_long_rounded,
               tooltip: 'Выдать чек',
               onPressed: _details == null ? null : () => _openReceiptDialog(),
             ),
             const SizedBox(width: 6),
             IosCircleIconButton(
+              key: const Key('cashier_appbar_gis_btn'),
               icon: Icons.playlist_add_rounded,
-              tooltip: 'Сведения для ГИС ЖКХ',
+              iconColor: isOffline ? offlineMutedColor : null,
+              tooltip: isOffline
+                  ? 'Сведения для ГИС ЖКХ (недоступно офлайн)'
+                  : 'Сведения для ГИС ЖКХ',
               onPressed: _details == null ? null : _openGisExtras,
             ),
             const SizedBox(width: 6),
@@ -459,12 +508,25 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
             ),
             if (canDelete) ...[
               const SizedBox(width: 6),
-              IosCircleIconButton(
-                icon: Icons.delete_outline_rounded,
-                iconColor: AppTheme.red(context),
-                tooltip: 'Удалить документ',
-                onPressed: _details == null ? null : _deleteDocument,
-              ),
+              if (_deletingDocument)
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 10),
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                )
+              else
+                IosCircleIconButton(
+                  key: const Key('cashier_appbar_delete_btn'),
+                  icon: Icons.delete_outline_rounded,
+                  iconColor: isOffline ? offlineMutedColor : AppTheme.red(context),
+                  tooltip: isOffline
+                      ? 'Удалить документ (недоступно офлайн)'
+                      : 'Удалить документ',
+                  onPressed: _details == null ? null : _deleteDocument,
+                ),
             ],
             const SizedBox(width: 6),
             IosCircleIconButton(

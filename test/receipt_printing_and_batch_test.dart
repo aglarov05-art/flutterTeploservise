@@ -437,5 +437,66 @@ void main() {
       expect(mappedPlatform, isNot(contains('PlatformException')));
       expect(mappedPlatform, isNot(contains('net.nfet.printing')));
     });
+
+    testWidgets(
+      'CashierReceiptDialog auto-advances sector 1->2->3->4->1 (a4_quarter) and 1->2->1 (a4_half) & persists to SharedPreferences',
+      (tester) async {
+        tester.view.physicalSize = const Size(1200, 860);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        // Тестовый PrintService, возвращающий успешную печать (без MethodChannel).
+        final fakePrintSvc = PrintService(
+          isWebOverride: true,
+          isDesktopOverride: false,
+          webPrinter: ({required bytes, required fileName}) async =>
+              WebPrintOutcome.printed,
+        );
+
+        // В widget-тесте подменяем шрифт? ReceiptPdfGenerator грузит assets/fonts/Roboto-Regular.ttf
+        // через rootBundle — в flutter test он доступен из pubspec assets!
+        await tester.pumpWidget(ProviderScope(
+          overrides: [
+            printServiceProvider.overrideWithValue(fakePrintSvc),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: CashierReceiptDialog(
+                docId: 42,
+                preloadedData: _sampleReceipt(),
+              ),
+            ),
+          ),
+        ));
+        await tester.pumpAndSettle();
+
+        // По умолчанию a4_quarter, сектор 1 из 4, автосдвиг включён.
+        expect(find.text('Сектор 1 из 4'), findsOneWidget);
+
+        // 4 печати подряд: 1 -> 2 -> 3 -> 4 -> 1 + проверка SharedPreferences!
+        for (final expectedNext in [2, 3, 4, 1]) {
+          await tester.tap(find.byKey(const Key('receipt_print_btn')));
+          await tester.pumpAndSettle();
+          expect(find.text('Сектор $expectedNext из 4'), findsOneWidget);
+          final saved = await fakePrintSvc.loadPreferences();
+          expect(saved.receiptSector, expectedNext);
+        }
+
+        // Переключаем на a4_half -> цикл 1 -> 2 -> 1!
+        final halfChip = find.byKey(const Key('receipt_layout_a4_half'));
+        await tester.ensureVisible(halfChip);
+        await tester.tap(halfChip);
+        await tester.pumpAndSettle();
+        expect(find.text('Сектор 1 из 2'), findsOneWidget);
+
+        for (final expectedNext in [2, 1]) {
+          await tester.tap(find.byKey(const Key('receipt_print_btn')));
+          await tester.pumpAndSettle();
+          expect(find.text('Сектор $expectedNext из 2'), findsOneWidget);
+          final saved = await fakePrintSvc.loadPreferences();
+          expect(saved.receiptSector, expectedNext);
+        }
+      },
+    );
   });
 }
