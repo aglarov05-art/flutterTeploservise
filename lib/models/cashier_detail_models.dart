@@ -1172,17 +1172,17 @@ AdvanceBreakdown _buildLocalAdvanceBreakdown(
       monthsLabel = fullCount > fullDates.length
           ? 'с $nxtLabel ($fullCount мес.)'
           : _formatAdvanceMonthsLabelRu(fullDates);
-      text = 'Переплата (аванс за $monthsLabel): ${formatRub(amt)}';
+      text = 'Переплата за $monthsLabel: ${formatRub(amt)}';
     } else if (fullCount >= 1 && partialDate != null) {
       final fullLbl = fullCount > fullDates.length
           ? 'с $nxtLabel ($fullCount мес.)'
           : _formatAdvanceMonthsLabelRu(fullDates);
       final partLbl = '${monthsRu[partialDate.month]} ${partialDate.year}';
       monthsLabel = '$fullLbl и частично $partLbl';
-      text = 'Переплата (аванс за $monthsLabel): ${formatRub(amt)}';
+      text = 'Переплата за $monthsLabel: ${formatRub(amt)}';
     } else {
       monthsLabel = '$nxtLabel (частично)';
-      text = 'Переплата (аванс в счёт $nxtLabel, частично): ${formatRub(amt)}';
+      text = 'Переплата в счёт $nxtLabel (частично): ${formatRub(amt)}';
     }
 
     return AdvanceBreakdown(
@@ -1208,8 +1208,8 @@ AdvanceBreakdown _buildLocalAdvanceBreakdown(
     monthsLabel: nxtLabel,
     coveredMonths: const [],
     text: nxtLabel != null
-        ? 'Аванс / переплата (в счёт $nxtLabel и будущих начислений): ${formatRub(amt)}'
-        : 'Аванс / переплата (в счёт будущих начислений): ${formatRub(amt)}',
+        ? 'Переплата в счёт $nxtLabel: ${formatRub(amt)}'
+        : 'Переплата (аванс): ${formatRub(amt)}',
   );
 }
 
@@ -1561,6 +1561,7 @@ class ReceiptDataModel {
     }
 
     final orgMap = <String, String>{};
+    String? configuredCashier;
     if (orgRequisites != null) {
       orgMap['name'] =
           (orgRequisites['org_name'] ?? orgRequisites['name'] ?? '').toString();
@@ -1573,6 +1574,9 @@ class ReceiptDataModel {
       orgMap['corr_account'] = (orgRequisites['corr_account'] ?? '').toString();
       orgMap['phone'] = (orgRequisites['phone'] ?? '').toString();
       orgMap['address'] = (orgRequisites['address'] ?? '').toString();
+      final rawCashier = (orgRequisites['cashier_name'] ?? '').toString().trim();
+      orgMap['cashier_name'] = rawCashier;
+      if (rawCashier.isNotEmpty) configuredCashier = rawCashier;
     }
 
     OfflineQrResult? qr;
@@ -1591,6 +1595,7 @@ class ReceiptDataModel {
       receiptScope: 'document',
       receiptNumber: 'Ч-${details.id}${isOfflinePending ? '-ОФЛ' : ''}',
       paymentDate: nowIso,
+      cashierName: configuredCashier,
       accountNumber: details.accountNumber,
       fio: details.fio,
       address: details.address,
@@ -1617,6 +1622,46 @@ class ReceiptDataModel {
       qrAmount: totalDebt,
       qrError: qr?.error,
       org: orgMap,
+      isOfflinePending: isOfflinePending,
+    );
+  }
+
+  /// Возвращает копию с переопределённым ФИО кассира (null / пустая строка скрывают строку).
+  ReceiptDataModel copyWithCashierName(String? nextCashierName) {
+    final cleaned = nextCashierName?.trim();
+    return ReceiptDataModel(
+      docId: docId,
+      receiptScope: receiptScope,
+      receiptNumber: receiptNumber,
+      txGroupId: txGroupId,
+      paymentDate: paymentDate,
+      cashierName: (cleaned != null && cleaned.isNotEmpty) ? cleaned : null,
+      accountNumber: accountNumber,
+      fio: fio,
+      address: address,
+      area: area,
+      periodDate: periodDate,
+      periodLabel: periodLabel,
+      services: services,
+      totalDebtStart: totalDebtStart,
+      totalPaid: totalPaid,
+      totalCharged: totalCharged,
+      totalRecalc: totalRecalc,
+      totalDebt: totalDebt,
+      overpayment: overpayment,
+      penaltiesTotal: penaltiesTotal,
+      paidMonthsBreakdown: paidMonthsBreakdown,
+      advanceBreakdown: advanceBreakdown,
+      balanceAfterPayment: balanceAfterPayment,
+      paymentPeriodLines: paymentPeriodLines,
+      recalcLines: recalcLines,
+      debtPeriodLabel: debtPeriodLabel,
+      debtBreakdown: debtBreakdown,
+      qrString: qrString,
+      qrBytesBase64: qrBytesBase64,
+      qrAmount: qrAmount,
+      qrError: qrError,
+      org: org,
       isOfflinePending: isOfflinePending,
     );
   }

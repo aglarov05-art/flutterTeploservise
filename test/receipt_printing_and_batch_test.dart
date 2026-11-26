@@ -104,7 +104,7 @@ ReceiptDataModel _sampleReceipt({bool offline = false}) => ReceiptDataModel(
         targetPeriodDate: '2026-11-01',
         targetPeriodLabel: 'Ноябрь 2026',
         monthsLabel: 'Ноябрь 2026 (частично)',
-        text: 'Переплата (аванс в счёт Ноябрь 2026, частично): 500,00 ₽',
+        text: 'Переплата в счёт Ноябрь 2026 (частично): 500,00 ₽',
       ),
       balanceAfterPayment: const BalanceAfterPayment(
         debtBefore: 3000.0,
@@ -547,9 +547,18 @@ void main() {
       expect(overpaidModel.advanceBreakdown!.monthsLabel, 'Ноябрь, Декабрь 2026');
       expect(
         overpaidModel.advanceBreakdown!.text,
-        'Переплата (аванс за Ноябрь, Декабрь 2026): 2 124,00 ₽',
+        'Переплата за Ноябрь, Декабрь 2026: 2 124,00 ₽',
       );
       expect(overpaidModel.advanceBreakdown!.coveredMonths.length, 2);
+      expect(overpaidModel.cashierName, isNull);
+      expect(
+        overpaidModel.copyWithCashierName('Иванова М.П.').cashierName,
+        'Иванова М.П.',
+      );
+      expect(
+        overpaidModel.copyWithCashierName('   ').cashierName,
+        isNull,
+      );
 
       final unpaidDetails = CashierDocumentDetails.fromJson({
         'id': 208748,

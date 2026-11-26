@@ -1186,7 +1186,10 @@ class _ReceiptGenerationScreenState
                 const Spacer(),
                 Text(
                   overpay >= 0.005
-                      ? 'ПЕРЕПЛАТА: ${formatRub(overpay)}'
+                      ? ((item['advance_breakdown'] is Map &&
+                              ((item['advance_breakdown']['months_label'] ?? '').toString().isNotEmpty))
+                          ? 'Переплата (${item['advance_breakdown']['months_label']}): ${formatRub(overpay)}'
+                          : 'Переплата: ${formatRub(overpay)}')
                       : (debt >= 0.005
                           ? 'К ОПЛАТЕ: ${formatRub(debt)}'
                           : 'ЗАДОЛЖЕННОСТИ НЕТ'),

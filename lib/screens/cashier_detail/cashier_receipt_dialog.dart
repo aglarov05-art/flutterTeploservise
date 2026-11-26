@@ -62,6 +62,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
 
   PrintPreferences _prefs = const PrintPreferences();
   Printer? _selectedPrinter;
+  final TextEditingController _cashierCtrl = TextEditingController();
 
   bool get _hasExplicitOperation =>
       widget.initialTxGroupId != null || widget.initialOperationId != null;
@@ -77,6 +78,16 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
   int? get _activeOperationId =>
       _hasExplicitOperation ? widget.initialOperationId : widget.latestPaymentOperationId;
 
+  ReceiptDataModel? get _effectiveData {
+    final d = _data;
+    if (d == null) return null;
+    final localCashier = _cashierCtrl.text.trim();
+    if (localCashier.isNotEmpty) {
+      return d.copyWithCashierName(localCashier);
+    }
+    return d;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -86,9 +97,20 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
     _init();
   }
 
+  @override
+  void dispose() {
+    _cashierCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> _loadPrintPrefs() async {
     final prefs = await ref.read(printServiceProvider).loadPreferences();
-    if (mounted) setState(() => _prefs = prefs);
+    if (mounted) {
+      setState(() {
+        _prefs = prefs;
+        _cashierCtrl.text = prefs.receiptCashierName ?? '';
+      });
+    }
   }
 
   Future<void> _init() async {
@@ -185,24 +207,25 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
   }
 
   Future<void> _handlePrint() async {
-    if (_busy || _data == null) return;
+    final activeData = _effectiveData;
+    if (_busy || activeData == null) return;
     setState(() {
       _busy = true;
       _busyAction = 'print';
     });
     try {
       final bytes = await ReceiptPdfGenerator.generate(
-        data: _data!,
+        data: activeData,
         layout: _prefs.receiptLayout,
         sector: _prefs.receiptSector,
         cutLines: _prefs.cutLines,
       );
       final safeNum =
-          _data!.receiptNumber.replaceAll(RegExp(r'[^\w\-а-яА-ЯёЁ]'), '_');
+          activeData.receiptNumber.replaceAll(RegExp(r'[^\w\-а-яА-ЯёЁ]'), '_');
       final printSvc = ref.read(printServiceProvider);
       final result = await printSvc.printPdf(
         bytes: bytes,
-        jobName: 'Чек_${_data!.receiptNumber}',
+        jobName: 'Чек_${activeData.receiptNumber}',
         fallbackFileName: 'receipt_${safeNum}_${_prefs.receiptLayout.code}.pdf',
         printer: _selectedPrinter,
         format: ReceiptPdfGenerator.pageFormatFor(_prefs.receiptLayout),
@@ -255,24 +278,25 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
   }
 
   Future<void> _handleSavePdf() async {
-    if (_busy || _data == null) return;
+    final activeData = _effectiveData;
+    if (_busy || activeData == null) return;
     setState(() {
       _busy = true;
       _busyAction = 'save';
     });
     try {
       final bytes = await ReceiptPdfGenerator.generate(
-        data: _data!,
+        data: activeData,
         layout: _prefs.receiptLayout,
         sector: _prefs.receiptSector,
         cutLines: _prefs.cutLines,
       );
-      final safeNum = _data!.receiptNumber.replaceAll(RegExp(r'[^\w\-а-яА-ЯёЁ]'), '_');
+      final safeNum = activeData.receiptNumber.replaceAll(RegExp(r'[^\w\-а-яА-ЯёЁ]'), '_');
       final saved = await FileExportHelper.exportBytes(
         bytes: bytes,
         fileName: 'receipt_${safeNum}_${_prefs.receiptLayout.code}.pdf',
         mimeType: 'application/pdf',
-        subject: 'Чек ${_data!.receiptNumber}',
+        subject: 'Чек ${activeData.receiptNumber}',
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -609,7 +633,9 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
               if (d.balanceAfterPayment != null) ...[
                 const SizedBox(height: 6),
                 Text(
-                  d.balanceAfterPayment!.label,
+                  d.advanceBreakdown != null
+                      ? 'Задолженность: 0,00 ₽'
+                      : d.balanceAfterPayment!.label,
                   key: const Key('receipt_balance_after_text'),
                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                 ),
@@ -697,6 +723,43 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
           ),
 
         const SizedBox(height: 10),
+        TextField(
+          key: const Key('receipt_cashier_name_field'),
+          controller: _cashierCtrl,
+          enabled: !_busy,
+          style: const TextStyle(fontSize: 12.5),
+          decoration: InputDecoration(
+            isDense: true,
+            labelText: 'ФИО кассира в чеке (необязательно)',
+            hintText: (_data?.cashierName?.isNotEmpty == true)
+                ? 'Из реквизитов: ${_data!.cashierName}'
+                : 'Не указывать в чеке',
+            helperText: 'Редактируется здесь или в «Настройки → Реквизиты организаций»',
+            helperMaxLines: 2,
+            prefixIcon: const Icon(Icons.badge_outlined, size: 18),
+            suffixIcon: _cashierCtrl.text.isNotEmpty
+                ? IconButton(
+                    icon: const Icon(Icons.clear_rounded, size: 16),
+                    tooltip: 'Очистить',
+                    onPressed: () {
+                      _cashierCtrl.clear();
+                      _updatePrefs(_prefs.copyWith(clearCashierName: true));
+                    },
+                  )
+                : null,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          ),
+          onChanged: (v) {
+            final trimmed = v.trim();
+            _updatePrefs(
+              trimmed.isEmpty
+                  ? _prefs.copyWith(clearCashierName: true)
+                  : _prefs.copyWith(receiptCashierName: trimmed),
+            );
+          },
+        ),
+        const SizedBox(height: 10),
         PrinterSelectorBar(
           selectedPrinterUrl: _prefs.defaultPrinterUrl,
           onPrinterSelected: (p) {
@@ -780,7 +843,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
     return PrintPreviewPane(
       aspectRatio: aspect,
       subtitle: 'Макет: ${layout.label}${layout.maxSectors > 1 ? ' · сектор ${_prefs.receiptSector}' : ''}',
-      sheetChild: _buildWysiwygSheet(_data!, layout),
+      sheetChild: _buildWysiwygSheet(_effectiveData!, layout),
     );
   }
 
@@ -932,6 +995,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
               maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: fs)),
           if ((d.address ?? '').isNotEmpty)
             Text(d.address!, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: fs - 0.5, color: Colors.black54)),
+          if ((d.cashierName ?? '').trim().isNotEmpty)
+            Text('Кассир: ${d.cashierName!.trim()}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: fs - 0.6, color: Colors.black54)),
           const SizedBox(height: 3),
           Text(
             d.totalPaid >= 0.005
@@ -971,10 +1036,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                         ),
                       if (d.advanceBreakdown != null)
                         Text(
-                          d.advanceBreakdown!.monthsLabel != null &&
-                                  d.advanceBreakdown!.monthsLabel!.isNotEmpty
-                              ? 'Переплата (${d.advanceBreakdown!.monthsLabel}): ${formatRub(d.advanceBreakdown!.amount)}'
-                              : 'Аванс: ${formatRub(d.advanceBreakdown!.amount)}',
+                          d.advanceBreakdown!.text,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: fs - 0.3, fontWeight: FontWeight.w700, color: Colors.teal.shade800),
@@ -994,7 +1056,9 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: fs - 0.5, color: Colors.red.shade900),
                         ),
-                      if (d.balanceAfterPayment != null && d.totalPaid >= 0.005)
+                      if (d.balanceAfterPayment != null &&
+                          d.totalPaid >= 0.005 &&
+                          d.advanceBreakdown == null)
                         Text(
                           d.balanceAfterPayment!.label,
                           maxLines: 2,

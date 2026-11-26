@@ -105,6 +105,7 @@ class PrintPreferences {
   final bool cutLines;
   final int batchPerPage; // 1 | 2 | 4 | 6 | 8
   final String batchOrientation; // auto | portrait | landscape
+  final String? receiptCashierName;
 
   const PrintPreferences({
     this.defaultPrinterUrl,
@@ -115,6 +116,7 @@ class PrintPreferences {
     this.cutLines = true,
     this.batchPerPage = 4,
     this.batchOrientation = 'auto',
+    this.receiptCashierName,
   });
 
   PrintPreferences copyWith({
@@ -127,6 +129,8 @@ class PrintPreferences {
     bool? cutLines,
     int? batchPerPage,
     String? batchOrientation,
+    String? receiptCashierName,
+    bool clearCashierName = false,
   }) {
     return PrintPreferences(
       defaultPrinterUrl:
@@ -139,6 +143,9 @@ class PrintPreferences {
       cutLines: cutLines ?? this.cutLines,
       batchPerPage: batchPerPage ?? this.batchPerPage,
       batchOrientation: batchOrientation ?? this.batchOrientation,
+      receiptCashierName: clearCashierName
+          ? null
+          : (receiptCashierName ?? this.receiptCashierName),
     );
   }
 }
@@ -233,6 +240,7 @@ class PrintService {
   static const _kCutLines = 'print_cut_lines_v1';
   static const _kBatchPerPage = 'print_batch_per_page_v1';
   static const _kBatchOrientation = 'print_batch_orientation_v1';
+  static const _kReceiptCashierName = 'print_receipt_cashier_name_v1';
 
   final bool _isWeb;
   final bool _isDesktop;
@@ -343,6 +351,7 @@ class PrintService {
       final rawPerPage = prefs.getInt(_kBatchPerPage) ?? 4;
       final perPage = const [1, 2, 4, 6, 8].contains(rawPerPage) ? rawPerPage : 4;
       final orient = prefs.getString(_kBatchOrientation) ?? 'auto';
+      final rawCashier = prefs.getString(_kReceiptCashierName)?.trim();
       return PrintPreferences(
         defaultPrinterUrl: prefs.getString(_kPrinterUrl),
         defaultPrinterName: prefs.getString(_kPrinterName),
@@ -354,6 +363,9 @@ class PrintService {
         batchOrientation: const ['auto', 'portrait', 'landscape'].contains(orient)
             ? orient
             : 'auto',
+        receiptCashierName: (rawCashier != null && rawCashier.isNotEmpty)
+            ? rawCashier
+            : null,
       );
     } catch (_) {
       return const PrintPreferences();
@@ -372,6 +384,12 @@ class PrintService {
         await prefs.setString(_kPrinterName, value.defaultPrinterName!);
       } else {
         await prefs.remove(_kPrinterName);
+      }
+      final trimmedCashier = value.receiptCashierName?.trim();
+      if (trimmedCashier != null && trimmedCashier.isNotEmpty) {
+        await prefs.setString(_kReceiptCashierName, trimmedCashier);
+      } else {
+        await prefs.remove(_kReceiptCashierName);
       }
       await prefs.setString(_kReceiptLayout, value.receiptLayout.code);
       await prefs.setInt(

@@ -334,6 +334,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen> {
     final corrAccount = _str(item['corr_account']);
     final dirTitle = _str(item['director_title']);
     final dirName = _str(item['director_name']);
+    final cashierName = _str(item['cashier_name']);
     final city = _str(item['city']);
     final phone = _str(item['phone']);
     final address = _str(item['address']);
@@ -363,6 +364,8 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen> {
     final contactRows = <(IconData, String, String)>[
       if (directorDisplay.isNotEmpty)
         (Icons.person_outline_rounded, 'Руководитель', directorDisplay),
+      if (cashierName.isNotEmpty)
+        (Icons.badge_outlined, 'Кассир', 'Кассир (для чеков) · $cashierName'),
       if (phone.isNotEmpty) (Icons.phone_outlined, 'Телефон', phone),
       if (locationDisplay.isNotEmpty)
         (Icons.location_on_outlined, 'Адрес', locationDisplay),
@@ -711,6 +714,7 @@ class _OrgRequisitesFormDialogState
   late final TextEditingController _corrAccountCtrl;
   late final TextEditingController _directorTitleCtrl;
   late final TextEditingController _directorNameCtrl;
+  late final TextEditingController _cashierNameCtrl;
   late final TextEditingController _cityCtrl;
   late final TextEditingController _phoneCtrl;
   late final TextEditingController _addressCtrl;
@@ -743,6 +747,7 @@ class _OrgRequisitesFormDialogState
           : 'Генеральный директор',
     );
     _directorNameCtrl = TextEditingController(text: _str(e?['director_name']));
+    _cashierNameCtrl = TextEditingController(text: _str(e?['cashier_name']));
     _cityCtrl = TextEditingController(
       text: e?['city'] != null ? '${e!['city']}' : 'г. Махачкала',
     );
@@ -760,6 +765,7 @@ class _OrgRequisitesFormDialogState
       _corrAccountCtrl,
       _directorTitleCtrl,
       _directorNameCtrl,
+      _cashierNameCtrl,
       _cityCtrl,
       _phoneCtrl,
       _addressCtrl,
@@ -826,6 +832,7 @@ class _OrgRequisitesFormDialogState
       'corr_account': _corrAccountCtrl.text.trim(),
       'director_title': _directorTitleCtrl.text.trim(),
       'director_name': _directorNameCtrl.text.trim(),
+      'cashier_name': _cashierNameCtrl.text.trim(),
       'city': _cityCtrl.text.trim(),
       'phone': _phoneCtrl.text.trim(),
       'address': _addressCtrl.text.trim(),
@@ -1266,6 +1273,16 @@ class _OrgRequisitesFormDialogState
                                     icon: Icons.person_outline_rounded,
                                     textInputAction: TextInputAction.next,
                                   ),
+                                ),
+                                const SizedBox(height: 12),
+                                _buildInputField(
+                                  controller: _cashierNameCtrl,
+                                  label: 'ФИО кассира (для чеков, по желанию)',
+                                  hint: 'Например: Иванова Мария Петровна',
+                                  helperText:
+                                      'Печатается в чеках и квитанциях. Оставьте пустым, чтобы не указывать кассира.',
+                                  icon: Icons.badge_outlined,
+                                  textInputAction: TextInputAction.next,
                                 ),
                                 const SizedBox(height: 12),
                                 _responsivePair(
