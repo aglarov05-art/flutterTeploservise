@@ -667,12 +667,18 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
   ) {
     final isExpanded = _expandedPeriods.contains(r.id);
     final endColor = r.isDebt ? red : (r.isOverpayment ? AppTheme.systemMint : green);
-    // Фикс бага двойного минуса в формуле расчёта месяца!
+    // Фикс бага двойного минуса и дубля (нач.) в формуле расчёта месяца.
+    final chargedTerm = r.charged < -0.005
+        ? ' − ${formatRub(r.charged.abs())} (начисл.)'
+        : ' + ${formatRub(r.charged.abs())} (начисл.)';
     final recalcTerm = r.recalc.abs() < 0.005
         ? ''
         : (r.recalc < 0
-            ? ' − ${formatRub(r.recalc.abs())}'
-            : ' + ${formatRub(r.recalc)}');
+            ? ' − ${formatRub(r.recalc.abs())} (перер.)'
+            : ' + ${formatRub(r.recalc.abs())} (перер.)');
+    final paidTerm = r.paid < -0.005
+        ? ' + ${formatRub(r.paid.abs())} (опл.)'
+        : ' − ${formatRub(r.paid.abs())} (опл.)';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -761,7 +767,7 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
           if (isExpanded) ...[
             const Divider(height: 14),
             Text(
-              'Формула: ${formatRub(r.prevBalance)} (нач.) + ${formatRub(r.charged)} (нач.)$recalcTerm − ${formatRub(r.paid)} (опл.) = ${formatRub(r.computedBalance)}',
+              'Формула: ${formatRub(r.prevBalance)} (нач.)$chargedTerm$recalcTerm$paidTerm = ${formatRub(r.computedBalance)}',
               key: Key('period_formula_${r.id}'),
               style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(200)),
             ),

@@ -571,9 +571,15 @@ void main() {
     await tester.pumpAndSettle();
     final formulaText =
         (tester.widget<Text>(find.byKey(const Key('period_formula_77')))).data ?? '';
-    expect(formulaText, contains('− 200,00 ₽'));
+    expect(formulaText, contains('500,00 ₽ (нач.)'));
+    expect(formulaText, contains('+ 1 000,00 ₽ (начисл.)'));
+    expect(formulaText, contains('− 200,00 ₽ (перер.)'));
+    expect(formulaText, contains('− 0,00 ₽ (опл.)'));
+    expect(RegExp(r'\(нач\.\)').allMatches(formulaText).length, 1);
     expect(formulaText, isNot(contains('− −')));
     expect(formulaText, isNot(contains('− -')));
+    expect(formulaText, isNot(contains('+ −')));
+    expect(formulaText, isNot(contains('+ -')));
 
     // 4. Клик по строке услуги открывает вкладку «По услуге» с предвыбранной услугой
     await tester.ensureVisible(find.byKey(const Key('cashier_service_row_parking')));
@@ -874,5 +880,90 @@ void main() {
     expect(find.text('3 515,00 ₽'), findsOneWidget);
     expect(find.text('Июль 2026 — Декабрь 2026 · Оплата 02.10.2026'), findsOneWidget);
     expect(find.text('6 163,20 ₽'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Monthly tab formula uses (нач.) and (начисл.) without double signs for advance and +/- recalc',
+      (tester) async {
+    final details = CashierDocumentDetails.fromJson({
+      'id': 102,
+      'account_id': 10,
+      'period_date': '2026-06-01',
+      'account': {'id': 10, 'account_number': '00102700010', 'fio': 'Тест'},
+      'services': const [],
+      'summary': const {'debt_start': 0, 'charged': 1030.8, 'paid': 0, 'recalc': 0, 'debt_end': 1030.8},
+      'ledger': const [],
+      'period_history': const [
+        {
+          'id': 101,
+          'doc_id': 101,
+          'period_date': '2026-05-01',
+          'prev_balance': -2360.86,
+          'charged': 1030.80,
+          'recalc': 3391.66,
+          'paid': 2061.60,
+          'balance': 0.0,
+          'is_current': false,
+        },
+        {
+          'id': 102,
+          'doc_id': 102,
+          'period_date': '2026-06-01',
+          'prev_balance': 0.0,
+          'charged': 1030.80,
+          'recalc': -130.80,
+          'paid': -100.0,
+          'balance': 1000.0,
+          'is_current': true,
+        },
+      ],
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: CashierUnifiedHistory(
+              details: details,
+              operationsPage: null,
+              operationsLoading: false,
+              xlsDetails: const [],
+              onLoadOperations: () {},
+              onOpenPeriodDoc: (_) {},
+              onOpenReceipt: ({txGroupId, operationId}) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('history_tab_months')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Май 2026'));
+    await tester.tap(find.text('Июнь 2026'));
+    await tester.pumpAndSettle();
+
+    final mayFormula =
+        (tester.widget<Text>(find.byKey(const Key('period_formula_101')))).data ?? '';
+    expect(
+      mayFormula,
+      'Формула: −2 360,86 ₽ (нач.) + 1 030,80 ₽ (начисл.) + 3 391,66 ₽ (перер.) − 2 061,60 ₽ (опл.) = 0,00 ₽',
+    );
+    expect(RegExp(r'\(нач\.\)').allMatches(mayFormula).length, 1);
+    for (final bad in const ['+ −', '+ -', '− −', '− -']) {
+      expect(mayFormula, isNot(contains(bad)));
+    }
+
+    final junFormula =
+        (tester.widget<Text>(find.byKey(const Key('period_formula_102')))).data ?? '';
+    expect(
+      junFormula,
+      'Формула: 0,00 ₽ (нач.) + 1 030,80 ₽ (начисл.) − 130,80 ₽ (перер.) + 100,00 ₽ (опл.) = 1 000,00 ₽',
+    );
+    for (final bad in const ['+ −', '+ -', '− −', '− -']) {
+      expect(junFormula, isNot(contains(bad)));
+    }
   });
 }
