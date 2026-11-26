@@ -4,6 +4,7 @@ import '../../models/cashier_detail_models.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/money_format.dart';
 import '../../widgets/ios_ui.dart';
+import '../../widgets/isolated_scroll_area.dart';
 
 /// Интерактивная таблица услуг (Desktop >= 720px) / карточки услуг (Mobile < 720px).
 ///
@@ -11,12 +12,16 @@ import '../../widgets/ios_ui.dart';
 /// - бейдж «Доп.» для дополнительных услуг (`isExtra`);
 /// - явную метку «Переплата» вместо отрицательного долга;
 /// - переключатель «Скрыть нулевые (N)»;
-/// - клик по строке услуги → выбор услуги в панели операций / BottomSheet.
+/// - клик по строке услуги → выбор услуги в панели операций / BottomSheet;
+/// - независимый изолированный скролл списка строк на Desktop/Web (`isolateScroll`).
 class CashierServicesTable extends StatefulWidget {
   final List<CashierServiceRow> services;
   final CashierTotals totals;
   final String? selectedServiceKey;
   final ValueChanged<CashierServiceRow>? onServiceTap;
+  final bool isolateScroll;
+  final bool compact;
+  final double? maxRowsHeight;
 
   const CashierServicesTable({
     super.key,
@@ -24,6 +29,9 @@ class CashierServicesTable extends StatefulWidget {
     required this.totals,
     this.selectedServiceKey,
     this.onServiceTap,
+    this.isolateScroll = false,
+    this.compact = false,
+    this.maxRowsHeight,
   });
 
   @override
@@ -32,6 +40,13 @@ class CashierServicesTable extends StatefulWidget {
 
 class _CashierServicesTableState extends State<CashierServicesTable> {
   bool _hideZero = false;
+  final ScrollController _rowsScrollCtrl = ScrollController();
+
+  @override
+  void dispose() {
+    _rowsScrollCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -48,13 +63,16 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
 
     return IosGlassCard(
       key: const Key('cashier_services_table_card'),
-      padding: const EdgeInsets.all(14),
+      padding: EdgeInsets.symmetric(
+        horizontal: widget.compact ? 12 : 14,
+        vertical: widget.compact ? 10 : 14,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Wrap(
             spacing: 10,
-            runSpacing: 8,
+            runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             alignment: WrapAlignment.spaceBetween,
             children: [
@@ -64,18 +82,21 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
                   IosSquircleIcon(
                     icon: Icons.receipt_long_rounded,
                     color: accent,
-                    size: 28,
+                    size: widget.compact ? 24 : 28,
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Flexible(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
+                        Text(
                           'Начисления и долги по услугам',
-                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                          style: TextStyle(
+                            fontSize: widget.compact ? 14 : 15,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                        if (widget.onServiceTap != null)
+                        if (widget.onServiceTap != null && !widget.compact)
                           Text(
                             'Нажмите на услугу для быстрого выбора операции',
                             style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(140)),
@@ -94,11 +115,12 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
                     style: const TextStyle(fontSize: 11.5),
                   ),
                   visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   onSelected: (v) => setState(() => _hideZero = v),
                 ),
             ],
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: widget.compact ? 8 : 12),
           if (visible.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 16),
@@ -140,7 +162,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
     return Column(
       children: [
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          padding: EdgeInsets.symmetric(horizontal: 10, vertical: widget.compact ? 5 : 7),
           decoration: BoxDecoration(
             color: AppTheme.subtleFill(context),
             borderRadius: BorderRadius.circular(10),
@@ -156,11 +178,35 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
             ],
           ),
         ),
-        const SizedBox(height: 4),
-        for (final s in rows) _desktopRow(context, s, cs, accent, green, orange, red),
-        const Divider(height: 16),
+        SizedBox(height: widget.compact ? 2 : 4),
+        if (widget.isolateScroll && widget.maxRowsHeight != null)
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: widget.maxRowsHeight!),
+            child: IsolatedScrollArea(
+              key: const Key('cashier_services_scroll_area'),
+              controller: _rowsScrollCtrl,
+              isolate: true,
+              showScrollbar: true,
+              showFocusOutline: true,
+              borderRadius: BorderRadius.circular(10),
+              builder: (ctx, ctrl, physics) => ListView.builder(
+                key: const Key('cashier_services_list_view'),
+                controller: ctrl,
+                primary: false,
+                shrinkWrap: true,
+                physics: physics,
+                padding: const EdgeInsets.only(right: 8),
+                itemCount: rows.length,
+                itemBuilder: (c, i) =>
+                    _desktopRow(c, rows[i], cs, accent, green, orange, red),
+              ),
+            ),
+          )
+        else
+          for (final s in rows) _desktopRow(context, s, cs, accent, green, orange, red),
+        Divider(height: widget.compact ? 10 : 16),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          padding: EdgeInsets.symmetric(horizontal: 10, vertical: widget.compact ? 2 : 4),
           child: Row(
             children: [
               const Expanded(
@@ -242,8 +288,8 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
       onTap: widget.onServiceTap == null ? null : () => widget.onServiceTap!(s),
       borderRadius: BorderRadius.circular(10),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        margin: const EdgeInsets.symmetric(vertical: 1.5),
+        padding: EdgeInsets.symmetric(horizontal: 10, vertical: widget.compact ? 5 : 8),
+        margin: EdgeInsets.symmetric(vertical: widget.compact ? 1.0 : 1.5),
         decoration: BoxDecoration(
           color: isSelected ? accent.withAlpha(22) : Colors.transparent,
           borderRadius: BorderRadius.circular(10),

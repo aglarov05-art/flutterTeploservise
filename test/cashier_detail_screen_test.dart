@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -602,6 +603,214 @@ void main() {
     final recalcField =
         tester.widget<TextField>(find.byKey(const Key('cashier_recalc_amount_field')));
     expect(recalcField.decoration?.errorText, contains('отличаться от 0'));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
+
+  testWidgets(
+      'Desktop (>=960px): scroll isolation prevents history wheel scroll from moving services table or outer parent',
+      (tester) async {
+    // 1. Стандартный Desktop (1280×900 >= 720px): фиксированная левая колонка без внешнего скролла.
+    // 2. Низкое Desktop-окно (1280×640 < 720px): внешний скролл есть, но PointerScrollEvent
+    //    в конце списка «События» и в пустом «Журнале кассира (0)» не меняет offset родителя (== 0.0).
+    Map<String, dynamic> detailsWithManyEvents() {
+      final base = _sampleDetails(isLatestPeriod: true);
+      base['ledger'] = [
+        for (int i = 1; i <= 20; i++)
+          {
+            'kind': i.isEven ? 'payment' : 'charge',
+            'date': '2026-09-${i.toString().padLeft(2, '0')}',
+            'label': i.isEven ? 'Оплата #$i' : 'Начисление #$i',
+            'detail': 'Тестовая строка выписки №$i для проверки прокрутки',
+            'amount': i.isEven ? -100.0 : 200.0,
+            'balance_after': 1000.0 + i * 50.0,
+            'doc_id': 77,
+            'period_date': '2026-09-01',
+            'period_label': 'Сентябрь 2026',
+          },
+      ];
+      return base;
+    }
+
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+
+    Future<void> pumpAtSize(Size size, {bool isLatestPeriod = true}) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+
+      final adapter = _MockAdapter();
+      adapter.handlers['GET /payment-documents/77/details'] = (_) {
+        final d = detailsWithManyEvents();
+        d['is_latest_period'] = isLatestPeriod;
+        return d;
+      };
+      adapter.handlers['GET /import/xls-details/12'] = (_) => [];
+      adapter.handlers['GET /payment-documents/77/operations'] = (_) => {
+            'doc_id': 77,
+            'count': 0,
+            'total': 0,
+            'limit': 200,
+            'offset': 0,
+            'truncated': false,
+            'operations': <Map<String, dynamic>>[],
+          };
+      final dio = Dio(BaseOptions(baseUrl: ''))..httpClientAdapter = adapter;
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          dioProvider.overrideWithValue(dio),
+          isOfflineProvider.overrideWithValue(false),
+          outboxActorScopeProvider.overrideWithValue(
+            const OutboxActorScope(organizationId: 1, userId: 1),
+          ),
+          outboxSyncActivityProvider.overrideWith(
+            (_) => const Stream<OutboxSyncActivity>.empty(),
+          ),
+          permissionStateProvider.overrideWith(
+            () => _StubPermNotifier(const PermissionSnapshot(
+              isLoaded: true,
+              permissions: {
+                PermissionKey.accountRead: true,
+                PermissionKey.accountCreate: true,
+                PermissionKey.accountUpdate: true,
+              },
+            )),
+          ),
+        ],
+        child: const MaterialApp(home: CashierDetailScreen(docId: 77)),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    addTearDown(tester.view.reset);
+
+    // ── Кейс A: стандартный экран 1280×900 (без внешнего родительского скролла) ──
+    await pumpAtSize(const Size(1280, 900));
+    expect(find.byKey(const Key('cashier_fixed_left_column')), findsOneWidget);
+    expect(find.byKey(const Key('cashier_left_outer_scroll')), findsNothing);
+
+    final servicesCardFinder = find.byKey(const Key('cashier_services_table_card'));
+    final initialServicesTop = tester.getTopLeft(servicesCardFinder).dy;
+
+    final ledgerListFinder = find.byKey(const Key('history_ledger_list'));
+    expect(ledgerListFinder, findsOneWidget);
+    final ledgerCenter = tester.getCenter(ledgerListFinder);
+    final ledgerListWidget = tester.widget<ListView>(ledgerListFinder);
+    final ledgerCtrl = ledgerListWidget.controller!;
+    expect(ledgerCtrl.position.maxScrollExtent, greaterThan(0));
+
+    // Прокручиваем колесом мыши до самого конца и сверх края вниз, затем обратно вверх.
+    final pointer = TestPointer(1, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(pointer.hover(ledgerCenter));
+    await tester.pump();
+    for (int i = 0; i < 12; i++) {
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, 400)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+
+    // Список истории дошёл до самого низа, а таблица услуг осталась строго на месте!
+    expect(
+      ledgerCtrl.offset,
+      closeTo(ledgerCtrl.position.maxScrollExtent, 1.0),
+    );
+    expect(
+      tester.getTopLeft(servicesCardFinder).dy,
+      closeTo(initialServicesTop, 0.1),
+    );
+
+    // ── Кейс A2: граница 1280×720 — 0 RenderFlex overflow (и с обычной шапкой, и с архивным баннером) ──
+    await pumpAtSize(const Size(1280, 720), isLatestPeriod: true);
+    expect(find.byKey(const Key('cashier_fixed_left_column')), findsOneWidget);
+    await pumpAtSize(const Size(1280, 720), isLatestPeriod: false);
+    expect(find.byKey(const Key('cashier_archived_period_banner')), findsOneWidget);
+
+    // ── Кейс B: низкое окно 1280×640 (внешний SingleChildScrollView левой колонки есть!) ──
+    await pumpAtSize(const Size(1280, 640));
+    final outerScrollFinder = find.byKey(const Key('cashier_left_outer_scroll'));
+    expect(outerScrollFinder, findsOneWidget);
+    final outerCtrl =
+        tester.widget<SingleChildScrollView>(outerScrollFinder).controller!;
+    expect(outerCtrl.offset, equals(0.0));
+    expect(outerCtrl.position.maxScrollExtent, greaterThan(220.0));
+
+    // Прокручиваем родительский скролл в середину (200.0), чтобы история вошла
+    // в видимую область И у родителя был свободный ход как вверх, так и вниз.
+    const pinnedOuterOffset = 200.0;
+    outerCtrl.jumpTo(pinnedOuterOffset);
+    await tester.pumpAndSettle();
+    expect(outerCtrl.offset, closeTo(pinnedOuterOffset, 0.1));
+
+    final lowServicesTop = tester.getTopLeft(servicesCardFinder).dy;
+    final lowLedgerFinder = find.byKey(const Key('history_ledger_list'));
+    final lowLedgerCtrl = tester.widget<ListView>(lowLedgerFinder).controller!;
+    final lowLedgerRect = tester.getRect(lowLedgerFinder);
+    final visiblePointInHistory = Offset(
+      lowLedgerRect.center.dx,
+      (lowLedgerRect.top + 24).clamp(60.0, 620.0),
+    );
+    expect(visiblePointInHistory.dy, lessThan(640));
+
+    final lowPointer = TestPointer(2, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(lowPointer.hover(visiblePointInHistory));
+    await tester.pump();
+
+    // Крутим колесо вниз далеко за maxScrollExtent внутреннего списка!
+    for (int i = 0; i < 14; i++) {
+      await tester.sendEventToBinding(lowPointer.scroll(const Offset(0, 450)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+
+    // Внутренний список докрутился до конца, а внешний родитель НЕ сдвинулся!
+    expect(
+      lowLedgerCtrl.offset,
+      closeTo(lowLedgerCtrl.position.maxScrollExtent, 1.0),
+    );
+    expect(outerCtrl.offset, closeTo(pinnedOuterOffset, 0.01));
+    expect(
+      tester.getTopLeft(servicesCardFinder).dy,
+      closeTo(lowServicesTop, 0.1),
+    );
+
+    // Крутим колесо обратно далеко вверх за minScrollExtent (0.0) -> родитель всё равно не сдвинулся!
+    for (int i = 0; i < 14; i++) {
+      await tester.sendEventToBinding(lowPointer.scroll(const Offset(0, -450)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(lowLedgerCtrl.offset, equals(0.0));
+    expect(outerCtrl.offset, closeTo(pinnedOuterOffset, 0.01));
+
+    // Переключаемся на пустую вкладку «Журнал кассира (0)» и крутим колесо вниз и вверх:
+    // даже пустой список не пропускает скролл во внешний SingleChildScrollView!
+    await tester.tap(find.byKey(const Key('history_tab_journal')));
+    await tester.pumpAndSettle();
+    final outerOffsetOnJournal = outerCtrl.offset;
+    final emptyJournalFinder = find.byKey(const Key('history_journal_list'));
+    expect(emptyJournalFinder, findsOneWidget);
+    final emptyJournalRect = tester.getRect(emptyJournalFinder);
+    final emptyPoint = Offset(
+      emptyJournalRect.center.dx,
+      (emptyJournalRect.top + 16).clamp(60.0, 620.0),
+    );
+    await tester.sendEventToBinding(lowPointer.hover(emptyPoint));
+    await tester.pump();
+    for (int i = 0; i < 5; i++) {
+      await tester.sendEventToBinding(lowPointer.scroll(const Offset(0, 300)));
+      await tester.pump();
+    }
+    for (int i = 0; i < 5; i++) {
+      await tester.sendEventToBinding(lowPointer.scroll(const Offset(0, -300)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(outerCtrl.offset, closeTo(outerOffsetOnJournal, 0.01));
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(Duration.zero);

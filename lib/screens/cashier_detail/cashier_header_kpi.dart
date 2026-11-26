@@ -11,6 +11,7 @@ import '../../widgets/review_common_widgets.dart';
 class CashierHeaderKpi extends StatelessWidget {
   final CashierDocumentDetails details;
   final bool isWide;
+  final bool compact;
   final double pendingPaidSum;
   final VoidCallback? onOpenLatestPeriod;
   final VoidCallback? onOpenPenalties;
@@ -19,6 +20,7 @@ class CashierHeaderKpi extends StatelessWidget {
     super.key,
     required this.details,
     required this.isWide,
+    this.compact = false,
     this.pendingPaidSum = 0.0,
     this.onOpenLatestPeriod,
     this.onOpenPenalties,
@@ -68,17 +70,20 @@ class CashierHeaderKpi extends StatelessWidget {
         if (!details.isLatestPeriod) ...[
           Container(
             key: const Key('cashier_archived_period_banner'),
-            margin: const EdgeInsets.only(bottom: 10),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            margin: EdgeInsets.only(bottom: compact ? 6 : 10),
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 12 : 14,
+              vertical: compact ? 7 : 10,
+            ),
             decoration: BoxDecoration(
               color: orange.withAlpha(26),
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(14),
               border: Border.all(color: orange.withAlpha(120)),
             ),
             child: Row(
               children: [
-                Icon(Icons.history_toggle_off_rounded, color: orange, size: 20),
-                const SizedBox(width: 10),
+                Icon(Icons.history_toggle_off_rounded, color: orange, size: compact ? 18 : 20),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -86,7 +91,7 @@ class CashierHeaderKpi extends StatelessWidget {
                       Text(
                         'Архивный период (${formatPeriodRu(details.periodDate)})',
                         style: TextStyle(
-                          fontSize: 13,
+                          fontSize: compact ? 12.5 : 13,
                           fontWeight: FontWeight.w700,
                           color: orange,
                         ),
@@ -94,7 +99,9 @@ class CashierHeaderKpi extends StatelessWidget {
                       Text(
                         'Актуальный документ: ${formatPeriodRu(details.latestPeriodDate)}. '
                         'Изменения каскадом обновят будущие месяцы.',
-                        style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(200)),
+                        maxLines: compact ? 1 : 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(200)),
                       ),
                     ],
                   ),
@@ -120,7 +127,10 @@ class CashierHeaderKpi extends StatelessWidget {
         // ── Основная карточка ЛС + Главный бейдж сальдо ──
         IosGlassCard(
           tintColor: accent,
-          padding: EdgeInsets.all(isWide ? 18 : 14),
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 14 : (isWide ? 18 : 14),
+            vertical: compact ? 10 : (isWide ? 18 : 14),
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -129,7 +139,7 @@ class CashierHeaderKpi extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(child: _accountMeta(context, theme, statusBadge)),
-                    const SizedBox(width: 20),
+                    SizedBox(width: compact ? 14 : 20),
                     _mainBalanceCard(context, totals.debtEnd, balanceColor, isOverpaid),
                   ],
                 )
@@ -138,7 +148,7 @@ class CashierHeaderKpi extends StatelessWidget {
                 const SizedBox(height: 12),
                 _mainBalanceCard(context, totals.debtEnd, balanceColor, isOverpaid),
               ],
-              const SizedBox(height: 14),
+              SizedBox(height: compact ? 8 : 14),
 
               // ── 4 KPI-плитки ──
               LayoutBuilder(builder: (ctx, box) {
@@ -188,10 +198,10 @@ class CashierHeaderKpi extends StatelessWidget {
               if (details.penaltiesSummary.count > 0 ||
                   details.advance.available > 0.005 ||
                   details.advance.appliedNow > 0.005) ...[
-                const SizedBox(height: 10),
+                SizedBox(height: compact ? 6 : 10),
                 Wrap(
                   spacing: 8,
-                  runSpacing: 6,
+                  runSpacing: compact ? 4 : 6,
                   children: [
                     if (details.penaltiesSummary.count > 0)
                       InkWell(
@@ -199,7 +209,10 @@ class CashierHeaderKpi extends StatelessWidget {
                         onTap: onOpenPenalties,
                         borderRadius: BorderRadius.circular(12),
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: compact ? 4 : 6,
+                          ),
                           decoration: BoxDecoration(
                             color: orange.withAlpha(24),
                             borderRadius: BorderRadius.circular(12),
@@ -328,35 +341,43 @@ class CashierHeaderKpi extends StatelessWidget {
               ),
           ],
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: compact ? 4 : 8),
         Text(
           details.fio?.isNotEmpty == true ? details.fio! : 'Абонент не указан',
           style: theme.textTheme.titleLarge?.copyWith(
             fontWeight: FontWeight.w700,
-            fontSize: 19,
+            fontSize: compact ? 16.5 : 19,
             letterSpacing: -0.3,
           ),
-          maxLines: 2,
+          maxLines: compact ? 1 : 2,
           overflow: TextOverflow.ellipsis,
         ),
-        const SizedBox(height: 6),
+        SizedBox(height: compact ? 3 : 6),
         Wrap(
-          spacing: 14,
-          runSpacing: 4,
+          spacing: 12,
+          runSpacing: 3,
           children: [
             _metaItem(cs, Icons.credit_card_rounded, 'Л/С ${details.accountNumber ?? '—'}'),
             if (details.area != null)
               _metaItem(cs, Icons.square_foot_rounded, '${details.area} м²'),
             if (details.roomsCount != null)
               _metaItem(cs, Icons.meeting_room_rounded, 'Комнат: ${details.roomsCount}'),
+            if (compact)
+              _metaItem(
+                cs,
+                Icons.location_on_rounded,
+                details.address ?? details.locationName ?? '—',
+              ),
           ],
         ),
-        const SizedBox(height: 4),
-        _metaItem(
-          cs,
-          Icons.location_on_rounded,
-          details.address ?? details.locationName ?? '—',
-        ),
+        if (!compact) ...[
+          const SizedBox(height: 4),
+          _metaItem(
+            cs,
+            Icons.location_on_rounded,
+            details.address ?? details.locationName ?? '—',
+          ),
+        ],
         if (details.cadastralNumber != null && details.cadastralNumber!.isNotEmpty) ...[
           const SizedBox(height: 3),
           _metaItem(cs, Icons.pin_rounded, 'Кадастр: ${details.cadastralNumber}'),
@@ -369,12 +390,14 @@ class CashierHeaderKpi extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 14, color: cs.onSurface.withAlpha(140)),
-        const SizedBox(width: 5),
+        Icon(icon, size: compact ? 13 : 14, color: cs.onSurface.withAlpha(140)),
+        const SizedBox(width: 4),
         Flexible(
           child: Text(
             text,
-            style: TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(215)),
+            maxLines: compact ? 1 : 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: compact ? 12 : 13, color: cs.onSurface.withAlpha(215)),
           ),
         ),
       ],
@@ -394,37 +417,40 @@ class CashierHeaderKpi extends StatelessWidget {
 
     return IosGlassCard(
       tintColor: color,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      borderRadius: 16,
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 12 : 16,
+        vertical: compact ? 7 : 12,
+      ),
+      borderRadius: 14,
       child: Column(
         crossAxisAlignment: isWide ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         children: [
           Text(
             isOverpaid ? 'Переплата (аванс)' : 'Итого к оплате',
             style: TextStyle(
-              fontSize: 12,
+              fontSize: compact ? 11 : 12,
               fontWeight: FontWeight.w600,
               color: color.withAlpha(220),
             ),
           ),
-          const SizedBox(height: 3),
+          SizedBox(height: compact ? 1 : 3),
           Text(
             displayText,
             key: const Key('cashier_debt_badge_amount'),
             style: TextStyle(
-              fontSize: isWide ? 25 : 22,
+              fontSize: compact ? 20 : (isWide ? 25 : 22),
               fontWeight: FontWeight.w800,
               color: color,
               letterSpacing: -0.4,
             ),
           ),
           if (pendingPaidSum > 0.001) ...[
-            const SizedBox(height: 4),
+            const SizedBox(height: 3),
             Text(
               '(с учётом ${formatLegacyCompactNum(pendingPaidSum)} ₽ в очереди отправки)',
               key: const Key('cashier_debt_pending_note'),
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 11,
                 fontWeight: FontWeight.w600,
                 color: orange,
               ),
@@ -445,10 +471,13 @@ class CashierHeaderKpi extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return Container(
       width: width,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 8 : 10,
+        vertical: compact ? 5 : 8,
+      ),
       decoration: BoxDecoration(
         color: cs.surface.withAlpha(210),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(10),
         border: Border.all(color: AppTheme.glassBorder(context)),
       ),
       child: Column(
@@ -458,11 +487,11 @@ class CashierHeaderKpi extends StatelessWidget {
             label,
             style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(140)),
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: 1),
           Text(
             value,
             style: TextStyle(
-              fontSize: 13.5,
+              fontSize: compact ? 12.5 : 13.5,
               fontWeight: FontWeight.w700,
               color: color,
             ),

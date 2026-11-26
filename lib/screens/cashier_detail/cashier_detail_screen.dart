@@ -17,6 +17,7 @@ import '../../utils/error_message_mapper.dart';
 import '../../utils/money_format.dart';
 import '../../utils/network_errors.dart';
 import '../../widgets/ios_ui.dart';
+import '../../widgets/isolated_scroll_area.dart';
 import '../../widgets/resilient_ui.dart';
 import '../../widgets/sync_center_sheet.dart';
 import '../cashier_help_screen.dart';
@@ -63,6 +64,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   CashierPanelMode _desktopPanelMode = CashierPanelMode.pay;
   CashierPaySubMode _desktopPaySubMode = CashierPaySubMode.smart;
 
+  final ScrollController _leftOuterScrollCtrl = ScrollController();
+  final ScrollController _rightPanelScrollCtrl = ScrollController();
+
   ProviderSubscription<AsyncValue<OutboxSyncActivity>>? _outboxSyncSub;
 
   @override
@@ -83,6 +87,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   @override
   void dispose() {
     _outboxSyncSub?.close();
+    _leftOuterScrollCtrl.dispose();
+    _rightPanelScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -560,6 +566,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                     pendingPaidSum,
                     isSplit: isSplit,
                     isWideHeader: isWideHeader,
+                    viewportHeight: constraints.maxHeight,
                     canCreate: canCreate,
                     canUpdate: canUpdate,
                   ),
@@ -584,6 +591,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     double pendingPaidSum, {
     required bool isSplit,
     required bool isWideHeader,
+    required double viewportHeight,
     required bool canCreate,
     required bool canUpdate,
   }) {
@@ -593,52 +601,64 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     final pendingCard =
         pendingOps.isNotEmpty ? _buildPendingOutboxCard(context, pendingOps) : null;
 
-    final leftColumn = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],
-        if (pendingCard != null) ...[pendingCard, const SizedBox(height: 10)],
-        CashierHeaderKpi(
+    void handleServiceTap(CashierServiceRow row) {
+      setState(() {
+        _selectedServiceKey = row.key;
+        _desktopPanelMode = CashierPanelMode.pay;
+        _desktopPaySubMode = CashierPaySubMode.byService;
+      });
+      if (!isSplit) {
+        _openMobileOperationSheet(
+          effectiveDetails: effectiveDetails,
+          canCreate: canCreate,
+          canUpdate: canUpdate,
+          mode: CashierPanelMode.pay,
+          paySubMode: CashierPaySubMode.byService,
+          serviceKey: row.key,
+        );
+      }
+    }
+
+    Widget buildHeaderKpi({bool compact = false}) => CashierHeaderKpi(
           details: effectiveDetails,
           isWide: isWideHeader,
+          compact: compact,
           pendingPaidSum: pendingPaidSum,
           onOpenLatestPeriod: effectiveDetails.isLatestPeriod
               ? null
               : () => _openPeriodDoc(effectiveDetails.latestDocId),
           onOpenPenalties: _openGisExtras,
-        ),
-        const SizedBox(height: 12),
+        );
+
+    Widget buildServicesTable({
+      required bool isolateScroll,
+      bool compact = false,
+      double? maxRowsHeight,
+    }) =>
         CashierServicesTable(
           services: effectiveDetails.services,
           totals: effectiveDetails.totals,
           selectedServiceKey: _selectedServiceKey,
-          onServiceTap: (canCreate || canUpdate)
-              ? (row) {
-                  setState(() {
-                    _selectedServiceKey = row.key;
-                    _desktopPanelMode = CashierPanelMode.pay;
-                    _desktopPaySubMode = CashierPaySubMode.byService;
-                  });
-                  if (!isSplit) {
-                    _openMobileOperationSheet(
-                      effectiveDetails: effectiveDetails,
-                      canCreate: canCreate,
-                      canUpdate: canUpdate,
-                      mode: CashierPanelMode.pay,
-                      paySubMode: CashierPaySubMode.byService,
-                      serviceKey: row.key,
-                    );
-                  }
-                }
-              : null,
-        ),
-        const SizedBox(height: 12),
+          isolateScroll: isolateScroll,
+          compact: compact,
+          maxRowsHeight: maxRowsHeight,
+          onServiceTap: (canCreate || canUpdate) ? handleServiceTap : null,
+        );
+
+    Widget buildUnifiedHistory({
+      required bool isolateScroll,
+      required bool fillHeight,
+      double maxListHeight = 460.0,
+    }) =>
         CashierUnifiedHistory(
           details: effectiveDetails,
           operationsPage: _operationsPage,
           operationsLoading: _operationsLoading,
           operationsError: _operationsError,
           xlsDetails: _xlsDetails,
+          isolateScroll: isolateScroll,
+          fillHeight: fillHeight,
+          maxListHeight: maxListHeight,
           onLoadOperations: () => _loadOperations(),
           onLoadMoreOperations: (_operationsPage?.truncated == true)
               ? () => _loadOperations(
@@ -647,89 +667,203 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
               : null,
           onOpenPeriodDoc: _openPeriodDoc,
           onOpenReceipt: _openReceiptDialog,
-        ),
-        const SizedBox(height: 24),
-      ],
-    );
+        );
 
     if (isSplit) {
-      return RefreshIndicator(
-        onRefresh: () => _loadDetails(),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-          child: Row(
-            key: const Key('cashier_split_view'),
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: SingleChildScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  child: leftColumn,
-                ),
+      // На стандартных экранах (height >= 720px) убираем общий внешний скролл
+      // левой колонки: верх (шапка/KPI + ограниченная таблица услуг) фиксирован,
+      // а «Финансовая история и журнал» занимает Expanded со своим ListView.
+      // На низких окнах (< 720px) остаётся внешний скролл левой колонки, но оба
+      // внутренних блока изолированы через IsolatedScrollArea и не отдают скролл.
+      final hasTopBanners = freshnessCard != null ||
+          pendingCard != null ||
+          !effectiveDetails.isLatestPeriod;
+      final useFixedLeftSplit = viewportHeight >= (hasTopBanners ? 780.0 : 720.0);
+      final sectionGap = viewportHeight >= 820 ? 12.0 : 8.0;
+      final servicesMaxRowsHeight = viewportHeight >= 860
+          ? 220.0
+          : (viewportHeight >= 780
+              ? 165.0
+              : 120.0);
+
+      final Widget leftPane;
+      if (useFixedLeftSplit) {
+        leftPane = Column(
+          key: const Key('cashier_fixed_left_column'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (freshnessCard != null) ...[
+              freshnessCard,
+              SizedBox(height: sectionGap),
+            ],
+            if (pendingCard != null) ...[
+              pendingCard,
+              SizedBox(height: sectionGap),
+            ],
+            buildHeaderKpi(compact: true),
+            SizedBox(height: sectionGap),
+            buildServicesTable(
+              isolateScroll: true,
+              compact: true,
+              maxRowsHeight: servicesMaxRowsHeight,
+            ),
+            SizedBox(height: sectionGap),
+            Expanded(
+              child: buildUnifiedHistory(
+                isolateScroll: true,
+                fillHeight: true,
               ),
-              const SizedBox(width: 18),
-              SizedBox(
-                width: 440,
-                child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (canCreate)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: OutlinedButton.icon(
-                                  onPressed: () => setState(() {
-                                    _desktopPanelMode = CashierPanelMode.pay;
-                                    _desktopPaySubMode = CashierPaySubMode.byService;
-                                  }),
-                                  icon: const Icon(Icons.list_alt_rounded, size: 16),
-                                  label: const Text('Оплата по услуге'),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              OutlinedButton.icon(
-                                onPressed: _openReceiptDialog,
-                                icon: const Icon(Icons.receipt_long_rounded, size: 16),
-                                label: const Text('Выдать чек'),
-                              ),
-                            ],
+            ),
+          ],
+        );
+      } else {
+        leftPane = Scrollbar(
+          controller: _leftOuterScrollCtrl,
+          thumbVisibility: true,
+          interactive: true,
+          child: SingleChildScrollView(
+            key: const Key('cashier_left_outer_scroll'),
+            controller: _leftOuterScrollCtrl,
+            primary: false,
+            physics: const ClampingScrollPhysics(),
+            padding: const EdgeInsets.only(right: 10, bottom: 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (freshnessCard != null) ...[
+                  freshnessCard,
+                  const SizedBox(height: 10),
+                ],
+                if (pendingCard != null) ...[
+                  pendingCard,
+                  const SizedBox(height: 10),
+                ],
+                buildHeaderKpi(compact: true),
+                const SizedBox(height: 10),
+                buildServicesTable(
+                  isolateScroll: true,
+                  compact: true,
+                  maxRowsHeight: 160.0,
+                ),
+                const SizedBox(height: 10),
+                buildUnifiedHistory(
+                  isolateScroll: true,
+                  fillHeight: false,
+                  maxListHeight: 340.0,
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+
+      final rightPane = SizedBox(
+        width: 440,
+        child: IsolatedScrollArea(
+          key: const Key('cashier_right_panel_scroll_area'),
+          controller: _rightPanelScrollCtrl,
+          isolate: true,
+          showScrollbar: true,
+          showFocusOutline: true,
+          borderRadius: BorderRadius.circular(16),
+          builder: (ctx, ctrl, physics) => SingleChildScrollView(
+            key: const Key('cashier_right_panel_scroll'),
+            controller: ctrl,
+            primary: false,
+            physics: physics,
+            padding: const EdgeInsets.only(right: 10, bottom: 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (canCreate)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => setState(() {
+                              _desktopPanelMode = CashierPanelMode.pay;
+                              _desktopPaySubMode = CashierPaySubMode.byService;
+                            }),
+                            icon: const Icon(Icons.list_alt_rounded, size: 16),
+                            label: const Text('Оплата по услуге'),
                           ),
                         ),
-                      CashierOperationPanel(
-                        key: ValueKey(
-                          'desktop_panel_${_desktopPanelMode.name}_${_desktopPaySubMode.name}_$_selectedServiceKey',
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          onPressed: _openReceiptDialog,
+                          icon: const Icon(Icons.receipt_long_rounded, size: 16),
+                          label: const Text('Выдать чек'),
                         ),
-                        details: effectiveDetails,
-                        initialMode: _desktopPanelMode,
-                        initialPaySubMode: _desktopPaySubMode,
-                        selectedServiceKey: _selectedServiceKey,
-                        canCreate: canCreate,
-                        canUpdate: canUpdate,
-                        onOperationSuccess: () {
-                          _loadDetails(silent: true);
-                          _loadOperations();
-                        },
-                        onOpenReceipt: _openReceiptDialog,
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
+                CashierOperationPanel(
+                  key: ValueKey(
+                    'desktop_panel_${_desktopPanelMode.name}_${_desktopPaySubMode.name}_$_selectedServiceKey',
+                  ),
+                  details: effectiveDetails,
+                  initialMode: _desktopPanelMode,
+                  initialPaySubMode: _desktopPaySubMode,
+                  selectedServiceKey: _selectedServiceKey,
+                  canCreate: canCreate,
+                  canUpdate: canUpdate,
+                  onOperationSuccess: () {
+                    _loadDetails(silent: true);
+                    _loadOperations();
+                  },
+                  onOpenReceipt: _openReceiptDialog,
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
+        ),
+      );
+
+      return Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: 20,
+          vertical: viewportHeight >= 820 ? 14 : 10,
+        ),
+        child: Row(
+          key: const Key('cashier_split_view'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(child: leftPane),
+            const SizedBox(width: 18),
+            rightPane,
+          ],
         ),
       );
     }
 
+    // Мобильная версия (< 960px): единый естественный тач-скролл без застревания
+    // пальца в маленьких вложенных окнах.
     return RefreshIndicator(
       onRefresh: () => _loadDetails(),
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(12),
-        child: leftColumn,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (freshnessCard != null) ...[
+              freshnessCard,
+              const SizedBox(height: 10),
+            ],
+            if (pendingCard != null) ...[
+              pendingCard,
+              const SizedBox(height: 10),
+            ],
+            buildHeaderKpi(),
+            const SizedBox(height: 12),
+            buildServicesTable(isolateScroll: false),
+            const SizedBox(height: 12),
+            buildUnifiedHistory(isolateScroll: false, fillHeight: false),
+            const SizedBox(height: 24),
+          ],
+        ),
       ),
     );
   }
