@@ -2,7 +2,8 @@ import 'package:flutter/material.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 
-/// Экран-инструкция для кассира
+/// Актуальная инструкция кассира (Карточка документа, предпросмотр «Было → Стало»,
+/// 7 форматов печати чеков с выбором сектора, массовые квитанции N-up 1/2/4/6/8 и офлайн).
 class CashierHelpScreen extends StatelessWidget {
   const CashierHelpScreen({super.key});
 
@@ -27,64 +28,64 @@ class CashierHelpScreen extends StatelessWidget {
               const IosSectionHeader('Руководство по разделам'),
               _section(
                 context,
-                Icons.calendar_month_rounded,
-                'Как начать работу с новым месяцем',
-                AppTheme.systemIndigo,
-                _startMonth(context),
-              ),
-              _section(
-                context,
                 Icons.payments_rounded,
-                'Как внести оплату',
+                'Приём оплаты (Одной суммой / По услуге / Вручную)',
                 green,
                 _paymentInstructions(context),
               ),
               _section(
                 context,
-                Icons.autorenew_rounded,
-                'Как сделать авто-оплату',
-                AppTheme.systemMint,
-                _autoPayInstructions(context),
-              ),
-              _section(
-                context,
-                Icons.calculate_rounded,
-                'Как сделать перерасчёт',
+                Icons.compare_arrows_rounded,
+                'Предпросмотр «Было → Стало» и архивные периоды',
                 accent,
-                _recalcInstructions(context),
+                _previewInstructions(context),
               ),
               _section(
                 context,
                 Icons.receipt_long_rounded,
-                'Как начислить вручную',
-                orange,
-                _chargeInstructions(context),
+                'Печать чеков: 7 шаблонов, сектора А4 и принтер',
+                AppTheme.systemMint,
+                _receiptPrintingInstructions(context),
               ),
               _section(
                 context,
-                Icons.edit_note_rounded,
-                'Как скорректировать значение',
+                Icons.grid_view_rounded,
+                'Массовые квитанции (1 / 2 / 4 / 6 / 8 на лист А4)',
+                AppTheme.systemIndigo,
+                _batchReceiptsInstructions(context),
+              ),
+              _section(
+                context,
+                Icons.tune_rounded,
+                'Перерасчёт, начисление и корректировка',
                 orange,
-                _correctionInstructions(context),
+                _adjustmentsInstructions(context),
               ),
               _section(
                 context,
                 Icons.undo_rounded,
-                'Как отменить действие',
+                'Отмена (Undo) и восстановление (Redo)',
                 AppTheme.systemIndigo,
                 _undoInstructions(context),
               ),
               _section(
                 context,
-                Icons.history_rounded,
-                'Как посмотреть историю',
+                Icons.timeline_rounded,
+                'Единая история: События, По месяцам и Журнал кассира',
                 AppTheme.systemPurple,
                 _historyInstructions(context),
               ),
               _section(
                 context,
+                Icons.cloud_off_rounded,
+                'Офлайн-работа и очередь отправки',
+                orange,
+                _offlineInstructions(context),
+              ),
+              _section(
+                context,
                 Icons.warning_amber_rounded,
-                'Важные правила',
+                'Важные правила безопасности',
                 red,
                 _rules(context),
               ),
@@ -115,7 +116,7 @@ class CashierHelpScreen extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Добро пожаловать!',
+                  'Рабочее место кассира',
                   style: TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.w700,
@@ -125,9 +126,10 @@ class CashierHelpScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Это рабочее место кассира для работы с платёжными документами жильцов. '
-                  'Здесь вы можете вносить оплату, делать перерасчёты и начисления, '
-                  'а также закрывать отчётные периоды.',
+                  'На широком экране карточка документа разделена на две колонки: '
+                  'слева данные ЛС, таблица услуг и история, справа — панель операций с '
+                  'мгновенным предпросмотром «Было → Стало». На телефоне панель открывается '
+                  'снизу по нажатию на кнопку или на любую строку услуги.',
                   style: TextStyle(
                     fontSize: 13.5,
                     height: 1.45,
@@ -163,9 +165,8 @@ class CashierHelpScreen extends StatelessWidget {
             title,
             style: TextStyle(
               fontWeight: FontWeight.w600,
-              fontSize: 15,
+              fontSize: 14.5,
               color: cs.onSurface,
-              letterSpacing: -0.15,
             ),
           ),
           children: children,
@@ -174,188 +175,91 @@ class CashierHelpScreen extends StatelessWidget {
     );
   }
 
-  // ═══ Контент секций ═══
-
-  List<Widget> _startMonth(BuildContext context) => [
-        _step(context, '1', 'Откройте раздел «Платёжные документы» в нижнем меню.'),
-        _step(context, '2', 'Убедитесь, что документы за прошлый месяц введены корректно (все оплаты разнесены).'),
-        _step(context, '3', 'Зайдите в «Настройки» → «Закрытие периода» (или попросите администратора).'),
-        _step(context, '4', 'Укажите прошедший месяц и нажмите «Закрыть период».'),
-        _step(context, '5', 'Система автоматически создаст документы на следующий месяц, перенеся долги.'),
-        _note(context, 'Закрытие периода можно сделать только один раз. Если документы на новый месяц уже есть — они не будут дублироваться.'),
-      ];
-
   List<Widget> _paymentInstructions(BuildContext context) => [
-        _step(context, '1', 'Найдите жильца в списке по фамилии, адресу или номеру лицевого счёта.'),
-        _step(context, '2', 'Нажмите на строку — откроется карточка документа.'),
-        _step(context, '3', 'Нажмите кнопку «Оплата».'),
-        _step(context, '4', 'Введите суммы оплаты по каждой услуге отдельно:'),
-        _indent(context, '• Отопление\n• Горячая вода\n• Техобслуживание\n• ТБО\n• ОДН Электричество\n• ОДН Вода'),
-        _step(context, '5', 'Необязательно заполнять все поля — введите только те услуги, за которые платит жилец.'),
-        _step(context, '6', 'Нажмите «Оплатить». Долг пересчитается автоматически.'),
-        _note(context, 'Суммы оплаты ДОБАВЛЯЮТСЯ к уже введённым. Нельзя ввести отрицательную оплату — для этого используйте Корректировку.'),
+        _step(context, '1', 'Одной суммой (по умолчанию): введите общую сумму от жильца — система пропорционально разнесёт её по услугам до копейки (методом Гамильтона).'),
+        _step(context, '2', 'Переплата: по умолчанию остаток сверх долга зачисляется в аванс на следующий месяц. При необходимости включите переключатель «Ограничить суммой долга».'),
+        _step(context, '3', 'По услуге: нажмите на нужную строку в таблице услуг или выберите вкладку «По услуге» для целевой оплаты.'),
+        _step(context, '4', 'Вручную: укажите точные суммы по каждой услуге (включая дополнительные услуги с бейджем «Доп.»).'),
+        _note(context, 'Сразу после проведения оплаты в уведомлении появляется кнопка «Чек» для печати чека именно по этой операции.'),
       ];
 
-  List<Widget> _autoPayInstructions(BuildContext context) => [
-        _step(context, '1', 'Нажмите «Авто-оплата» на карточке документа.'),
-        _step(context, '2', 'Введите ОБЩУЮ сумму, которую жилец принёс в кассу (например, 3000 ₽).'),
-        _step(context, '3', 'Нажмите «Оплатить».'),
-        _step(context, '4', 'Система сама распределит сумму пропорционально долгам по каждой услуге.'),
-        _example(
-          context,
-          'Пример: долг 20 650 ₽\n'
-          '  Отопление 11 420₽ (55%) → 1 650₽\n'
-          '  ГВС 5 800₽ (28%)        → 840₽\n'
-          '  ТО 2 500₽ (12%)         → 360₽\n'
-          '  ... и т.д.',
-        ),
-        _note(context, 'Авто-оплата удобна, когда жилец платит одной суммой без разбивки по услугам.'),
+  List<Widget> _previewInstructions(BuildContext context) => [
+        _step(context, '1', 'Перед подтверждением любой операции (оплата, перерасчёт, начисление, корректировка, отмена) отображается блок «Было → Стало».'),
+        _step(context, '2', 'Если открыт прошлый (архивный) месяц, вверху карточки горит оранжевый баннер с кнопкой «Открыть актуальный».'),
+        _step(context, '3', 'При изменении архивного периода система использует безопасный дельтовый каскад: будущие месяцы обновляются на величину изменения без затирания ручных правок.'),
       ];
 
-  List<Widget> _recalcInstructions(BuildContext context) => [
-        _step(context, '1', 'Нажмите «Перерасчёт» на карточке документа.'),
-        _step(context, '2', 'Выберите услугу, по которой нужен перерасчёт.'),
-        _step(context, '3', 'Введите сумму перерасчёта:'),
-        _indent(context, '• Если жильцу надо снизить долг (льгота, ошибка, переплата) — введите отрицательное число (например −500).'),
-        _indent(context, '• Если надо доначислить — введите положительное число.'),
-        _step(context, '4', 'Введите комментарий (причину).'),
-        _step(context, '5', 'Нажмите «Применить». Долг пересчитается.'),
-        _example(
-          context,
-          'Пример: жилец переплатил за отопление.\n'
-          '  Перерасчёт Отопление: −500₽\n'
-          '  Долг был: 11 420₽ → стал: 10 920₽',
-        ),
+  List<Widget> _receiptPrintingInstructions(BuildContext context) => [
+        _step(context, '1', 'В чеке явно расписаны все оплаченные месяцы с суммами, отдельная строка «Аванс / переплата» (с указанием будущего месяца) и итоговое сальдо после оплаты.'),
+        _step(context, '2', 'Доступны 7 форматов печати: «1/4 А4» (по умолчанию), «1/2 А4», «2 копии (1/2 А4)», «2 копии (А4)», «Полный А4», «Термо 80 мм» и «Термо 58 мм».'),
+        _step(context, '3', 'Для «1/4 А4» выбирайте сектор 1/2/3/4 (для «1/2 А4» — верх/низ) на визуальной схеме листа. Остальная часть листа остаётся чистой для повторного прогона!'),
+        _step(context, '4', 'Включите «Автосдвиг сектора после печати», чтобы каждый следующий чек автоматически печатался в следующем секторе (1 → 2 → 3 → 4 → 1).'),
+        _note(context, 'На компьютере (macOS/Windows) доступен прямой выбор принтера. На iPhone/iPad используется AirPrint, в браузере — системный диалог печати.'),
       ];
 
-  List<Widget> _chargeInstructions(BuildContext context) => [
-        _step(context, '1', 'Нажмите «Начисление» на карточке документа.'),
-        _step(context, '2', 'Выберите услугу.'),
-        _step(context, '3', 'Введите сумму начисления (всегда положительная).'),
-        _step(context, '4', 'Нажмите «Применить».'),
-        _note(
-          context,
-          'Начисление увеличивает сумму «Начислено» и пересчитывает долг.\n\n'
-          'Обычно начисления делаются автоматически при массовом начислении по тарифам. '
-          'Ручное начисление — для разовых случаев (перерасход, индивидуальный расчёт).',
-        ),
+  List<Widget> _batchReceiptsInstructions(BuildContext context) => [
+        _step(context, '1', 'Откройте «Настройки → Биллинг и начисления → Квитанции».'),
+        _step(context, '2', 'Выберите дом (или конкретный Л/С), период, организацию и раскладку N-up: 1, 2, 4, 6 или 8 квитанций на 1 лист А4.'),
+        _step(context, '3', 'В правой панели сразу виден расчёт расхода бумаги («42 квитанции → 11 листов А4») и интерактивный предпросмотр страниц с зумом.'),
+        _step(context, '4', 'Включите «Печатать диапазон листов», если нужно допечатать только конкретные страницы (например, с 5 по 8) — QR и PDF соберутся только для них.'),
       ];
 
-  List<Widget> _correctionInstructions(BuildContext context) => [
-        _step(context, '1', 'Нажмите «Корректировка» — это самая мощная функция.'),
-        _step(context, '2', 'Выберите услугу.'),
-        _step(context, '3', 'Выберите поле для изменения:'),
-        _indent(
-          context,
-          '• Долг на начало — если нужно исправить сальдо\n'
-          '• Начислено — если начислена неправильная сумма\n'
-          '• Оплачено — если оплата введена неверно\n'
-          '• Перерасчёт — если перерасчёт введён неверно\n'
-          '• Долг на конец — прямая установка итогового долга',
-        ),
-        _step(context, '4', 'Введите НОВОЕ точное значение (не дельту, а готовую цифру).'),
-        _step(context, '5', 'ОБЯЗАТЕЛЬНО укажите причину — без причины корректировка не сохранится.'),
-        _step(context, '6', 'Нажмите «Применить».'),
-        _warning(
-          context,
-          'Корректировка — это прямое изменение данных. Она записывается в историю операций с указанием вашего имени. '
-          'Используйте только при реальных ошибках.',
-        ),
+  List<Widget> _adjustmentsInstructions(BuildContext context) => [
+        _step(context, '1', 'Перерасчёт: выберите «− Списание» или «+ Доначисление», услугу и сумму (≠ 0).'),
+        _step(context, '2', 'Начисление: добавляет положительную сумму (> 0) к начислениям выбранной услуги.'),
+        _step(context, '3', 'Корректировка (право account.update): прямое изменение поля услуги с обязательным указанием причины (не менее 3 символов).'),
       ];
 
   List<Widget> _undoInstructions(BuildContext context) => [
-        _step(context, '1', 'Нажмите «Отменить последнее действие» внизу карточки документа.'),
-        _step(context, '2', 'Появится подтверждение — нажмите «Да, отменить».'),
-        _step(context, '3', 'Система найдёт последнюю выполненную операцию и откатит её:'),
-        _indent(
-          context,
-          '• Если последняя операция была оплата 500₽ → оплата уменьшится на 500₽\n'
-          '• Если перерасчёт −200₽ → перерасчёт вернётся на 200₽\n'
-          '• Если начисление 1420₽ → начисление уменьшится на 1420₽',
-        ),
-        _step(context, '4', 'Долг автоматически пересчитается.'),
-        _step(context, '5', 'В истории отменённая операция будет зачёркнута, а рядом появится запись «Отмена».'),
-        _note(context, 'Можно нажать «Отмена» несколько раз — каждый раз отменяется предыдущая операция. Максимум 10 отмен подряд.'),
-        _example(
-          context,
-          'Пример:\n'
-          '  1-я отмена → отменяет последнюю оплату\n'
-          '  2-я отмена → отменяет перерасчёт (который был до оплаты)\n'
-          '  3-я отмена → отменяет начисление (которое было до перерасчёта)\n'
-          '  ... и так до 10 раз',
-        ),
-        _note(context, 'Если вы отменили операцию по ошибке — нажмите «Вернуть» чтобы восстановить её. Работает как Ctrl+Z / Ctrl+Y.'),
-        _example(
-          context,
-          'Пример:\n'
-          '  Отменить → отменяет оплату 500₽ (долг вырос)\n'
-          '  Вернуть  → восстанавливает оплату 500₽ (долг снова уменьшился)\n'
-          '  Отменить → снова отменяет (если передумали)',
-        ),
+        _step(context, '1', '«Отменить» (Undo) атомарно откатывает всю последнюю операцию целиком — включая мульти-услуговые чеки одной транзакцией.'),
+        _step(context, '2', '«Повторить» (Redo) восстанавливает отменённую операцию, если после отмены не проводились новые операции.'),
+        _note(context, 'Ограничение безопасности — не более 5 отмен подряд. В офлайн-режиме отмена серверных операций недоступна.'),
       ];
 
   List<Widget> _historyInstructions(BuildContext context) => [
-        _step(context, '1', 'Нажмите «История» на карточке документа.'),
-        _step(context, '2', 'Откроется список всех операций по этому документу в обратном хронологическом порядке.'),
-        _step(context, '3', 'Каждая запись показывает:'),
-        _indent(
-          context,
-          '• Тип операции (Оплата / Перерасчёт / Начисление / Корректировка)\n'
-          '• Услугу\n'
-          '• Сумму операции\n'
-          '• Долг ДО и ПОСЛЕ операции\n'
-          '• Кто и когда выполнил',
-        ),
-        _note(context, 'История — для контроля ошибок и разбора спорных ситуаций. Записи нельзя удалить.'),
+        _step(context, '1', 'Вкладка «События» — выписка с бегущим остатком, фильтрами по типам и поиском. Локальные офлайн-платежи закреплены сверху.'),
+        _step(context, '2', 'Вкладка «По месяцам» — история периодов с раскрываемой формулой и быстрым переходом к любому месяцу.'),
+        _step(context, '3', 'Вкладка «Журнал кассира» — все операции документа с автором, значениями «было → стало», группировкой по чеку и кнопкой «Чек» у каждой активной оплаты.'),
+      ];
+
+  List<Widget> _offlineInstructions(BuildContext context) => [
+        _step(context, '1', 'При обрыве интернета оплата, перерасчёт, начисление и корректировка сохраняются в локальную очередь отправки (`offline_outbox`).'),
+        _step(context, '2', 'Карточка сразу обновляет строки услуг, итоги и ленту событий с пометкой «Ожидает отправки».'),
+        _step(context, '3', 'Удалить ещё не отправленный платёж можно локально кнопкой «Отменить» на оранжевой карточке очереди — без вызова серверного Undo.'),
       ];
 
   List<Widget> _rules(BuildContext context) => [
-        _warning(context, '1. Нельзя вносить отрицательную оплату. Если жилец вернул переплату — используйте Корректировку поля «Оплачено».'),
-        _warning(context, '2. Закрытие периода необратимо — убедитесь, что все данные за месяц введены.'),
-        _warning(context, '3. Корректировка всегда требует причины — это обязательное поле.'),
-        _info(context, '4. При любых сомнениях используйте вкладку «История» — там видно, кто и что менял.'),
-        _info(context, '5. Долг на конец считается автоматически по формуле:\n    Долг_нач + Начислено − Оплачено + Перерасчёт = Долг_кон'),
-        _info(context, '6. Авто-оплата — самый быстрый способ при приёме наличных. Указывайте сумму квитанции целиком.'),
+        _step(context, '!', 'Перед закрытием смены или сменой организации дождитесь синхронизации очереди офлайн-платежей.'),
+        _step(context, '!', 'Пени (`PdPenalty`) отображаются отдельным чипом и в квитанции справочно — они не смешиваются с основным сальдо ЖКУ.'),
+        _step(context, '!', 'Удаление платёжного документа доступно только пользователям с правом `account.delete`.'),
       ];
 
-  // ═══ Вспомогательные виджеты (адаптивные Dark & Light) ═══
-
-  Widget _step(BuildContext context, String number, String text) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+  Widget _step(BuildContext context, String num, String text) {
     final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 9),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            width: 24,
-            height: 24,
-            margin: const EdgeInsets.only(right: 10, top: 1),
+            width: 22,
+            height: 22,
+            alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: accent.withAlpha(isDark ? 48 : 28),
-              shape: BoxShape.circle,
+              color: accent.withAlpha(26),
+              borderRadius: BorderRadius.circular(7),
             ),
-            child: Center(
-              child: Text(
-                number,
-                style: TextStyle(
-                  color: accent,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
+            child: Text(
+              num,
+              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: accent),
             ),
           ),
+          const SizedBox(width: 9),
           Expanded(
             child: Text(
               text,
-              style: TextStyle(
-                fontSize: 14,
-                height: 1.45,
-                color: cs.onSurface.withAlpha(225),
-              ),
+              style: TextStyle(fontSize: 13, height: 1.4, color: cs.onSurface.withAlpha(220)),
             ),
           ),
         ],
@@ -363,66 +267,17 @@ class CashierHelpScreen extends StatelessWidget {
     );
   }
 
-  Widget _indent(BuildContext context, String text) {
-    final cs = Theme.of(context).colorScheme;
-    return IosGlassCard(
-      margin: const EdgeInsets.only(left: 34, bottom: 9),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      borderRadius: 12,
-      child: SizedBox(
-        width: double.infinity,
-        child: Text(
-          text,
-          style: TextStyle(
-            fontSize: 13,
-            height: 1.55,
-            fontFamily: 'monospace',
-            color: cs.onSurface.withAlpha(215),
-          ),
-        ),
+  Widget _note(BuildContext context, String text) {
+    final accent = AppTheme.accent(context);
+    return Container(
+      margin: const EdgeInsets.only(top: 4),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: accent.withAlpha(18),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: accent.withAlpha(65)),
       ),
+      child: Text(text, style: const TextStyle(fontSize: 12.5, height: 1.35)),
     );
   }
-
-  Widget _callout(BuildContext context, String text, IconData icon, Color color) {
-    final cs = Theme.of(context).colorScheme;
-    return IosGlassCard(
-      tintColor: color,
-      margin: const EdgeInsets.only(bottom: 9),
-      padding: const EdgeInsets.all(12),
-      borderRadius: 14,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 1),
-            child: Icon(icon, size: 18, color: color),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              text,
-              style: TextStyle(
-                fontSize: 13,
-                height: 1.5,
-                color: cs.onSurface.withAlpha(230),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _example(BuildContext context, String text) =>
-      _callout(context, text, Icons.lightbulb_outline_rounded, AppTheme.accent(context));
-
-  Widget _note(BuildContext context, String text) =>
-      _callout(context, text, Icons.push_pin_outlined, AppTheme.orange(context));
-
-  Widget _warning(BuildContext context, String text) =>
-      _callout(context, text, Icons.report_problem_outlined, AppTheme.red(context));
-
-  Widget _info(BuildContext context, String text) =>
-      _callout(context, text, Icons.check_circle_outline_rounded, AppTheme.green(context));
 }

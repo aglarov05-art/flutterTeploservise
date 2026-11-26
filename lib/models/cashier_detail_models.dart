@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import '../database/database.dart';
 import '../repositories/offline_outbox_repository.dart';
+import '../utils/gost_qr_builder.dart';
+import '../utils/money_format.dart';
 
 double _toDouble(dynamic v) {
   if (v == null) return 0.0;
@@ -1213,6 +1215,144 @@ class ReceiptDataModel {
       qrError: j['qr_error']?.toString(),
       org: orgRaw.map((k, v) => MapEntry(k, (v ?? '').toString())),
       isOfflinePending: isOfflinePending || j['is_offline_pending'] == true,
+    );
+  }
+
+  /// Собирает чек локально из карточки документа (офлайн-режим или
+  /// при наличии локальных платежей в очереди отправки `offline_outbox`).
+  factory ReceiptDataModel.fromLocalDetails(
+    CashierDocumentDetails details, {
+    Map<String, dynamic>? orgRequisites,
+    bool isOfflinePending = true,
+  }) {
+    final periodLabel = formatPeriodRu(details.periodDate);
+    final totalPaid = _round2(details.totals.paid);
+    final totalCharged = _round2(details.totals.charged);
+    final rawDebtEnd = _round2(details.totals.debtEnd);
+    final totalDebt = rawDebtEnd > 0.004 ? rawDebtEnd : 0.0;
+    final overpayment = rawDebtEnd < -0.004 ? _round2(-rawDebtEnd) : 0.0;
+    final debtBefore = _round2(rawDebtEnd + totalPaid);
+
+    final paidMonths = <PaidMonthBreakdown>[];
+    final appliedToDebt = _round2(
+      (totalPaid - overpayment).clamp(0.0, totalPaid),
+    );
+    if (appliedToDebt > 0.004 && details.periodDate != null) {
+      paidMonths.add(
+        PaidMonthBreakdown(
+          periodDate: details.periodDate!,
+          periodLabel: periodLabel,
+          shortLabel: formatShortPeriodRu(details.periodDate),
+          amount: appliedToDebt,
+          status: totalDebt > 0.004 ? 'partial' : 'closed',
+          remaining: totalDebt,
+        ),
+      );
+    }
+
+    AdvanceBreakdown? adv;
+    if (overpayment > 0.004) {
+      String targetLabel = 'будущие периоды';
+      String targetIso = '';
+      final dt = DateTime.tryParse(details.periodDate ?? '');
+      if (dt != null) {
+        final nextMonth = DateTime(dt.year, dt.month + 1, 1);
+        targetIso =
+            '${nextMonth.year.toString().padLeft(4, '0')}-${nextMonth.month.toString().padLeft(2, '0')}-01';
+        targetLabel = formatPeriodRu(targetIso);
+      }
+      adv = AdvanceBreakdown(
+        amount: overpayment,
+        targetPeriodDate: targetIso,
+        targetPeriodLabel: targetLabel,
+        text:
+            'Аванс / переплата (в счёт $targetLabel и будущих начислений): ${formatRub(overpayment)}',
+      );
+    }
+
+    final balanceAfter = BalanceAfterPayment(
+      debtBefore: debtBefore,
+      paidAmount: totalPaid,
+      balanceAfter: rawDebtEnd,
+      status: rawDebtEnd < -0.004
+          ? 'overpaid'
+          : (rawDebtEnd > 0.004 ? 'debt' : 'paid'),
+      label: rawDebtEnd < -0.004
+          ? 'Переплата (аванс) после оплаты: ${formatRub(overpayment)}'
+          : (rawDebtEnd > 0.004
+              ? 'Остаток долга после оплаты: ${formatRub(totalDebt)}'
+              : 'Задолженность полностью погашена (0,00 ₽)'),
+    );
+
+    final lines = <ReceiptServiceLine>[
+      for (final s in details.services)
+        if (s.paid.abs() > 0.004 ||
+            s.charged.abs() > 0.004 ||
+            s.debtEnd.abs() > 0.004)
+          ReceiptServiceLine(
+            key: s.key,
+            label: s.label,
+            charged: s.charged,
+            paid: s.paid,
+            debtEnd: s.debtEnd,
+          ),
+    ];
+
+    final orgMap = <String, String>{};
+    if (orgRequisites != null) {
+      orgMap['name'] =
+          (orgRequisites['org_name'] ?? orgRequisites['name'] ?? '').toString();
+      orgMap['inn'] = (orgRequisites['inn'] ?? '').toString();
+      orgMap['kpp'] = (orgRequisites['kpp'] ?? '').toString();
+      orgMap['bank_name'] = (orgRequisites['bank_name'] ?? '').toString();
+      orgMap['bik'] = (orgRequisites['bik'] ?? '').toString();
+      orgMap['account_number'] =
+          (orgRequisites['account_number'] ?? '').toString();
+      orgMap['corr_account'] = (orgRequisites['corr_account'] ?? '').toString();
+      orgMap['phone'] = (orgRequisites['phone'] ?? '').toString();
+      orgMap['address'] = (orgRequisites['address'] ?? '').toString();
+    }
+
+    OfflineQrResult? qr;
+    if (totalDebt >= 0.005) {
+      qr = GostQrBuilder.build(
+        orgRequisites: orgRequisites,
+        accountNumber: details.accountNumber ?? '',
+        amountRub: totalDebt,
+        periodDateIso: details.periodDate,
+      );
+    }
+
+    final nowIso = DateTime.now().toIso8601String().split('T').first;
+    return ReceiptDataModel(
+      docId: details.id,
+      receiptScope: 'document',
+      receiptNumber: 'Ч-${details.id}${isOfflinePending ? '-ОФЛ' : ''}',
+      paymentDate: nowIso,
+      accountNumber: details.accountNumber,
+      fio: details.fio,
+      address: details.address,
+      area: details.area,
+      periodDate: details.periodDate,
+      periodLabel: periodLabel,
+      services: lines,
+      totalPaid: totalPaid,
+      totalCharged: totalCharged,
+      totalDebt: totalDebt,
+      overpayment: overpayment,
+      penaltiesTotal: details.penaltiesSummary.total,
+      paidMonthsBreakdown: paidMonths,
+      advanceBreakdown: adv,
+      balanceAfterPayment: balanceAfter,
+      paymentPeriodLines: const [],
+      recalcLines: const [],
+      debtPeriodLabel: periodLabel,
+      qrString: qr?.qrString,
+      qrBytesBase64: qr?.qrBytesBase64,
+      qrAmount: totalDebt,
+      qrError: qr?.error,
+      org: orgMap,
+      isOfflinePending: isOfflinePending,
     );
   }
 }

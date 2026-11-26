@@ -409,14 +409,73 @@ class OfflineResolver {
         sumDebtEnd += de;
       }
     }
+
+    // Сохраняем дополнительные услуги в офлайн-fallback:
+    // если документ уже хранит массив extra_services / service_charges — восстанавливаем
+    // каждую доп. услугу; иначе добавляем сводную строку из *_extra колонок.
+    final rawExtras = doc['extra_services'] ?? doc['service_charges'];
+    if (rawExtras is List && rawExtras.isNotEmpty) {
+      for (final item in rawExtras.whereType<Map>()) {
+        final key = (item['key'] ?? item['service'] ?? item['code'] ?? '').toString();
+        if (key.isEmpty || services.any((s) => s['key'] == key)) continue;
+        final ds = _num(item['debt_start']);
+        final ch = _num(item['charged']);
+        final pd = _num(item['paid']);
+        final rc = _num(item['recalc']);
+        final de = _num(item['debt_end']);
+        services.add({
+          'key': key,
+          'label': (item['label'] ?? item['name'] ?? key).toString(),
+          'debt_start': ds,
+          'charged': ch,
+          'paid': pd,
+          'recalc': rc,
+          'debt_end': de,
+          'is_extra': true,
+        });
+        sumDebtStart += ds;
+        sumCharged += ch;
+        sumPaid += pd;
+        sumRecalc += rc;
+        sumDebtEnd += de;
+      }
+    } else {
+      final eds = _num(doc['debt_extra_start']);
+      final ech = _num(doc['charged_extra']);
+      final epd = _num(doc['paid_extra']);
+      final erc = _num(doc['recalc_extra']);
+      final ede = _num(doc['debt_extra_end']);
+      if (eds.abs() > 0.001 ||
+          ech.abs() > 0.001 ||
+          epd.abs() > 0.001 ||
+          erc.abs() > 0.001 ||
+          ede.abs() > 0.001) {
+        services.add({
+          'key': 'extra_summary',
+          'label': 'Дополнительные услуги',
+          'debt_start': eds,
+          'charged': ech,
+          'paid': epd,
+          'recalc': erc,
+          'debt_end': ede,
+          'is_extra': true,
+        });
+        sumDebtStart += eds;
+        sumCharged += ech;
+        sumPaid += epd;
+        sumRecalc += erc;
+        sumDebtEnd += ede;
+      }
+    }
+
     return {
       ...doc,
       'services': services,
       'totals': {
-        'debt_start': sumDebtStart,
-        'charged': sumCharged,
-        'paid': sumPaid,
-        'recalc': sumRecalc,
+        'debt_start': doc['total_debt_start'] ?? sumDebtStart,
+        'charged': doc['total_charged'] ?? sumCharged,
+        'paid': doc['total_paid'] ?? sumPaid,
+        'recalc': doc['total_recalc'] ?? sumRecalc,
         'debt_end': doc['total_debt_end'] ?? sumDebtEnd,
       },
       'period_history': const [],

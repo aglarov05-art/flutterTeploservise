@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 import '../services/server_manager.dart';
 import '../utils/app_theme.dart';
+import '../widgets/cashier_financial_guard.dart';
 import '../widgets/ios_ui.dart';
 import 'add_server_screen.dart';
 
@@ -50,9 +51,14 @@ class ServerListScreen extends ConsumerWidget {
                         return _ServerTile(
                           server: server,
                           isActive: isActive,
-                          onTap: () {
+                          onTap: () async {
+                            if (!isActive) {
+                              final allowed = await CashierFinancialGuard
+                                  .confirmOrganizationSwitch(context, ref);
+                              if (!allowed || !context.mounted) return;
+                            }
                             ref.read(serverManagerProvider).selectServer(server.id);
-                            Navigator.pop(context);
+                            if (context.mounted) Navigator.pop(context);
                           },
                           onDelete: () => _confirmDelete(context, ref, server),
                           onEdit: () => _openEditServer(context, server),

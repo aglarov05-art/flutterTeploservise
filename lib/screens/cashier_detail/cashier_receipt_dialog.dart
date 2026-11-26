@@ -4,13 +4,16 @@ import 'package:printing/printing.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../models/cashier_detail_models.dart';
+import '../../providers/connectivity_provider.dart';
 import '../../services/cashier_service.dart';
 import '../../services/file_export_helper.dart';
+import '../../services/offline_cache_store.dart';
 import '../../services/print_service.dart';
 import '../../services/receipt_pdf_generator.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/error_message_mapper.dart';
 import '../../utils/money_format.dart';
+import '../../utils/network_errors.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/print_preview_pane.dart';
 import '../../widgets/printer_selector_bar.dart';
@@ -27,6 +30,8 @@ class CashierReceiptDialog extends ConsumerStatefulWidget {
   final String? initialTxGroupId;
   final int? initialOperationId;
   final ReceiptDataModel? preloadedData;
+  final CashierDocumentDetails? fallbackDetails;
+  final bool hasPendingOfflinePayments;
 
   const CashierReceiptDialog({
     super.key,
@@ -34,6 +39,8 @@ class CashierReceiptDialog extends ConsumerStatefulWidget {
     this.initialTxGroupId,
     this.initialOperationId,
     this.preloadedData,
+    this.fallbackDetails,
+    this.hasPendingOfflinePayments = false,
   });
 
   @override
@@ -60,10 +67,12 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
     _init();
   }
 
-  Future<void> _init() async {
+  Future<void> _loadPrintPrefs() async {
     final prefs = await ref.read(printServiceProvider).loadPreferences();
     if (mounted) setState(() => _prefs = prefs);
+  }
 
+  Future<void> _init() async {
     if (widget.preloadedData != null) {
       if (mounted) {
         setState(() {
@@ -71,9 +80,29 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
           _loading = false;
         });
       }
+      await _loadPrintPrefs();
       return;
     }
-    await _loadReceipt();
+    await Future.wait([
+      _loadPrintPrefs(),
+      _loadReceipt(),
+    ]);
+  }
+
+  Future<ReceiptDataModel> _buildOfflineReceiptFallback({
+    Map<String, dynamic>? orgOverride,
+  }) async {
+    Map<String, dynamic>? orgReq = orgOverride;
+    if (orgReq == null) {
+      try {
+        orgReq = await ref.read(offlineCacheStoreProvider).getDefaultOrgRequisites();
+      } catch (_) {}
+    }
+    return ReceiptDataModel.fromLocalDetails(
+      widget.fallbackDetails!,
+      orgRequisites: orgReq,
+      isOfflinePending: true,
+    );
   }
 
   Future<void> _loadReceipt() async {
@@ -81,9 +110,26 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
       _loading = true;
       _error = null;
     });
+    final isOffline = ref.read(isOfflineProvider);
+    final useOp = _scopeMode == 'operation' &&
+        (widget.initialTxGroupId != null || widget.initialOperationId != null);
+
+    // Если офлайн или по документу есть неотправленные локальные оплаты
+    // и запрашивается сводный чек — строим честный чек с локальными суммами
+    // и штампом «Принято офлайн».
+    if (widget.fallbackDetails != null &&
+        (isOffline || (widget.hasPendingOfflinePayments && !useOp))) {
+      final local = await _buildOfflineReceiptFallback();
+      if (mounted) {
+        setState(() {
+          _data = local;
+          _loading = false;
+        });
+      }
+      return;
+    }
+
     try {
-      final useOp = _scopeMode == 'operation' &&
-          (widget.initialTxGroupId != null || widget.initialOperationId != null);
       final data = await ref.read(cashierServiceProvider).getReceiptData(
             widget.docId,
             txGroupId: useOp ? widget.initialTxGroupId : null,
@@ -96,6 +142,16 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
         });
       }
     } catch (e) {
+      if (isNetworkError(e) && widget.fallbackDetails != null) {
+        final local = await _buildOfflineReceiptFallback();
+        if (mounted) {
+          setState(() {
+            _data = local;
+            _loading = false;
+          });
+        }
+        return;
+      }
       if (mounted) {
         setState(() {
           _error = ErrorMessageMapper.map(e);

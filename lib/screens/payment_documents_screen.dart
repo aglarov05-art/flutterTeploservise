@@ -249,6 +249,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   // Поиск и фильтры
   final _searchController = TextEditingController();
+  final _listScrollController = ScrollController();
   String? _selectedPeriod;
   int? _selectedLocationId;
   String? _selectedLocationName;
@@ -288,6 +289,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   void dispose() {
     _searchDebounce?.cancel();
     _searchController.dispose();
+    _listScrollController.dispose();
     super.dispose();
   }
 
@@ -340,12 +342,16 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     }
   }
 
-  Future<void> _loadDocuments() async {
-    setState(() {
-      _isLoading = true;
-      _error = null;
-      _isNetworkError = false;
-    });
+  Future<void> _loadDocuments({bool preserveScroll = false}) async {
+    final savedOffset =
+        (preserveScroll && _listScrollController.hasClients) ? _listScrollController.offset : null;
+    if (!preserveScroll || _documents.isEmpty) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+        _isNetworkError = false;
+      });
+    }
 
     try {
       final dio = ref.read(dioProvider);
@@ -369,6 +375,14 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
           _cachedAt = savedAtRaw != null ? DateTime.tryParse(savedAtRaw) : null;
           _isLoading = false;
         });
+        if (savedOffset != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (_listScrollController.hasClients) {
+              final maxExtent = _listScrollController.position.maxScrollExtent;
+              _listScrollController.jumpTo(savedOffset.clamp(0.0, maxExtent));
+            }
+          });
+        }
       } else {
         setState(() {
           _error = ErrorMessageMapper.genericFallback;
@@ -1646,6 +1660,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                               : RefreshIndicator(
                                   onRefresh: _loadDocuments,
                                   child: ListView.separated(
+                                    controller: _listScrollController,
                                     padding: EdgeInsets.fromLTRB(horizontalPad, 4, horizontalPad, 24),
                                     itemCount: _documents.length,
                                     separatorBuilder: (_, _) => const SizedBox(height: 8),
@@ -1896,7 +1911,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         await Navigator.push(context, MaterialPageRoute(
           builder: (_) => CashierDetailScreen(docId: doc['id']),
         ));
-        _loadDocuments();
+        if (mounted) {
+          _loadDocuments(preserveScroll: true);
+        }
       },
       padding: EdgeInsets.all(isWide ? 15 : 12),
       child: Row(

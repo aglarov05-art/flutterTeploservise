@@ -6,11 +6,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/models/cashier_detail_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/screens/cashier_detail_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
+import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 
@@ -343,5 +346,134 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(Duration.zero);
+  });
+
+  test('withPendingOutbox updates services, totals & ledger for pay, recalc, charge, correct',
+      () {
+    final details = CashierDocumentDetails.fromJson(_sampleDetails(debtEnd: 1500.0));
+    final now = DateTime(2026, 9, 20, 10, 0);
+    OfflineOutboxDb makeOp(int id, String opType, Map<String, dynamic> payload, double amt) {
+      return OfflineOutboxDb(
+        id: id,
+        organizationId: 1,
+        userId: 1,
+        idempotencyKey: 'tx-$id',
+        operationType: opType,
+        title: 'Операция $opType',
+        endpoint: '/payment-documents/77/$opType',
+        method: 'POST',
+        payloadJson: jsonEncode(payload),
+        status: OutboxStatus.pending,
+        retryCount: 0,
+        lastErrorRu: null,
+        clientCreatedAt: now,
+        nextRetryAt: null,
+        updatedAt: now,
+        docId: 77,
+        amount: amt,
+        accountNumber: '0077-1',
+      );
+    }
+
+    final applied = details.withPendingOutbox([
+      makeOp(1, OutboxOperationType.cashierPayment, {'paid_maintenance': 500.0}, 500.0),
+      makeOp(2, OutboxOperationType.cashierRecalc,
+          {'service': 'maintenance', 'amount': -200.0}, -200.0),
+      makeOp(3, OutboxOperationType.cashierCharge,
+          {'service': 'parking', 'amount': 300.0}, 300.0),
+      makeOp(4, OutboxOperationType.cashierCorrection,
+          {'service': 'maintenance', 'field': 'debt_end', 'value': 700.0}, 700.0),
+    ]);
+
+    final maint = applied.services.firstWhere((s) => s.key == 'maintenance');
+    final park = applied.services.firstWhere((s) => s.key == 'parking');
+    expect(maint.paid, closeTo(500.0, 0.01));
+    expect(maint.recalc, closeTo(-200.0, 0.01));
+    expect(maint.debtEnd, closeTo(700.0, 0.01));
+    expect(park.charged, closeTo(300.0, 0.01));
+    expect(park.debtEnd, closeTo(300.0, 0.01));
+    expect(applied.totals.debtEnd, closeTo(1000.0, 0.01));
+    expect(applied.ledger.where((e) => e.isPendingLocal).length, 4);
+  });
+
+  test('OfflineResolver fallback doc details preserves extra_services and *_extra summary',
+      () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final store = OfflineCacheStore(db);
+
+    await store.putRecords(OfflineCollections.paymentDocument, [
+      OfflineRecord('901', {
+        'id': 901,
+        'account_id': 5,
+        'period_date': '2026-10-01',
+        'charged_maintenance': 1000.0,
+        'debt_maintenance_end': 1000.0,
+        'charged_extra': 250.0,
+        'debt_extra_end': 250.0,
+        'total_charged': 1250.0,
+        'total_debt_end': 1250.0,
+      }),
+      OfflineRecord('902', {
+        'id': 902,
+        'account_id': 6,
+        'period_date': '2026-10-01',
+        'charged_heating': 800.0,
+        'debt_heating_end': 800.0,
+        'extra_services': [
+          {
+            'key': 'parking',
+            'label': 'Парковка',
+            'debt_start': 0.0,
+            'charged': 400.0,
+            'paid': 0.0,
+            'recalc': 0.0,
+            'debt_end': 400.0,
+          }
+        ],
+      }),
+    ]);
+
+    final res1 = await OfflineResolver.resolve(
+        store, '/payment-documents/901/details', const {}) as Map<String, dynamic>?;
+    expect(res1, isNotNull);
+    final svcs1 = (res1!['services'] as List).cast<Map<String, dynamic>>();
+    expect(svcs1.any((s) => s['key'] == 'extra_summary' && s['is_extra'] == true), isTrue);
+    expect((res1['totals'] as Map)['debt_end'], closeTo(1250.0, 0.01));
+
+    final res2 = await OfflineResolver.resolve(
+        store, '/payment-documents/902/details', const {}) as Map<String, dynamic>?;
+    expect(res2, isNotNull);
+    final svcs2 = (res2!['services'] as List).cast<Map<String, dynamic>>();
+    expect(svcs2.any((s) => s['key'] == 'parking' && s['is_extra'] == true), isTrue);
+    expect((res2['totals'] as Map)['debt_end'], closeTo(1200.0, 0.01));
+  });
+
+  test('ReceiptDataModel.fromLocalDetails builds offline receipt with advance, balance & QR', () {
+    final details = CashierDocumentDetails.fromJson(_sampleDetails(debtEnd: 1500.0));
+    final overpaidMap = _sampleDetails(debtEnd: -500.0);
+    (overpaidMap['totals'] as Map<String, dynamic>)['paid'] = 2000.0;
+    final overpaid = CashierDocumentDetails.fromJson(overpaidMap);
+    final localOverpaid = ReceiptDataModel.fromLocalDetails(overpaid);
+    expect(localOverpaid.isOfflinePending, isTrue);
+    expect(localOverpaid.overpayment, closeTo(500.0, 0.01));
+    expect(localOverpaid.advanceBreakdown?.targetPeriodLabel, 'Октябрь 2026');
+    expect(localOverpaid.balanceAfterPayment?.status, 'overpaid');
+    expect(localOverpaid.qrString, isNull); // переплата -> QR не генерируем
+
+    final localDebt = ReceiptDataModel.fromLocalDetails(
+      details,
+      orgRequisites: const {
+        'org_name': 'ООО Теплосервис',
+        'account_number': '40702810900000000001',
+        'bank_name': 'ПАО Сбербанк',
+        'bik': '044525225',
+        'corr_account': '30101810400000000225',
+        'inn': '7701234567',
+      },
+    );
+    expect(localDebt.isOfflinePending, isTrue);
+    expect(localDebt.qrString, startsWith('ST00011|'));
+    expect(localDebt.qrBytesBase64, isNotEmpty);
   });
 }

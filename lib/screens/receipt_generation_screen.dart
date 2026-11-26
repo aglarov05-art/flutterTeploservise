@@ -86,7 +86,7 @@ class _ReceiptGenerationScreenState
     super.dispose();
   }
 
-  Future<void> _initScreen() async {
+  Future<void> _loadPrintPrefs() async {
     final prefs = await ref.read(printServiceProvider).loadPreferences();
     if (mounted) {
       setState(() {
@@ -96,7 +96,11 @@ class _ReceiptGenerationScreenState
         _cutLines = prefs.cutLines;
       });
     }
+  }
+
+  Future<void> _initScreen() async {
     await Future.wait([
+      _loadPrintPrefs(),
       _loadLocations(),
       _loadPeriods(),
       _loadOrgs(),
@@ -695,7 +699,9 @@ class _ReceiptGenerationScreenState
                       DropdownMenuItem<String>(
                         value: t['key']?.toString() ?? 'standard',
                         child: Text(
-                          '${t['label'] ?? t['key']}',
+                          (t['description'] ?? '').toString().isNotEmpty
+                              ? '${t['label'] ?? t['key']} — ${t['description']}'
+                              : '${t['label'] ?? t['key']}',
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),

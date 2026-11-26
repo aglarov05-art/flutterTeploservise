@@ -274,12 +274,18 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   Future<void> _openReceiptDialog({String? txGroupId, int? operationId}) async {
     final d = _details;
     if (d == null) return;
+    final pendingOps =
+        ref.read(outboxDocItemsProvider(widget.docId)).value ?? const <OfflineOutboxDb>[];
+    final effective = d.withPendingOutbox(pendingOps);
+    final hasPendingPay = _pendingPaymentSum(pendingOps) > 0.004;
     await showDialog<void>(
       context: context,
       builder: (ctx) => CashierReceiptDialog(
         docId: widget.docId,
         initialTxGroupId: txGroupId,
         initialOperationId: operationId,
+        fallbackDetails: effective,
+        hasPendingOfflinePayments: hasPendingPay,
       ),
     );
   }
