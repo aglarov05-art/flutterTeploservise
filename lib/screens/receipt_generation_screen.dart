@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:pdf/pdf.dart';
 import 'package:printing/printing.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -303,7 +304,7 @@ class _ReceiptGenerationScreenState
         return null;
       }
       final resp = await dio.get(
-        '/receipts/by-account/$acc',
+        '/receipts/by-account/${Uri.encodeComponent(acc)}',
         queryParameters: params,
         options: Options(
           responseType: ResponseType.bytes,
@@ -347,10 +348,12 @@ class _ReceiptGenerationScreenState
     try {
       final bytes = await _fetchPdfBytes();
       if (bytes == null || !mounted) return;
+      final (_, _, isLandscape) = _gridSpec();
       final ok = await ref.read(printServiceProvider).printPdf(
             bytes: bytes,
             jobName: _buildFilename().replaceAll('.pdf', ''),
             printer: _selectedPrinter,
+            format: isLandscape ? PdfPageFormat.a4.landscape : PdfPageFormat.a4,
           );
       if (!mounted) return;
       _showSnack(ok ? 'Квитанции отправлены на печать' : 'Печать отменена');
