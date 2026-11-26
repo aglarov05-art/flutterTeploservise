@@ -724,6 +724,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     }
 
     return IncidentCard(
+      key: ValueKey('incident_card_${inc.id}'),
       margin: margin,
       trailingMenu: popupMenu,
       fieldVisibility: ref.read(incidentCardSettingsProvider),

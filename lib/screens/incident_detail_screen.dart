@@ -44,14 +44,23 @@ class IncidentDetailScreen extends ConsumerStatefulWidget {
 class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   bool _refreshing = false;
   bool _togglingStatus = false;
+  late final UnreadCountsNotifier _unreadNotifier;
 
   @override
   void initState() {
     super.initState();
-    // Помечаем чат как прочитанный когда пользователь открыл детали инцидента
+    _unreadNotifier = ref.read(unreadCountsProvider.notifier);
+    // Помечаем чат как прочитанный и фиксируем открытую карточку,
+    // чтобы новые сообщения во время просмотра тоже считались прочитанными.
     Future.microtask(() {
-      ref.read(unreadCountsProvider.notifier).markAsRead(widget.incidentId);
+      _unreadNotifier.enterIncident(widget.incidentId);
     });
+  }
+
+  @override
+  void dispose() {
+    _unreadNotifier.leaveIncident(widget.incidentId);
+    super.dispose();
   }
 
   Future<void> _refresh() async {

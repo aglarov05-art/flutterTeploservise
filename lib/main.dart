@@ -21,6 +21,7 @@ import 'services/realtime_service.dart';
 import 'services/data_sync_service.dart';
 import 'services/sync_service.dart';
 import 'services/wns_push_service.dart';
+import 'services/chat_read_service.dart';
 import 'services/incident_service.dart';
 import 'services/secure_storage_service.dart';
 import 'services/permission_service.dart';
@@ -148,6 +149,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         logDebug('⚠️ [Main] Post-offline incident refresh failed: $e');
       }
       ref.invalidate(allIncidentsProvider);
+      ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
       _warmOfflineCache();
     } catch (e) {
       logDebug('⚠️ [Main] Post-offline catch-up failed: $e');
@@ -286,6 +288,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           }
 
           ref.invalidate(allIncidentsProvider);
+          ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
         } catch (e) {
           debugPrint('⚠️ [Main] Post-resume reconnect failed: $e');
         }
@@ -400,6 +403,9 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       } catch (e) {
         logDebug('⚠️ [Main] Full incident refresh failed: $e');
       }
+      // 3.6 Загружаем непрочитанные сообщения чатов инцидентов сразу при старте,
+      // чтобы и кнопка «Инциденты» на карте, и журнал сразу показывали счётчики.
+      ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
 
       // 4. Listen for WS reconnects → gap detection (debounced)
       DateTime? lastReconnectHandled;
@@ -430,6 +436,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         // flows through automatically. No need to invalidate mapDataProvider (which would
         // trigger a full _fetchInitialData() storm with 3 parallel API calls).
         ref.invalidate(allIncidentsProvider);
+        ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
       });
 
       logDebug('✅ [Main] Sync pipeline initialized');
@@ -452,6 +459,11 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
 
     // Reset sync flag when user logs out so the pipeline re-initializes on next login
     if (authState.status != AuthStatus.authenticated) {
+      if (_syncInitialized) {
+        Future.microtask(() {
+          ref.read(unreadCountsProvider.notifier).reset();
+        });
+      }
       _syncInitialized = false;
     }
 

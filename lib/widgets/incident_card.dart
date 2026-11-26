@@ -86,7 +86,9 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
   late Animation<double> _shakeAnimation;
   Timer? _shakeTimer;
 
-  // Shake animation for unread chat badge
+  // Shake + blink pulse animation for unread chat messages
+  late AnimationController _unreadPulseController;
+  late Animation<double> _unreadPulseAnimation;
   late AnimationController _unreadShakeController;
   late Animation<double> _unreadShakeAnimation;
   Timer? _unreadShakeTimer;
@@ -115,16 +117,25 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
       TweenSequenceItem(tween: Tween(begin: -1.5, end: 0), weight: 1),
     ]).animate(CurvedAnimation(parent: _shakeController, curve: Curves.easeInOut));
 
+    _unreadPulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1100),
+    );
+    _unreadPulseAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
+      CurvedAnimation(parent: _unreadPulseController, curve: Curves.easeInOut),
+    );
+
     _unreadShakeController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 400),
+      duration: const Duration(milliseconds: 420),
     );
     _unreadShakeAnimation = TweenSequence<double>([
-      TweenSequenceItem(tween: Tween(begin: 0, end: -3), weight: 1),
+      TweenSequenceItem(tween: Tween(begin: 0, end: -4.5), weight: 1),
+      TweenSequenceItem(tween: Tween(begin: -4.5, end: 4.5), weight: 1),
+      TweenSequenceItem(tween: Tween(begin: 4.5, end: -3), weight: 1),
       TweenSequenceItem(tween: Tween(begin: -3, end: 3), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: 3, end: -2), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: -2, end: 2), weight: 1),
-      TweenSequenceItem(tween: Tween(begin: 2, end: 0), weight: 1),
+      TweenSequenceItem(tween: Tween(begin: 3, end: -1.5), weight: 1),
+      TweenSequenceItem(tween: Tween(begin: -1.5, end: 0), weight: 1),
     ]).animate(CurvedAnimation(parent: _unreadShakeController, curve: Curves.easeInOut));
 
     if (widget.isOverdue) {
@@ -133,6 +144,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     }
 
     if (widget.unreadChatCount > 0) {
+      _unreadPulseController.repeat(reverse: true);
       _startUnreadShakeLoop();
     }
   }
@@ -156,7 +168,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
   void _startUnreadShakeLoop() {
     _unreadShakeController.forward(from: 0);
     _unreadShakeTimer?.cancel();
-    _unreadShakeTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+    _unreadShakeTimer = Timer.periodic(const Duration(milliseconds: 2400), (_) {
       if (mounted && widget.unreadChatCount > 0) {
         _unreadShakeController.forward(from: 0);
       }
@@ -167,6 +179,8 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     _unreadShakeTimer?.cancel();
     _unreadShakeTimer = null;
     _unreadShakeController.reset();
+    _unreadPulseController.stop();
+    _unreadPulseController.reset();
   }
 
   @override
@@ -181,9 +195,18 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
       _stopShakeLoop();
     }
 
-    if (widget.unreadChatCount > 0 && oldWidget.unreadChatCount == 0) {
-      _startUnreadShakeLoop();
-    } else if (widget.unreadChatCount == 0 && oldWidget.unreadChatCount > 0) {
+    if (widget.unreadChatCount > 0) {
+      if (!_unreadPulseController.isAnimating) {
+        _unreadPulseController.repeat(reverse: true);
+      }
+      if (oldWidget.unreadChatCount == 0) {
+        _startUnreadShakeLoop();
+      } else if (widget.unreadChatCount > oldWidget.unreadChatCount) {
+        // Пришло ещё одно сообщение — сразу подёргиваем карточку
+        _unreadShakeController.forward(from: 0);
+      }
+    } else if (widget.unreadChatCount == 0 &&
+        (oldWidget.unreadChatCount > 0 || _unreadPulseController.isAnimating)) {
       _stopUnreadShakeLoop();
     }
   }
@@ -194,6 +217,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     _shakeController.dispose();
     _unreadShakeTimer?.cancel();
     _unreadShakeController.dispose();
+    _unreadPulseController.dispose();
     _pulseController.dispose();
     super.dispose();
   }
@@ -405,27 +429,45 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
       ),
     );
 
-    if (widget.isOverdue) {
+    final hasUnread = widget.unreadChatCount > 0;
+
+    if (widget.isOverdue || hasUnread) {
+      // Если есть непрочитанные сообщения в чате — карточка целиком подёргивается
+      // и мигает синим акцентным свечением/рамкой до входа в карточку.
+      // При одновременной просрочке сохраняем оранжевое свечение просрочки.
+      final useUnreadHighlight = hasUnread && !widget.isOverdue;
+      final activeShake = useUnreadHighlight ? _unreadShakeAnimation : _shakeAnimation;
+      final activePulse = useUnreadHighlight ? _unreadPulseAnimation : _pulseAnimation;
+      final glowColor =
+          useUnreadHighlight ? AppTheme.accent(context) : AppTheme.orange(context);
+
       return AnimatedBuilder(
-        animation: _shakeAnimation,
+        animation: activeShake,
         builder: (context, child) {
           return Transform.translate(
-            offset: Offset(_shakeAnimation.value, 0),
+            offset: Offset(activeShake.value, 0),
             child: child,
           );
         },
         child: AnimatedBuilder(
-          animation: _pulseAnimation,
+          animation: activePulse,
           builder: (context, child) {
+            final v = activePulse.value;
             return Container(
               margin: const EdgeInsets.symmetric(horizontal: 1, vertical: 1),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius + 2),
+                border: useUnreadHighlight
+                    ? Border.all(
+                        color: glowColor.withAlpha((70 + 150 * v).toInt()),
+                        width: 1.5,
+                      )
+                    : null,
                 boxShadow: [
                   BoxShadow(
-                    color: AppTheme.orange(context).withAlpha((72 * _pulseAnimation.value).toInt()),
-                    blurRadius: 8 + (4 * _pulseAnimation.value),
-                    spreadRadius: 1 * _pulseAnimation.value,
+                    color: glowColor.withAlpha(((useUnreadHighlight ? 115 : 72) * v).toInt()),
+                    blurRadius: 8 + (8 * v),
+                    spreadRadius: (useUnreadHighlight ? 1.8 : 1.0) * v,
                   ),
                 ],
               ),
@@ -446,34 +488,35 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
       animation: _unreadShakeAnimation,
       builder: (context, child) {
         return Transform.translate(
-          offset: Offset(_unreadShakeAnimation.value, 0),
+          offset: Offset(_unreadShakeAnimation.value * 0.5, 0),
           child: child,
         );
       },
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        key: ValueKey('incident_unread_badge_${widget.incidentId}'),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         decoration: BoxDecoration(
           color: accent,
           borderRadius: BorderRadius.circular(12),
           boxShadow: [
             BoxShadow(
-              color: accent.withAlpha(75),
-              blurRadius: 6,
-              spreadRadius: 0.5,
+              color: accent.withAlpha(105),
+              blurRadius: 7,
+              spreadRadius: 0.8,
             ),
           ],
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.chat_bubble_rounded, size: 10.5, color: Colors.white),
-            const SizedBox(width: 3),
+            const Icon(Icons.chat_bubble_rounded, size: 11, color: Colors.white),
+            const SizedBox(width: 4),
             Text(
               '${widget.unreadChatCount}',
               style: const TextStyle(
                 color: Colors.white,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w800,
               ),
             ),
           ],

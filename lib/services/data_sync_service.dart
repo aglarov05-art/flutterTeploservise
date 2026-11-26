@@ -474,11 +474,17 @@ class DataSyncService {
         final comment = IncidentComment.fromJson(entityData);
         await _syncRepo.upsertComments(comment.incidentId, [comment]);
         
-        // Обновляем счётчик непрочитанных (только для чужих сообщений)
-        if (actionType == 'create' && comment.userId != null) {
+        // Обновляем счётчик непрочитанных (для сообщений других сотрудников и жильцов;
+        // системные и собственные сообщения не учитываются).
+        if (actionType == 'create' && !comment.isSystemMessage) {
           final myId = _ref.read(currentUserIdProvider);
-          if (myId == null || comment.userId != myId) {
-            _ref.read(unreadCountsProvider.notifier).incrementUnread(comment.incidentId);
+          final isFromResident = comment.residentId != null;
+          final isFromOtherStaff =
+              comment.userId != null && (myId == null || comment.userId != myId);
+          if (isFromResident || isFromOtherStaff) {
+            _ref
+                .read(unreadCountsProvider.notifier)
+                .handleIncomingComment(comment.incidentId);
           }
         }
       } catch (e) {

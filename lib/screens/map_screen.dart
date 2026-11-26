@@ -134,6 +134,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
   @override
   void initState() {
     super.initState();
+    Future.microtask(() {
+      ref.read(unreadCountsProvider.notifier).fetchAll();
+    });
     // Force a complete rebuild of the map data if a global refresh is triggered
     _refreshSubscription = ref.read(globalRefreshEventControllerProvider).stream.listen((_) {
       if (mounted) {
@@ -837,6 +840,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           icon: Icons.chat_outlined,
                           color: activeCount > 0 ? AppTheme.red(context) : AppTheme.green(context),
                           badgeCount: activeCount,
+                          unreadChatCount: totalUnread,
                           onTap: () {
                             Navigator.push(
                               context,
@@ -947,6 +951,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     required VoidCallback onTap,
     bool isCircle = false,
     int badgeCount = 0,
+    int unreadChatCount = 0,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final radius = BorderRadius.circular(isCircle ? 22 : 20);
@@ -1014,6 +1019,37 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
                       ),
+                    ),
+                  ),
+                ],
+                if (unreadChatCount > 0) ...[
+                  const SizedBox(width: 5),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppTheme.accent(context),
+                      borderRadius: BorderRadius.circular(10),
+                      boxShadow: [
+                        BoxShadow(
+                          color: AppTheme.accent(context).withAlpha(110),
+                          blurRadius: 6,
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.chat_bubble_rounded, size: 9.5, color: Colors.white),
+                        const SizedBox(width: 3),
+                        Text(
+                          '$unreadChatCount',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],

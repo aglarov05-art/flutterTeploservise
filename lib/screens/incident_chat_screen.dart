@@ -12,6 +12,7 @@ import '../models/permission_key.dart';
 import '../providers/chat_providers.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/chat_hidden_users_service.dart';
+import '../services/chat_read_service.dart';
 import '../services/comment_service.dart';
 import '../services/file_export_helper.dart';
 import '../services/permission_service.dart';
@@ -53,6 +54,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   String? _pendingAttachmentName;
   bool _restoringDraft = false;
   final Set<int> _temporarilyRevealedIds = {};
+  late final UnreadCountsNotifier _unreadNotifier;
 
   bool get _hasPendingAttachment =>
       _pendingAttachmentPath != null || _pendingAttachmentBytes != null;
@@ -62,6 +64,10 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   @override
   void initState() {
     super.initState();
+    _unreadNotifier = ref.read(unreadCountsProvider.notifier);
+    Future.microtask(() {
+      _unreadNotifier.enterIncident(widget.incidentId);
+    });
     _controller.addListener(_onDraftChanged);
     _restoreDraft();
   }
@@ -111,6 +117,10 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   void didUpdateWidget(covariant IncidentChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.incidentId != widget.incidentId) {
+      _unreadNotifier.leaveIncident(oldWidget.incidentId);
+      Future.microtask(() {
+        _unreadNotifier.enterIncident(widget.incidentId);
+      });
       _lastCommentCount = -1;
       _pendingAttachmentPath = null;
       _pendingAttachmentBytes = null;
@@ -122,6 +132,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
 
   @override
   void dispose() {
+    _unreadNotifier.leaveIncident(widget.incidentId);
     _controller.removeListener(_onDraftChanged);
     _controller.dispose();
     _scrollController.dispose();
