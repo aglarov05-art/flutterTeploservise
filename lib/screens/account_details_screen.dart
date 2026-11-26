@@ -6,7 +6,9 @@ import '../models/gis_details_models.dart';
 import '../services/gis_details_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
+import 'announcement_editor_screen.dart';
 import 'gis_params_screen.dart';
+import 'resident_dossier_screen.dart';
 
 /// Комнаты и основания лицевого счёта — листы «Комнаты», «Информация о
 /// комнатах» (шаблон МКД) и «Основания» (шаблон ЛС).
@@ -139,6 +141,45 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen> {
                       child: ListView(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
                         children: [
+                          IosGlassCard(
+                            margin: const EdgeInsets.only(bottom: 14),
+                            child: Column(
+                              children: [
+                                IosNavTile(
+                                  icon: Icons.badge_rounded,
+                                  iconColor: AppTheme.accent(context),
+                                  title: 'Досье жильца и документы',
+                                  subtitle:
+                                      'Анкета, паспорт, СНИЛС, ИНН, ЕГРН и сканы',
+                                  onTap: () => Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => ResidentDossierScreen(
+                                        accountId: widget.accountId,
+                                        accountTitle: widget.accountTitle,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const Divider(height: 1, indent: 56),
+                                IosNavTile(
+                                  icon: Icons.campaign_rounded,
+                                  iconColor: AppTheme.orange(context),
+                                  title: 'Отправить объявление этому жильцу',
+                                  subtitle:
+                                      'Срочное уведомление на экран телефона жильца',
+                                  onTap: () => Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => AnnouncementEditorScreen(
+                                        initialTargetType: 'account',
+                                        initialAccountId: widget.accountId,
+                                        initialAccountLabel: widget.accountTitle,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                           IosGlassCard(
                             margin: const EdgeInsets.only(bottom: 20),
                             child: IosNavTile(

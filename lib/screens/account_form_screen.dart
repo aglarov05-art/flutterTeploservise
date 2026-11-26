@@ -17,7 +17,9 @@ import '../utils/gis_dictionaries.dart';
 import '../widgets/ios_ui.dart';
 import 'account_details_screen.dart';
 import 'account_gis_screen.dart';
+import 'announcement_editor_screen.dart';
 import 'cashier_detail_screen.dart';
+import 'resident_dossier_screen.dart';
 
 /// Создание и правка лицевого счёта вручную.
 ///
@@ -330,6 +332,47 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
               children: [
             if (widget.locationName != null) _buildHouseBadge(cs),
+
+            if (_isEditing) ...[
+              const SizedBox(height: 8),
+              IosGlassCard(
+                child: Column(
+                  children: [
+                    IosNavTile(
+                      icon: Icons.badge_rounded,
+                      iconColor: AppTheme.accent(context),
+                      title: 'Досье и документы жильца',
+                      subtitle: 'Анкета собственника, паспорт, ЕГРН, СНИЛС, сканы',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => ResidentDossierScreen(
+                            accountId: widget.account!.id,
+                            accountTitle: 'ЛС ${widget.account!.accountNumber}',
+                          ),
+                        ),
+                      ),
+                    ),
+                    const Divider(height: 1, indent: 56),
+                    IosNavTile(
+                      icon: Icons.campaign_rounded,
+                      iconColor: AppTheme.orange(context),
+                      title: 'Отправить объявление этому жильцу',
+                      subtitle: 'Персональное полноэкранное уведомление в приложение',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => AnnouncementEditorScreen(
+                            initialTargetType: 'account',
+                            initialAccountId: widget.account!.id,
+                            initialAccountLabel:
+                                'ЛС ${widget.account!.accountNumber}${widget.account!.fio != null ? ' · ${widget.account!.fio}' : ''}',
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
 
             // ─── Основное ───
             _header('Основное'),

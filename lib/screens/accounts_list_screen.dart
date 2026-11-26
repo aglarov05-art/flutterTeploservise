@@ -20,6 +20,8 @@ import '../widgets/offline_guard.dart';
 import 'account_form_screen.dart';
 import 'accounts_bulk_screen.dart';
 import 'account_gis_screen.dart';
+import 'announcement_editor_screen.dart';
+import 'dossier_review_queue_screen.dart';
 import 'payment_documents_screen.dart';
 
 /// Экран лицевых счетов дома с поиском и навигацией к платежным документам
@@ -366,6 +368,42 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
               title: Text(
                   _locationName.isNotEmpty ? _locationName : 'Лицевые счета'),
               actions: [
+                if (ref
+                    .watch(permissionStateProvider)
+                    .hasPermission(PermissionKey.announcementCreate)) ...[
+                  IosCircleIconButton(
+                    icon: Icons.campaign_rounded,
+                    iconColor: AppTheme.orange(context),
+                    tooltip: 'Объявление по дому',
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => AnnouncementEditorScreen(
+                          initialTargetType: 'location',
+                          initialLocationId: widget.locationId,
+                          initialLocationName: _locationName.isNotEmpty
+                              ? _locationName
+                              : 'Дом #${widget.locationId}',
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                if (ref
+                    .watch(permissionStateProvider)
+                    .hasPermission(PermissionKey.residentDossierRead)) ...[
+                  IosCircleIconButton(
+                    icon: Icons.badge_rounded,
+                    iconColor: AppTheme.accent(context),
+                    tooltip: 'Очередь проверки досье',
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const DossierReviewQueueScreen(),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 if (ref
                     .watch(permissionStateProvider)
                     .hasPermission(PermissionKey.accountUpdate)) ...[

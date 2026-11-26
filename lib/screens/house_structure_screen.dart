@@ -8,6 +8,7 @@ import '../services/gis_details_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/select_with_custom_input.dart';
+import 'announcement_editor_screen.dart';
 import 'entrance_assignment_screen.dart';
 import 'gis_params_screen.dart';
 
@@ -147,6 +148,21 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
           ],
         ),
         actions: [
+          IosCircleIconButton(
+            icon: Icons.campaign_rounded,
+            iconColor: AppTheme.orange(context),
+            tooltip: 'Объявление по дому',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => AnnouncementEditorScreen(
+                  initialTargetType: 'location',
+                  initialLocationId: widget.locationId,
+                  initialLocationName: widget.houseName,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
             tooltip: 'Обновить',

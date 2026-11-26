@@ -72,6 +72,18 @@ class PermissionKey {
   static const residentUpdate = 'resident.update';
   static const residentDelete = 'resident.delete';
 
+  // ─── Досье и документы жильцов ───
+  static const residentDossierRead = 'resident_dossier.read';
+  static const residentDossierUpdate = 'resident_dossier.update';
+  static const residentDossierVerify = 'resident_dossier.verify';
+  static const residentDossierDelete = 'resident_dossier.delete';
+
+  // ─── Объявления жильцам ───
+  static const announcementRead = 'announcement.read';
+  static const announcementCreate = 'announcement.create';
+  static const announcementUpdate = 'announcement.update';
+  static const announcementDelete = 'announcement.delete';
+
   // ─── Пользователи ───
   static const userRead = 'user.read';
   static const userCreate = 'user.create';
@@ -102,6 +114,8 @@ class PermissionKey {
     incidentCommentRead, incidentCommentCreate, incidentCommentDelete,
     photoCreate, photoDelete,
     residentRead, residentCreate, residentUpdate, residentDelete,
+    residentDossierRead, residentDossierUpdate, residentDossierVerify, residentDossierDelete,
+    announcementRead, announcementCreate, announcementUpdate, announcementDelete,
     managementCompanyRead, managementCompanyCreate, managementCompanyUpdate,
     managementCompanyDelete, managementCompanyImport, managementCompanyExport,
     reportRead, reportCreate, reportApprove,

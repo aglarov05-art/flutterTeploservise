@@ -20,8 +20,10 @@ import '../../widgets/ios_ui.dart';
 import '../../widgets/isolated_scroll_area.dart';
 import '../../widgets/resilient_ui.dart';
 import '../../widgets/sync_center_sheet.dart';
+import '../announcement_editor_screen.dart';
 import '../cashier_help_screen.dart';
 import '../pd_extra_screen.dart';
+import '../resident_dossier_screen.dart';
 import 'cashier_header_kpi.dart';
 import 'cashier_operation_panel.dart';
 import 'cashier_receipt_dialog.dart';
@@ -533,6 +535,50 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                       : 'Удалить документ',
                   onPressed: _details == null ? null : _deleteDocument,
                 ),
+            ],
+            if (_details != null && _details!.accountId != null) ...[
+              const SizedBox(width: 6),
+              IosCircleIconButton(
+                icon: Icons.badge_rounded,
+                iconColor: AppTheme.accent(context),
+                tooltip: 'Досье и документы жильца',
+                onPressed: () {
+                  final d = _details!;
+                  final accId = d.accountId!;
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => ResidentDossierScreen(
+                        accountId: accId,
+                        accountTitle: d.accountNumber != null
+                            ? 'ЛС ${d.accountNumber}'
+                            : null,
+                      ),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(width: 6),
+              IosCircleIconButton(
+                icon: Icons.campaign_rounded,
+                iconColor: AppTheme.orange(context),
+                tooltip: 'Отправить объявление жильцу',
+                onPressed: () {
+                  final d = _details!;
+                  final accId = d.accountId!;
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => AnnouncementEditorScreen(
+                        initialTargetType: 'account',
+                        initialAccountId: accId,
+                        initialAccountLabel:
+                            'ЛС ${d.accountNumber ?? accId}${d.fio != null ? ' · ${d.fio}' : ''}',
+                      ),
+                    ),
+                  );
+                },
+              ),
             ],
             const SizedBox(width: 6),
             IosCircleIconButton(

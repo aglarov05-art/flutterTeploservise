@@ -44,6 +44,8 @@ import 'gis_screen.dart';
 import 'org_requisites_screen.dart';
 import 'organizations_screen.dart';
 import 'residents_management_screen.dart';
+import 'dossier_review_queue_screen.dart';
+import 'announcements_management_screen.dart';
 import 'tariffs_screen.dart';
 import 'extra_services_screen.dart';
 import 'billing_screen.dart';
@@ -465,6 +467,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final canDataImport = perms.hasPermission(PermissionKey.dataImport);
     final canUserRead = perms.hasPermission(PermissionKey.userRead);
     final canResidentRead = perms.hasPermission(PermissionKey.residentRead);
+    final canDossierRead = perms.hasPermission(PermissionKey.residentDossierRead);
+    final canAnnouncementRead = perms.hasPermission(PermissionKey.announcementRead);
     final canLocationRead = perms.hasPermission(PermissionKey.savedLocationRead);
     final canMcRead = perms.hasPermission(PermissionKey.managementCompanyRead);
     final isSuperadmin = TenantService.isSuperadmin;
@@ -912,23 +916,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ],
         ),
 
-      if (canUserRead || canResidentRead || canLocationRead || canMcRead || isSuperadmin)
+      if (canUserRead || canResidentRead || canDossierRead || canAnnouncementRead || canLocationRead || canMcRead || isSuperadmin)
         SettingsCategory(
           id: 'people_orgs',
           title: 'Люди и справочники',
-          shortSummary: 'Сотрудники, жильцы, адреса, УК',
+          shortSummary: 'Сотрудники, жильцы, досье, объявления',
           introDescription:
               'Управление сотрудниками и правами доступа, базой жильцов, '
-              'справочником адресов и управляющими компаниями.',
+              'досье и документами, срочными объявлениями, справочником адресов и УК.',
           icon: Icons.people_alt_rounded,
           color: const Color(0xFF32ADE6),
           secondaryColor: const Color(0xFF0077B6),
           groupIndex: 1,
           subgroups: [
-            if (canUserRead || canResidentRead)
+            if (canUserRead || canResidentRead || canDossierRead || canAnnouncementRead)
               SettingsSubgroup(
                 title: 'Пользователи и жильцы',
-                footer: 'Управление учётными записями сотрудников и жильцами домов.',
+                footer: 'Учётные записи, анкеты/документы (152-ФЗ) и срочные объявления.',
                 entries: [
                   if (canUserRead)
                     SettingsEntry(
@@ -953,6 +957,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         'жильцы', 'собственники', 'квартиранты', 'абоненты', 'личный кабинет',
                       ],
                       onTap: () => _pushScreen(hostContext, const ResidentsManagementScreen()),
+                    ),
+                  if (canDossierRead)
+                    SettingsEntry(
+                      id: 'resident_dossiers',
+                      title: 'Досье и документы жильцов',
+                      subtitle: 'Очередь проверки анкет, паспортов, ЕГРН, СНИЛС и ИНН',
+                      icon: Icons.badge_rounded,
+                      iconColor: const Color(0xFF5856D6),
+                      keywords: const [
+                        'досье', 'анкета', 'документы', 'паспорт', 'егрн', 'снилс', 'инн', 'проверка', '152-фз',
+                      ],
+                      onTap: () => _pushScreen(hostContext, const DossierReviewQueueScreen()),
+                    ),
+                  if (canAnnouncementRead)
+                    SettingsEntry(
+                      id: 'resident_announcements',
+                      title: 'Объявления жильцам',
+                      subtitle: 'Срочные полноэкранные уведомления всем, по домам или лично',
+                      icon: Icons.campaign_rounded,
+                      iconColor: AppTheme.orange(hostContext),
+                      keywords: const [
+                        'объявления', 'уведомления', 'срочные', 'рассылка', 'жильцам', 'баннер',
+                      ],
+                      onTap: () => _pushScreen(hostContext, const AnnouncementsManagementScreen()),
                     ),
                 ],
               ),
