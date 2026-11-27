@@ -36,6 +36,7 @@ class ImportCenterScreen extends ConsumerStatefulWidget {
   final String? customTitle;
   final int? lockedLocationId;
   final String? lockedLocationName;
+  final int? initialBoilerHouseId;
   final List<UploadFile>? initialFiles;
 
   const ImportCenterScreen({
@@ -46,6 +47,7 @@ class ImportCenterScreen extends ConsumerStatefulWidget {
     this.customTitle,
     this.lockedLocationId,
     this.lockedLocationName,
+    this.initialBoilerHouseId,
     this.initialFiles,
   });
 
@@ -120,6 +122,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen> {
     super.initState();
     _scenario = widget.initialScenario;
     _gisExtraKind = widget.initialGisExtraKind;
+    _selectedBoilerHouseId = widget.initialBoilerHouseId;
     if (widget.initialFiles != null) {
       for (final f in widget.initialFiles!) {
         _files[f.key] = f;
@@ -231,7 +234,12 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen> {
           .toList()
         ..sort((a, b) => a.name.compareTo(b.name));
       if (!mounted) return;
-      setState(() => _boilerHouses = list);
+      setState(() {
+        _boilerHouses = list;
+        if (_selectedBoilerHouseId == null && list.length == 1) {
+          _selectedBoilerHouseId = list.first.id;
+        }
+      });
     } catch (_) {
       // Ошибку списка котельных не считаем фатальной.
     }
@@ -1460,7 +1468,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen> {
               for (final k in _gisExtraKinds)
                 DropdownMenuItem(value: k.$1, child: Text(k.$2)),
             ],
-            onChanged: _busy
+            onChanged: (_busy || widget.lockedSingleScenario)
                 ? null
                 : (v) {
                     if (v != null) {

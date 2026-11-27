@@ -1,0 +1,128 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
+import 'package:teploservice_flutter/providers/incident_providers.dart';
+import 'package:teploservice_flutter/screens/incident_list_screen.dart';
+import 'package:teploservice_flutter/services/chat_read_service.dart';
+import 'package:teploservice_flutter/services/incident_schedule_manager.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/user_service.dart';
+
+class _FixedPermissionNotifier extends PermissionStateNotifier {
+  final PermissionSnapshot _snapshot;
+  _FixedPermissionNotifier(this._snapshot);
+
+  @override
+  PermissionSnapshot build() => _snapshot;
+}
+
+class _FixedUnreadNotifier extends UnreadCountsNotifier {
+  @override
+  Map<int, int> build() => const {};
+
+  @override
+  Future<void> fetchAll() async {}
+}
+
+class _NoopScheduleManager implements IncidentScheduleManager {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+List<dynamic> _overridesFor({required bool canImport, required bool canExport}) {
+  return [
+    permissionStateProvider.overrideWith(
+      () => _FixedPermissionNotifier(
+        PermissionSnapshot(
+          isLoaded: true,
+          permissions: {
+            PermissionKey.dataImport: canImport,
+            PermissionKey.dataExport: canExport,
+            PermissionKey.incidentCreate: true,
+          },
+        ),
+      ),
+    ),
+    unreadCountsProvider.overrideWith(_FixedUnreadNotifier.new),
+    incidentScheduleManagerProvider.overrideWithValue(_NoopScheduleManager()),
+    allIncidentsProvider.overrideWith((_) => Stream.value(const <IncidentResponse>[])),
+    incidentViewModelsProvider.overrideWithValue(const AsyncData([])),
+    currentUserProvider.overrideWith((_) => CompleterOrNever.never()),
+  ];
+}
+
+class CompleterOrNever {
+  static Future<Never> never() => Completer<Never>().future;
+}
+
+void main() {
+  testWidgets('desktop (1200x800) shows Загрузить/Выгрузить and opens export dialog', (tester) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: _overridesFor(canImport: true, canExport: true).cast(),
+        child: const MaterialApp(home: IncidentListScreen()),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey('incidents_gis_import_btn')), findsOneWidget);
+    expect(find.byKey(const ValueKey('incidents_gis_export_btn')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('incidents_gis_export_btn')));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('Ответы на обращения (ГИС ЖКХ)'), findsOneWidget);
+    expect(find.text('Только не выгруженные ранее'), findsOneWidget);
+
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ответы на обращения (ГИС ЖКХ)'), findsNothing);
+  });
+
+  testWidgets('mobile (390x844) and intermediate (900x800) render exactly one pair without duplicate keys', (tester) async {
+    for (final size in const [Size(390, 844), Size(900, 800)]) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: _overridesFor(canImport: true, canExport: true).cast(),
+          child: const MaterialApp(home: IncidentListScreen()),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('incidents_gis_import_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('incidents_gis_export_btn')), findsOneWidget);
+    }
+    tester.view.resetPhysicalSize();
+    tester.view.resetDevicePixelRatio();
+  });
+
+  testWidgets('hides buttons when dataImport and dataExport permissions are false', (tester) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: _overridesFor(canImport: false, canExport: false).cast(),
+        child: const MaterialApp(home: IncidentListScreen()),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey('incidents_gis_import_btn')), findsNothing);
+    expect(find.byKey(const ValueKey('incidents_gis_export_btn')), findsNothing);
+  });
+}
