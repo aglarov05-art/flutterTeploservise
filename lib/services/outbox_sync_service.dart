@@ -10,9 +10,9 @@ import '../repositories/sync_repository.dart';
 import '../utils/app_logger.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/network_errors.dart';
+import '../providers/connectivity_provider.dart';
 import 'base_api_service.dart';
 import 'offline_cache_interceptor.dart';
-import 'server_reachability_service.dart';
 
 /// Состояние работы фонового синхронизатора `OutboxSyncService`.
 class OutboxSyncActivity {
@@ -32,8 +32,7 @@ final outboxSyncServiceProvider = Provider<OutboxSyncService>((ref) {
     repository: ref.watch(offlineOutboxRepositoryProvider),
     dio: ref.watch(dioProvider),
     actorScope: () => ref.read(outboxActorScopeProvider),
-    isServerUnreachable: () =>
-        ref.read(serverReachabilityProvider) == ServerReachability.unreachable,
+    isServerUnreachable: () => ref.read(isOfflineProvider),
     syncRepository: ref.watch(syncRepositoryProvider),
   );
   ref.onDispose(service.stop);

@@ -135,6 +135,13 @@ class SecureStorageService {
     return await _safeRead(_deviceIdKey);
   }
 
+  /// Универсальное чтение/запись секрета (используется в т.ч. OfflineAuthVault).
+  Future<String?> readSecret(String key) => _safeRead(key);
+
+  Future<void> writeSecret(String key, String value) => _safeWrite(key, value);
+
+  Future<void> deleteSecret(String key) => _safeDelete(key);
+
   /// Сохраняет ключи DaData / LLM в защищённое хранилище устройства (Keychain/Keystore).
   /// Переживают закрытие экрана и logout (clearAuthData их не затрагивает).
   Future<void> saveAddressMatcherCredentials(

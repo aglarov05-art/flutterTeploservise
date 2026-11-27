@@ -240,6 +240,75 @@ class OfflineCacheStore {
     return all.first;
   }
 
+  /// Дома из Drift в JSON-формате API (для экранов, которые вызывают `GET /locations/`
+  /// напрямую, и для построения списка домов в «Платёжных документах» офлайн).
+  Future<List<Map<String, dynamic>>> getSavedLocationsAsApiJson({
+    String? query,
+    bool assignedOnly = false,
+    bool unassignedOnly = false,
+  }) async {
+    final rows = await _db.select(_db.savedLocations).get();
+    final q = (query ?? '').trim().toLowerCase();
+    final result = <Map<String, dynamic>>[];
+    for (final loc in rows) {
+      final id = loc.backendId;
+      if (id == null || id == 0 || loc.isStub) continue;
+      if (assignedOnly && loc.boilerHouseId == null) continue;
+      if (unassignedOnly && loc.boilerHouseId != null) continue;
+      final name = loc.name ?? '';
+      if (q.isNotEmpty && !name.toLowerCase().contains(q)) continue;
+      result.add({
+        'id': id,
+        'location_uuid': loc.locationUUID,
+        'name': name,
+        'latitude': loc.latitude ?? 0.0,
+        'longitude': loc.longitude ?? 0.0,
+        'floors': loc.floors,
+        'rooms': loc.rooms,
+        'total_area': loc.totalArea,
+        'residents_count': loc.residentsCount,
+        'year_built': loc.yearBuilt,
+        'boiler_house_id': loc.boilerHouseId,
+        'management_company_id': loc.managementCompany,
+        'management_company_name': loc.managementCompanyName,
+        'accounts_count': loc.accounts,
+        'provides_heating': loc.providesHeating,
+        'provides_hot_water': loc.providesHotWater,
+        'tariff': loc.tariff,
+        'fias_house_guid': loc.fiasHouseGuid,
+        'fias_ao_guid': loc.fiasAOGuid,
+        'updated_at': loc.updatedAt?.toIso8601String(),
+      });
+    }
+    result.sort((a, b) =>
+        '${a['name'] ?? ''}'.toLowerCase().compareTo('${b['name'] ?? ''}'.toLowerCase()));
+    return result;
+  }
+
+  /// Котельные из Drift в JSON-формате API (для прямых `GET /boiler-houses/` офлайн).
+  Future<List<Map<String, dynamic>>> getBoilerHousesAsApiJson() async {
+    final rows = await _db.select(_db.boilerHouses).get();
+    final result = <Map<String, dynamic>>[];
+    for (final bh in rows) {
+      if (bh.backendId == 0) continue;
+      result.add({
+        'id': bh.backendId,
+        'boiler_house_uuid': bh.boilerHouseUUID,
+        'address': bh.name ?? '',
+        'latitude': bh.latitude ?? 0.0,
+        'longitude': bh.longitude ?? 0.0,
+        'site_number': bh.siteNumber,
+        'site_manager': bh.siteManager,
+        'site_manager_id': bh.siteManagerId,
+        'total_boilers_count': bh.totalBoilersCount,
+        'updated_at': bh.updatedAt?.toIso8601String(),
+      });
+    }
+    result.sort((a, b) =>
+        '${a['address'] ?? ''}'.toLowerCase().compareTo('${b['address'] ?? ''}'.toLowerCase()));
+    return result;
+  }
+
   // ---------------------------------------------------------------------
   // Свежесть предзагрузки (SyncMetadata, ключ `offline:<имя>`)
   // ---------------------------------------------------------------------

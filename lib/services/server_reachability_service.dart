@@ -81,8 +81,24 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
         if (connected) reportSuccess();
       });
 
-      // Смена сетевого интерфейса (Wi-Fi/LTE/none).
-      _connSub = Connectivity().onConnectivityChanged.listen((results) {
+      // Смена сетевого интерфейса (Wi-Fi/LTE/none) + мгновенная проверка при старте.
+      final connectivity = Connectivity();
+      Future<void>(() async {
+        try {
+          final initial = await connectivity.checkConnectivity();
+          if (_disposed) return;
+          final hasNetwork = initial.any((r) => r != ConnectivityResult.none);
+          if (!hasNetwork) {
+            _debounceTimer?.cancel();
+            _set(ServerReachability.unreachable);
+            _ensureProbeTimer();
+          }
+        } catch (_) {
+          // Игнорируем в средах без platform channel (widget-тесты).
+        }
+      });
+
+      _connSub = connectivity.onConnectivityChanged.listen((results) {
         final hasNetwork = results.any((r) => r != ConnectivityResult.none);
         if (hasNetwork) {
           if (state == ServerReachability.unreachable) {

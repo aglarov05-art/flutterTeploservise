@@ -22,7 +22,9 @@ import 'services/data_sync_service.dart';
 import 'services/sync_service.dart';
 import 'services/wns_push_service.dart';
 import 'services/chat_read_service.dart';
+import 'services/boiler_house_service.dart';
 import 'services/incident_service.dart';
+import 'services/location_service.dart';
 import 'services/secure_storage_service.dart';
 import 'services/permission_service.dart';
 import 'services/server_reachability_service.dart';
@@ -121,21 +123,26 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   bool _syncInitialized = false;
   StreamSubscription<Map<String, dynamic>>? _permissionSub;
   ProviderSubscription<ServerReachability>? _reachabilitySub;
+  ProviderSubscription<bool>? _offlineAccessSub;
   ProviderSubscription<SyncWorker>? _syncWorkerSub;
   ProviderSubscription<OutboxSyncService>? _outboxSyncSub;
+  Timer? _periodicWarmTimer;
+  bool _wasOffline = false;
   bool _catchingUp = false;
 
   /// Связь с сервером восстановилась после offline-периода.
   ///
-  /// Порядок важен: сначала отправляем СВОИ накопленные изменения и платежи
-  /// кассы (`offline_outbox`), затем забираем чужие.
+  /// Порядок важен:
+  /// 1. Сначала отправляем СВОИ накопленные изменения и платежи кассы (`offline_outbox` + `pending_changes`).
+  /// 2. Затем восстанавливаем актуальные данные из базы (изменения других пользователей:
+  ///    котельные, дома, инциденты, счета, платёжные документы, УК, сотрудники).
   Future<void> _onServerBack() async {
     if (_catchingUp) return;
     _catchingUp = true;
     logDebug('🌐 [Main] Server reachable again — catching up');
     try {
       ref.invalidate(currentUserProvider);
-      ref.read(permissionStateProvider.notifier).loadFromServer();
+      await ref.read(permissionStateProvider.notifier).loadFromServer();
       await ref.read(outboxSyncServiceProvider).syncNow();
       await ref.read(syncWorkerProvider).syncNow();
       final realtime = ref.read(realtimeServiceProvider);
@@ -143,14 +150,34 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         realtime.reconnectNow().ignore();
       }
       await ref.read(syncServiceProvider).incrementalSync();
-      try {
-        await ref.read(incidentServiceProvider).getAllIncidents();
-      } catch (e) {
-        logDebug('⚠️ [Main] Post-offline incident refresh failed: $e');
-      }
+      // Полный reconcile основных коллекций в Drift, чтобы подтянуть правки других пользователей.
+      await Future.wait([
+        () async {
+          try {
+            await ref.read(boilerHouseServiceProvider).getAllBoilerHouses();
+          } catch (e) {
+            logDebug('⚠️ [Main] Post-offline boiler houses refresh failed: $e');
+          }
+        }(),
+        () async {
+          try {
+            await ref.read(locationServiceProvider).getAllSavedLocations();
+          } catch (e) {
+            logDebug('⚠️ [Main] Post-offline locations refresh failed: $e');
+          }
+        }(),
+        () async {
+          try {
+            await ref.read(incidentServiceProvider).getAllIncidents();
+          } catch (e) {
+            logDebug('⚠️ [Main] Post-offline incident refresh failed: $e');
+          }
+        }(),
+      ]);
       ref.invalidate(allIncidentsProvider);
       ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
-      _warmOfflineCache();
+      // force: true — гарантированно забираем изменения других пользователей в счетах и ПД.
+      _warmOfflineCache(force: true);
     } catch (e) {
       logDebug('⚠️ [Main] Post-offline catch-up failed: $e');
     } finally {
@@ -158,17 +185,23 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     }
   }
 
-  /// OFFLINE (фаза 2 + Resilient Online-First):
-  /// - реквизиты организации, тарифы и кассовая смена греются для ВСЕХ (лёгкие);
-  /// - полная выгрузка счетов и тайлов карты — для пользователей с offline-правом.
-  void _warmOfflineCache() {
+  /// OFFLINE (Resilient Online-First + полная автономная копия БД):
+  /// - ждёт загрузку И профиля, И матрицы прав (без гонки!);
+  /// - реквизиты, тарифы и смена греются для всех;
+  /// - полная поэтапная выгрузка базы (дома, котельные, инциденты, счета, ПД,
+  ///   УК, сотрудники, тайлы карты) — если включено право работы без интернета.
+  void _warmOfflineCache({bool force = false}) {
     Future.microtask(() async {
       try {
         if (ref.read(isOfflineProvider)) return;
-        await ref.read(currentUserProvider.future);
+        await Future.wait([
+          ref.read(currentUserProvider.future),
+          ref.read(permissionStateProvider.notifier).ensureLoaded(),
+        ]);
+        if (ref.read(isOfflineProvider)) return;
         await ref.read(offlineCacheServiceProvider).warmResilientEssentials();
         if (!ref.read(canEditOfflineProvider)) return;
-        await ref.read(offlineCacheServiceProvider).warmCache();
+        await ref.read(offlineCacheServiceProvider).warmCache(force: force);
         await ref.read(offlineTileWarmerProvider).warmAroundObjects();
       } catch (e) {
         logDebug('⚠️ [Main] Offline cache warming failed: $e');
@@ -237,8 +270,10 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _permissionSub?.cancel();
     _reachabilitySub?.close();
+    _offlineAccessSub?.close();
     _syncWorkerSub?.close();
     _outboxSyncSub?.close();
+    _periodicWarmTimer?.cancel();
     super.dispose();
   }
 
@@ -333,7 +368,8 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         realtimeService.disconnect();
         
         // Обновляем состояние авторизации → выкидываем на экран логина
-        ref.read(authProvider.notifier).logout();
+        // и очищаем OfflineAuthVault, чтобы заблокированный аккаунт не мог войти офлайн.
+        ref.read(authProvider.notifier).logout(clearOfflineVault: true);
         
         // Показываем уведомление пользователю
         final message = reason == 'deactivated'
@@ -376,16 +412,45 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       });
 
       // 2.6 OFFLINE: сервер снова доступен → догоняем всё, что пропустили.
+      // КРИТИЧНО: при возврате Wi-Fi состояние идёт unreachable → reconnecting → reachable!
+      // Поэтому запоминаем `_wasOffline = true` при unreachable и реагируем на
+      // приход `reachable`, даже если между ними было `reconnecting`.
       _reachabilitySub?.close();
+      _wasOffline = ref.read(isOfflineProvider);
       _reachabilitySub = ref.listenManual<ServerReachability>(
         serverReachabilityProvider,
         (prev, next) {
-          if (prev == ServerReachability.unreachable &&
-              next == ServerReachability.reachable) {
+          if (next == ServerReachability.unreachable) {
+            _wasOffline = true;
+          } else if (next == ServerReachability.reachable && _wasOffline) {
+            _wasOffline = false;
             _onServerBack();
           }
         },
       );
+
+      // 2.7 OFFLINE: как только у пользователя включается право работы без интернета
+      // (при загрузке профиля или в реальном времени от админа), сразу запускаем
+      // фоновую докачку базы на устройство.
+      _offlineAccessSub?.close();
+      _offlineAccessSub = ref.listenManual<bool>(
+        canEditOfflineProvider,
+        (prev, next) {
+          if (next && prev != true) {
+            _warmOfflineCache(force: true);
+          }
+        },
+      );
+
+      // Периодически (раз в 30 минут, пока онлайн и есть офлайн-право) тихо держим
+      // локальную копию базы актуальной.
+      _periodicWarmTimer?.cancel();
+      _periodicWarmTimer = Timer.periodic(OfflineCacheService.minInterval, (_) {
+        if (!mounted || !_syncInitialized) return;
+        if (!ref.read(isOfflineProvider) && ref.read(canEditOfflineProvider)) {
+          _warmOfflineCache();
+        }
+      });
 
       // 3. Run initial incremental sync (catch-up via HTTP)
       // OFFLINE (1.4): старт без сети допустим — incrementalSync и
@@ -460,6 +525,14 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     // Reset sync flag when user logs out so the pipeline re-initializes on next login
     if (authState.status != AuthStatus.authenticated) {
       if (_syncInitialized) {
+        _permissionSub?.cancel();
+        _permissionSub = null;
+        _reachabilitySub?.close();
+        _reachabilitySub = null;
+        _offlineAccessSub?.close();
+        _offlineAccessSub = null;
+        _periodicWarmTimer?.cancel();
+        _periodicWarmTimer = null;
         Future.microtask(() {
           ref.read(unreadCountsProvider.notifier).reset();
         });

@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'base_api_service.dart';
+import 'offline_auth_vault_service.dart';
 import '../utils/app_logger.dart';
 
 /// Riverpod provider for [PermissionService].
@@ -69,10 +70,13 @@ class PermissionSnapshot {
 // ─────────────────────────────────────────────
 
 class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
+  Future<void>? _inFlightLoad;
+  Future<void>? _cacheLoadFuture;
+
   @override
   PermissionSnapshot build() {
     // Загружаем кэшированные права при инициализации
-    _loadCached();
+    _cacheLoadFuture = _loadCached();
     return const PermissionSnapshot();
   }
 
@@ -86,17 +90,45 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
     state = cached;
   }
 
+  /// Гарантирует, что права загружены (либо с сервера, либо из кэша),
+  /// прежде чем фоновый прогрев кэша начнёт проверять `hasPermission(...)`.
+  Future<void> ensureLoaded() async {
+    if (_inFlightLoad != null) {
+      await _inFlightLoad;
+      if (state.isLoaded) return;
+    }
+    if (_cacheLoadFuture != null) {
+      await _cacheLoadFuture;
+    }
+    if (!state.isLoaded) {
+      await loadFromServer();
+    }
+  }
+
+  /// Немедленно восстанавливает снимок прав (при офлайн-входе из OfflineAuthVault).
+  Future<void> restoreSnapshot(PermissionSnapshot snapshot) async {
+    state = snapshot;
+    await ref.read(permissionServiceProvider).saveToCache(snapshot);
+  }
+
   /// Полная загрузка с сервера.
   ///
   /// Ошибку не поднимает: загрузка прав не должна валить авторизацию. Но и не
   /// теряет — причина уходит в `lastPermissionLoadError`, и экран профиля
   /// отличает «не загрузилось» от «запрещено».
-  Future<void> loadFromServer() async {
+  Future<void> loadFromServer() {
+    return _inFlightLoad ??= _doLoadFromServer().whenComplete(() {
+      _inFlightLoad = null;
+    });
+  }
+
+  Future<void> _doLoadFromServer() async {
     try {
       final service = ref.read(permissionServiceProvider);
       final snapshot = await service.loadFromServer();
       if (snapshot != null) {
         state = snapshot;
+        unawaited(ref.read(offlineAuthVaultProvider).updatePermissions(snapshot));
       }
     } catch (e) {
       lastPermissionLoadError = 'Непредвиденная ошибка: $e';
@@ -136,6 +168,7 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
       isLoaded: true,
     );
     service.saveToCache(state);
+    unawaited(ref.read(offlineAuthVaultProvider).updatePermissions(state));
   }
 
   /// Сброс при логауте.

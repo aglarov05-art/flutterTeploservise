@@ -122,14 +122,16 @@ class OfflineCacheInterceptor extends Interceptor {
       final path = normalizePath(options);
       final query = normalizedQuery(options);
 
-      // Для детальной карточки документа приоритет у точного HTTP-кэша (в нём
-      // полная история и допуслуги), и лишь при его отсутствии собираем карточку
-      // из предзагруженного списка документов.
-      final isDocDetails = OfflineResolver._docDetailsById.hasMatch(path);
-      if (isDocDetails) {
+      // Для детальной карточки документа и справочников периодов/домов ПД
+      // приоритет у точного HTTP-кэша (в нём полная история / точные периоды),
+      // и лишь при его отсутствии собираем ответ из предзагруженных записей.
+      final preferHttpFirst = OfflineResolver._docDetailsById.hasMatch(path) ||
+          path == '/payment-documents/periods' ||
+          path == '/payment-documents/locations';
+      if (preferHttpFirst) {
         final exactEntry = await store.getHttp(cacheKey(options));
         if (exactEntry != null) {
-          logDebug('📴 [OfflineCache] Served cached details: $path (saved ${exactEntry.savedAt})');
+          logDebug('📴 [OfflineCache] Served cached exact: $path (saved ${exactEntry.savedAt})');
           return _response(options, jsonDecode(exactEntry.body), exactEntry.savedAt,
               statusCode: exactEntry.statusCode);
         }
@@ -222,6 +224,8 @@ class OfflineResolver {
   static final _accountById = RegExp(r'^/accounts/(\d+)$');
   static final _docsByAccount = RegExp(r'^/payment-documents/by-account/(\d+)$');
   static final _docDetailsById = RegExp(r'^/payment-documents/(\d+)/details$');
+  static final _locationById = RegExp(r'^/locations/(\d+)$');
+  static final _boilerHouseById = RegExp(r'^/boiler-houses/(\d+)$');
   static final _mcById = RegExp(r'^/management-companies/([^/]+)$');
   static final _userById = RegExp(r'^/users/(\d+)$');
 
@@ -293,6 +297,123 @@ class OfflineResolver {
       return rows;
     }
 
+    if (path == '/payment-documents/statistics') {
+      if (!await store.hasCollection(OfflineCollections.paymentDocument)) return null;
+      if ((query['period_date'] ?? '').isNotEmpty) return null;
+      var rows = await _paymentDocs(store, query);
+      rows = _filterDocs(rows, query);
+      double totalDebt = 0;
+      double totalCharged = 0;
+      double totalPaid = 0;
+      var debtorsCount = 0;
+      var overpaidCount = 0;
+      for (final d in rows) {
+        final debt = _num(d['total_debt_end']);
+        totalDebt += debt;
+        totalCharged += _num(d['total_charged']);
+        totalPaid += _num(d['total_paid']);
+        if (debt > 0.01) debtorsCount++;
+        if (debt < -0.01) overpaidCount++;
+      }
+      return {
+        'total_count': rows.length,
+        'debtors_count': debtorsCount,
+        'overpaid_count': overpaidCount,
+        'total_debt': totalDebt,
+        'total_charged': totalCharged,
+        'total_paid': totalPaid,
+      };
+    }
+
+    if (path == '/payment-documents/periods') {
+      if (!await store.hasCollection(OfflineCollections.paymentDocument)) return null;
+      final rows = await store.getRecords(OfflineCollections.paymentDocument);
+      final periods = <String>{
+        for (final d in rows)
+          if ((d['period_date']?.toString() ?? '').isNotEmpty)
+            d['period_date'].toString(),
+      }.toList()
+        ..sort((a, b) => b.compareTo(a));
+      return periods;
+    }
+
+    if (path == '/payment-documents/locations') {
+      if (!await store.hasCollection(OfflineCollections.paymentDocument)) return null;
+      final docs = await store.getRecords(OfflineCollections.paymentDocument);
+      final accounts = await store.getRecords(OfflineCollections.account);
+      final accountToLoc = <int, int>{};
+      final locNames = <int, String>{};
+      for (final a in accounts) {
+        final aid = _int(a['id']);
+        final lid = _int(a['location_id']);
+        if (aid != null && lid != null) {
+          accountToLoc[aid] = lid;
+          final nm = (a['location_name'] ?? '').toString().trim();
+          if (nm.isNotEmpty) locNames[lid] = nm;
+        }
+      }
+      final driftLocs = await store.getSavedLocationsAsApiJson();
+      for (final loc in driftLocs) {
+        final lid = _int(loc['id']);
+        final nm = (loc['name'] ?? '').toString().trim();
+        if (lid != null && nm.isNotEmpty) locNames[lid] = nm;
+      }
+      final counts = <int, int>{};
+      for (final d in docs) {
+        final aid = _int(d['account_id']);
+        final lid = _int(d['location_id']) ?? (aid != null ? accountToLoc[aid] : null);
+        if (lid != null) {
+          counts[lid] = (counts[lid] ?? 0) + 1;
+          final nm = (d['location_name'] ?? '').toString().trim();
+          if (nm.isNotEmpty && !locNames.containsKey(lid)) locNames[lid] = nm;
+        }
+      }
+      final out = [
+        for (final e in counts.entries)
+          {
+            'id': e.key,
+            'name': locNames[e.key] ?? 'Дом #${e.key}',
+            'docs_count': e.value,
+          },
+      ]..sort((a, b) =>
+          '${a['name']}'.toLowerCase().compareTo('${b['name']}'.toLowerCase()));
+      return out;
+    }
+
+    if (path == '/locations') {
+      final rows = await store.getSavedLocationsAsApiJson(
+        query: query['q'],
+        assignedOnly: query['assigned_only'] == 'true',
+        unassignedOnly: query['unassigned_only'] == 'true',
+      );
+      if (rows.isEmpty) return null;
+      return _page(rows, query);
+    }
+    if (_locationById.firstMatch(path) case final m?) {
+      final targetId = int.tryParse(m.group(1)!);
+      if (targetId != null) {
+        final rows = await store.getSavedLocationsAsApiJson();
+        for (final r in rows) {
+          if (_int(r['id']) == targetId) return r;
+        }
+      }
+    }
+
+    if (path == '/boiler-houses') {
+      final rows = await store.getBoilerHousesAsApiJson();
+      if (rows.isEmpty) return null;
+      return _page(rows, query);
+    }
+    if (_boilerHouseById.firstMatch(path) case final m?) {
+      final targetId = int.tryParse(m.group(1)!);
+      if (targetId != null) {
+        final rows = await store.getBoilerHousesAsApiJson();
+        for (final r in rows) {
+          if (_int(r['id']) == targetId) return r;
+        }
+      }
+    }
+
     if (_docDetailsById.firstMatch(path) case final m?) {
       final doc = await store.getRecord(OfflineCollections.paymentDocument, m.group(1)!);
       if (doc != null) {
@@ -359,6 +480,14 @@ class OfflineResolver {
       await store.replaceRecords(OfflineCollections.tariff, idRecords(data));
     } else if (path == '/extra-services' && data is List) {
       await store.replaceRecords(OfflineCollections.extraService, idRecords(data));
+    } else if (path == '/payment-documents' &&
+        (query['period_date'] ?? '').isEmpty &&
+        data is Map &&
+        data['items'] is List) {
+      await store.putRecords(
+        OfflineCollections.paymentDocument,
+        paymentDocRecords(data['items'] as List),
+      );
     } else if (path == '/payment-documents/reports/cashier-shift' &&
         data is Map<String, dynamic>) {
       final dateKey = (query['shift_date'] ?? '').isNotEmpty

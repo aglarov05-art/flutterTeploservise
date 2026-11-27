@@ -1,12 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
+import 'connectivity_provider.dart';
 import '../services/auth_service.dart';
 import 'map_providers.dart';
 import 'user_presence_provider.dart';
+import '../services/offline_auth_vault_service.dart';
 import '../services/secure_storage_service.dart';
 import '../services/permission_service.dart';
+import '../services/server_reachability_service.dart';
 import '../services/tenant_service.dart';
 import '../services/realtime_service.dart';
 import '../services/event_service.dart';
@@ -17,6 +21,7 @@ import '../services/user_service.dart';
 import '../utils/constants.dart';
 import '../utils/app_logger.dart';
 import '../utils/error_message_mapper.dart';
+import '../utils/network_errors.dart';
 
 part 'auth_providers.g.dart';
 
@@ -39,17 +44,23 @@ class AuthState {
     this.organizationName,
   });
 
+  static const Object _unset = Object();
+
   AuthState copyWith({
     AuthStatus? status,
-    String? errorMessage,
+    Object? errorMessage = _unset,
     bool? isLoading,
-    String? organizationName,
+    Object? organizationName = _unset,
   }) {
     return AuthState(
       status: status ?? this.status,
-      errorMessage: errorMessage ?? this.errorMessage,
+      errorMessage: identical(errorMessage, _unset)
+          ? this.errorMessage
+          : errorMessage as String?,
       isLoading: isLoading ?? this.isLoading,
-      organizationName: organizationName ?? this.organizationName,
+      organizationName: identical(organizationName, _unset)
+          ? this.organizationName
+          : organizationName as String?,
     );
   }
 }
@@ -84,6 +95,15 @@ class Auth extends _$Auth {
     return AuthState(status: AuthStatus.initial, isLoading: true);
   }
 
+  Future<bool> _hasNetworkInterface() async {
+    try {
+      final results = await Connectivity().checkConnectivity();
+      return results.any((r) => r != ConnectivityResult.none);
+    } catch (_) {
+      return true;
+    }
+  }
+
   Future<void> _checkAuth() async {
     final storage = ref.watch(secureStorageServiceProvider);
     final token = await storage.getAccessToken();
@@ -114,14 +134,24 @@ class Auth extends _$Auth {
     } catch (_) {}
 
     if (tokenExpired) {
+      final hasNetwork = await _hasNetworkInterface();
+      if (!hasNetwork) {
+        final cachedUser = await UserCacheService.getCachedUser();
+        logDebug('📴 [Auth] Cold start offline (no network) — keeping session (${cachedUser?.username ?? "cached"})');
+        ref.read(serverReachabilityProvider.notifier).reportFailure();
+        state = state.copyWith(status: AuthStatus.authenticated, isLoading: false);
+        _onAuthenticated();
+        return;
+      }
+
       logDebug('⚠️ [Auth] Access token expired — trying refresh...');
       final refreshToken = await storage.getRefreshToken();
       if (refreshToken != null && refreshToken.isNotEmpty) {
         try {
           final dio = Dio(BaseOptions(
             baseUrl: AppConstants.baseUrl,
-            connectTimeout: const Duration(seconds: 15),
-            receiveTimeout: const Duration(seconds: 15),
+            connectTimeout: const Duration(seconds: 5),
+            receiveTimeout: const Duration(seconds: 8),
           ));
           final response = await dio.post(
             AppConstants.refresh,
@@ -132,6 +162,12 @@ class Auth extends _$Auth {
             final newRefresh = response.data['refresh_token'] as String?;
             if (newAccess != null) await storage.saveAccessToken(newAccess);
             if (newRefresh != null) await storage.saveRefreshToken(newRefresh);
+            if (newAccess != null) {
+              unawaited(ref.read(offlineAuthVaultProvider).updateTokens(
+                    accessToken: newAccess,
+                    refreshToken: newRefresh,
+                  ));
+            }
             logDebug('✅ [Auth] Token refreshed at startup');
             state = state.copyWith(status: AuthStatus.authenticated, isLoading: false);
             _onAuthenticated();
@@ -143,18 +179,9 @@ class Auth extends _$Auth {
           // Разлогинивать ТОЛЬКО при подтверждённом 401 от сервера.
           // Сетевой сбой / таймаут / 5xx оставляют сессию активной в офлайн-режиме!
           if (status != 401) {
+            ref.read(serverReachabilityProvider.notifier).reportFailure();
             final cachedUser = await UserCacheService.getCachedUser();
-            final canContinueOffline = cachedUser != null &&
-                cachedUser.isActive &&
-                cachedUser.isBlocked != true;
-            if (canContinueOffline) {
-              logDebug('📴 [Auth] Offline start with cached session (${cachedUser.username})');
-              state = state.copyWith(status: AuthStatus.authenticated, isLoading: false);
-              _onAuthenticated();
-              return;
-            }
-            // Даже если кэша профиля ещё нет — токены НЕ стираем!
-            logDebug('📴 [Auth] Server unreachable at startup — keeping tokens');
+            logDebug('📴 [Auth] Server unreachable at startup — keeping session (${cachedUser?.username ?? "cached"})');
             state = state.copyWith(
               status: AuthStatus.authenticated,
               isLoading: false,
@@ -164,7 +191,7 @@ class Auth extends _$Auth {
           }
         }
       }
-      // Refresh не помог — очищаем и на логин
+      // Refresh не помог (подтверждённый 401 или нет refreshToken онлайн) — очищаем и на логин
       logDebug('❌ [Auth] Forcing re-login');
       await storage.clearAuthData();
       await UserCacheService.clear();
@@ -212,35 +239,113 @@ class Auth extends _$Auth {
     ref.read(permissionStateProvider.notifier).loadFromServer();
   }
 
+  /// Офлайн-вход по логину и паролю через защищённый [OfflineAuthVaultService].
+  /// Возвращает `null` при успехе или человекочитаемую причину отказа.
+  Future<String?> _tryOfflineLogin(String username, String password) async {
+    final vault = ref.read(offlineAuthVaultProvider);
+    final result = await vault.verifyOfflineLogin(
+      serverBaseUrl: AppConstants.baseUrl,
+      username: username,
+      password: password,
+    );
+
+    switch (result.status) {
+      case OfflineLoginStatus.noCachedProfile:
+        return 'Нет интернета. Для первого входа без сети нужно хотя бы один раз войти с интернетом.';
+      case OfflineLoginStatus.invalidCredentials:
+        return 'Неверный логин или пароль.';
+      case OfflineLoginStatus.offlineNotPermitted:
+        return 'Нет интернета. У вашей учётной записи отключён режим работы без интернета.';
+      case OfflineLoginStatus.success:
+        final entry = result.entry!;
+        final user = result.user!;
+        final storage = ref.read(secureStorageServiceProvider);
+
+        if (entry.accessToken.isNotEmpty) {
+          await storage.saveAccessToken(entry.accessToken);
+        }
+        if (entry.refreshToken != null && entry.refreshToken!.isNotEmpty) {
+          await storage.saveRefreshToken(entry.refreshToken!);
+        }
+
+        await TenantService.setOrganization(
+          entry.organizationId,
+          isSuperadmin: entry.isSuperadmin,
+        );
+        ref.read(currentOrganizationProvider.notifier).set(entry.organizationId);
+
+        await UserCacheService.saveUser(user);
+        if (result.permissions != null) {
+          await ref
+              .read(permissionStateProvider.notifier)
+              .restoreSnapshot(result.permissions!);
+        }
+
+        ref.invalidate(currentUserProvider);
+        ref.invalidate(mapDataProvider);
+        ref.invalidate(usersWithPresenceProvider);
+        ref.read(serverReachabilityProvider.notifier).reportFailure();
+
+        logDebug('📴 [AuthProvider] Offline login succeeded for ${user.username}');
+        state = state.copyWith(
+          status: AuthStatus.authenticated,
+          isLoading: false,
+          errorMessage: null,
+          organizationName: entry.organizationName,
+        );
+        return null;
+    }
+  }
+
   Future<void> login(String username, String password) async {
     state = state.copyWith(isLoading: true, errorMessage: null);
+
+    final offlineNow =
+        ref.read(isOfflineProvider) || !(await _hasNetworkInterface());
+    if (offlineNow) {
+      final err = await _tryOfflineLogin(username, password);
+      if (err != null) {
+        state = state.copyWith(
+          status: AuthStatus.unauthenticated,
+          isLoading: false,
+          errorMessage: err,
+        );
+      }
+      return;
+    }
+
     try {
       final authService = ref.read(authServiceProvider);
-      // Профиль предыдущего пользователя (и его право работать без сети)
-      // не должен пережить вход другого человека на этом устройстве.
-      await UserCacheService.clear();
       final loginResponse = await authService.login(username, password);
+
+      // Профиль и права предыдущего пользователя чистим ТОЛЬКО после того,
+      // как сервер подтвердил новый вход (чтобы сетевой сбой не сломал офлайн-вход).
+      await UserCacheService.clear();
       ref.invalidate(currentUserProvider);
-      // Кэш прав один на устройство и не привязан к пользователю. Если
-      // предыдущий сеанс завершился некорректно (приложение убили, logout
-      // не прошёл), в кэше лежат права ДРУГОГО человека — и новый
-      // пользователь на мгновение увидел бы их. Чистим до загрузки своих.
       ref.read(permissionStateProvider.notifier).clear();
+
+      // Сохраняем солёный хэш и метаданные сессии для будущего офлайн-входа.
+      await ref.read(offlineAuthVaultProvider).saveOnlineLogin(
+            serverBaseUrl: AppConstants.baseUrl,
+            username: username,
+            password: password,
+            accessToken: loginResponse.accessToken,
+            refreshToken: loginResponse.refreshToken,
+            organizationId: loginResponse.organizationId,
+            organizationName: loginResponse.organizationName,
+            isSuperadmin: loginResponse.isSuperadmin,
+          );
+
       // Организация сессии в глобальном состоянии: от неё зависит провайдер
       // локальной БД (отдельный файл кэша на тенанта).
       ref.read(currentOrganizationProvider.notifier)
           .set(TenantService.currentOrganizationId);
-      // Явно сбрасываем данные карты: смена организации меняет файл
-      // локальной БД, и прежние дома с котельными относятся к другой
-      // компании. Полагаться только на перестроение по цепочке
-      // зависимостей ненадёжно — провайдер keepAlive, и при неудачном
-      // стечении обстоятельств он оставался с пустым кэшем до
-      // перезапуска приложения.
       ref.invalidate(mapDataProvider);
       ref.invalidate(usersWithPresenceProvider);
       state = state.copyWith(
         status: AuthStatus.authenticated,
         isLoading: false,
+        errorMessage: null,
         organizationName: loginResponse.organizationName,
       );
       _onAuthenticated();
@@ -249,6 +354,10 @@ class Auth extends _$Auth {
       String errorMessage;
       if (e is DioException && e.response?.statusCode == 401) {
         errorMessage = 'Неверный логин или пароль.';
+      } else if (isNetworkError(e)) {
+        final offlineErr = await _tryOfflineLogin(username, password);
+        if (offlineErr == null) return;
+        errorMessage = offlineErr;
       } else {
         errorMessage = ErrorMessageMapper.map(e);
       }
@@ -261,7 +370,11 @@ class Auth extends _$Auth {
     }
   }
 
-  Future<void> logout() async {
+  Future<void> logout({bool clearOfflineVault = false}) async {
+    final cachedUser = await UserCacheService.getCachedUser();
+    final preserveOffline =
+        !clearOfflineVault && UserCacheService.hasOfflineAccess(cachedUser);
+
     // >>> LAST GASP: Отправляем финальный pong с GPS ДО очистки токенов
     try {
       final realtimeService = ref.read(realtimeServiceProvider);
@@ -273,14 +386,21 @@ class Auth extends _$Auth {
       // RealtimeService может быть не инициализирован — не критично
     }
     
-    // OFFLINE: офлайн-данные собраны с правами вышедшего пользователя, а
-    // неотправленные изменения иначе ушли бы на сервер от имени того, кто
-    // войдёт следующим. Пользователь предупреждён об этом при выходе
-    // (confirmLogout). Чистим ДО authService.logout: он сбрасывает
-    // организацию, а с ней — выбор файла БД.
+    // OFFLINE:
+    // - Неотправленные правки PendingChanges очищаются при выходе (предупреждено
+    //   в confirmLogout), а касса (offline_outbox) хранится отдельно по user_id.
+    // - Если у пользователя включён офлайн-режим и это обычный выход (не блокировка),
+    //   сохраняем скачанный кэш и защищённый паролем OfflineAuthVault, чтобы он мог
+    //   вернуться без интернета по своему логину/паролю. Если войдёт другой человек,
+    //   OfflineCacheStore.ensureOwner() автоматически удалит чужие данные.
     try {
-      await ref.read(offlineCacheStoreProvider).clearAll();
       await ref.read(syncRepositoryProvider).clearPendingQueue();
+      if (!preserveOffline) {
+        await ref.read(offlineCacheStoreProvider).clearAll();
+      }
+      if (clearOfflineVault) {
+        await ref.read(offlineAuthVaultProvider).removeActiveEntry();
+      }
     } catch (e) {
       logDebug('⚠️ [Auth] Offline data cleanup failed: $e');
     }

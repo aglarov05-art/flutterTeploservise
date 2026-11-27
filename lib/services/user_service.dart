@@ -4,9 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/api_models.dart';
 import 'auth_service.dart';
 import 'base_api_service.dart';
+import 'offline_auth_vault_service.dart';
 import 'offline_cache_store.dart';
 import 'user_cache_service.dart';
 import 'tenant_service.dart';
+import '../utils/constants.dart';
 import '../utils/network_errors.dart';
 
 final userServiceProvider = Provider<UserService>((ref) {
@@ -262,6 +264,11 @@ final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
   try {
     final user = await authService.getCurrentUser();
     await UserCacheService.saveUser(user);
+    // Обновляем профиль (вкл. can_edit_offline) в OfflineAuthVault для офлайн-входа.
+    await ref.read(offlineAuthVaultProvider).updateUserProfile(
+          serverBaseUrl: AppConstants.baseUrl,
+          user: user,
+        );
     // Офлайн-кэш другого пользователя этого устройства — удалить.
     await ref.read(offlineCacheStoreProvider).ensureOwner(user.id);
     return user;

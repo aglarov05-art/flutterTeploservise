@@ -2,8 +2,18 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/server_reachability_service.dart';
 
-final connectivityProvider = StreamProvider<List<ConnectivityResult>>((ref) {
-  return Connectivity().onConnectivityChanged;
+final connectivityProvider = StreamProvider<List<ConnectivityResult>>((ref) async* {
+  final connectivity = Connectivity();
+  try {
+    yield await connectivity.checkConnectivity();
+  } catch (_) {
+    // В тестах без platform channel плагин connectivity_plus недоступен.
+  }
+  try {
+    yield* connectivity.onConnectivityChanged;
+  } catch (_) {
+    // В тестах без platform channel поток может бросать MissingPluginException.
+  }
 });
 
 /// Нет ни одного сетевого интерфейса (авиарежим, Wi-Fi и сотовая выключены).

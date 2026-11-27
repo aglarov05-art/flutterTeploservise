@@ -23,10 +23,9 @@ class AuthService {
   AuthService(this._dio, this._storage, this._deviceIdService);
 
   Future<APILoginResponse> login(String username, String password) async {
-    // Clear old tokens before login attempt
-    await _storage.deleteAccessToken();
-    await _storage.deleteRefreshToken();
-
+    // КРИТИЧНО (OFFLINE): НЕ удаляем существующие токены ДО ответа сервера!
+    // Если сети нет, AuthNotifier перейдёт на офлайн-вход по OfflineAuthVault,
+    // не потеряв предыдущую сессию.
     try {
       logDebug('🚀 [AuthService] Attempting login to: ${AppConstants.baseUrl}${AppConstants.login}');
       final response = await _dio.post(

@@ -18,6 +18,7 @@ import 'location_service.dart';
 import 'management_company_service.dart';
 import 'offline_cache_interceptor.dart';
 import 'offline_cache_store.dart';
+import '../providers/connectivity_provider.dart';
 import 'server_reachability_service.dart';
 import '../models/incident_models.dart';
 import '../utils/app_logger.dart';
@@ -34,8 +35,7 @@ final syncWorkerProvider = Provider<SyncWorker>((ref) {
     commentService: ref.watch(commentServiceProvider),
     cacheStore: ref.watch(offlineCacheStoreProvider),
     dio: ref.watch(dioProvider),
-    isServerUnreachable: () =>
-        ref.read(serverReachabilityProvider) == ServerReachability.unreachable,
+    isServerUnreachable: () => ref.read(isOfflineProvider),
     probeServer: () => ref.read(serverReachabilityProvider.notifier).probeNow(),
   );
   // Провайдер пересоздаётся при смене организации (новая БД) — старый

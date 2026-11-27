@@ -127,6 +127,23 @@ class RetryInterceptor extends Interceptor {
     return baseDelays[idx] + Duration(milliseconds: jitter);
   }
 
+  /// Снимает служебные флаги ретраев перед передачей финальной ошибки дальше
+  /// по цепочке интерцепторов.
+  ///
+  /// КРИТИЧНО: во время промежуточных попыток ставится `offlineSkipFallbackExtraKey = true`,
+  /// чтобы `OfflineCacheInterceptor` и `ReachabilityInterceptor` не срабатывали
+  /// на полпути. Когда все попытки исчерпаны, этот флаг ОБЯЗАТЕЛЬНО нужно убрать,
+  /// иначе `ReachabilityInterceptor` никогда не зафиксирует `unreachable`, а
+  /// `OfflineCacheInterceptor` никогда не отдаст сохранённый кэш!
+  DioException _finalizeError(DioException error) {
+    final cleanedExtra = Map<String, dynamic>.from(error.requestOptions.extra)
+      ..remove(offlineSkipFallbackExtraKey)
+      ..remove(retrySkipExtraKey);
+    return error.copyWith(
+      requestOptions: error.requestOptions.copyWith(extra: cleanedExtra),
+    );
+  }
+
   @override
   Future<void> onError(
     DioException err,
@@ -167,13 +184,13 @@ class RetryInterceptor extends Interceptor {
       } on DioException catch (retryErr) {
         lastError = retryErr;
         if (!isRetryableError(retryErr, hasIdempotencyKey: hasIdem)) {
-          return handler.next(retryErr);
+          return handler.next(_finalizeError(retryErr));
         }
       } catch (_) {
-        return handler.next(lastError);
+        return handler.next(_finalizeError(lastError));
       }
     }
 
-    return handler.next(lastError);
+    return handler.next(_finalizeError(lastError));
   }
 }

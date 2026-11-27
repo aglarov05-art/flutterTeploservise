@@ -226,6 +226,7 @@ class _OfflineDataCardState extends ConsumerState<_OfflineDataCard> {
   Widget build(BuildContext context) {
     final warmedAt = ref.watch(offlineCacheFreshnessProvider).value;
     final isOffline = ref.watch(isOfflineProvider);
+    final cacheService = ref.watch(offlineCacheServiceProvider);
     final warmer = ref.watch(offlineTileWarmerProvider);
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final orange = AppTheme.orange(context);
@@ -239,90 +240,113 @@ class _OfflineDataCardState extends ConsumerState<_OfflineDataCard> {
     final stale = warmedAt != null &&
         DateTime.now().difference(warmedAt) > OfflineCacheService.staleAfter;
 
-    return IosGlassCard(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    return ValueListenableBuilder<OfflineWarmProgress>(
+      valueListenable: cacheService.progress,
+      builder: (context, warmProgress, _) {
+        final busy = _warming || warmProgress.running;
+        return IosGlassCard(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              IosSquircleIcon(
-                icon: Icons.offline_pin_rounded,
-                color: stale ? orange : AppTheme.accent(context),
-                size: 36,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      warmedAt == null
-                          ? 'Кэш ещё не загружался'
-                          : 'Обновлены ${fmt(warmedAt)}',
-                      style: TextStyle(
-                        color: stale ? orange : onSurface,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
+              Row(
+                children: [
+                  IosSquircleIcon(
+                    icon: Icons.offline_pin_rounded,
+                    color: stale ? orange : AppTheme.accent(context),
+                    size: 36,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          busy
+                              ? (warmProgress.currentLabel.isNotEmpty
+                                  ? 'Загрузка: ${warmProgress.currentLabel}'
+                                  : 'Загрузка базы на устройство...')
+                              : (warmedAt == null
+                                  ? 'Кэш ещё не загружался'
+                                  : 'Обновлены ${fmt(warmedAt)}'),
+                          style: TextStyle(
+                            color: stale && !busy ? orange : onSurface,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (busy && warmProgress.totalSections > 0)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: LinearProgressIndicator(
+                              value: warmProgress.fraction,
+                              minHeight: 4,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          )
+                        else if (stale)
+                          Text(
+                            'Данные могли устареть — рекомендуется обновить',
+                            style: TextStyle(color: orange, fontSize: 12),
+                          ),
+                      ],
                     ),
-                    if (stale)
-                      Text(
-                        'Данные могли устареть — рекомендуется обновить',
-                        style: TextStyle(color: orange, fontSize: 12),
-                      ),
-                  ],
-                ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'Котельные, дома, инциденты, лицевые счета, последние ПД, УК и сотрудники. '
+                'При появлении связи локальные правки уходят на сервер, а чужие подтягиваются автоматически.',
+                style: TextStyle(fontSize: 12.5, color: onSurface.withAlpha(145), height: 1.35),
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: isOffline || busy ? null : _refresh,
+                    icon: busy
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.download_rounded, size: 18),
+                    label: Text(
+                      busy && warmProgress.totalSections > 0
+                          ? 'Загрузка ${warmProgress.doneSections}/${warmProgress.totalSections}'
+                          : 'Обновить сейчас',
+                    ),
+                  ),
+                  ValueListenableBuilder<TileWarmProgress>(
+                    valueListenable: warmer.progress,
+                    builder: (context, p, _) => p.running
+                        ? OutlinedButton.icon(
+                            onPressed: warmer.cancel,
+                            icon: const Icon(Icons.stop_rounded, size: 18),
+                            label: Text('Карта: ${p.done}/${p.total}'),
+                          )
+                        : OutlinedButton.icon(
+                            onPressed: isOffline
+                                ? null
+                                : () => warmer.warmAroundObjects(force: true),
+                            icon: const Icon(Icons.map_outlined, size: 18),
+                            label: const Text('Загрузить карту'),
+                          ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Карта: окрестности котельных и домов, до ~60 МБ.',
+                style: TextStyle(fontSize: 11.5, color: onSurface.withAlpha(115)),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Text(
-            'Лицевые счета, последние начисления, УК и сотрудники. '
-            'Инциденты, дома и котельные обновляются постоянно.',
-            style: TextStyle(fontSize: 12.5, color: onSurface.withAlpha(145), height: 1.35),
-          ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              FilledButton.tonalIcon(
-                onPressed: isOffline || _warming ? null : _refresh,
-                icon: _warming
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.download_rounded, size: 18),
-                label: const Text('Обновить сейчас'),
-              ),
-              ValueListenableBuilder<TileWarmProgress>(
-                valueListenable: warmer.progress,
-                builder: (context, p, _) => p.running
-                    ? OutlinedButton.icon(
-                        onPressed: warmer.cancel,
-                        icon: const Icon(Icons.stop_rounded, size: 18),
-                        label: Text('Карта: ${p.done}/${p.total}'),
-                      )
-                    : OutlinedButton.icon(
-                        onPressed: isOffline
-                            ? null
-                            : () => warmer.warmAroundObjects(force: true),
-                        icon: const Icon(Icons.map_outlined, size: 18),
-                        label: const Text('Загрузить карту'),
-                      ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Карта: окрестности котельных и домов, до ~60 МБ.',
-            style: TextStyle(fontSize: 11.5, color: onSurface.withAlpha(115)),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

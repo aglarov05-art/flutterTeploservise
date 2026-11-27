@@ -6,9 +6,11 @@ import 'event_service.dart';
 import 'device_id_service.dart';
 import 'server_manager.dart';
 import 'server_reachability_service.dart';
+import 'offline_auth_vault_service.dart';
 import 'offline_cache_interceptor.dart';
 import 'offline_cache_store.dart';
 import 'retry_interceptor.dart';
+import '../providers/connectivity_provider.dart';
 import '../utils/constants.dart';
 import '../utils/app_logger.dart';
 import '../utils/network_errors.dart';
@@ -43,8 +45,17 @@ final dioProvider = Provider<Dio>((ref) {
   // 2. RetryInterceptor — тихие ретраи (до 3 попыток) для GET и запросов с Idempotency-Key.
   // 3. ReachabilityInterceptor — фиксирует подтверждённый успех/сбой после ретраев.
   // 4. OfflineCacheInterceptor — кэширует GET и отдаёт кэш при confirmed offline / финальном сбое.
+  final offlineVault = ref.read(offlineAuthVaultProvider);
   dio.interceptors.add(
-    AuthInterceptor(storageService, eventService, deviceIdService),
+    AuthInterceptor(
+      storageService,
+      eventService,
+      deviceIdService,
+      onTokensRefreshed: (access, refresh) => offlineVault.updateTokens(
+        accessToken: access,
+        refreshToken: refresh,
+      ),
+    ),
   );
   dio.interceptors.add(
     RetryInterceptor(
@@ -57,7 +68,7 @@ final dioProvider = Provider<Dio>((ref) {
   dio.interceptors.add(
     OfflineCacheInterceptor(
       () => ref.read(offlineCacheStoreProvider),
-      () => ref.read(serverReachabilityProvider) == ServerReachability.unreachable,
+      () => ref.read(isOfflineProvider),
     ),
   );
 
@@ -113,6 +124,8 @@ class AuthInterceptor extends Interceptor {
   final DeviceIdService _deviceIdService;
   final Dio? _refreshDio;
   final Dio? _retryDio;
+  final Future<void> Function(String accessToken, String? refreshToken)?
+      _onTokensRefreshed;
 
   /// Mutex: if a refresh is already in progress, other 401 handlers wait for it.
   Completer<_RefreshResult>? _refreshCompleter;
@@ -123,17 +136,24 @@ class AuthInterceptor extends Interceptor {
     this._deviceIdService, {
     Dio? refreshDio,
     Dio? retryDio,
+    Future<void> Function(String accessToken, String? refreshToken)?
+        onTokensRefreshed,
   })  : _refreshDio = refreshDio,
-        _retryDio = retryDio;
+        _retryDio = retryDio,
+        _onTokensRefreshed = onTokensRefreshed;
 
   @override
   Future<void> onRequest(
     RequestOptions options,
     RequestInterceptorHandler handler,
   ) async {
-    final token = await _storageService.getAccessToken();
-    if (token != null) {
-      options.headers['Authorization'] = 'Bearer $token';
+    final isAuthEndpoint =
+        options.path == AppConstants.login || options.path == AppConstants.refresh;
+    if (!isAuthEndpoint) {
+      final token = await _storageService.getAccessToken();
+      if (token != null) {
+        options.headers['Authorization'] = 'Bearer $token';
+      }
     }
 
     final deviceId = await _deviceIdService.getDeviceId();
@@ -294,6 +314,9 @@ class AuthInterceptor extends Interceptor {
         }
         if (newRefreshToken != null) {
           await _storageService.saveRefreshToken(newRefreshToken);
+        }
+        if (newAccessToken != null && _onTokensRefreshed != null) {
+          unawaited(_onTokensRefreshed(newAccessToken, newRefreshToken));
         }
 
         logDebug('🔄 [AuthInterceptor] Token refreshed successfully');
