@@ -17,6 +17,7 @@ import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/upload_file.dart';
+import '../widgets/gis_appeals_actions.dart';
 import '../widgets/ios_ui.dart';
 import 'gis_transfer_screen.dart';
 import 'gis_executors_screen.dart';
@@ -36,15 +37,6 @@ final gisBoilerHousesProvider =
   ref.watch(currentOrganizationProvider); // сброс кэша при смене организации
   return ref.watch(boilerHouseServiceProvider).getAllBoilerHouses();
 });
-
-/// Период выгрузки ответов на обращения: «с какого по какой месяц».
-class _AnswersRange {
-  final DateTime from;
-  final DateTime to;
-  final bool onlyUnsent;
-
-  const _AnswersRange(this.from, this.to, this.onlyUnsent);
-}
 
 /// Период выгрузки: месяц или всё время (оба поля пусты).
 class _PeriodRange {
@@ -135,7 +127,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         case 'appeals':
           // Период обязателен: оператор выгружает ответы «с какого по
           // какой месяц», как и просит портал.
-          final range = await _pickAnswersRange();
+          final range = await pickGisAppealsExportRange(context);
           if (range == null) {
             setState(() => _busyKind = null);
             return;
@@ -310,93 +302,6 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     } finally {
       if (mounted) setState(() => _busyKind = null);
     }
-  }
-
-  /// Период выгрузки ответов: месяц «с» и месяц «по».
-  ///
-  /// Фильтр по дате ОБРАЩЕНИЯ, а не ответа: оператор мыслит периодом
-  /// обращений, как и на портале. По умолчанию — текущий месяц.
-  Future<_AnswersRange?> _pickAnswersRange() async {
-    final now = DateTime.now();
-    var from = DateTime(now.year, now.month, 1);
-    var to = DateTime(now.year, now.month + 1, 0); // последний день месяца
-    var onlyUnsent = false;
-
-    Future<DateTime?> pickMonth(DateTime initial, String label) =>
-        showDatePicker(
-          context: context,
-          initialDate: initial,
-          firstDate: DateTime(2020),
-          lastDate: DateTime(now.year + 2, 12, 31),
-          helpText: label,
-        );
-
-    return showDialog<_AnswersRange>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialog) => AlertDialog(
-          title: const Text('Ответы на обращения'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'За какой период выгрузить ответы? Период считается по '
-                'дате обращения.',
-                style: TextStyle(fontSize: 13),
-              ),
-              const SizedBox(height: 12),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                leading: const Icon(Icons.event, size: 20),
-                title: const Text('С', style: TextStyle(fontSize: 13)),
-                subtitle: Text(_dmy(from),
-                    style: const TextStyle(fontWeight: FontWeight.bold)),
-                onTap: () async {
-                  final d = await pickMonth(from, 'Начало периода');
-                  if (d != null) setDialog(() => from = d);
-                },
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                leading: const Icon(Icons.event_available, size: 20),
-                title: const Text('По', style: TextStyle(fontSize: 13)),
-                subtitle: Text(_dmy(to),
-                    style: const TextStyle(fontWeight: FontWeight.bold)),
-                onTap: () async {
-                  final d = await pickMonth(to, 'Конец периода');
-                  if (d != null) setDialog(() => to = d);
-                },
-              ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                value: onlyUnsent,
-                onChanged: (v) => setDialog(() => onlyUnsent = v),
-                title: const Text('Только не выгруженные ранее',
-                    style: TextStyle(fontSize: 13)),
-                subtitle: const Text(
-                    'чтобы не отправлять в портал повторно',
-                    style: TextStyle(fontSize: 11)),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Отмена'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx)
-                  .pop(_AnswersRange(from, to, onlyUnsent)),
-              child: const Text('Выгрузить'),
-            ),
-          ],
-        ),
-      ),
-    );
   }
 
   String _dmy(DateTime d) =>

@@ -183,52 +183,33 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               )
             : const Text('Журнал инцидентов'),
         actions: [
-          if (canImportGis && isWideScreen) ...[
-            Tooltip(
-              message: 'Загрузить обращения из ГИС ЖКХ (.xlsx / .zip)',
-              child: OutlinedButton.icon(
-                key: const ValueKey('incidents_gis_import_btn'),
-                onPressed: _isGisExporting ? null : _importGisAppeals,
-                icon: const Icon(Icons.upload_file_rounded, size: 17),
-                label: const Text('Загрузить'),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                ),
-              ),
+          if ((canImportGis || canExportGis) && isWideScreen) ...[
+            GisAppealsExchangeBar(
+              canImport: canImportGis,
+              canExport: canExportGis,
+              isExporting: _isGisExporting,
+              compact: true,
+              onImport: _importGisAppeals,
+              onExport: _exportGisAppeals,
             ),
-            const SizedBox(width: 6),
-          ],
-          if (canExportGis && isWideScreen) ...[
-            Tooltip(
-              message: 'Выгрузить ответы на обращения в ГИС ЖКХ',
-              child: OutlinedButton.icon(
-                key: const ValueKey('incidents_gis_export_btn'),
-                onPressed: _isGisExporting ? null : _exportGisAppeals,
-                icon: _isGisExporting
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.download_rounded, size: 17),
-                label: const Text('Выгрузить'),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 8),
           ],
           if (canCreate && isWideScreen) ...[
-            FilledButton.icon(
-              onPressed: _createIncident,
-              icon: const Icon(Icons.add_rounded, size: 18),
-              label: const Text('Инцидент'),
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            SizedBox(
+              height: 36,
+              child: FilledButton.icon(
+                onPressed: _createIncident,
+                icon: const Icon(Icons.add_rounded, size: 17),
+                label: const Text(
+                  'Инцидент',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 13),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                ),
               ),
             ),
             const SizedBox(width: 8),
@@ -333,50 +314,13 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                             segmentWidget,
                             if (!isWideScreen && (canImportGis || canExportGis)) ...[
                               const SizedBox(height: 8),
-                              Row(
-                                children: [
-                                  if (canImportGis)
-                                    Expanded(
-                                      child: OutlinedButton.icon(
-                                        key: const ValueKey(
-                                            'incidents_gis_import_btn'),
-                                        onPressed: _isGisExporting
-                                            ? null
-                                            : _importGisAppeals,
-                                        icon: const Icon(
-                                          Icons.upload_file_rounded,
-                                          size: 17,
-                                        ),
-                                        label: const Text('Загрузить'),
-                                      ),
-                                    ),
-                                  if (canImportGis && canExportGis)
-                                    const SizedBox(width: 8),
-                                  if (canExportGis)
-                                    Expanded(
-                                      child: OutlinedButton.icon(
-                                        key: const ValueKey(
-                                            'incidents_gis_export_btn'),
-                                        onPressed: _isGisExporting
-                                            ? null
-                                            : _exportGisAppeals,
-                                        icon: _isGisExporting
-                                            ? const SizedBox(
-                                                width: 14,
-                                                height: 14,
-                                                child:
-                                                    CircularProgressIndicator(
-                                                  strokeWidth: 2,
-                                                ),
-                                              )
-                                            : const Icon(
-                                                Icons.download_rounded,
-                                                size: 17,
-                                              ),
-                                        label: const Text('Выгрузить'),
-                                      ),
-                                    ),
-                                ],
+                              GisAppealsExchangeBar(
+                                canImport: canImportGis,
+                                canExport: canExportGis,
+                                isExporting: _isGisExporting,
+                                compact: false,
+                                onImport: _importGisAppeals,
+                                onExport: _exportGisAppeals,
                               ),
                             ],
                           ],
@@ -1082,9 +1026,11 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
 
   Future<void> _exportGisAppeals() async {
     if (_isGisExporting) return;
+    final range = await pickGisAppealsExportRange(context);
+    if (range == null || !mounted) return;
     setState(() => _isGisExporting = true);
     try {
-      await runGisAppealsExport(context, ref);
+      await runGisAppealsExport(context, ref, preselectedRange: range);
     } finally {
       if (mounted) setState(() => _isGisExporting = false);
     }

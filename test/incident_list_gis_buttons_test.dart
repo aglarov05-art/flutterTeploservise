@@ -78,14 +78,16 @@ void main() {
     expect(find.byKey(const ValueKey('incidents_gis_export_btn')), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('incidents_gis_export_btn')));
-    await tester.pump(const Duration(milliseconds: 300));
-
-    expect(find.text('Ответы на обращения (ГИС ЖКХ)'), findsOneWidget);
-    expect(find.text('Только не выгруженные ранее'), findsOneWidget);
-
-    await tester.tap(find.text('Отмена'));
     await tester.pumpAndSettle();
-    expect(find.text('Ответы на обращения (ГИС ЖКХ)'), findsNothing);
+
+    expect(find.text('Ответы на обращения'), findsOneWidget);
+    expect(find.text('Выгрузка в шаблон ГИС ЖКХ'), findsOneWidget);
+    expect(find.text('Только не выгруженные ранее'), findsOneWidget);
+    expect(find.text('Выгрузить файл ГИС ЖКХ'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Закрыть'));
+    await tester.pumpAndSettle();
+    expect(find.text('Выгрузка в шаблон ГИС ЖКХ'), findsNothing);
   });
 
   testWidgets('mobile (390x844) and intermediate (900x800) render exactly one pair without duplicate keys', (tester) async {
