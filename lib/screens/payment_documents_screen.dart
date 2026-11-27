@@ -20,6 +20,8 @@ import '../utils/error_message_mapper.dart';
 import '../utils/io_error_checks.dart';
 import '../utils/network_errors.dart';
 import '../utils/platform_info.dart';
+import '../widgets/gis_appeals_actions.dart';
+import '../widgets/gis_payment_docs_actions.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/resilient_ui.dart';
 import '../widgets/sync_center_sheet.dart';
@@ -272,6 +274,53 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   // Экспорт
   bool _isExporting = false;
   int _exportReceivedBytes = 0;
+  bool _isGisExporting = false;
+
+  DateTime? _parsePeriodDate(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    final parsed = DateTime.tryParse(raw);
+    if (parsed == null) return null;
+    return DateTime(parsed.year, parsed.month, 1);
+  }
+
+  List<DateTime> get _availablePeriodDates => [
+        for (final raw in _periods)
+          if (_parsePeriodDate(raw) != null) _parsePeriodDate(raw)!,
+      ];
+
+  Future<void> _importPaymentDocsXls() async {
+    await pickAndOpenPaymentDocsXlsImport(
+      context,
+      initialPeriod: _parsePeriodDate(_selectedPeriod),
+      onCompleted: () {
+        if (!mounted) return;
+        _loadPeriods();
+        _loadLocations();
+        _loadDocuments();
+      },
+    );
+  }
+
+  Future<void> _exportGisPaymentDocs() async {
+    if (_isGisExporting) return;
+    final options = await pickGisPaymentDocsExportOptions(
+      context,
+      initialPeriod: _parsePeriodDate(_selectedPeriod),
+      availablePeriods: _availablePeriodDates,
+    );
+    if (options == null || !mounted) return;
+    setState(() => _isGisExporting = true);
+    try {
+      await runGisPaymentDocsExport(
+        context,
+        ref,
+        preselectedOptions: options,
+        accountIds: widget.accountId != null ? [widget.accountId!] : null,
+      );
+    } finally {
+      if (mounted) setState(() => _isGisExporting = false);
+    }
+  }
 
   // Debounce таймер
   Timer? _searchDebounce;
@@ -1483,15 +1532,39 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   @override
   Widget build(BuildContext context) {
+    final perms = ref.watch(permissionStateProvider);
+    final canImportXls = perms.hasPermission(PermissionKey.dataImport) ||
+        perms.hasPermission(PermissionKey.accountImport);
+    final canExportGis = perms.hasPermission(PermissionKey.dataExport);
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isWideScreen = screenWidth >= 900;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Платежные документы'),
         actions: [
           const CashierOutboxHeaderChip(),
-          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountCreate)) ...[
+          if ((canImportXls || canExportGis) && isWideScreen) ...[
+            GisExchangeBar(
+              canImport: canImportXls,
+              canExport: canExportGis,
+              isExporting: _isGisExporting,
+              compact: true,
+              importKey: const ValueKey('payment_docs_gis_import_btn'),
+              exportKey: const ValueKey('payment_docs_gis_export_btn'),
+              importTooltip: 'Загрузить платёжные документы (Импорт XLS)',
+              exportTooltip: 'Выгрузить шаблон платёжных документов ГИС ЖКХ',
+              onImport: _importPaymentDocsXls,
+              onExport: _exportGisPaymentDocs,
+            ),
+            const SizedBox(width: 8),
+          ],
+          if (perms.hasPermission(PermissionKey.accountCreate)) ...[
             IosCircleIconButton(
               icon: Icons.add_rounded,
               tooltip: 'Создать платёжный документ',
+              size: 34,
+              iconSize: 18,
               onPressed: _showCreateDocumentDialog,
             ),
             const SizedBox(width: 6),
@@ -1509,6 +1582,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
           IosCirclePopupMenuButton<String>(
             icon: Icons.upload_rounded,
             tooltip: 'Экспорт',
+            size: 34,
+            iconSize: 18,
             enabled: !_isExporting,
             isLoading: _isExporting,
             onSelected: _exportFile,
@@ -1529,12 +1604,16 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
           IosCircleIconButton(
             icon: Icons.help_outline_rounded,
             tooltip: 'Инструкция кассира',
+            size: 34,
+            iconSize: 18,
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CashierHelpScreen())),
           ),
           const SizedBox(width: 6),
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
             tooltip: 'Обновить',
+            size: 34,
+            iconSize: 18,
             onPressed: _loadDocuments,
           ),
           const SizedBox(width: 12),
@@ -1616,10 +1695,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
                 // ═══ Поиск ═══
                 Padding(
-                  padding: EdgeInsets.fromLTRB(horizontalPad, 10, horizontalPad, 6),
+                  padding: EdgeInsets.fromLTRB(horizontalPad, 6, horizontalPad, 4),
                   child: IosSearchBar(
                     controller: _searchController,
                     hintText: 'Поиск по ФИО, лицевому счёту, адресу...',
+                    height: isWide ? 42 : 40,
                     onChanged: (_) {
                       setState(() {});
                       _onSearchChanged();
@@ -1634,8 +1714,13 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                 // ═══ Статистика ═══
                 if (_stats.isNotEmpty) _buildStatsBar(isWide, horizontalPad),
 
-                // ═══ Сортировка + количество ═══
-                _buildSortBar(horizontalPad),
+                // ═══ Сводка, ГИС-обмен (mobile) и сортировка ═══
+                _buildSortBar(
+                  horizontalPad,
+                  showMobileGisBar: !isWideScreen && (canImportXls || canExportGis),
+                  canImportXls: canImportXls,
+                  canExportGis: canExportGis,
+                ),
 
                 // ═══ Список ═══
                 Expanded(
@@ -1831,20 +1916,33 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   Widget _buildStatItem(String label, double value, Color color, {bool isCount = false}) {
     final cs = Theme.of(context).colorScheme;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(label, style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(135))),
-        const SizedBox(height: 2),
-        Text(
-          isCount ? '${value.toInt()}' : '${_formatMoney(value)} ₽',
-          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: color),
+    return Expanded(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(label, style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(135))),
+              const SizedBox(height: 2),
+              Text(
+                isCount ? '${value.toInt()}' : '${_formatMoney(value)} ₽',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: color),
+              ),
+            ],
+          ),
         ),
-      ],
+      ),
     );
   }
 
-  Widget _buildSortBar([double horizontalPad = 12]) {
+  Widget _buildSortBar(
+    double horizontalPad, {
+    required bool showMobileGisBar,
+    required bool canImportXls,
+    required bool canExportGis,
+  }) {
     final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
     final sortLabels = {
@@ -1857,39 +1955,129 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       'address': 'Адрес',
     };
 
+    final countText = Text(
+      '$_totalCount док.',
+      maxLines: 1,
+      style: TextStyle(
+        fontSize: 12.5,
+        fontWeight: FontWeight.w600,
+        fontFeatures: const [FontFeature.tabularFigures()],
+        color: cs.onSurface.withAlpha(145),
+      ),
+    );
+
+    final sortControls = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.sort_rounded, size: 17, color: accent),
+        const SizedBox(width: 6),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+          decoration: BoxDecoration(
+            color: cs.surface,
+            border: Border.all(
+              color: AppTheme.glassBorder(context),
+              width: AppTheme.cardBorderWidth,
+            ),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: DropdownButton<String>(
+            value: _sortBy,
+            underline: const SizedBox.shrink(),
+            isDense: true,
+            style: TextStyle(
+              fontSize: 13,
+              color: cs.onSurface,
+              fontWeight: FontWeight.w500,
+            ),
+            items: sortLabels.entries
+                .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value)))
+                .toList(),
+            onChanged: (v) {
+              if (v != null) {
+                setState(() => _sortBy = v);
+                _loadDocuments();
+              }
+            },
+          ),
+        ),
+        const SizedBox(width: 6),
+        IosCircleIconButton(
+          icon: _sortOrder == 'desc'
+              ? Icons.arrow_downward_rounded
+              : Icons.arrow_upward_rounded,
+          tooltip: _sortOrder == 'desc' ? 'По убыванию' : 'По возрастанию',
+          iconColor: accent,
+          size: 32,
+          iconSize: 17,
+          onPressed: () {
+            setState(() => _sortOrder = _sortOrder == 'desc' ? 'asc' : 'desc');
+            _loadDocuments();
+          },
+        ),
+      ],
+    );
+
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: horizontalPad, vertical: 6),
-      child: Row(
+      padding: EdgeInsets.fromLTRB(horizontalPad, 4, horizontalPad, 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          IosStatusPill(label: '$_totalCount док.', color: accent),
-          const Spacer(),
-          Icon(Icons.sort_rounded, size: 17, color: accent),
-          const SizedBox(width: 6),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-            decoration: BoxDecoration(
-              color: cs.surface,
-              border: Border.all(color: AppTheme.glassBorder(context), width: AppTheme.cardBorderWidth),
-              borderRadius: BorderRadius.circular(12),
+          if (showMobileGisBar) ...[
+            Row(
+              children: [
+                countText,
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: GisExchangeBar(
+                        canImport: canImportXls,
+                        canExport: canExportGis,
+                        isExporting: _isGisExporting,
+                        compact: false,
+                        importKey: const ValueKey('payment_docs_gis_import_btn'),
+                        exportKey: const ValueKey('payment_docs_gis_export_btn'),
+                        importTooltip: 'Загрузить платёжные документы (Импорт XLS)',
+                        exportTooltip: 'Выгрузить шаблон платёжных документов ГИС ЖКХ',
+                        onImport: _importPaymentDocsXls,
+                        onExport: _exportGisPaymentDocs,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
-            child: DropdownButton<String>(
-              value: _sortBy,
-              underline: const SizedBox.shrink(),
-              isDense: true,
-              style: TextStyle(fontSize: 13, color: cs.onSurface, fontWeight: FontWeight.w500),
-              items: sortLabels.entries.map((e) => DropdownMenuItem(value: e.key, child: Text(e.value))).toList(),
-              onChanged: (v) { if (v != null) { setState(() => _sortBy = v); _loadDocuments(); } },
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Сортировка',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: cs.onSurface.withAlpha(125),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                sortControls,
+              ],
             ),
-          ),
-          const SizedBox(width: 6),
-          IosCircleIconButton(
-            icon: _sortOrder == 'desc' ? Icons.arrow_downward_rounded : Icons.arrow_upward_rounded,
-            tooltip: _sortOrder == 'desc' ? 'По убыванию' : 'По возрастанию',
-            iconColor: accent,
-            size: 32,
-            iconSize: 17,
-            onPressed: () { setState(() => _sortOrder = _sortOrder == 'desc' ? 'asc' : 'desc'); _loadDocuments(); },
-          ),
+          ] else
+            Row(
+              children: [
+                Expanded(child: countText),
+                const SizedBox(width: 8),
+                sortControls,
+              ],
+            ),
         ],
       ),
     );

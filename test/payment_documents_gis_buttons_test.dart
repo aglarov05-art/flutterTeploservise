@@ -1,0 +1,221 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
+import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
+import 'package:teploservice_flutter/screens/payment_documents_screen.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+
+class _FixedPermissionNotifier extends PermissionStateNotifier {
+  final PermissionSnapshot _snapshot;
+  _FixedPermissionNotifier(this._snapshot);
+
+  @override
+  PermissionSnapshot build() => _snapshot;
+}
+
+Dio _stubDio() {
+  final dio = Dio(BaseOptions(baseUrl: 'https://test.local/api/v1'));
+  dio.interceptors.add(
+    InterceptorsWrapper(
+      onRequest: (options, handler) {
+        final path = options.path;
+        if (path == '/payment-documents/periods') {
+          return handler.resolve(
+            Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: ['2026-03-01', '2026-02-01'],
+            ),
+          );
+        }
+        if (path == '/payment-documents/locations') {
+          return handler.resolve(
+            Response(requestOptions: options, statusCode: 200, data: const []),
+          );
+        }
+        if (path == '/payment-documents/statistics') {
+          return handler.resolve(
+            Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'debtors_count': 2,
+                'total_debt': 15000.0,
+                'total_charged': 40000.0,
+                'total_paid': 25000.0,
+              },
+            ),
+          );
+        }
+        if (path == '/payment-documents/') {
+          return handler.resolve(
+            Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {'items': const [], 'total': 0},
+            ),
+          );
+        }
+        return handler.resolve(
+          Response(requestOptions: options, statusCode: 200, data: const {}),
+        );
+      },
+    ),
+  );
+  return dio;
+}
+
+List<dynamic> _overridesFor({
+  required bool canDataImport,
+  required bool canAccountImport,
+  required bool canDataExport,
+}) {
+  return [
+    dioProvider.overrideWithValue(_stubDio()),
+    permissionStateProvider.overrideWith(
+      () => _FixedPermissionNotifier(
+        PermissionSnapshot(
+          isLoaded: true,
+          permissions: {
+            PermissionKey.dataImport: canDataImport,
+            PermissionKey.accountImport: canAccountImport,
+            PermissionKey.dataExport: canDataExport,
+            PermissionKey.accountCreate: true,
+          },
+        ),
+      ),
+    ),
+    outboxSummaryProvider.overrideWith((_) => Stream.value(const OutboxSummary())),
+    outboxActiveItemsProvider.overrideWith((_) => Stream.value(const [])),
+  ];
+}
+
+void main() {
+  testWidgets(
+    'desktop (1200x800) shows Загрузить/Выгрузить and opens GIS PD export sheet',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: _overridesFor(
+            canDataImport: true,
+            canAccountImport: false,
+            canDataExport: true,
+          ).cast(),
+          child: const MaterialApp(home: PaymentDocumentsScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey('payment_docs_gis_import_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('payment_docs_gis_export_btn')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('payment_docs_gis_export_btn')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Платёжные документы'), findsOneWidget);
+      expect(find.text('Выгрузка в шаблон ГИС ЖКХ'), findsOneWidget);
+      expect(find.text('За всё время'), findsOneWidget);
+      expect(find.text('За месяц'), findsOneWidget);
+      expect(find.text('Выгрузить файл ГИС ЖКХ'), findsOneWidget);
+
+      await tester.tap(find.text('За месяц'));
+      await tester.pumpAndSettle();
+      expect(find.text('Расчётный месяц'), findsOneWidget);
+      expect(find.text('Март 2026'), findsWidgets);
+
+      await tester.tap(find.byTooltip('Закрыть'));
+      await tester.pumpAndSettle();
+      expect(find.text('Выгрузка в шаблон ГИС ЖКХ'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'mobile (320, 360, 390) and wide (900) render cleanly with one pair and zero overflow',
+    (tester) async {
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      for (final size in const [
+        Size(320, 667),
+        Size(360, 800),
+        Size(390, 844),
+        Size(900, 800),
+      ]) {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: _overridesFor(
+              canDataImport: true,
+              canAccountImport: false,
+              canDataExport: true,
+            ).cast(),
+            child: const MaterialApp(home: PaymentDocumentsScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        final importBtn = find.byKey(const ValueKey('payment_docs_gis_import_btn'));
+        final exportBtn = find.byKey(const ValueKey('payment_docs_gis_export_btn'));
+        expect(importBtn, findsOneWidget);
+        expect(exportBtn, findsOneWidget);
+
+        if (size.width < 900) {
+          final countCenter = tester.getCenter(find.text('0 док.'));
+          final importCenter = tester.getCenter(importBtn);
+          expect((countCenter.dy - importCenter.dy).abs(), lessThan(8));
+        }
+      }
+    },
+  );
+
+  testWidgets('respects accountImport / dataImport / dataExport permissions', (tester) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    // Ни одного права — скрыты обе кнопки
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey('perm_none'),
+        overrides: _overridesFor(
+          canDataImport: false,
+          canAccountImport: false,
+          canDataExport: false,
+        ).cast(),
+        child: const MaterialApp(home: PaymentDocumentsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('payment_docs_gis_import_btn')), findsNothing);
+    expect(find.byKey(const ValueKey('payment_docs_gis_export_btn')), findsNothing);
+
+    // Только accountImport — видна только кнопка Загрузить (Импорт XLS)
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey('perm_account_import'),
+        overrides: _overridesFor(
+          canDataImport: false,
+          canAccountImport: true,
+          canDataExport: false,
+        ).cast(),
+        child: const MaterialApp(home: PaymentDocumentsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('payment_docs_gis_import_btn')), findsOneWidget);
+    expect(find.byKey(const ValueKey('payment_docs_gis_export_btn')), findsNothing);
+  });
+}

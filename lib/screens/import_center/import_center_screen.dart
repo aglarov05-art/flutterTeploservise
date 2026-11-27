@@ -38,6 +38,7 @@ class ImportCenterScreen extends ConsumerStatefulWidget {
   final String? lockedLocationName;
   final int? initialBoilerHouseId;
   final List<UploadFile>? initialFiles;
+  final DateTime? initialPeriod;
 
   const ImportCenterScreen({
     super.key,
@@ -49,6 +50,7 @@ class ImportCenterScreen extends ConsumerStatefulWidget {
     this.lockedLocationName,
     this.initialBoilerHouseId,
     this.initialFiles,
+    this.initialPeriod,
   });
 
   @override
@@ -123,6 +125,10 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen> {
     _scenario = widget.initialScenario;
     _gisExtraKind = widget.initialGisExtraKind;
     _selectedBoilerHouseId = widget.initialBoilerHouseId;
+    if (widget.initialPeriod != null) {
+      final p = widget.initialPeriod!;
+      _selectedPeriod = DateTime(p.year, p.month, 1);
+    }
     if (widget.initialFiles != null) {
       for (final f in widget.initialFiles!) {
         _files[f.key] = f;

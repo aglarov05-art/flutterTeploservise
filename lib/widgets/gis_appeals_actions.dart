@@ -28,7 +28,9 @@ String _dmy(DateTime d) =>
     '${d.day.toString().padLeft(2, '0')}.'
     '${d.month.toString().padLeft(2, '0')}.${d.year}';
 
-String _gisErrorText(Object e) {
+/// Разбирает текст ошибки сети/сервера при обмене файлами ГИС ЖКХ
+/// (включая ответы с `ResponseType.bytes`).
+String gisErrorText(Object e) {
   if (e is DioException) {
     var data = e.response?.data;
     if (data is List<int>) {
@@ -559,7 +561,7 @@ Future<void> runGisAppealsExport(
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(_gisErrorText(e)),
+        content: Text(gisErrorText(e)),
         backgroundColor: AppTheme.red(context),
         duration: const Duration(seconds: 4),
       ),
@@ -567,24 +569,35 @@ Future<void> runGisAppealsExport(
   }
 }
 
-/// Единая компактная стеклянная капсула iOS 27.2.1 «Загрузить | Выгрузить»
-/// (обращения и ответы ГИС ЖКХ) — для AppBar на десктопе (`height: 34`) и
-/// служебной строки на мобильных (`height: 32`).
-class GisAppealsExchangeBar extends StatelessWidget {
+/// Универсальная компактная стеклянная капсула iOS 27.2.1 «Загрузить | Выгрузить» —
+/// для AppBar на десктопе (`height: 34`) и служебной строки на мобильных (`height: 32`).
+class GisExchangeBar extends StatelessWidget {
   final bool canImport;
   final bool canExport;
   final bool isExporting;
   final bool compact;
   final VoidCallback onImport;
   final VoidCallback onExport;
+  final Key? importKey;
+  final Key? exportKey;
+  final String importTooltip;
+  final String exportTooltip;
+  final String importLabel;
+  final String exportLabel;
 
-  const GisAppealsExchangeBar({
+  const GisExchangeBar({
     super.key,
     required this.canImport,
     required this.canExport,
     required this.isExporting,
     required this.onImport,
     required this.onExport,
+    required this.importTooltip,
+    required this.exportTooltip,
+    this.importKey,
+    this.exportKey,
+    this.importLabel = 'Загрузить',
+    this.exportLabel = 'Выгрузить',
     this.compact = true,
   });
 
@@ -615,11 +628,11 @@ class GisAppealsExchangeBar extends StatelessWidget {
         children: [
           if (canImport)
             _CompactPillAction(
-              key: const ValueKey('incidents_gis_import_btn'),
-              tooltip: 'Загрузить обращения из ГИС ЖКХ (.xlsx / .zip)',
+              key: importKey,
+              tooltip: importTooltip,
               icon: Icons.upload_file_rounded,
               iconColor: accent,
-              label: 'Загрузить',
+              label: importLabel,
               fontSize: compact ? 13 : 12.5,
               hPad: compact ? 11 : 9,
               enabled: !isExporting,
@@ -633,11 +646,11 @@ class GisAppealsExchangeBar extends StatelessWidget {
             ),
           if (canExport)
             _CompactPillAction(
-              key: const ValueKey('incidents_gis_export_btn'),
-              tooltip: 'Выгрузить ответы на обращения в ГИС ЖКХ',
+              key: exportKey,
+              tooltip: exportTooltip,
               icon: Icons.download_rounded,
               iconColor: green,
-              label: 'Выгрузить',
+              label: exportLabel,
               fontSize: compact ? 13 : 12.5,
               hPad: compact ? 11 : 9,
               loading: isExporting,
@@ -646,6 +659,42 @@ class GisAppealsExchangeBar extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+}
+
+/// Капсула «Загрузить | Выгрузить» для обращений и ответов ГИС ЖКХ в «Журнале инцидентов».
+class GisAppealsExchangeBar extends StatelessWidget {
+  final bool canImport;
+  final bool canExport;
+  final bool isExporting;
+  final bool compact;
+  final VoidCallback onImport;
+  final VoidCallback onExport;
+
+  const GisAppealsExchangeBar({
+    super.key,
+    required this.canImport,
+    required this.canExport,
+    required this.isExporting,
+    required this.onImport,
+    required this.onExport,
+    this.compact = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GisExchangeBar(
+      canImport: canImport,
+      canExport: canExport,
+      isExporting: isExporting,
+      compact: compact,
+      onImport: onImport,
+      onExport: onExport,
+      importKey: const ValueKey('incidents_gis_import_btn'),
+      exportKey: const ValueKey('incidents_gis_export_btn'),
+      importTooltip: 'Загрузить обращения из ГИС ЖКХ (.xlsx / .zip)',
+      exportTooltip: 'Выгрузить ответы на обращения в ГИС ЖКХ',
     );
   }
 }
