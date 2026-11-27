@@ -196,7 +196,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           ],
           if (canCreate && isWideScreen) ...[
             SizedBox(
-              height: 36,
+              height: 34,
               child: FilledButton.icon(
                 onPressed: _createIncident,
                 icon: const Icon(Icons.add_rounded, size: 17),
@@ -207,7 +207,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                 style: FilledButton.styleFrom(
                   padding: const EdgeInsets.symmetric(horizontal: 13),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(18),
+                    borderRadius: BorderRadius.circular(17),
                   ),
                 ),
               ),
@@ -221,6 +221,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             child: IosCircleIconButton(
               icon: Icons.tune_rounded,
               tooltip: 'Поля карточки',
+              size: 34,
+              iconSize: 18,
               onPressed: () {
                 showModalBottomSheet(
                   context: context,
@@ -231,7 +233,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               },
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           Badge(
             isLabelVisible: activeFiltersCount > 0,
             offset: const Offset(2, -2),
@@ -240,6 +242,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             child: IosCircleIconButton(
               icon: Icons.filter_list_rounded,
               tooltip: 'Фильтры',
+              size: 34,
+              iconSize: 18,
               iconColor: activeFiltersCount > 0 ? AppTheme.accent(context) : null,
               onPressed: () {
                 showModalBottomSheet(
@@ -251,10 +255,12 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               },
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
             tooltip: 'Обновить',
+            size: 34,
+            iconSize: 18,
             onPressed: _isRefreshing ? null : _refresh,
           ),
           const SizedBox(width: 12),
@@ -268,15 +274,16 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           final isDesktopRow = width >= 960;
 
           final segments = <IncidentQuickFilter, String>{
-            IncidentQuickFilter.active: allRaw.isNotEmpty ? 'Активные ($activeCount)' : 'Активные',
-            IncidentQuickFilter.assignedToMe: myCount > 0 ? 'Мои ($myCount)' : 'Мои',
-            IncidentQuickFilter.completed: allRaw.isNotEmpty ? 'Заверш. ($completedCount)' : 'Заверш.',
-            IncidentQuickFilter.all: allRaw.isNotEmpty ? 'Все (${allRaw.length})' : 'Все',
+            IncidentQuickFilter.active: allRaw.isNotEmpty ? 'Активные $activeCount' : 'Активные',
+            IncidentQuickFilter.assignedToMe: myCount > 0 ? 'Мои $myCount' : 'Мои',
+            IncidentQuickFilter.completed: allRaw.isNotEmpty ? 'Заверш. $completedCount' : 'Заверш.',
+            IncidentQuickFilter.all: allRaw.isNotEmpty ? 'Все ${allRaw.length}' : 'Все',
           };
 
           final searchWidget = IosSearchBar(
             controller: _searchController,
             hintText: 'Поиск по типу, дому, описанию...',
+            height: isDesktopRow ? 42 : 40,
             onChanged: (value) {
               setState(() {});
               ref.read(incidentFilterProvider.notifier).updateSearchQuery(value);
@@ -298,7 +305,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             children: [
               // ═══ Адаптивная панель: поиск + сегменты ═══
               Padding(
-                padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 8),
+                padding: EdgeInsets.fromLTRB(hPad, 6, hPad, 6),
                 child: isDesktopRow
                     ? Row(
                         children: [
@@ -307,33 +314,25 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                           Expanded(flex: 6, child: segmentWidget),
                         ],
                       )
-                      : Column(
-                          children: [
-                            searchWidget,
-                            const SizedBox(height: 8),
-                            segmentWidget,
-                            if (!isWideScreen && (canImportGis || canExportGis)) ...[
-                              const SizedBox(height: 8),
-                              GisAppealsExchangeBar(
-                                canImport: canImportGis,
-                                canExport: canExportGis,
-                                isExporting: _isGisExporting,
-                                compact: false,
-                                onImport: _importGisAppeals,
-                                onExport: _exportGisAppeals,
-                              ),
-                            ],
-                          ],
-                        ),
+                    : Column(
+                        children: [
+                          searchWidget,
+                          const SizedBox(height: 8),
+                          segmentWidget,
+                        ],
+                      ),
               ),
 
-              // ═══ Полоска сводки и активных фильтров ═══
+              // ═══ Полоска сводки, ГИС-обмена (mobile) и активных фильтров ═══
               _buildSummaryAndFiltersBar(
                 context,
                 hPad: hPad,
                 viewModels: viewModelsAsync.asData?.value ?? const [],
                 filterState: filterState,
                 activeFiltersCount: activeFiltersCount,
+                showMobileGisBar: !isWideScreen && (canImportGis || canExportGis),
+                canImportGis: canImportGis,
+                canExportGis: canExportGis,
               ),
 
               // ═══ Основной список / сетка карточек ═══
@@ -382,17 +381,17 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     required List<IncidentViewModel> viewModels,
     required IncidentFilterState filterState,
     required int activeFiltersCount,
+    required bool showMobileGisBar,
+    required bool canImportGis,
+    required bool canExportGis,
   }) {
+    final cs = Theme.of(context).colorScheme;
     final unreadCounts = ref.watch(unreadCountsProvider);
     final overdueCount = viewModels.where((v) => v.raw.isOverdue).length;
     final unreadIncidents = viewModels.where((v) => (unreadCounts[v.raw.id] ?? 0) > 0).length;
     final notifier = ref.read(incidentFilterProvider.notifier);
 
     final chips = <Widget>[
-      IosStatusPill(
-        label: 'Показано: ${viewModels.length}',
-        color: AppTheme.accent(context),
-      ),
       if (overdueCount > 0)
         IosStatusPill(
           label: 'Просрочено: $overdueCount',
@@ -468,7 +467,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             setState(() {});
           },
           icon: const Icon(Icons.close_rounded, size: 15),
-          label: const Text('Сбросить фильтры', style: TextStyle(fontSize: 12.5)),
+          label: const Text('Сбросить', style: TextStyle(fontSize: 12.5)),
           style: TextButton.styleFrom(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
             minimumSize: const Size(0, 28),
@@ -478,12 +477,54 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     ];
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 6),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 6,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: chips,
+      padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text(
+                'Показано: ${viewModels.length}',
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  color: cs.onSurface.withAlpha(145),
+                ),
+              ),
+              if (showMobileGisBar) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: GisAppealsExchangeBar(
+                        canImport: canImportGis,
+                        canExport: canExportGis,
+                        isExporting: _isGisExporting,
+                        compact: false,
+                        onImport: _importGisAppeals,
+                        onExport: _exportGisAppeals,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          if (chips.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: chips,
+            ),
+          ],
+        ],
       ),
     );
   }

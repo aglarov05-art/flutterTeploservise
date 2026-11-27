@@ -394,6 +394,7 @@ class IosSearchBar extends StatelessWidget {
   final TextEditingController controller;
   final FocusNode? focusNode;
   final String hintText;
+  final double height;
   final ValueChanged<String>? onChanged;
   final VoidCallback? onClear;
   final VoidCallback? onSubmitted;
@@ -403,6 +404,7 @@ class IosSearchBar extends StatelessWidget {
     required this.controller,
     this.focusNode,
     this.hintText = 'Поиск...',
+    this.height = 44,
     this.onChanged,
     this.onClear,
     this.onSubmitted,
@@ -413,9 +415,10 @@ class IosSearchBar extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final hasText = controller.text.isNotEmpty;
+    final fontSize = height <= 40 ? 14.0 : 15.0;
 
     return Container(
-      height: 44,
+      height: height,
       decoration: BoxDecoration(
         color: isDark ? Theme.of(context).colorScheme.surface : Colors.white,
         borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
@@ -431,19 +434,23 @@ class IosSearchBar extends StatelessWidget {
         onChanged: onChanged,
         onSubmitted: onSubmitted != null ? (_) => onSubmitted!() : null,
         textInputAction: TextInputAction.search,
-        style: TextStyle(color: onSurface, fontSize: 15),
+        textAlignVertical: TextAlignVertical.center,
+        style: TextStyle(color: onSurface, fontSize: fontSize),
         decoration: InputDecoration(
           filled: false,
           hintText: hintText,
-          hintStyle: TextStyle(color: onSurface.withAlpha(110), fontSize: 15),
+          hintStyle: TextStyle(color: onSurface.withAlpha(110), fontSize: fontSize),
           prefixIcon: Icon(
             Icons.search_rounded,
             color: onSurface.withAlpha(125),
-            size: 20,
+            size: height <= 40 ? 18 : 20,
           ),
+          prefixIconConstraints: BoxConstraints(minWidth: 38, minHeight: height),
           suffixIcon: hasText
               ? IconButton(
                   tooltip: 'Очистить',
+                  padding: EdgeInsets.zero,
+                  constraints: BoxConstraints(minWidth: 36, minHeight: height),
                   icon: Icon(
                     Icons.cancel_rounded,
                     color: onSurface.withAlpha(115),
@@ -459,7 +466,7 @@ class IosSearchBar extends StatelessWidget {
           border: InputBorder.none,
           enabledBorder: InputBorder.none,
           focusedBorder: InputBorder.none,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+          contentPadding: const EdgeInsets.only(right: 12),
           isDense: true,
         ),
       ),
@@ -488,8 +495,12 @@ class IosSegmentedControl<T> extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withAlpha(14) : Colors.black.withAlpha(14),
+        color: isDark ? Colors.white.withAlpha(13) : Colors.black.withAlpha(12),
         borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: 0.7,
+        ),
       ),
       child: Row(
         children: segments.entries.map((entry) {
@@ -500,12 +511,15 @@ class IosSegmentedControl<T> extends StatelessWidget {
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
                 curve: Curves.easeOutCubic,
-                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+                padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
                 decoration: BoxDecoration(
                   color: isSelected
                       ? (isDark ? AppTheme.quaternaryDarkBackground : Colors.white)
                       : Colors.transparent,
                   borderRadius: BorderRadius.circular(9),
+                  border: isSelected && isDark
+                      ? Border.all(color: Colors.white.withAlpha(24), width: 0.75)
+                      : null,
                   boxShadow: isSelected && !isDark
                       ? [
                           BoxShadow(
@@ -517,14 +531,17 @@ class IosSegmentedControl<T> extends StatelessWidget {
                       : null,
                 ),
                 alignment: Alignment.center,
-                child: Text(
-                  entry.value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: isSelected ? onSurface : onSurface.withAlpha(145),
-                    fontSize: 13.5,
-                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    entry.value,
+                    maxLines: 1,
+                    style: TextStyle(
+                      color: isSelected ? onSurface : onSurface.withAlpha(145),
+                      fontSize: 13,
+                      fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
                 ),
               ),

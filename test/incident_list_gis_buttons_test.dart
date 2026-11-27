@@ -33,7 +33,11 @@ class _NoopScheduleManager implements IncidentScheduleManager {
   dynamic noSuchMethod(Invocation invocation) => null;
 }
 
-List<dynamic> _overridesFor({required bool canImport, required bool canExport}) {
+List<dynamic> _overridesFor({
+  required bool canImport,
+  required bool canExport,
+  List<IncidentResponse> incidents = const <IncidentResponse>[],
+}) {
   return [
     permissionStateProvider.overrideWith(
       () => _FixedPermissionNotifier(
@@ -49,11 +53,18 @@ List<dynamic> _overridesFor({required bool canImport, required bool canExport}) 
     ),
     unreadCountsProvider.overrideWith(_FixedUnreadNotifier.new),
     incidentScheduleManagerProvider.overrideWithValue(_NoopScheduleManager()),
-    allIncidentsProvider.overrideWith((_) => Stream.value(const <IncidentResponse>[])),
+    allIncidentsProvider.overrideWith((_) => Stream.value(incidents)),
     incidentViewModelsProvider.overrideWithValue(const AsyncData([])),
     currentUserProvider.overrideWith((_) => CompleterOrNever.never()),
   ];
 }
+
+List<IncidentResponse> _sampleIncidents() => [
+      for (var i = 1; i <= 8; i++)
+        IncidentResponse(id: i, status: IncidentStatus.open),
+      for (var i = 9; i <= 38; i++)
+        IncidentResponse(id: i, status: IncidentStatus.resolved),
+    ];
 
 class CompleterOrNever {
   static Future<Never> never() => Completer<Never>().future;
@@ -90,24 +101,44 @@ void main() {
     expect(find.text('Выгрузка в шаблон ГИС ЖКХ'), findsNothing);
   });
 
-  testWidgets('mobile (390x844) and intermediate (900x800) render exactly one pair without duplicate keys', (tester) async {
-    for (final size in const [Size(390, 844), Size(900, 800)]) {
+  testWidgets('narrow/mobile (320, 360, 390) and intermediate (900) render clean header with one GIS bar', (tester) async {
+    final incidents = _sampleIncidents();
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    for (final size in const [Size(320, 667), Size(360, 800), Size(390, 844), Size(900, 800)]) {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1.0;
 
       await tester.pumpWidget(
         ProviderScope(
-          overrides: _overridesFor(canImport: true, canExport: true).cast(),
+          overrides: _overridesFor(
+            canImport: true,
+            canExport: true,
+            incidents: incidents,
+          ).cast(),
           child: const MaterialApp(home: IncidentListScreen()),
         ),
       );
       await tester.pump();
 
-      expect(find.byKey(const ValueKey('incidents_gis_import_btn')), findsOneWidget);
-      expect(find.byKey(const ValueKey('incidents_gis_export_btn')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      expect(find.text('Активные 8'), findsOneWidget);
+      expect(find.text('Мои'), findsOneWidget);
+      expect(find.text('Заверш. 30'), findsOneWidget);
+      expect(find.text('Все 38'), findsOneWidget);
+
+      final importBtn = find.byKey(const ValueKey('incidents_gis_import_btn'));
+      final exportBtn = find.byKey(const ValueKey('incidents_gis_export_btn'));
+      expect(importBtn, findsOneWidget);
+      expect(exportBtn, findsOneWidget);
+
+      if (size.width < 880) {
+        final counterCenter = tester.getCenter(find.text('Показано: 0'));
+        final importCenter = tester.getCenter(importBtn);
+        expect((counterCenter.dy - importCenter.dy).abs(), lessThan(8));
+      }
     }
-    tester.view.resetPhysicalSize();
-    tester.view.resetDevicePixelRatio();
   });
 
   testWidgets('hides buttons when dataImport and dataExport permissions are false', (tester) async {

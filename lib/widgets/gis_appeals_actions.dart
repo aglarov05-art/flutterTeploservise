@@ -567,8 +567,9 @@ Future<void> runGisAppealsExport(
   }
 }
 
-/// Единая стеклянная капсула iOS 27.2.1 «ГИС ЖКХ: Загрузить | Выгрузить»
-/// для шапки и панели «Журнала инцидентов».
+/// Единая компактная стеклянная капсула iOS 27.2.1 «Загрузить | Выгрузить»
+/// (обращения и ответы ГИС ЖКХ) — для AppBar на десктопе (`height: 34`) и
+/// служебной строки на мобильных (`height: 32`).
 class GisAppealsExchangeBar extends StatelessWidget {
   final bool canImport;
   final bool canExport;
@@ -594,98 +595,56 @@ class GisAppealsExchangeBar extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
     final green = AppTheme.green(context);
+    final height = compact ? 34.0 : 32.0;
 
-    if (compact) {
-      // Широкий экран (AppBar): единая iOS Liquid Glass капсула высотой 36px
-      return Container(
-        height: 36,
-        decoration: BoxDecoration(
-          color: isDark
-              ? Colors.white.withAlpha(18)
-              : Colors.black.withAlpha(11),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: AppTheme.glassBorder(context),
-            width: 0.75,
-          ),
+    return Container(
+      height: height,
+      decoration: BoxDecoration(
+        color: isDark
+            ? Colors.white.withAlpha(16)
+            : Colors.black.withAlpha(9),
+        borderRadius: BorderRadius.circular(height / 2),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: 0.75,
         ),
-        clipBehavior: Clip.antiAlias,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (canImport)
-              _CompactPillAction(
-                key: const ValueKey('incidents_gis_import_btn'),
-                tooltip: 'Загрузить обращения из ГИС ЖКХ (.xlsx / .zip)',
-                icon: Icons.upload_file_rounded,
-                iconColor: accent,
-                label: 'Загрузить',
-                enabled: !isExporting,
-                onTap: onImport,
-              ),
-            if (canImport && canExport)
-              Container(
-                width: 0.8,
-                height: 18,
-                color: cs.onSurface.withAlpha(isDark ? 36 : 26),
-              ),
-            if (canExport)
-              _CompactPillAction(
-                key: const ValueKey('incidents_gis_export_btn'),
-                tooltip: 'Выгрузить ответы на обращения в ГИС ЖКХ',
-                icon: Icons.download_rounded,
-                iconColor: green,
-                label: 'Выгрузить',
-                loading: isExporting,
-                enabled: !isExporting,
-                onTap: onExport,
-              ),
-          ],
-        ),
-      );
-    }
-
-    // Смартфон: тонкая стеклянная карточка-полоска iOS 27.2.1 (высота 44px)
-    // с двумя нативными сегментами «Загрузить» и «Выгрузить» + цветными squircle.
-    return IosGlassCard(
-      borderRadius: 16,
-      child: SizedBox(
-        height: 44,
-        child: Row(
-          children: [
-            if (canImport)
-              Expanded(
-                child: _MobileGlassSegment(
-                  key: const ValueKey('incidents_gis_import_btn'),
-                  icon: Icons.upload_file_rounded,
-                  iconColor: accent,
-                  label: 'Загрузить',
-                  tag: 'ГИС',
-                  enabled: !isExporting,
-                  onTap: onImport,
-                ),
-              ),
-            if (canImport && canExport)
-              Container(
-                width: 0.75,
-                height: 22,
-                color: cs.onSurface.withAlpha(isDark ? 28 : 20),
-              ),
-            if (canExport)
-              Expanded(
-                child: _MobileGlassSegment(
-                  key: const ValueKey('incidents_gis_export_btn'),
-                  icon: Icons.download_rounded,
-                  iconColor: green,
-                  label: 'Выгрузить',
-                  tag: 'ГИС',
-                  loading: isExporting,
-                  enabled: !isExporting,
-                  onTap: onExport,
-                ),
-              ),
-          ],
-        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (canImport)
+            _CompactPillAction(
+              key: const ValueKey('incidents_gis_import_btn'),
+              tooltip: 'Загрузить обращения из ГИС ЖКХ (.xlsx / .zip)',
+              icon: Icons.upload_file_rounded,
+              iconColor: accent,
+              label: 'Загрузить',
+              fontSize: compact ? 13 : 12.5,
+              hPad: compact ? 11 : 9,
+              enabled: !isExporting,
+              onTap: onImport,
+            ),
+          if (canImport && canExport)
+            Container(
+              width: 0.75,
+              height: 15,
+              color: cs.onSurface.withAlpha(isDark ? 34 : 24),
+            ),
+          if (canExport)
+            _CompactPillAction(
+              key: const ValueKey('incidents_gis_export_btn'),
+              tooltip: 'Выгрузить ответы на обращения в ГИС ЖКХ',
+              icon: Icons.download_rounded,
+              iconColor: green,
+              label: 'Выгрузить',
+              fontSize: compact ? 13 : 12.5,
+              hPad: compact ? 11 : 9,
+              loading: isExporting,
+              enabled: !isExporting,
+              onTap: onExport,
+            ),
+        ],
       ),
     );
   }
@@ -696,6 +655,8 @@ class _CompactPillAction extends StatelessWidget {
   final IconData icon;
   final Color iconColor;
   final String label;
+  final double fontSize;
+  final double hPad;
   final bool loading;
   final bool enabled;
   final VoidCallback onTap;
@@ -707,6 +668,8 @@ class _CompactPillAction extends StatelessWidget {
     required this.iconColor,
     required this.label,
     required this.onTap,
+    this.fontSize = 13,
+    this.hPad = 11,
     this.loading = false,
     this.enabled = true,
   });
@@ -721,15 +684,15 @@ class _CompactPillAction extends StatelessWidget {
         child: InkWell(
           onTap: enabled ? onTap : null,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 11),
+            padding: EdgeInsets.symmetric(horizontal: hPad),
             child: Center(
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (loading)
                     SizedBox(
-                      width: 14,
-                      height: 14,
+                      width: 13,
+                      height: 13,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
                         color: iconColor,
@@ -738,16 +701,16 @@ class _CompactPillAction extends StatelessWidget {
                   else
                     Icon(
                       icon,
-                      size: 16,
+                      size: 15,
                       color: enabled ? iconColor : onSurface.withAlpha(90),
                     ),
                   const SizedBox(width: 5),
                   Text(
                     label,
                     style: TextStyle(
-                      fontSize: 13,
+                      fontSize: fontSize,
                       fontWeight: FontWeight.w600,
-                      letterSpacing: -0.1,
+                      letterSpacing: -0.15,
                       color: enabled
                           ? onSurface.withAlpha(225)
                           : onSurface.withAlpha(95),
@@ -756,90 +719,6 @@ class _CompactPillAction extends StatelessWidget {
                 ],
               ),
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _MobileGlassSegment extends StatelessWidget {
-  final IconData icon;
-  final Color iconColor;
-  final String label;
-  final String tag;
-  final bool loading;
-  final bool enabled;
-  final VoidCallback onTap;
-
-  const _MobileGlassSegment({
-    super.key,
-    required this.icon,
-    required this.iconColor,
-    required this.label,
-    required this.tag,
-    required this.onTap,
-    this.loading = false,
-    this.enabled = true,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: enabled ? onTap : null,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              if (loading)
-                SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: Padding(
-                    padding: const EdgeInsets.all(4),
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: iconColor,
-                    ),
-                  ),
-                )
-              else
-                IosSquircleIcon(
-                  icon: icon,
-                  color: iconColor,
-                  size: 24,
-                  iconSize: 13.5,
-                ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: -0.15,
-                    color: enabled
-                        ? onSurface.withAlpha(235)
-                        : onSurface.withAlpha(100),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 5),
-              Text(
-                tag,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                  color: iconColor.withAlpha(enabled ? 200 : 90),
-                ),
-              ),
-            ],
           ),
         ),
       ),
