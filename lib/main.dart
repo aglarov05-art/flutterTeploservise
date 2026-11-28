@@ -693,12 +693,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       builder: (context, child) {
         if (child == null) return const SizedBox.shrink();
         if (authState.status != AuthStatus.authenticated) return child;
-        return Column(
-          children: [
-            const ConnectivityBanner(includeTopPadding: true),
-            Expanded(child: child),
-          ],
-        );
+        return _SafeAreaBannerOverlay(child: child);
       },
       home: _getHome(authState),
     );
@@ -719,5 +714,56 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     }
 
     return const LoginScreen();
+  }
+}
+
+/// Накладывает полупрозрачный [ConnectivityBanner] поверх полноэкранного контента
+/// (карты) и одновременно сдвигает верхний `SafeArea` дочерних виджетов вниз,
+/// чтобы карта просвечивала сквозь баннер, а кнопки HUD/AppBar не перекрывались
+/// (эквивалент SwiftUI `.safeAreaInset(edge: .top)` в iOS Pulse).
+class _SafeAreaBannerOverlay extends StatefulWidget {
+  final Widget child;
+
+  const _SafeAreaBannerOverlay({required this.child});
+
+  @override
+  State<_SafeAreaBannerOverlay> createState() => _SafeAreaBannerOverlayState();
+}
+
+class _SafeAreaBannerOverlayState extends State<_SafeAreaBannerOverlay> {
+  double _bannerHeight = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    final extraTop = (_bannerHeight - mq.padding.top).clamp(0.0, double.infinity);
+
+    return Stack(
+      children: [
+        MediaQuery(
+          data: extraTop > 0
+              ? mq.copyWith(
+                  padding: mq.padding.copyWith(top: mq.padding.top + extraTop),
+                  viewPadding: mq.viewPadding.copyWith(
+                    top: mq.viewPadding.top + extraTop,
+                  ),
+                )
+              : mq,
+          child: widget.child,
+        ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: ConnectivityBanner(
+            includeTopPadding: true,
+            onHeightChanged: (h) {
+              if (!mounted || (_bannerHeight - h).abs() < 0.5) return;
+              setState(() => _bannerHeight = h);
+            },
+          ),
+        ),
+      ],
+    );
   }
 }
