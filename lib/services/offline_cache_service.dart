@@ -135,6 +135,7 @@ class OfflineCacheService {
 
   Future<void>? _running;
   bool _cancelled = false;
+  bool _disposed = false;
   int _downloadedAccounts = 0;
   int _downloadedDocs = 0;
   int _doneSections = 0;
@@ -146,7 +147,7 @@ class OfflineCacheService {
     _cancelled = true;
   }
 
-  bool get _isAborted => _cancelled || !_isBackgroundAllowed();
+  bool get _isAborted => _disposed || _cancelled || !_isBackgroundAllowed();
 
   /// [force] — не смотреть на [minInterval] (кнопка «Обновить сейчас»,
   /// восстановление сети или включение офлайн-права).
@@ -157,10 +158,14 @@ class OfflineCacheService {
   bool get isRunning => _running != null;
 
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _cancelled = true;
     progress.dispose();
   }
 
   void _emitProgress(String label, {bool running = true}) {
+    if (_disposed) return;
     progress.value = OfflineWarmProgress(
       running: running,
       doneSections: _doneSections,

@@ -22,8 +22,7 @@ final offlineTileWarmerProvider = Provider<OfflineTileWarmer>((ref) {
   gate.registerPauseHook('offline_tile_warmer', (_) => warmer.cancel());
   ref.onDispose(() {
     gate.unregisterPauseHook('offline_tile_warmer');
-    warmer.cancel();
-    warmer.progress.dispose();
+    warmer.dispose();
   });
   return warmer;
 });
@@ -89,12 +88,24 @@ class OfflineTileWarmer {
 
   final progress = ValueNotifier(const TileWarmProgress());
   bool _cancelled = false;
+  bool _disposed = false;
 
-  bool get isRunning => progress.value.running;
+  bool get isRunning => !_disposed && progress.value.running;
 
-  bool get _shouldStop => _cancelled || _isOffline() || !_isBackgroundAllowed();
+  bool get _shouldStop => _disposed || _cancelled || _isOffline() || !_isBackgroundAllowed();
 
   void cancel() => _cancelled = true;
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _cancelled = true;
+    progress.dispose();
+  }
+
+  void _setProgress(TileWarmProgress next) {
+    if (!_disposed) progress.value = next;
+  }
 
   /// [force] — кнопка «Загрузить карту»: без проверки интервала и типа сети.
   /// Автоматически грузим только по Wi-Fi/проводу — сотни МБ мобильного
@@ -125,7 +136,7 @@ class OfflineTileWarmer {
     final config = _tileConfig();
 
     _cancelled = false;
-    progress.value = TileWarmProgress(total: tiles.length, running: true);
+    _setProgress(TileWarmProgress(total: tiles.length, running: true));
     logDebug('🗺️ [TileWarm] Prefetching ${tiles.length} tiles');
 
     var done = 0;
@@ -149,7 +160,7 @@ class OfflineTileWarmer {
         }
         done++;
         if (done % 25 == 0 || done == tiles.length) {
-          progress.value = TileWarmProgress(done: done, total: tiles.length, running: true);
+          _setProgress(TileWarmProgress(done: done, total: tiles.length, running: true));
         }
       }
     }
@@ -160,7 +171,7 @@ class OfflineTileWarmer {
         await prefs.setString(_lastWarmKey, DateTime.now().toIso8601String());
       }
     } finally {
-      progress.value = TileWarmProgress(done: done, total: tiles.length, running: false);
+      _setProgress(TileWarmProgress(done: done, total: tiles.length, running: false));
       logDebug('🗺️ [TileWarm] Done: $done/${tiles.length}${_shouldStop ? ' (cancelled)' : ''}');
     }
   }

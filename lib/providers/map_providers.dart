@@ -104,12 +104,20 @@ const Object _sentinel = Object();
 class MapData extends _$MapData {
   bool _disposed = false;
   Timer? _retryTimer;
-  final UIUpdateCoalescer _uiCoalescer = UIUpdateCoalescer();
+  // КРИТИЧНО: НЕ `final`! В Riverpod 3 при rebuild/invalidate (напр. смена организации)
+  // `ref.onDispose` вызывается на том же экземпляре `MapData`, после чего снова
+  // запускается `build()`. Финальный `UIUpdateCoalescer` после `dispose()` навсегда
+  // отбрасывал бы все обновления → вечный спиннер `isLoading: true` на карте!
+  UIUpdateCoalescer? _uiCoalescer;
   MapDataState Function(MapDataState)? _pendingUpdater;
 
   @override
   MapDataState build() {
     _disposed = false;
+    _uiCoalescer?.dispose();
+    final coalescer = UIUpdateCoalescer();
+    _uiCoalescer = coalescer;
+    _pendingUpdater = null;
     // КРИТИЧНО сбросить флаг загрузки.
     //
     // При смене организации провайдер пересоздаётся (его цепочка зависит
@@ -200,7 +208,10 @@ class MapData extends _$MapData {
       // Снимаем флаг: иначе следующий экземпляр решит, что загрузка идёт.
       _isFetching = false;
       _retryTimer?.cancel();
-      _uiCoalescer.dispose();
+      coalescer.dispose();
+      if (identical(_uiCoalescer, coalescer)) {
+        _uiCoalescer = null;
+      }
       _pendingUpdater = null;
       bhSub.cancel();
       locSub.cancel();
@@ -230,8 +241,9 @@ class MapData extends _$MapData {
     final prev = _pendingUpdater;
     _pendingUpdater = prev == null ? updater : (s) => updater(prev(s));
 
+    final coalescer = _uiCoalescer ??= UIUpdateCoalescer();
     final shouldFlushImmediately = state.isLoading || _isOfflineSafe();
-    _uiCoalescer.schedule(() {
+    coalescer.schedule(() {
       if (_disposed) return;
       final fn = _pendingUpdater;
       _pendingUpdater = null;
@@ -240,7 +252,7 @@ class MapData extends _$MapData {
       }
     });
     if (shouldFlushImmediately) {
-      _uiCoalescer.flushNow();
+      coalescer.flushNow();
     }
   }
 

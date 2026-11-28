@@ -89,8 +89,10 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
   ConnectivityResult? _lastPrimaryInterface;
   bool _disposed = false;
 
-  final _httpProbeSucceededController = StreamController<void>.broadcast();
-  final _interfaceTransitionController = StreamController<String>.broadcast();
+  StreamController<void> _httpProbeSucceededController =
+      StreamController<void>.broadcast();
+  StreamController<String> _interfaceTransitionController =
+      StreamController<String>.broadcast();
 
   /// Событие успешного HTTP-зонда `/health/ping` — будит WebSocket (`nudgedReconnect`).
   Stream<void> get onHttpProbeSucceeded => _httpProbeSucceededController.stream;
@@ -104,6 +106,14 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
   @override
   ServerReachability build() {
     _disposed = false;
+    if (_httpProbeSucceededController.isClosed) {
+      _httpProbeSucceededController = StreamController<void>.broadcast();
+    }
+    if (_interfaceTransitionController.isClosed) {
+      _interfaceTransitionController = StreamController<String>.broadcast();
+    }
+    final httpCtrl = _httpProbeSucceededController;
+    final ifaceCtrl = _interfaceTransitionController;
     ref.onDispose(() {
       _disposed = true;
       _probeTimer?.cancel();
@@ -112,8 +122,8 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
       _connSub?.cancel();
       _probeDio?.close(force: true);
       _probeDio = null;
-      _httpProbeSucceededController.close();
-      _interfaceTransitionController.close();
+      if (!httpCtrl.isClosed) httpCtrl.close();
+      if (!ifaceCtrl.isClosed) ifaceCtrl.close();
     });
 
     // WebSocket поднялся — надёжное подтверждение связи.

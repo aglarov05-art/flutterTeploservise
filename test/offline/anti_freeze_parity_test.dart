@@ -8,9 +8,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/map_providers.dart';
 import 'package:teploservice_flutter/providers/map_tile_provider.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/background_process_gate.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/boiler_house_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/location_service.dart';
@@ -467,6 +470,58 @@ void main() {
       coalescer.cancel();
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(ran, [5, 42]);
+    });
+
+    test('MapData rebuild (ref.invalidate) recreates UIUpdateCoalescer and clears isLoading', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final adapter = FakeAdapter();
+      adapter.on('GET', '/api/v1/boiler-houses/', (_) => const FakeReply(200, [
+            {
+              'id': 1,
+              'address': 'Котельная Центральная',
+              'latitude': 42.98,
+              'longitude': 47.50,
+              'created_at': '2026-01-01T00:00:00Z',
+            },
+          ]));
+      adapter.on('GET', '/api/v1/locations/', (_) => const FakeReply(200, [
+            {
+              'id': 10,
+              'name': 'ул. Ленина, 1',
+              'boiler_house_id': 1,
+              'latitude': 42.981,
+              'longitude': 47.501,
+              'created_at': '2026-01-01T00:00:00Z',
+            },
+          ]));
+      adapter.on('GET', '/api/v1/incidents/', (_) => const FakeReply(200, []));
+
+      final container = ProviderContainer(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          dioProvider.overrideWithValue(fakeDio(adapter)),
+          isOfflineProvider.overrideWithValue(false),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // 1-я сборка MapData (как при старте приложения):
+      // SyncRepository.watchAllBoilerHouses дебаунсит повторную эмиссию на 500ms (+ 200ms coalescer).
+      final sub = container.listen(mapDataProvider, (_, _) {});
+      addTearDown(sub.close);
+      await Future<void>.delayed(const Duration(milliseconds: 850));
+      expect(container.read(mapDataProvider).isLoading, isFalse);
+      expect(container.read(mapDataProvider).boilerHouses.length, 1);
+
+      // Имитируем ref.invalidate(mapDataProvider) как при логине/смене организации:
+      // раньше финальный UIUpdateCoalescer оставался disposed и карта зависала на isLoading=true.
+      container.invalidate(mapDataProvider);
+      await Future<void>.delayed(const Duration(milliseconds: 850));
+      final afterRebuild = container.read(mapDataProvider);
+      expect(afterRebuild.isLoading, isFalse);
+      expect(afterRebuild.boilerHouses.map((b) => b.address), ['Котельная Центральная']);
+      expect(afterRebuild.locations.map((l) => l.name), ['ул. Ленина, 1']);
     });
   });
 
