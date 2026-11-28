@@ -304,6 +304,7 @@ class OfflineCacheService {
   Future<bool> _section(String name, Future<void> Function() body) async {
     try {
       await body();
+      if (_isAborted) return false;
       await _store.markWarmed(name);
       return true;
     } catch (e) {
@@ -333,6 +334,12 @@ class OfflineCacheService {
         options: _noStore,
       );
       if (_isAborted) return;
+      if (response.extra[offlineCacheExtraKey] == true) {
+        throw StateError('Offline cache response during accounts warm');
+      }
+      if (response.data is! List) {
+        throw const FormatException('Invalid accounts warm payload');
+      }
       final page = response.data as List;
       final records = OfflineResolver.accountRecords(page)
           .where((r) => !dirty.contains(int.tryParse(r.id)))
@@ -379,9 +386,14 @@ class OfflineCacheService {
         options: _noStore,
       );
       if (_isAborted) return;
+      if (response.extra[offlineCacheExtraKey] == true) {
+        throw StateError('Offline cache response during payment_documents warm');
+      }
       final data = response.data;
-      if (data is! Map) break;
-      final items = (data['items'] as List?) ?? const [];
+      if (data is! Map || data['items'] is! List) {
+        throw const FormatException('Invalid payment_documents warm payload');
+      }
+      final items = data['items'] as List;
       await _store.putRecords(
         OfflineCollections.paymentDocument,
         OfflineResolver.paymentDocRecords(items),

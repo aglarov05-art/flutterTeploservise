@@ -306,8 +306,7 @@ class OfflineResolver {
     }
 
     if (path == '/payment-documents') {
-      if (!await _hasOrWarmed(
-          store, OfflineCollections.paymentDocument, 'payment_documents')) {
+      if (!await store.hasCollection(OfflineCollections.paymentDocument)) {
         return null;
       }
       var rows = await _paymentDocs(store, query);
@@ -320,6 +319,10 @@ class OfflineResolver {
         rows = byPeriod;
       }
       rows = _filterDocs(rows, query);
+      if (rows.isEmpty &&
+          await _shouldDeferEmptyPaymentDocsToHttpCache(store, query)) {
+        return null;
+      }
       _sortDocs(rows, query);
       final skip = int.tryParse(query['skip'] ?? '') ?? 0;
       final limit = int.tryParse(query['limit'] ?? '') ?? 100;
@@ -347,8 +350,7 @@ class OfflineResolver {
     }
 
     if (path == '/payment-documents/statistics') {
-      if (!await _hasOrWarmed(
-          store, OfflineCollections.paymentDocument, 'payment_documents')) {
+      if (!await store.hasCollection(OfflineCollections.paymentDocument)) {
         return null;
       }
       var rows = await _paymentDocs(store, query);
@@ -361,6 +363,10 @@ class OfflineResolver {
         rows = byPeriod;
       }
       rows = _filterDocs(rows, query);
+      if (rows.isEmpty &&
+          await _shouldDeferEmptyPaymentDocsToHttpCache(store, query)) {
+        return null;
+      }
       double totalDebt = 0;
       double totalCharged = 0;
       double totalPaid = 0;
@@ -755,6 +761,27 @@ class OfflineResolver {
           if (d is Map && d['id'] != null)
             OfflineRecord('${d['id']}', Map<String, dynamic>.from(d)),
       ];
+
+  /// Если локальный кэш ПД вернул пустой список, не выдаём его за «Документы
+  /// не найдены», пока коллекция не прогрета полностью (или нет сужающих фильтров):
+  /// пусть перехватчик проверит точный HTTP-кэш или покажет сетевую ошибку.
+  static Future<bool> _shouldDeferEmptyPaymentDocsToHttpCache(
+    OfflineCacheStore store,
+    Map<String, String> query,
+  ) async {
+    final hasNarrowingFilter = (query['search'] ?? '').trim().isNotEmpty ||
+        query['has_debt'] == 'true' ||
+        query['has_overpayment'] == 'true' ||
+        double.tryParse(query['min_debt'] ?? '') != null ||
+        double.tryParse(query['max_debt'] ?? '') != null;
+    if (hasNarrowingFilter) return false;
+    final hasScopeFilter = int.tryParse(query['account_id'] ?? '') != null ||
+        int.tryParse(query['location_id'] ?? '') != null;
+    if (!hasScopeFilter) return true;
+    final fullyWarmed = (await store.warmedAt('payment_documents')) != null ||
+        (await store.warmedAt('all')) != null;
+    return !fullyWarmed;
+  }
 
   static Future<List<Map<String, dynamic>>> _paymentDocs(
     OfflineCacheStore store,

@@ -75,6 +75,17 @@ void main() {
 
       expect(await OfflineResolver.resolve(store, '/payment-documents', {'period_date': '2026-01-01'}),
           isNull, reason: 'история периодов не предзагружается');
+
+      // Частичный кэш без полного прогрева не выдаёт ложный 200 {items: []} для чужого ЛС/дома
+      expect(await OfflineResolver.resolve(store, '/payment-documents', {'account_id': '999'}),
+          isNull, reason: 'должен уступить HTTP-кэшу или сетевой ошибке');
+    });
+
+    test('пустая коллекция ПД даже с меткой warmedAt не выдаёт ложный 200 {items: []}', () async {
+      await store.markWarmed('payment_documents');
+      await store.markWarmed('all');
+      expect(await OfflineResolver.resolve(store, '/payment-documents', {}), isNull);
+      expect(await OfflineResolver.resolve(store, '/payment-documents/statistics', {}), isNull);
     });
 
     test('полный список дома из онлайн-ответа заменяет записи этого дома', () async {

@@ -254,6 +254,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   bool _servedFromCache = false;
   DateTime? _cachedAt;
   int _totalCount = 0;
+  int _loadRequestId = 0;
 
   // Поиск и фильтры
   final _searchController = TextEditingController();
@@ -438,6 +439,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   Future<void> _loadDocuments({bool preserveScroll = false}) async {
+    final requestId = ++_loadRequestId;
     final savedOffset =
         (preserveScroll && _listScrollController.hasClients) ? _listScrollController.offset : null;
     if (!preserveScroll || _documents.isEmpty) {
@@ -459,23 +461,34 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         options: Options(receiveTimeout: const Duration(minutes: 5)),
       );
 
-      if (response.statusCode == 200 && response.data is Map) {
+      if (!mounted || requestId != _loadRequestId) return;
+
+      if (response.statusCode == 200 &&
+          response.data is Map &&
+          (response.data as Map)['items'] is List) {
         final data = Map<String, dynamic>.from(response.data as Map);
-        final rawItems = (data['items'] is List) ? data['items'] as List : const [];
+        final rawItems = data['items'] as List;
         final docs = rawItems
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
         final fromCache = response.extra[offlineCacheExtraKey] == true;
         final savedAtRaw = response.extra[offlineCacheSavedAtExtraKey]?.toString();
-        if (!mounted) return;
-        setState(() {
-          _documents = docs;
-          _totalCount = (data['total'] as num?)?.toInt() ?? _documents.length;
-          _servedFromCache = fromCache;
-          _cachedAt = savedAtRaw != null ? DateTime.tryParse(savedAtRaw) : null;
-          _isLoading = false;
-        });
+        if (fromCache && docs.isEmpty && _documents.isNotEmpty && !_hasActiveFilters()) {
+          setState(() {
+            _servedFromCache = true;
+            if (savedAtRaw != null) _cachedAt = DateTime.tryParse(savedAtRaw);
+            _isLoading = false;
+          });
+        } else {
+          setState(() {
+            _documents = docs;
+            _totalCount = (data['total'] as num?)?.toInt() ?? _documents.length;
+            _servedFromCache = fromCache;
+            _cachedAt = savedAtRaw != null ? DateTime.tryParse(savedAtRaw) : null;
+            _isLoading = false;
+          });
+        }
         if (savedOffset != null) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (_listScrollController.hasClients) {
@@ -491,6 +504,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         });
       }
     } catch (e) {
+      if (!mounted || requestId != _loadRequestId) return;
       setState(() {
         _error = ErrorMessageMapper.map(e);
         _isNetworkError = isNetworkError(e);
@@ -498,7 +512,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       });
     }
 
-    _loadStatistics();
+    if (mounted && requestId == _loadRequestId) {
+      _loadStatistics();
+    }
   }
 
   void _onSearchChanged() {

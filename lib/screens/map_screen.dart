@@ -719,10 +719,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     initialCenter: const LatLng(42.9849, 47.5047),
                     initialZoom: 13,
                     maxZoom: 20,
-                    // Запрещаем поворот карты — случайный поворот ломает
-                    // загрузку тайлов (вся карта становится белой)
+                    // Разрешаем свободное вращение, панорамирование и зум карты
                     interactionOptions: const InteractionOptions(
-                      flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+                      flags: InteractiveFlag.all,
                     ),
                     onTap: (_, _) => _onMapTap(),
                     onLongPress: _onMapLongPress,
@@ -740,7 +739,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       // Оптимальный буфер тайлов: ~6x меньше GPU-памяти и
                       // сетевой нагрузки при плавном панорамировании на любых устройствах.
                       keepBuffer: 4,
-                      panBuffer: 1,
+                      panBuffer: 2,
                       maxZoom: 20,
                       evictErrorTileStrategy: EvictErrorTileStrategy.dispose,
                       tileDisplay: const TileDisplay.instantaneous(),
@@ -765,9 +764,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           ),
                         ],
                       ),
-                    MarkerLayer(markers: _cachedMarkers),
+                    MarkerLayer(markers: _cachedMarkers, rotate: true),
                     if (_myLocation != null)
                       MarkerLayer(
+                        rotate: true,
                         markers: [
                           Marker(
                             key: const ValueKey('my_location_dot'),
@@ -785,7 +785,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         final usersState = ref.watch(usersWithPresenceProvider);
                         final markers = _buildUserMarkers(usersState);
                         if (markers.isEmpty) return const SizedBox.shrink();
-                        return MarkerLayer(markers: markers);
+                        return MarkerLayer(markers: markers, rotate: true);
                       },
                     ),
                   ],
