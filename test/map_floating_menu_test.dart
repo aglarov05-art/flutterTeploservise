@@ -91,7 +91,7 @@ void main() {
 
     final buttonFinder = find.byKey(const ValueKey('map_floating_menu_button'));
     expect(buttonFinder, findsOneWidget);
-    expect(tester.getSize(buttonFinder), const Size(40, 40));
+    expect(tester.getSize(buttonFinder), const Size(44, 44));
     expect(find.byKey(const ValueKey('map_floating_menu_panel')), findsNothing);
 
     await tester.tap(buttonFinder);

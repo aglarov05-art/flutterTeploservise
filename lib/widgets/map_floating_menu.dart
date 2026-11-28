@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../utils/app_theme.dart';
+import 'ios_ui.dart';
 
 /// Описание одного пункта выпадающего меню карты.
 ///
@@ -148,69 +149,36 @@ class _MapFloatingMenuState extends State<MapFloatingMenu>
   }
 
   Widget _buildTriggerButton(bool isDark) {
-    final activeBlue = isDark ? AppTheme.primaryBlue : AppTheme.primaryBlueLight;
-    final bgColor = widget.isOpen
-        ? activeBlue
-        : (isDark
-            ? const Color(0xFF1C1C1E).withValues(alpha: 0.88)
-            : Colors.white.withValues(alpha: 0.92));
-    final borderColor = widget.isOpen
-        ? Colors.white.withValues(alpha: 0.22)
-        : (isDark
-            ? Colors.white.withValues(alpha: 0.14)
-            : Colors.black.withValues(alpha: 0.08));
+    final activeBlue = AppTheme.accent(context);
     final iconColor = widget.isOpen
         ? Colors.white
-        : (isDark ? Colors.white : const Color(0xFF1C1C1E));
+        : Theme.of(context).colorScheme.onSurface;
 
     return Semantics(
       button: true,
       label: widget.isOpen ? 'Закрыть меню' : 'Открыть меню',
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          key: const ValueKey('map_floating_menu_button'),
-          onTap: () {
-            HapticFeedback.selectionClick();
-            widget.onToggle();
-          },
-          borderRadius: BorderRadius.circular(14),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(14),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOutCubic,
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: bgColor,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: borderColor, width: 0.9),
-                  boxShadow: [
-                    BoxShadow(
-                      color: (widget.isOpen ? activeBlue : Colors.black)
-                          .withValues(alpha: widget.isOpen ? 0.35 : (isDark ? 0.35 : 0.14)),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 180),
-                  transitionBuilder: (child, animation) => RotationTransition(
-                    turns: Tween(begin: 0.75, end: 1.0).animate(animation),
-                    child: FadeTransition(opacity: animation, child: child),
-                  ),
-                  child: Icon(
-                    widget.isOpen ? Icons.close_rounded : Icons.menu_rounded,
-                    key: ValueKey(widget.isOpen),
-                    color: iconColor,
-                    size: 21,
-                  ),
-                ),
-              ),
+      child: IosMapLiquidGlass(
+        borderRadius: BorderRadius.circular(22),
+        solidColor: widget.isOpen ? activeBlue : null,
+        inkWellKey: const ValueKey('map_floating_menu_button'),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          widget.onToggle();
+        },
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 180),
+            transitionBuilder: (child, animation) => RotationTransition(
+              turns: Tween(begin: 0.75, end: 1.0).animate(animation),
+              child: FadeTransition(opacity: animation, child: child),
+            ),
+            child: Icon(
+              widget.isOpen ? Icons.close_rounded : Icons.menu_rounded,
+              key: ValueKey(widget.isOpen),
+              color: iconColor,
+              size: 21,
             ),
           ),
         ),
@@ -225,12 +193,11 @@ class _MapFloatingMenuState extends State<MapFloatingMenu>
     double screenHeight,
   ) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    final panelColor = isDark
-        ? const Color(0xFF1C1C1E).withValues(alpha: 0.92)
-        : Colors.white.withValues(alpha: 0.95);
-    final borderColor = isDark
-        ? Colors.white.withValues(alpha: 0.12)
-        : Colors.black.withValues(alpha: 0.08);
+    final panelColor = Theme.of(context).colorScheme.surface.withValues(
+          alpha: isDark ? 0.84 : 0.92,
+        );
+    final borderColor = AppTheme.glassBorder(context);
+    final panelRadius = BorderRadius.circular(AppTheme.cardCornerRadius);
 
     final children = <Widget>[];
     for (int i = 0; i < widget.entries.length; i++) {
@@ -239,16 +206,16 @@ class _MapFloatingMenuState extends State<MapFloatingMenu>
         if (entry.sectionBreakBefore) {
           children.add(
             Container(
-              height: 1,
-              margin: const EdgeInsets.symmetric(vertical: 3, horizontal: 10),
-              color: onSurface.withValues(alpha: isDark ? 0.13 : 0.10),
+              height: 0.75,
+              margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 12),
+              color: onSurface.withValues(alpha: isDark ? 0.10 : 0.08),
             ),
           );
         } else {
           children.add(
             Divider(
-              height: 1,
-              thickness: 0.5,
+              height: 0.75,
+              thickness: 0.75,
               indent: 48,
               endIndent: 12,
               color: onSurface.withValues(alpha: isDark ? 0.08 : 0.07),
@@ -264,7 +231,7 @@ class _MapFloatingMenuState extends State<MapFloatingMenu>
       width: menuWidth,
       margin: const EdgeInsets.only(top: 8),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: panelRadius,
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.16),
@@ -279,13 +246,13 @@ class _MapFloatingMenuState extends State<MapFloatingMenu>
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: panelRadius,
         child: BackdropFilter(
           filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
           child: Container(
             decoration: BoxDecoration(
               color: panelColor,
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: panelRadius,
               border: Border.all(color: borderColor, width: 0.9),
             ),
             child: ConstrainedBox(

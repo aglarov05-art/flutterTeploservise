@@ -1,3 +1,5 @@
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/material.dart';
 import '../utils/app_theme.dart';
 
@@ -15,6 +17,7 @@ class IosSquircleIcon extends StatelessWidget {
   final Color? secondaryColor;
   final double size;
   final double? iconSize;
+  final bool soft;
 
   const IosSquircleIcon({
     super.key,
@@ -23,14 +26,33 @@ class IosSquircleIcon extends StatelessWidget {
     this.secondaryColor,
     this.size = 32,
     this.iconSize,
+    this.soft = false,
   });
 
   @override
   Widget build(BuildContext context) {
+    final radius = size * 0.28;
+    if (soft) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      return Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: isDark ? 0.18 : 0.14),
+          borderRadius: BorderRadius.circular(radius),
+        ),
+        alignment: Alignment.center,
+        child: Icon(
+          icon,
+          color: color,
+          size: iconSize ?? size * 0.50,
+        ),
+      );
+    }
+
     final topColor = Color.lerp(color, Colors.white, 0.18) ?? color;
     final bottomColor =
         secondaryColor ?? (Color.lerp(color, Colors.black, 0.14) ?? color);
-    final radius = size * 0.27;
 
     return Container(
       width: size,
@@ -1170,5 +1192,104 @@ class IosAdaptiveBody extends StatelessWidget {
     final wrapped = SizedBox(width: double.infinity, child: content);
     if (!useAmbientBackdrop) return wrapped;
     return IosAmbientBackdrop(child: wrapped);
+  }
+}
+
+/// Плавающая поверхность Apple Maps iOS 26/27 Liquid Glass для HUD-кнопок на карте:
+/// нейтральное матовое стекло с размытием, верхним specular-бликом, тонкой белой
+/// кромкой и опциональным мягким цветовым тинтом (без кислотных заливок и рамок).
+class IosMapLiquidGlass extends StatelessWidget {
+  final Widget child;
+  final BorderRadius borderRadius;
+  final Color? tint;
+  final Color? solidColor;
+  final VoidCallback? onTap;
+  final Key? inkWellKey;
+
+  const IosMapLiquidGlass({
+    super.key,
+    required this.child,
+    required this.borderRadius,
+    this.tint,
+    this.solidColor,
+    this.onTap,
+    this.inkWellKey,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final baseBg = solidColor ??
+        (isDark
+            ? const Color(0xFF1A202E).withValues(alpha: 0.56)
+            : Colors.white.withValues(alpha: 0.72));
+    final effectiveBg = (solidColor == null && tint != null)
+        ? Color.alphaBlend(
+            tint!.withValues(alpha: isDark ? 0.20 : 0.13),
+            baseBg,
+          )
+        : baseBg;
+    final borderColor = solidColor != null
+        ? Colors.white.withValues(alpha: 0.28)
+        : Colors.white.withValues(alpha: isDark ? 0.22 : 0.78);
+
+    Widget content = DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: borderRadius,
+        gradient: solidColor == null
+            ? LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.white.withValues(alpha: isDark ? 0.14 : 0.34),
+                  Colors.white.withValues(alpha: 0.0),
+                  Colors.white.withValues(alpha: isDark ? 0.04 : 0.08),
+                ],
+                stops: const [0.0, 0.45, 1.0],
+              )
+            : null,
+        border: Border.all(color: borderColor, width: 0.8),
+      ),
+      child: child,
+    );
+
+    if (onTap != null) {
+      content = Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: inkWellKey,
+          onTap: onTap,
+          borderRadius: borderRadius,
+          child: content,
+        ),
+      );
+    } else {
+      content = Material(color: Colors.transparent, child: content);
+    }
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: borderRadius,
+        boxShadow: [
+          BoxShadow(
+            color: (solidColor ?? Colors.black).withValues(
+              alpha: solidColor != null ? 0.32 : (isDark ? 0.36 : 0.14),
+            ),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: borderRadius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: ColoredBox(
+            color: effectiveBg,
+            child: content,
+          ),
+        ),
+      ),
+    );
   }
 }

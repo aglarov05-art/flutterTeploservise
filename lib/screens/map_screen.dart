@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui' show ImageFilter;
 import 'package:dio/dio.dart';
 import '../services/incident_schedule_manager.dart';
 import 'dart:math' as math;
@@ -813,7 +812,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       _buildTopButton(
                         label: 'Журнал',
                         icon: Icons.assignment_outlined,
-                        color: AppTheme.green(context),
                         onTap: () {
                           Navigator.push(
                             context,
@@ -821,7 +819,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           );
                         },
                       ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
                     Consumer(
                       builder: (context, ref, _) {
                         // Live active incidents (исключаем resolved/closed)
@@ -846,10 +844,17 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           totalUnread = unreadCounts.values.fold(0, (a, b) => a + b);
                         }
 
+                        final hasActive = activeCount > 0;
+                        final red = AppTheme.red(context);
+
                         Widget button = _buildTopButton(
                           label: 'Инциденты',
-                          icon: Icons.chat_outlined,
-                          color: activeCount > 0 ? AppTheme.red(context) : AppTheme.green(context),
+                          icon: hasActive
+                              ? Icons.mark_chat_unread_rounded
+                              : Icons.chat_outlined,
+                          iconColor: hasActive ? red : null,
+                          statusDotColor: hasActive ? null : AppTheme.green(context),
+                          glassTint: hasActive ? red : null,
                           badgeCount: activeCount,
                           unreadChatCount: totalUnread,
                           onTap: () {
@@ -873,7 +878,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     ),
                     // OFFLINE: очередь неотправленных изменений (скрыт, если пуста).
                     const Padding(
-                      padding: EdgeInsets.only(top: 12),
+                      padding: EdgeInsets.only(top: 8),
                       child: SyncStatusBadge(),
                     ),
                   ],
@@ -962,130 +967,111 @@ class _MapScreenState extends ConsumerState<MapScreen>
   Widget _buildTopButton({
     required String label,
     required IconData icon,
-    required Color color,
     required VoidCallback onTap,
-    bool isCircle = false,
+    Color? iconColor,
+    Color? statusDotColor,
+    Color? glassTint,
     int badgeCount = 0,
     int unreadChatCount = 0,
   }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final radius = BorderRadius.circular(isCircle ? 22 : 20);
-    final baseSurface = isDark
-        ? const Color(0xFF1C1C1E).withValues(alpha: 0.86)
-        : Colors.white.withValues(alpha: 0.90);
-    final blendedBg = Color.alphaBlend(
-      color.withValues(alpha: isDark ? 0.22 : 0.14),
-      baseSurface,
-    );
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final radius = BorderRadius.circular(AppTheme.pillCornerRadius);
 
-    return GestureDetector(
-      onTap: onTap,
-      child: ClipRRect(
-        borderRadius: radius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-          child: Container(
-            padding: label.isNotEmpty
-                ? const EdgeInsets.symmetric(horizontal: 12, vertical: 7)
-                : const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: blendedBg,
-              borderRadius: radius,
-              border: Border.all(
-                color: color.withValues(alpha: isDark ? 0.42 : 0.32),
-                width: 0.9,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: isDark ? 0.30 : 0.10),
-                  blurRadius: 10,
-                  offset: const Offset(0, 3),
+    return IosMapLiquidGlass(
+      borderRadius: radius,
+      tint: glassTint,
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      child: SizedBox(
+        height: 38,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 13),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, color: iconColor ?? onSurface, size: 16.5),
+              if (label.isNotEmpty) ...[
+                const SizedBox(width: 6.5),
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: onSurface,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.15,
+                  ),
                 ),
               ],
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, color: color, size: 17),
-                if (label.isNotEmpty) ...[
-                  const SizedBox(width: 5),
-                  Text(
-                    label,
-                    style: TextStyle(
-                      color: color,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.15,
-                    ),
+              if (statusDotColor != null) ...[
+                const SizedBox(width: 7),
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: statusDotColor,
+                    shape: BoxShape.circle,
                   ),
-                ],
-                if (badgeCount > 0) ...[
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: color,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      '$badgeCount',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ],
-                if (unreadChatCount > 0) ...[
-                  const SizedBox(width: 5),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: AppTheme.accent(context),
-                      borderRadius: BorderRadius.circular(10),
-                      boxShadow: [
-                        BoxShadow(
-                          color: AppTheme.accent(context).withAlpha(110),
-                          blurRadius: 6,
-                        ),
-                      ],
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.chat_bubble_rounded, size: 9.5, color: Colors.white),
-                        const SizedBox(width: 3),
-                        Text(
-                          '$unreadChatCount',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+                ),
               ],
-            ),
+              if (badgeCount > 0) ...[
+                const SizedBox(width: 7),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AppTheme.red(context),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    '$badgeCount',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+              if (unreadChatCount > 0) ...[
+                const SizedBox(width: 5),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AppTheme.accent(context),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.chat_bubble_rounded, size: 9.5, color: Colors.white),
+                      const SizedBox(width: 3),
+                      Text(
+                        '$unreadChatCount',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
       ),
     );
   }
 
-  /// Стеклянная панель управления картой в стиле Apple Maps iOS 27.2.1:
+  /// Стеклянная панель управления картой в стиле Apple Maps iOS 26/27 Liquid Glass:
   /// «Найти меня» + плавный зум + / −.
   Widget _buildMapControlsPill() {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final accent = AppTheme.accent(context);
-    final bg = isDark
-        ? AppTheme.effectiveDarkSurface.withValues(alpha: 0.86)
-        : Colors.white.withValues(alpha: 0.90);
-    final dividerColor = AppTheme.glassBorder(context);
+    final dividerColor = onSurface.withValues(alpha: isDark ? 0.14 : 0.12);
 
     Widget buildBtn({
       required String tooltip,
@@ -1105,73 +1091,50 @@ class _MapScreenState extends ConsumerState<MapScreen>
       );
     }
 
-    return ClipRRect(
+    return IosMapLiquidGlass(
       borderRadius: BorderRadius.circular(22),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-        child: Material(
-          color: bg,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: dividerColor, width: 0.9),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: isDark ? 0.34 : 0.12),
-                  blurRadius: 14,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                buildBtn(
-                  tooltip: 'Моё местоположение',
-                  onTap: _isLocatingMe ? null : _locateMe,
-                  child: _isLocatingMe
-                      ? SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: accent,
-                          ),
-                        )
-                      : Icon(
-                          _myLocation != null
-                              ? Icons.near_me_rounded
-                              : Icons.my_location_rounded,
-                          size: 20,
-                          color: _myLocation != null
-                              ? accent
-                              : onSurface.withAlpha(215),
-                        ),
-                ),
-                Container(width: 28, height: 0.7, color: dividerColor),
-                buildBtn(
-                  tooltip: 'Приблизить',
-                  onTap: () => _zoomBy(1.0),
-                  child: Icon(
-                    Icons.add_rounded,
-                    size: 21,
-                    color: onSurface.withAlpha(215),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          buildBtn(
+            tooltip: 'Моё местоположение',
+            onTap: _isLocatingMe ? null : _locateMe,
+            child: _isLocatingMe
+                ? SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: accent,
+                    ),
+                  )
+                : Icon(
+                    Icons.near_me_rounded,
+                    size: 19,
+                    color: _myLocation != null ? accent : onSurface,
                   ),
-                ),
-                Container(width: 28, height: 0.7, color: dividerColor),
-                buildBtn(
-                  tooltip: 'Отдалить',
-                  onTap: () => _zoomBy(-1.0),
-                  child: Icon(
-                    Icons.remove_rounded,
-                    size: 21,
-                    color: onSurface.withAlpha(215),
-                  ),
-                ),
-              ],
+          ),
+          Container(width: 24, height: 0.5, color: dividerColor),
+          buildBtn(
+            tooltip: 'Приблизить',
+            onTap: () => _zoomBy(1.0),
+            child: Icon(
+              Icons.add_rounded,
+              size: 20,
+              color: onSurface,
             ),
           ),
-        ),
+          Container(width: 24, height: 0.5, color: dividerColor),
+          buildBtn(
+            tooltip: 'Отдалить',
+            onTap: () => _zoomBy(-1.0),
+            child: Icon(
+              Icons.remove_rounded,
+              size: 20,
+              color: onSurface,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1485,14 +1448,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
     }
 
     final searchField = Container(
-      height: 44,
+      height: 42,
       padding: const EdgeInsets.symmetric(horizontal: 14),
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.surface,
         borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
         border: Border.all(
           color: AppTheme.glassBorder(context),
-          width: 0.8,
+          width: 0.9,
         ),
         boxShadow: AppTheme.cardShadow(context),
       ),
@@ -1560,7 +1523,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 problemCount: problemCount,
                 onTap: () =>
                     ref.read(mapFilterProvider.notifier).toggleOnlyIncidents(),
-                height: 44,
+                height: 42,
               ),
             ],
           )
@@ -1612,31 +1575,30 @@ class _MapScreenState extends ConsumerState<MapScreen>
     required bool isSelected,
     required int problemCount,
     required VoidCallback onTap,
-    double height = 44,
+    double height = 42,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final surface = Theme.of(context).colorScheme.surface;
     final red = AppTheme.red(context);
     final hasProblems = problemCount > 0;
 
     final bgColor = isSelected
-        ? red
+        ? Color.alphaBlend(red.withValues(alpha: 0.16), surface)
         : hasProblems
             ? Color.alphaBlend(
-                red.withAlpha(isDark ? 24 : 14),
-                Theme.of(context).colorScheme.surface,
+                red.withValues(alpha: isDark ? 0.08 : 0.05),
+                surface,
               )
-            : Theme.of(context).colorScheme.surface;
+            : surface;
     final borderColor = isSelected
-        ? red
+        ? red.withValues(alpha: 0.60)
         : hasProblems
-            ? red.withAlpha(isDark ? 95 : 70)
+            ? red.withValues(alpha: isDark ? 0.36 : 0.28)
             : AppTheme.glassBorder(context);
-    final fgColor = isSelected
-        ? Colors.white
-        : hasProblems
-            ? red
-            : onSurface.withAlpha(195);
+    final fgColor = (isSelected || hasProblems)
+        ? red
+        : onSurface.withValues(alpha: 0.88);
 
     return Material(
       color: Colors.transparent,
@@ -1647,58 +1609,51 @@ class _MapScreenState extends ConsumerState<MapScreen>
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
           height: height,
-          padding: const EdgeInsets.symmetric(horizontal: 13),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
             color: bgColor,
             borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
             border: Border.all(color: borderColor, width: 0.9),
-            boxShadow: isSelected
-                ? [
-                    BoxShadow(
-                      color: red.withAlpha(isDark ? 65 : 42),
-                      blurRadius: 10,
-                      offset: const Offset(0, 2),
-                    ),
-                  ]
-                : AppTheme.cardShadow(context),
+            boxShadow: AppTheme.cardShadow(context),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
                 isSelected
-                    ? Icons.warning_rounded
+                    ? Icons.check_rounded
                     : Icons.warning_amber_rounded,
-                color: fgColor,
-                size: 16,
+                color: isSelected
+                    ? red
+                    : (hasProblems ? red : onSurface.withValues(alpha: 0.55)),
+                size: isSelected ? 15 : 15.5,
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 5.5),
               Text(
                 'С инцидентами',
                 style: TextStyle(
                   color: fgColor,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
+                  fontSize: 12.5,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
                   letterSpacing: -0.1,
                 ),
               ),
               if (hasProblems) ...[
-                const SizedBox(width: 7),
+                const SizedBox(width: 6),
                 Container(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 6.5, vertical: 1.5),
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
                   decoration: BoxDecoration(
-                    color: isSelected
-                        ? Colors.white.withAlpha(55)
-                        : red.withAlpha(isDark ? 45 : 28),
+                    color: red.withValues(alpha: isDark ? 0.20 : 0.12),
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
                     '$problemCount',
                     style: TextStyle(
-                      color: isSelected ? Colors.white : red,
-                      fontSize: 11.5,
+                      color: red,
+                      fontSize: 11,
                       fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                 ),
@@ -2622,19 +2577,24 @@ class _MapScreenState extends ConsumerState<MapScreen>
     IconData? icon,
     double? maxWidth,
   }) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final cs = Theme.of(context).colorScheme;
+    final onSurface = cs.onSurface;
     return Container(
       constraints: maxWidth != null ? BoxConstraints(maxWidth: maxWidth) : null,
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
-        color: AppTheme.subtleFill(context),
-        borderRadius: BorderRadius.circular(10),
+        color: cs.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: 0.7,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 12, color: onSurface.withAlpha(130)),
+            Icon(icon, size: 12, color: onSurface.withAlpha(140)),
             const SizedBox(width: 4),
           ],
           Flexible(
@@ -2643,7 +2603,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: onSurface.withAlpha(175),
+                color: onSurface.withAlpha(180),
                 fontSize: 11.5,
                 fontWeight: FontWeight.w500,
               ),
@@ -3012,6 +2972,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       icon: Icons.local_fire_department_rounded,
                       color: statusColor,
                       size: 40,
+                      soft: true,
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -3413,6 +3374,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           : Icons.home_rounded,
                       color: statusColor,
                       size: 40,
+                      soft: true,
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -3779,30 +3741,50 @@ class _MapScreenState extends ConsumerState<MapScreen>
     required VoidCallback onSelected,
   }) {
     final accent = AppTheme.accent(context);
+    final surface = Theme.of(context).colorScheme.surface;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
     return Padding(
       padding: const EdgeInsets.only(right: 8.0),
-      child: ChoiceChip(
-        label: Text(
-          label,
-          style: TextStyle(
-            color: isSelected
-                ? Colors.white
-                : Theme.of(context).colorScheme.onSurface.withAlpha(190),
-            fontSize: 12.5,
-            fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onSelected,
+          borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            decoration: BoxDecoration(
+              color: isSelected
+                  ? Color.alphaBlend(accent.withValues(alpha: 0.16), surface)
+                  : surface,
+              borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+              border: Border.all(
+                color: isSelected
+                    ? accent.withValues(alpha: 0.60)
+                    : AppTheme.glassBorder(context),
+                width: 0.9,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isSelected) ...[
+                  Icon(Icons.check_rounded, size: 13.5, color: accent),
+                  const SizedBox(width: 4.5),
+                ],
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: isSelected ? accent : onSurface.withValues(alpha: 0.88),
+                    fontSize: 12.5,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
-        selected: isSelected,
-        onSelected: (_) => onSelected(),
-        selectedColor: accent,
-        backgroundColor: Theme.of(context).colorScheme.surface,
-        shape: StadiumBorder(
-          side: BorderSide(
-            color: isSelected ? accent : AppTheme.glassBorder(context),
-            width: 0.9,
-          ),
-        ),
-        showCheckmark: false,
       ),
     );
   }
@@ -3892,6 +3874,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         icon: Icons.local_fire_department_rounded,
                         color: bhStatusColor,
                         size: 36,
+                        soft: true,
                       ),
                       const SizedBox(width: 12),
                       Expanded(
@@ -4489,12 +4472,8 @@ class _CollapsedSheetPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final colorScheme = theme.colorScheme;
     final pillRadius = BorderRadius.circular(AppTheme.pillCornerRadius);
-    final glassSurface = colorScheme.surface.withValues(
-      alpha: isDark ? 0.86 : 0.92,
-    );
 
     final pillBody = Semantics(
       button: true,
@@ -4507,90 +4486,60 @@ class _CollapsedSheetPill extends StatelessWidget {
               _triggerExpand();
             }
           },
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: pillRadius,
-              boxShadow: [
-                BoxShadow(
-                  color: colorScheme.shadow.withValues(
-                    alpha: isDark ? 0.38 : 0.16,
-                  ),
-                  blurRadius: 18,
-                  offset: const Offset(0, 6),
-                ),
-              ],
-            ),
-            child: ClipRRect(
-              borderRadius: pillRadius,
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                child: Material(
-                  color: glassSurface,
-                  child: InkWell(
-                    key: const ValueKey('collapsed_sheet_pill'),
-                    onTap: _triggerExpand,
-                    borderRadius: pillRadius,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        borderRadius: pillRadius,
-                        border: Border.all(
-                          color: AppTheme.glassBorder(context),
-                          width: 0.9,
+          child: IosMapLiquidGlass(
+            borderRadius: pillRadius,
+            inkWellKey: const ValueKey('collapsed_sheet_pill'),
+            onTap: _triggerExpand,
+            child: SizedBox(
+              height: 40,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 15),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.keyboard_arrow_up_rounded,
+                      size: 19,
+                      color: colorScheme.onSurface.withValues(alpha: 0.85),
+                    ),
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 200),
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: colorScheme.onSurface,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.2,
                         ),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.keyboard_arrow_up_rounded,
-                            size: 20,
-                            color: colorScheme.onSurface.withValues(alpha: 0.85),
-                          ),
-                          const SizedBox(width: 6),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 200),
-                            child: Text(
-                              label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: colorScheme.onSurface,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                letterSpacing: -0.2,
-                              ),
-                            ),
-                          ),
-                          if (incidentCount > 0) ...[
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: AppTheme.red(context),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Text(
-                                '$incidentCount',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                  height: 1.15,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
                     ),
-                  ),
+                    if (incidentCount > 0) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.red(context),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          '$incidentCount',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            height: 1.15,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ),
