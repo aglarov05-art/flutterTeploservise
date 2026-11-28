@@ -14,7 +14,9 @@ import '../repositories/offline_outbox_repository.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
 import '../services/offline_cache_interceptor.dart';
+import '../services/outbox_sync_service.dart';
 import '../services/permission_service.dart';
+import '../services/server_reachability_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/io_error_checks.dart';
@@ -324,6 +326,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   // Debounce таймер
   Timer? _searchDebounce;
+  ProviderSubscription<ServerReachability>? _reachabilitySub;
+  ProviderSubscription<AsyncValue<OutboxSyncActivity>>? _outboxSyncSub;
+  bool _wasOffline = false;
 
   @override
   void initState() {
@@ -332,10 +337,41 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     _loadLocations();
     _loadDocuments();
     _loadStatistics();
+
+    // При возврате интернета или отправке офлайн-платежей автоматически
+    // перечитываем свежие данные с сервера (в т.ч. изменения других пользователей).
+    _wasOffline =
+        ref.read(serverReachabilityProvider) == ServerReachability.unreachable;
+    _reachabilitySub = ref.listenManual<ServerReachability>(
+      serverReachabilityProvider,
+      (prev, next) {
+        if (next == ServerReachability.unreachable) {
+          _wasOffline = true;
+        } else if (next == ServerReachability.reachable && _wasOffline) {
+          _wasOffline = false;
+          if (mounted) {
+            _loadPeriods();
+            _loadLocations();
+            _loadDocuments(preserveScroll: true);
+          }
+        }
+      },
+    );
+    _outboxSyncSub = ref.listenManual<AsyncValue<OutboxSyncActivity>>(
+      outboxSyncActivityProvider,
+      (prev, next) {
+        final act = next.value;
+        if (act != null && !act.isSyncing && act.lastSyncedCount > 0 && mounted) {
+          _loadDocuments(preserveScroll: true);
+        }
+      },
+    );
   }
 
   @override
   void dispose() {
+    _reachabilitySub?.close();
+    _outboxSyncSub?.close();
     _searchDebounce?.cancel();
     _searchController.dispose();
     _listScrollController.dispose();

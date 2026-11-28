@@ -6,7 +6,9 @@ import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/screens/payment_documents_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/server_reachability_service.dart';
 
 class _FixedPermissionNotifier extends PermissionStateNotifier {
   final PermissionSnapshot _snapshot;
@@ -90,6 +92,8 @@ List<dynamic> _overridesFor({
     ),
     outboxSummaryProvider.overrideWith((_) => Stream.value(const OutboxSummary())),
     outboxActiveItemsProvider.overrideWith((_) => Stream.value(const [])),
+    outboxSyncActivityProvider.overrideWith((_) => const Stream.empty()),
+    serverReachabilityProvider.overrideWith(() => ServerReachabilityNotifier(() async => true)),
   ];
 }
 

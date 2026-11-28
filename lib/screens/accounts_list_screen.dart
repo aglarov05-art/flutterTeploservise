@@ -7,8 +7,11 @@ import '../services/location_service.dart';
 import '../repositories/offline_accounts.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
+import '../providers/pending_count_provider.dart';
 import '../utils/offline_write.dart';
 import '../services/permission_service.dart';
+import '../services/server_reachability_service.dart';
+import '../services/sync_worker.dart';
 import '../models/gis_details_models.dart';
 import '../services/base_api_service.dart';
 import '../services/gis_details_service.dart';
@@ -54,6 +57,9 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
   /// вписывался цифрами: портал связывает помещение с листом
   /// «Подъезды» дословно по номеру.
   List<String> _houseEntrances = const [];
+  ProviderSubscription<ServerReachability>? _reachabilitySub;
+  ProviderSubscription<AsyncValue<SyncActivity>>? _syncActivitySub;
+  bool _wasOffline = false;
 
   @override
   void initState() {
@@ -61,10 +67,38 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
     _loadAccounts();
     _loadEntrances();
     _searchController.addListener(_filterAccounts);
+
+    _wasOffline =
+        ref.read(serverReachabilityProvider) == ServerReachability.unreachable;
+    _reachabilitySub = ref.listenManual<ServerReachability>(
+      serverReachabilityProvider,
+      (prev, next) {
+        if (next == ServerReachability.unreachable) {
+          _wasOffline = true;
+        } else if (next == ServerReachability.reachable && _wasOffline) {
+          _wasOffline = false;
+          if (mounted) {
+            _loadAccounts();
+            _loadEntrances();
+          }
+        }
+      },
+    );
+    _syncActivitySub = ref.listenManual<AsyncValue<SyncActivity>>(
+      syncActivityProvider,
+      (prev, next) {
+        final act = next.value;
+        if (act != null && !act.isSyncing && act.lastSentCount > 0 && mounted) {
+          _loadAccounts();
+        }
+      },
+    );
   }
 
   @override
   void dispose() {
+    _reachabilitySub?.close();
+    _syncActivitySub?.close();
     _searchController.dispose();
     super.dispose();
   }

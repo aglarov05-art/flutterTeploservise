@@ -60,7 +60,7 @@ class _FakeAuthNotifier extends Auth {
   AuthState build() => AuthState(status: AuthStatus.authenticated);
 
   @override
-  Future<void> logout() async {
+  Future<void> logout({bool clearOfflineVault = false}) async {
     logoutCalled = true;
     state = AuthState(status: AuthStatus.unauthenticated);
   }

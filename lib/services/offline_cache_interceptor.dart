@@ -257,6 +257,14 @@ class OfflineResolver {
       return store.getRecord(OfflineCollections.cashierShift, dateKey);
     }
 
+    if (path == '/accounts/count') {
+      if (!await store.hasCollection(OfflineCollections.account)) return null;
+      final locationId = int.tryParse(query['location_id'] ?? '');
+      final rows = await store.getRecords(OfflineCollections.account,
+          parentId: locationId);
+      return rows.length;
+    }
+
     if (path == '/accounts') {
       if (!await store.hasCollection(OfflineCollections.account)) return null;
       final locationId = int.tryParse(query['location_id'] ?? '');
@@ -272,10 +280,15 @@ class OfflineResolver {
 
     if (path == '/payment-documents') {
       if (!await store.hasCollection(OfflineCollections.paymentDocument)) return null;
-      // Предзагружен только последний период каждого счёта — запрос
-      // конкретного периода честно собрать нельзя.
-      if ((query['period_date'] ?? '').isNotEmpty) return null;
       var rows = await _paymentDocs(store, query);
+      final reqPeriod = (query['period_date'] ?? '').trim();
+      if (reqPeriod.isNotEmpty) {
+        final byPeriod = rows
+            .where((d) => _samePeriod(d['period_date']?.toString(), reqPeriod))
+            .toList();
+        if (byPeriod.isEmpty) return null;
+        rows = byPeriod;
+      }
       rows = _filterDocs(rows, query);
       _sortDocs(rows, query);
       final skip = int.tryParse(query['skip'] ?? '') ?? 0;
@@ -299,8 +312,15 @@ class OfflineResolver {
 
     if (path == '/payment-documents/statistics') {
       if (!await store.hasCollection(OfflineCollections.paymentDocument)) return null;
-      if ((query['period_date'] ?? '').isNotEmpty) return null;
       var rows = await _paymentDocs(store, query);
+      final reqPeriod = (query['period_date'] ?? '').trim();
+      if (reqPeriod.isNotEmpty) {
+        final byPeriod = rows
+            .where((d) => _samePeriod(d['period_date']?.toString(), reqPeriod))
+            .toList();
+        if (byPeriod.isEmpty) return null;
+        rows = byPeriod;
+      }
       rows = _filterDocs(rows, query);
       double totalDebt = 0;
       double totalCharged = 0;
@@ -380,6 +400,12 @@ class OfflineResolver {
       return out;
     }
 
+    if (path == '/locations/count') {
+      final rows = await store.getSavedLocationsAsApiJson();
+      if (rows.isEmpty) return null;
+      return rows.length;
+    }
+
     if (path == '/locations') {
       final rows = await store.getSavedLocationsAsApiJson(
         query: query['q'],
@@ -397,6 +423,12 @@ class OfflineResolver {
           if (_int(r['id']) == targetId) return r;
         }
       }
+    }
+
+    if (path == '/boiler-houses/count') {
+      final rows = await store.getBoilerHousesAsApiJson();
+      if (rows.isEmpty) return null;
+      return rows.length;
     }
 
     if (path == '/boiler-houses') {
@@ -419,6 +451,12 @@ class OfflineResolver {
       if (doc != null) {
         return _buildFallbackDocDetails(doc);
       }
+    }
+
+    if (path == '/management-companies/count') {
+      if (!await store.hasCollection(OfflineCollections.managementCompany)) return null;
+      final rows = await store.getRecords(OfflineCollections.managementCompany);
+      return rows.length;
     }
 
     if (path == '/management-companies') {
@@ -713,4 +751,16 @@ class OfflineResolver {
       v is num ? v.toDouble() : double.tryParse('${v ?? ''}') ?? 0;
 
   static int? _int(Object? v) => v is int ? v : int.tryParse('${v ?? ''}');
+
+  static bool _samePeriod(String? docPeriod, String requested) {
+    if (docPeriod == null || docPeriod.isEmpty) return false;
+    final a = docPeriod.trim();
+    final b = requested.trim();
+    if (a == b) return true;
+    // Сравниваем год-месяц (2026-11 vs 2026-11-01)
+    if (a.length >= 7 && b.length >= 7) {
+      return a.substring(0, 7) == b.substring(0, 7);
+    }
+    return false;
+  }
 }

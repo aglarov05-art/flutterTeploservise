@@ -389,6 +389,38 @@ void main() {
       final bhs = await OfflineResolver.resolve(store, '/boiler-houses', {}) as List;
       expect(bhs.single['id'], 5);
       expect(bhs.single['address'], 'Котельная №1');
+
+      // Count-эндпоинты для карточек домов и сводок без сети
+      expect(await OfflineResolver.resolve(store, '/accounts/count', {'location_id': '10'}), 2);
+      expect(await OfflineResolver.resolve(store, '/locations/count', {}), 1);
+      expect(await OfflineResolver.resolve(store, '/boiler-houses/count', {}), 1);
+      await store.putRecords(OfflineCollections.managementCompany, const [
+        OfflineRecord('1', {'id': 1, 'name': 'УК Тест'}),
+      ]);
+      expect(await OfflineResolver.resolve(store, '/management-companies/count', {}), 1);
+
+      // Фильтр по периоду: последний кэшированный месяц работает, исторический -> null (для HTTP-кэша)
+      final novDocs = await OfflineResolver.resolve(
+        store,
+        '/payment-documents',
+        {'period_date': '2026-11-01'},
+      ) as Map;
+      expect(novDocs['total'], 1);
+      expect((novDocs['items'] as List).single['id'], 101);
+      final novStats = await OfflineResolver.resolve(
+        store,
+        '/payment-documents/statistics',
+        {'period_date': '2026-11-01'},
+      ) as Map;
+      expect(novStats['total_debt'], 1000.0);
+      expect(
+        await OfflineResolver.resolve(
+          store,
+          '/payment-documents',
+          {'period_date': '2025-01-01'},
+        ),
+        isNull,
+      );
     });
   });
 }
