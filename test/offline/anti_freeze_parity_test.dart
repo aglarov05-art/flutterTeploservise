@@ -107,7 +107,7 @@ void main() {
   });
 
   group('2. ServerReachabilityNotifier anti-flap & interface transition', () {
-    test('recentSuccessWindow + failureThreshold=2 holds reconnecting on 1st failure, drops on 2nd', () async {
+    test('recentSuccessWindow (< 15s) suppresses false reconnecting on 1st failure; outside 15s holds reconnecting then drops on 2nd', () async {
       var now = DateTime(2026, 11, 28, 12, 0, 0);
       var pingResult = true;
 
@@ -132,17 +132,32 @@ void main() {
       expect(container.read(serverReachabilityProvider), ServerReachability.reachable);
 
       // Через 4 сек (< 15s recentSuccessWindow) первый провал ping при живом интерфейсе:
-      // статус удерживается в reconnecting (НЕ unreachable!).
+      // НЕ мигаем жёлтым баннером `reconnecting`, остаёмся `reachable` (паритет с iOS Pulse)!
       pingResult = false;
       now = now.add(const Duration(seconds: 4));
       final ok1 = await notifier.probeNow(force: true);
       expect(ok1, isFalse);
-      expect(container.read(serverReachabilityProvider), ServerReachability.reconnecting);
+      expect(container.read(serverReachabilityProvider), ServerReachability.reachable);
 
       // Второй провал подряд достигает failureThreshold = 2 → confirmed unreachable.
       now = now.add(const Duration(seconds: 2));
       final ok2 = await notifier.probeNow(force: true);
       expect(ok2, isFalse);
+      expect(container.read(serverReachabilityProvider), ServerReachability.unreachable);
+
+      // Восстановились, прошло 20 сек (> 15s recentSuccessWindow):
+      // теперь 1-й провал показывает `reconnecting`, 2-й → `unreachable`.
+      pingResult = true;
+      await notifier.probeNow(force: true);
+      expect(container.read(serverReachabilityProvider), ServerReachability.reachable);
+
+      pingResult = false;
+      now = now.add(const Duration(seconds: 20));
+      await notifier.probeNow(force: true);
+      expect(container.read(serverReachabilityProvider), ServerReachability.reconnecting);
+
+      now = now.add(const Duration(seconds: 2));
+      await notifier.probeNow(force: true);
       expect(container.read(serverReachabilityProvider), ServerReachability.unreachable);
     });
 

@@ -53,12 +53,13 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
 
   /// Анти-флап (паритет с iOS Pulse `ServerReachabilityService` и `TeploserviceMap/ServerHealthMonitor`):
   /// - повторные успешные HTTP-ответы в пределах 5s не спамят UI/таймеры, но всегда обновляют `_lastSuccessAt`;
-  /// - если живой HTTP-ответ был < 4s назад, одиночный ретрай соседнего запроса не мигает баннером `reconnecting`;
-  /// - при живом сетевом интерфейсе `reportFailure()` сначала тихо проверяет `/health/ping` (6s, переиспользуемый `Dio`),
-  ///   и только 2 подтверждённых провала подряд переводят статус в `unreachable`;
+  /// - если живой HTTP-ответ был < 15s назад (`recentSuccessWindow`), одиночный ретрай или 1-й сбой
+  ///   `/health/ping` НЕ мигают жёлтым баннером «Плохая связь», а тихо перепроверяются через 2s;
+  /// - при живом сетевом интерфейсе `reportFailure()` сначала тихо проверяет `/health/ping` (6s, со сбросом
+  ///   протухшего keep-alive сокета), и только 2 подтверждённых провала подряд переводят в `unreachable`;
   /// - при пропаже сетевого интерфейса (`hasNetwork == false`) drop мгновенный.
   static const successDebounceWindow = Duration(seconds: 5);
-  static const recentTrafficGraceWindow = Duration(seconds: 4);
+  static const recentTrafficGraceWindow = Duration(seconds: 15);
   static const recentSuccessWindow = Duration(seconds: 15);
   static const failureThreshold = 2;
 
@@ -330,11 +331,15 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
       }
     } else {
       _consecutiveFailures++;
+      final hasRecentSuccess = _lastSuccessAt != null &&
+          _clock().difference(_lastSuccessAt!) < recentSuccessWindow;
       if (_hasNetworkInterface && _consecutiveFailures < _failureThreshold) {
-        // Двухшаговое подтверждение при живом сетевом интерфейсе:
-        // после провала 6-секундного `/health/ping` показываем `reconnecting`
-        // и подтверждаем через `_failureDebounce` (2s) до перехода в `unreachable`.
-        if (state != ServerReachability.unreachable) {
+        // Двухшаговое подтверждение при живом сетевом интерфейсе (паритет с iOS Pulse):
+        // - если живой трафик был < 15s назад — остаёмся в `reachable` (не мигаем
+        //   жёлтым баннером из-за единичного обрыва/VPN-переключения) и тихо
+        //   перепроверяем через `_failureDebounce` (2s);
+        // - если трафика давно не было — показываем `reconnecting` и подтверждаем через 2s.
+        if (!hasRecentSuccess && state != ServerReachability.unreachable) {
           _set(ServerReachability.reconnecting);
         }
         _debounceTimer?.cancel();
@@ -369,23 +374,49 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
     ));
   }
 
-  /// Лёгкий `GET /api/v1/health/ping` (таймаут 6 сек, переиспользуемый keep-alive `Dio`).
-  /// Если сервер старой версии ответил 404 — fallback на `GET {root}/health`.
-  Future<bool> _ping() async {
-    try {
-      final baseUrl = AppConstants.baseUrl.replaceAll(RegExp(r'/+$'), '');
-      final dio = _ensureProbeDio();
-      final pingResp = await dio.get('$baseUrl/health/ping');
-      final pingStatus = pingResp.statusCode ?? 599;
-      if (pingStatus == 200) return true;
-      if (pingStatus != 404) return pingStatus < 500;
+  void _resetProbeDio() {
+    _probeDio?.close(force: true);
+    _probeDio = null;
+  }
 
-      // Fallback для старого бэкенда без /api/v1/health/ping
-      final root = baseUrl.split('/api/v1').first;
-      final healthResp = await dio.get('$root/health');
-      final status = healthResp.statusCode ?? 599;
-      return status < 500;
+  Future<bool> _pingOnce(Dio dio, String baseUrl) async {
+    final pingResp = await dio.get('$baseUrl/health/ping');
+    final pingStatus = pingResp.statusCode ?? 599;
+    if (pingStatus == 200) return true;
+    if (pingStatus != 404) return pingStatus < 500;
+
+    // Fallback для старого бэкенда без /api/v1/health/ping
+    final root = baseUrl.split('/api/v1').first;
+    final healthResp = await dio.get('$root/health');
+    final status = healthResp.statusCode ?? 599;
+    return status < 500;
+  }
+
+  /// Лёгкий `GET /api/v1/health/ping` (таймаут 6 сек).
+  /// При обрыве старого keep-alive сокета (смена IP VPN, выход из сна) сбрасывает
+  /// `_probeDio` и один раз повторяет на свежем TCP-соединении, чтобы не выдавать
+  /// ложный «Плохая связь».
+  Future<bool> _ping() async {
+    final baseUrl = AppConstants.baseUrl.replaceAll(RegExp(r'/+$'), '');
+    try {
+      return await _pingOnce(_ensureProbeDio(), baseUrl);
+    } on DioException catch (e) {
+      // Если оборвался переиспользованный keep-alive сокет (не таймаут), пробуем
+      // один раз на чистом соединении.
+      final isStaleSocket = e.type == DioExceptionType.connectionError ||
+          e.type == DioExceptionType.unknown;
+      if (isStaleSocket) {
+        _resetProbeDio();
+        try {
+          return await _pingOnce(_ensureProbeDio(), baseUrl);
+        } catch (_) {
+          _resetProbeDio();
+          return false;
+        }
+      }
+      return false;
     } catch (_) {
+      _resetProbeDio();
       return false;
     }
   }

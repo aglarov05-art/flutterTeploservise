@@ -60,11 +60,13 @@ final dioProvider = Provider<Dio>((ref) {
   dio.interceptors.add(
     RetryInterceptor(
       dio: dio,
-      // 1-я повторная попытка (500 мс) — тихая (keep-alive reset / краткий джиттер),
-      // чтобы не мигать жёлтым баннером «Переподключаемся...» при живом интернете.
+      // НЕ показываем жёлтый баннер «Плохая связь» напрямую из ретрая одного запроса:
+      // при сбое keep-alive / смене IP VPN или медленном эндпоинте сам интернет жив.
+      // На 2+ попытке тихо запускаем `/health/ping` через `reportFailure()` — баннер
+      // появится только если сам `/health/ping` подтвердит реальную проблему связи.
       onRetrying: (attempt) {
         if (attempt >= 2) {
-          reachability.reportReconnecting();
+          reachability.reportFailure();
         }
       },
       onRecovered: reachability.reportSuccess,

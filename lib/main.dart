@@ -135,6 +135,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   Timer? _periodicWarmTimer;
   bool _wasOffline = false;
   bool _catchingUp = false;
+  DateTime? _pausedAt;
 
   /// Связь с сервером восстановилась после offline-периода.
   ///
@@ -323,6 +324,9 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _pausedAt ??= DateTime.now();
+    }
     if (state == AppLifecycleState.paused) {
       // Приложение уходит в фон / экран заблокирован.
       // Отправляем финальный pong пока WebSocket ещё жив.
@@ -334,9 +338,23 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     }
 
     if (state == AppLifecycleState.resumed && _syncInitialized) {
+      final pausedAt = _pausedAt;
+      _pausedAt = null;
+      final away = pausedAt == null
+          ? Duration.zero
+          : DateTime.now().difference(pausedAt);
+      final realtime = ref.read(realtimeServiceProvider);
+      final offlineNow = ref.read(isOfflineProvider);
+
+      // На macOS/Web простое переключение фокуса окна (без сна, < 5s) при живом
+      // WS и онлайне не должно рвать сокет, дёргать /auth/refresh и мигать баннером.
+      if (!offlineNow && realtime.isConnected && away < const Duration(seconds: 5)) {
+        return;
+      }
+
       // Приложение вернулось из фона / экран разблокирован:
       // проверяем реальную доступность через /api/v1/health/ping и запускаем outbox.
-      debugPrint('📱 [Main] App resumed — probing health/ping & reconnecting');
+      debugPrint('📱 [Main] App resumed (away=${away.inSeconds}s) — probing health/ping & reconnecting');
       Future.microtask(() async {
         try {
           final reachable = await ref
@@ -344,10 +362,12 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
               .probeOnAppResume();
           if (!mounted || !_syncInitialized) return;
           if (!reachable) {
-            ref.read(backgroundProcessGateProvider).transitionTo(
-              BackgroundProcessMode.offline,
-              reason: 'app_resumed_unreachable',
-            );
+            if (ref.read(isOfflineProvider)) {
+              ref.read(backgroundProcessGateProvider).transitionTo(
+                BackgroundProcessMode.offline,
+                reason: 'app_resumed_unreachable',
+              );
+            }
             return;
           }
 
@@ -362,7 +382,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           await ref.read(syncWorkerProvider).syncPending();
           if (!mounted || !gate.isGenerationCurrent(gen)) return;
           final realtimeService = ref.read(realtimeServiceProvider);
-          await realtimeService.reconnectNow();
+          await realtimeService.nudgedReconnect(reason: 'app_resumed');
           if (!mounted || !gate.isGenerationCurrent(gen)) return;
 
           // Обновляем права доступа при возврате из фона
