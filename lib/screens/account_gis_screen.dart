@@ -5,6 +5,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/location_models.dart';
 import '../models/permission_key.dart';
 import '../models/gis_details_models.dart';
+import '../providers/connectivity_provider.dart';
+import '../providers/offline_edit_permission.dart';
+import '../repositories/offline_accounts.dart';
 import '../services/gis_details_service.dart';
 import '../services/location_service.dart';
 import 'account_details_screen.dart';
@@ -12,6 +15,7 @@ import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/gis_validators.dart';
+import '../utils/offline_write.dart';
 import '../widgets/ios_ui.dart';
 
 /// Правка полей ГИС ЖКХ у лицевого счёта.
@@ -319,14 +323,25 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
         gisEgrpRegistrationDate: _isoDate(_egrpRegDate),
       );
 
-      await ref.read(locationServiceProvider).updateAccount(widget.account.id, update);
+      final outcome = await offlineAwareWrite(
+        isOffline: ref.read(isOfflineProvider),
+        canEditOffline: ref.read(canEditOfflineProvider),
+        online: () => ref.read(locationServiceProvider).updateAccount(widget.account.id, update),
+        offline: () => ref.read(offlineAccountsProvider).update(widget.account.id, update),
+      );
 
       if (mounted) {
         Navigator.pop(context, true);
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Данные ГИС сохранены'),
-            backgroundColor: AppTheme.successGreen,
+          SnackBar(
+            content: Text(
+              outcome == WriteOutcome.queued
+                  ? 'Данные ГИС сохранены. $offlineSavedMessage'
+                  : 'Данные ГИС сохранены',
+            ),
+            backgroundColor: outcome == WriteOutcome.queued
+                ? AppTheme.orange(context)
+                : AppTheme.successGreen,
           ),
         );
       }
@@ -342,6 +357,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
   }
 
   String _errorText(Object e) {
+    if (e is OfflineWriteNotPermitted) return offlineNotPermittedMessage;
     if (e is DioException) {
       final data = e.response?.data;
       final detail = data is Map ? data['detail']?.toString() : null;

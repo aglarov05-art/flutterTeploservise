@@ -31,6 +31,7 @@ import '../widgets/user_avatar_widget.dart';
 import '../widgets/create_user_sheet.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/websocket_diagnostics_sheet.dart';
+import 'accounts_list_screen.dart';
 import 'accounts_mass_screen.dart';
 import 'action_log_list_screen.dart';
 import 'permission_editor_screen.dart';
@@ -461,6 +462,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final counts = r.watch(pendingCountsProvider).value ?? const PendingCounts();
     final currentTheme = r.watch(themeControllerProvider);
 
+    final canAccountRead = perms.hasPermission(PermissionKey.accountRead);
     final canAccountCreate = perms.hasPermission(PermissionKey.accountCreate);
     final canAccountUpdate = perms.hasPermission(PermissionKey.accountUpdate);
     final canAccountImport = perms.hasPermission(PermissionKey.accountImport);
@@ -713,28 +715,41 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         secondaryColor: const Color(0xFF1F9D42),
         groupIndex: 0,
         subgroups: [
-          if (canAccountCreate)
+          if (canAccountRead || canAccountCreate)
             SettingsSubgroup(
               title: 'Лицевые счета',
-              footer: 'Дома, где счета уже созданы, снимаются автоматически.',
+              footer: 'Просмотр и редактирование ЛС работают и без интернета; массовое создание — онлайн.',
               entries: [
-                SettingsEntry(
-                  id: 'accounts_mass',
-                  title: 'Лицевые счета по квартирам',
-                  subtitle: 'Массовое создание сразу по домам котельных или из таблицы',
-                  icon: Icons.playlist_add_rounded,
-                  iconColor: Colors.indigo,
-                  keywords: const [
-                    'лицевые счета', 'л/с', 'квартиры', 'массовое создание', 'абоненты',
-                  ],
-                  onTap: () => _pushScreen(
-                    hostContext,
-                    const OfflineGuard(
-                      feature: 'Лицевые счета по квартирам',
-                      child: AccountsMassScreen(),
+                if (canAccountRead)
+                  SettingsEntry(
+                    id: 'accounts_list',
+                    title: 'Лицевые счета',
+                    subtitle: 'Просмотр, поиск, создание и редактирование всех лицевых счетов',
+                    icon: Icons.people_rounded,
+                    iconColor: AppTheme.accent(hostContext),
+                    keywords: const [
+                      'лицевые счета', 'л/с', 'счета', 'абоненты', 'квартиры', 'фио', 'офлайн',
+                    ],
+                    onTap: () => _pushScreen(hostContext, const AccountsListScreen()),
+                  ),
+                if (canAccountCreate)
+                  SettingsEntry(
+                    id: 'accounts_mass',
+                    title: 'Лицевые счета по квартирам',
+                    subtitle: 'Массовое создание сразу по домам котельных или из таблицы',
+                    icon: Icons.playlist_add_rounded,
+                    iconColor: Colors.indigo,
+                    keywords: const [
+                      'лицевые счета', 'л/с', 'квартиры', 'массовое создание', 'абоненты',
+                    ],
+                    onTap: () => _pushScreen(
+                      hostContext,
+                      const OfflineGuard(
+                        feature: 'Лицевые счета по квартирам',
+                        child: AccountsMassScreen(),
+                      ),
                     ),
                   ),
-                ),
               ],
             ),
           SettingsSubgroup(

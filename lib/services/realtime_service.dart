@@ -7,6 +7,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../utils/constants.dart';
 import '../utils/platform_info.dart';
 import '../utils/ws_connector.dart';
+import 'background_process_gate.dart';
 import 'secure_storage_service.dart';
 import 'server_reachability_service.dart';
 import 'tenant_service.dart';
@@ -19,18 +20,34 @@ final realtimeServiceProvider = Provider<RealtimeService>((ref) {
   ref.keepAlive();
   final storage = ref.watch(secureStorageServiceProvider);
   final deviceService = ref.watch(deviceIdServiceProvider);
-  return RealtimeService(
+  final gate = ref.read(backgroundProcessGateProvider);
+  final service = RealtimeService(
     storage,
     deviceService,
     isServerUnreachable: () =>
         ref.read(serverReachabilityProvider) == ServerReachability.unreachable,
+    isBackgroundAllowed: () => gate.isBackgroundWorkAllowed,
   );
+  gate.registerPauseHook('realtime_service', (mode) {
+    // При переходе в offline/login/transitioning мгновенно останавливаем WS и
+    // отменяем таймеры реконнекта, чтобы не плодить зомби-сокеты.
+    service.pauseForGate(mode);
+  });
+  ref.onDispose(() {
+    gate.unregisterPauseHook('realtime_service');
+    service.dispose();
+  });
+  return service;
 });
 
 class RealtimeService {
   final SecureStorageService _storage;
   final DeviceIdService _deviceService;
   final bool Function()? _isServerUnreachable;
+  final bool Function()? _isBackgroundAllowed;
+  final Duration _nudgePingTimeout;
+  final Future<void> Function()? _onNudgeReconnectOverride;
+  Completer<bool>? _nudgePingCompleter;
   
   WebSocketChannel? _channel;
   StreamSubscription? _subscription;
@@ -89,7 +106,98 @@ class RealtimeService {
     this._storage,
     this._deviceService, {
     bool Function()? isServerUnreachable,
-  }) : _isServerUnreachable = isServerUnreachable;
+    bool Function()? isBackgroundAllowed,
+    Duration nudgePingTimeout = const Duration(seconds: 4),
+    Future<void> Function()? onNudgeReconnectOverride,
+  })  : _isServerUnreachable = isServerUnreachable,
+        _isBackgroundAllowed = isBackgroundAllowed,
+        _nudgePingTimeout = nudgePingTimeout,
+        _onNudgeReconnectOverride = onNudgeReconnectOverride;
+
+  /// Пауза при уходе [BackgroundProcessGate] из режима `active` (offline / login / transitioning).
+  void pauseForGate(BackgroundProcessMode mode) {
+    if (_disposed) return;
+    dev.log('RealtimeService: ⏸️ Paused by BackgroundProcessGate ($mode)', name: 'WS');
+    _nudgePingCompleter?.complete(false);
+    _nudgePingCompleter = null;
+    disconnect();
+  }
+
+  /// Мягкий пинок WebSocket при подтверждённой живой HTTP-связи
+  /// (паритет с iOS Pulse `nudgedReconnect(reason:)`).
+  ///
+  /// - Если сокет не подключён — сразу сбрасывает backoff и подключается.
+  /// - Если сокет «якобы подключён» — шлёт ping и ждёт ответа до 4s;
+  ///   при тишине принудительно рвёт зомби-сокет и переподключается.
+  Future<void> nudgedReconnect({required String reason}) async {
+    if (_disposed || _forceLoggedOut) return;
+    if (_isBackgroundAllowed != null && !_isBackgroundAllowed()) {
+      dev.log('RealtimeService: nudgedReconnect($reason) skipped — gate paused', name: 'WS');
+      return;
+    }
+    if (_isServerUnreachable?.call() == true) return;
+
+    if (!_isConnected || _channel == null) {
+      dev.log('RealtimeService: 🔔 nudgedReconnect($reason) — socket disconnected, reconnecting now', name: 'WS');
+      _reconnectTimer?.cancel();
+      _reconnectTimer = null;
+      _retryCount = 0;
+      if (_onNudgeReconnectOverride != null) {
+        await _onNudgeReconnectOverride();
+      } else {
+        await connect();
+      }
+      return;
+    }
+
+    // Сокет формально открыт — проверяем реальную живость коротким ping (4s).
+    if (_nudgePingCompleter != null && !_nudgePingCompleter!.isCompleted) {
+      return;
+    }
+    final completer = Completer<bool>();
+    _nudgePingCompleter = completer;
+    try {
+      _channel?.sink.add(jsonEncode({'type': 'ping'}));
+    } catch (_) {
+      if (!completer.isCompleted) completer.complete(false);
+    }
+
+    final alive = await completer.future.timeout(
+      _nudgePingTimeout,
+      onTimeout: () => false,
+    );
+    if (identical(_nudgePingCompleter, completer)) {
+      _nudgePingCompleter = null;
+    }
+
+    if (!alive && !_disposed && !_forceLoggedOut) {
+      dev.log(
+        'RealtimeService: 💀 nudgedReconnect($reason) — no pong in ${_nudgePingTimeout.inSeconds}s, recycling zombie socket',
+        name: 'WS',
+      );
+      if (_onNudgeReconnectOverride != null) {
+        await _onNudgeReconnectOverride();
+      } else {
+        await reconnectNow();
+      }
+    }
+  }
+
+  /// Сброс протухшего TCP-сокета при переключении сетевого интерфейса (WiFi ↔ Cellular).
+  Future<void> handleNetworkInterfaceTransition(String transition) async {
+    if (_disposed || _forceLoggedOut) return;
+    if (_isBackgroundAllowed != null && !_isBackgroundAllowed()) return;
+    dev.log(
+      'RealtimeService: 📡 Interface transition ($transition) — resetting WS socket',
+      name: 'WS',
+    );
+    if (_onNudgeReconnectOverride != null) {
+      _retryCount = 0;
+      await _onNudgeReconnectOverride();
+    } else {
+      await reconnectNow();
+    }
+  }
 
   /// Все исходящие события идут через это — чтобы проверка «не закрыт ли
   /// контроллер» была в одном месте, а не в девяти местах вызова.
@@ -225,6 +333,10 @@ class RealtimeService {
     // Отложенный reconnect мог сработать уже после dispose — открывать
     // сокет и заводить таймеры в уничтоженном сервисе нельзя.
     if (_disposed) return;
+    if (_isBackgroundAllowed != null && !_isBackgroundAllowed()) {
+      dev.log('RealtimeService: connect() skipped — BackgroundProcessGate paused', name: 'WS');
+      return;
+    }
     if (_isConnecting || _channel != null) return;
     _isConnecting = true;
     _forceLoggedOut = false; // Reset flag on new connection attempt
@@ -373,11 +485,17 @@ class RealtimeService {
           _sendPongWithLocation();
           // ADDED: Update watchdog timestamp — server is alive
           _lastPongReceived = DateTime.now();
+          if (_nudgePingCompleter != null && !_nudgePingCompleter!.isCompleted) {
+            _nudgePingCompleter!.complete(true);
+          }
           return;
         }
         // ADDED: Handle server JSON pong (response to native pings, if any)
         if (decoded['type'] == 'pong') {
           _lastPongReceived = DateTime.now();
+          if (_nudgePingCompleter != null && !_nudgePingCompleter!.isCompleted) {
+            _nudgePingCompleter!.complete(true);
+          }
           return;
         }
         // ADDED: Handle permission_update from admin
@@ -433,11 +551,13 @@ class RealtimeService {
       return;
     }
 
-    // RESILIENT ONLINE-FIRST: если ConnectivityService уже подтвердил офлайн,
-    // не спамим сокет-попытками — нас разбудит reconnectNow() при переходе в online.
-    if (_isServerUnreachable?.call() == true) {
+    // RESILIENT ONLINE-FIRST: если ConnectivityService уже подтвердил офлайн
+    // или BackgroundProcessGate заморожен, не спамим сокет-попытками —
+    // нас разбудит reconnectNow()/nudgedReconnect() при переходе в active.
+    if (_isServerUnreachable?.call() == true ||
+        (_isBackgroundAllowed != null && !_isBackgroundAllowed())) {
       dev.log(
-        'RealtimeService: ⏸️ Server unreachable (offline) — pausing WS reconnect loop until online',
+        'RealtimeService: ⏸️ Server unreachable or gate paused — pausing WS reconnect loop',
         name: 'WS',
       );
       return;

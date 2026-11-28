@@ -10,6 +10,8 @@ import 'package:file_picker/file_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/permission_key.dart';
+import '../providers/connectivity_provider.dart';
+import '../providers/offline_edit_permission.dart';
 import '../repositories/offline_outbox_repository.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
@@ -17,10 +19,12 @@ import '../services/offline_cache_interceptor.dart';
 import '../services/outbox_sync_service.dart';
 import '../services/permission_service.dart';
 import '../services/server_reachability_service.dart';
+import '../services/user_cache_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/io_error_checks.dart';
 import '../utils/network_errors.dart';
+import '../utils/offline_write.dart';
 import '../utils/platform_info.dart';
 import '../widgets/gis_appeals_actions.dart';
 import '../widgets/gis_payment_docs_actions.dart';
@@ -407,8 +411,12 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     try {
       final dio = ref.read(dioProvider);
       final response = await dio.get('/payment-documents/locations');
-      if (response.statusCode == 200) {
-        setState(() => _locations = (response.data as List).cast<Map<String, dynamic>>());
+      if (response.statusCode == 200 && response.data is List) {
+        final items = (response.data as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        if (mounted) setState(() => _locations = items);
       }
     } catch (e) {
       debugPrint('Error loading locations: $e');
@@ -419,8 +427,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     try {
       final dio = ref.read(dioProvider);
       final response = await dio.get('/payment-documents/statistics', queryParameters: _buildQueryParams());
-      if (response.statusCode == 200) {
-        setState(() => _stats = response.data as Map<String, dynamic>);
+      if (response.statusCode == 200 && response.data is Map) {
+        if (mounted) {
+          setState(() => _stats = Map<String, dynamic>.from(response.data as Map));
+        }
       }
     } catch (e) {
       debugPrint('Error loading stats: $e');
@@ -449,13 +459,19 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         options: Options(receiveTimeout: const Duration(minutes: 5)),
       );
 
-      if (response.statusCode == 200) {
-        final data = response.data as Map<String, dynamic>;
+      if (response.statusCode == 200 && response.data is Map) {
+        final data = Map<String, dynamic>.from(response.data as Map);
+        final rawItems = (data['items'] is List) ? data['items'] as List : const [];
+        final docs = rawItems
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
         final fromCache = response.extra[offlineCacheExtraKey] == true;
         final savedAtRaw = response.extra[offlineCacheSavedAtExtraKey]?.toString();
+        if (!mounted) return;
         setState(() {
-          _documents = (data['items'] as List).cast<Map<String, dynamic>>();
-          _totalCount = data['total'] ?? _documents.length;
+          _documents = docs;
+          _totalCount = (data['total'] as num?)?.toInt() ?? _documents.length;
           _servedFromCache = fromCache;
           _cachedAt = savedAtRaw != null ? DateTime.tryParse(savedAtRaw) : null;
           _isLoading = false;
@@ -2128,19 +2144,31 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final docId = doc['id'] as int?;
     final outboxItems = ref.watch(outboxActiveItemsProvider).value ?? const [];
     var pendingDocPaid = 0.0;
+    var pendingDocCharged = 0.0;
+    var pendingDocRecalc = 0.0;
+    var pendingOpsCount = 0;
     if (docId != null) {
       for (final op in outboxItems) {
-        if (op.docId == docId &&
-            (op.operationType == OutboxOperationType.cashierPayment ||
-                op.operationType == OutboxOperationType.cashierPayAuto)) {
+        if (op.docId != docId) continue;
+        pendingOpsCount++;
+        if (op.operationType == OutboxOperationType.cashierPayment ||
+            op.operationType == OutboxOperationType.cashierPayAuto) {
           pendingDocPaid += (op.amount ?? 0.0);
+        } else if (op.operationType == OutboxOperationType.cashierCharge) {
+          pendingDocCharged += (op.amount ?? 0.0);
+        } else if (op.operationType == OutboxOperationType.cashierRecalc) {
+          pendingDocRecalc += (op.amount ?? 0.0);
         }
       }
     }
     final rawDebtEnd = (doc['total_debt_end'] as num?)?.toDouble() ?? 0.0;
     final rawPaid = (doc['total_paid'] as num?)?.toDouble() ?? 0.0;
-    final totalDebtEnd = rawDebtEnd - pendingDocPaid;
+    final rawCharged = (doc['total_charged'] as num?)?.toDouble() ?? 0.0;
+    final rawRecalc = (doc['total_recalc'] as num?)?.toDouble() ?? 0.0;
+    final totalDebtEnd = rawDebtEnd - pendingDocPaid + pendingDocCharged + pendingDocRecalc;
     final effectivePaid = rawPaid + pendingDocPaid;
+    final effectiveCharged = rawCharged + pendingDocCharged;
+    final effectiveRecalc = rawRecalc + pendingDocRecalc;
     final isDebt = totalDebtEnd > 0.01;
     final isOverpaid = totalDebtEnd < -0.01;
     final debtColor = isDebt ? red : isOverpaid ? green : cs.onSurface.withAlpha(135);
@@ -2187,7 +2215,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                   spacing: 10,
                   runSpacing: 4,
                   children: [
-                    _miniTag('Начисл.', doc['total_charged'], orange),
+                    _miniTag('Начисл.', effectiveCharged, orange),
                     _miniTag('Оплач.', effectivePaid, green),
                     if (pendingDocPaid > 0.001)
                       Text(
@@ -2197,10 +2225,19 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                           fontWeight: FontWeight.w700,
                           color: orange,
                         ),
+                      )
+                    else if (pendingOpsCount > 0)
+                      Text(
+                        'в очереди: $pendingOpsCount оп.',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: orange,
+                        ),
                       ),
                     if (isWide) ...[
                       _miniTag('Д.нач', doc['total_debt_start'], cs.onSurface.withAlpha(140)),
-                      _miniTag('Перер.', doc['total_recalc'], accent),
+                      _miniTag('Перер.', effectiveRecalc, accent),
                     ],
                     if (doc['dossier_unverified_warning'] == true)
                       IosStatusPill(
@@ -2641,27 +2678,64 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                 child: const Text('Отмена'),
               ),
               FilledButton.icon(
-                onPressed: (saving || selectedAccountId == null)
+                      onPressed: (saving || selectedAccountId == null)
                     ? null
                     : () async {
                         setDlg(() => saving = true);
+                        final payload = <String, dynamic>{
+                          'account_id': selectedAccountId,
+                          'period_date': periodStr,
+                        };
+                        Future<void> enqueueOfflineCreate() async {
+                          final scope = ref.read(outboxActorScopeProvider);
+                          var userId = scope.userId;
+                          if (userId <= 0) {
+                            userId = (await UserCacheService.getCachedUser())?.id ?? 0;
+                          }
+                          await ref.read(offlineOutboxRepositoryProvider).enqueue(
+                                organizationId: scope.organizationId,
+                                userId: userId,
+                                operationType: OutboxOperationType.cashierCreateDocument,
+                                title: 'Новый ПД · $periodStr (ЛС #$selectedAccountId)',
+                                endpoint: '/payment-documents/',
+                                payload: payload,
+                              );
+                        }
                         try {
-                          final resp = await dio.post(
-                            '/payment-documents/',
-                            data: {
-                              'account_id': selectedAccountId,
-                              'period_date': periodStr,
+                          int? createdId;
+                          final outcome = await offlineAwareWrite(
+                            isOffline: ref.read(isOfflineProvider),
+                            canEditOffline: ref.read(canEditOfflineProvider),
+                            online: () async {
+                              final resp = await dio.post(
+                                '/payment-documents/',
+                                data: payload,
+                              );
+                              final created = resp.data is Map
+                                  ? Map<String, dynamic>.from(resp.data as Map)
+                                  : null;
+                              createdId = (created?['id'] as num?)?.toInt();
                             },
+                            offline: enqueueOfflineCreate,
                           );
-                          final created = resp.data as Map<String, dynamic>?;
-                          final createdId = created?['id'] as int?;
                           if (ctx.mounted) Navigator.pop(ctx);
                           if (!mounted) return;
+                          if (outcome == WriteOutcome.queued) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: const Text(
+                                  'Создание документа сохранено в очередь отправки. Он появится после синхронизации.',
+                                ),
+                                backgroundColor: AppTheme.orange(context),
+                              ),
+                            );
+                            return;
+                          }
                           _loadDocuments();
                           if (createdId != null) {
                             await Navigator.push(
                               context,
-                              MaterialPageRoute(builder: (_) => CashierDetailScreen(docId: createdId)),
+                              MaterialPageRoute(builder: (_) => CashierDetailScreen(docId: createdId!)),
                             );
                             if (mounted) _loadDocuments();
                           }
@@ -2669,7 +2743,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                           setDlg(() => saving = false);
                           if (ctx.mounted) {
                             ScaffoldMessenger.of(ctx).showSnackBar(
-                              SnackBar(content: Text('Ошибка создания: $e'), backgroundColor: AppTheme.red(ctx)),
+                              SnackBar(
+                                content: Text(ErrorMessageMapper.map(e)),
+                                backgroundColor: AppTheme.red(ctx),
+                              ),
                             );
                           }
                         }

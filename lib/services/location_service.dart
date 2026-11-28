@@ -6,6 +6,7 @@ import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
 import 'base_api_service.dart';
 import '../utils/offline_write.dart';
+import '../utils/single_flight_cache.dart';
 
 final locationServiceProvider = Provider<LocationService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -16,8 +17,19 @@ final locationServiceProvider = Provider<LocationService>((ref) {
 class LocationService {
   final Dio _dio;
   final SyncRepository _syncRepository;
+  final SingleFlightCache<List<SavedLocationResponse>> _allLocationsFlight;
 
-  LocationService(this._dio, this._syncRepository);
+  LocationService(
+    this._dio,
+    this._syncRepository, {
+    Duration singleFlightTtl = const Duration(seconds: 3),
+    DateTime Function()? clock,
+  }) : _allLocationsFlight = SingleFlightCache<List<SavedLocationResponse>>(
+          ttl: singleFlightTtl,
+          clock: clock,
+        );
+
+  void invalidateAllLocationsCache() => _allLocationsFlight.invalidate();
 
   // MARK: - Saved Location Methods
 
@@ -26,33 +38,38 @@ class LocationService {
     return response.data as int;
   }
 
-  Future<List<SavedLocationResponse>> getAllSavedLocations({bool forceRefresh = false}) async {
-    final allLocations = <SavedLocationResponse>[];
-    int skip = 0;
-    const int limit = 500;
-    
-    while (true) {
-      final response = await _dio.get('/locations/', queryParameters: {
-        'skip': skip,
-        'limit': limit,
-        if (forceRefresh) 'force_refresh': true,
-      });
-      final batch = (response.data as List)
-          .map((e) => SavedLocationResponse.fromJson(e))
-          .toList();
-      allLocations.addAll(batch);
-      
-      if (batch.length < limit) break; // Last page
-      skip += limit;
-    }
-    
-    // Cache to local DB
-    await _syncRepository.upsertSavedLocations(allLocations);
-    
-    // Remove local locations that no longer exist on the server
-    await _syncRepository.reconcileSavedLocations(allLocations.map((l) => l.id).toList());
-    
-    return allLocations;
+  Future<List<SavedLocationResponse>> getAllSavedLocations({bool forceRefresh = false}) {
+    return _allLocationsFlight.run(
+      () async {
+        final allLocations = <SavedLocationResponse>[];
+        int skip = 0;
+        const int limit = 500;
+
+        while (true) {
+          final response = await _dio.get('/locations/', queryParameters: {
+            'skip': skip,
+            'limit': limit,
+            if (forceRefresh) 'force_refresh': true,
+          });
+          final batch = (response.data as List)
+              .map((e) => SavedLocationResponse.fromJson(e))
+              .toList();
+          allLocations.addAll(batch);
+
+          if (batch.length < limit) break; // Last page
+          skip += limit;
+        }
+
+        // Cache to local DB
+        await _syncRepository.upsertSavedLocations(allLocations);
+
+        // Remove local locations that no longer exist on the server
+        await _syncRepository.reconcileSavedLocations(allLocations.map((l) => l.id).toList());
+
+        return allLocations;
+      },
+      forceRefresh: forceRefresh,
+    );
   }
 
   Future<List<SavedLocationResponse>> searchHouses({
@@ -96,6 +113,7 @@ class LocationService {
     
     // Cache to local DB so map UI updates immediately on this device
     await _syncRepository.upsertSavedLocations([result]);
+    invalidateAllLocationsCache();
     
     return result;
   }
@@ -118,6 +136,7 @@ class LocationService {
     
     // Cache to local DB so map UI updates immediately on this device
     await _syncRepository.upsertSavedLocations([result]);
+    invalidateAllLocationsCache();
     
     return result;
   }
@@ -147,6 +166,7 @@ class LocationService {
     }
     // Remove from local DB so map UI updates immediately
     await _syncRepository.deleteSavedLocation(id);
+    invalidateAllLocationsCache();
   }
 
   /// Пакетное удаление. Занятые адреса пропускаются — не отменяют пачку.
@@ -180,6 +200,7 @@ class LocationService {
           await _syncRepository.deleteSavedLocation(id);
         }
       }
+      invalidateAllLocationsCache();
     }
 
     return result;
@@ -205,6 +226,7 @@ class LocationService {
     // чем вычислять, каких именно домов не стало: их могут быть тысячи.
     if (!dryRun && ((result['deleted'] as num?)?.toInt() ?? 0) > 0) {
       await _syncRepository.clearSavedLocations();
+      invalidateAllLocationsCache();
     }
     return result;
   }
@@ -218,6 +240,7 @@ class LocationService {
       '/locations/$toLocationId/transfer-accounts',
       data: {'from_location_id': fromLocationId},
     );
+    invalidateAllLocationsCache();
     return response.data as Map<String, dynamic>;
   }
 
@@ -236,6 +259,7 @@ class LocationService {
     );
     // Удаляем source из локальной БД.
     await _syncRepository.deleteSavedLocation(sourceId);
+    invalidateAllLocationsCache();
     return response.data as Map<String, dynamic>;
   }
 
@@ -269,6 +293,7 @@ class LocationService {
     
     // Refresh the location in local DB to include new photo
     await getSavedLocation(locationId);
+    invalidateAllLocationsCache();
     
     return photo;
   }
@@ -280,6 +305,7 @@ class LocationService {
     
     // Update local DB
     await _syncRepository.deleteLocationPhoto(photoId);
+    invalidateAllLocationsCache();
   }
 
   // MARK: - Account Methods
@@ -351,6 +377,7 @@ class LocationService {
     
     // Cache to local DB
     await _syncRepository.upsertSavedLocations(results);
+    invalidateAllLocationsCache();
     
     return results;
   }
@@ -366,6 +393,7 @@ class LocationService {
     
     // Cache to local DB
     await _syncRepository.upsertSavedLocations(results);
+    invalidateAllLocationsCache();
     
     return results;
   }

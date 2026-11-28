@@ -27,14 +27,17 @@ class OfflineAccounts {
   /// Создание. Возвращает временный (отрицательный) id.
   Future<int> create(AccountCreate account, {String? locationName}) async {
     final tempId = SyncRepository.newTempId();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
     final payload = account.toJson();
     await _store.putRecords(OfflineCollections.account, [
       OfflineRecord(
         '$tempId',
-        {
+        <String, dynamic>{
           ...payload,
           'id': tempId,
           'location_name': ?locationName,
+          'created_at': nowIso,
+          'updated_at': nowIso,
           offlinePendingField: true,
         },
         parentId: account.locationId,
@@ -53,8 +56,9 @@ class OfflineAccounts {
     final changes = update.toJson();
     // Версия с сервера, поверх которой правим (до наложения правки).
     final base = (await _store.getRecord(OfflineCollections.account, '$id'))?['updated_at'];
-    await _store.mergeRecord(OfflineCollections.account, '$id', {
+    await _store.mergeRecord(OfflineCollections.account, '$id', <String, dynamic>{
       ...changes,
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
       offlinePendingField: true,
     });
     // Счёт создан без сети и ещё не отправлен — правка вливается в создание.

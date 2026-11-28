@@ -257,8 +257,10 @@ class OfflineCacheStore {
       if (unassignedOnly && loc.boilerHouseId != null) continue;
       final name = loc.name ?? '';
       if (q.isNotEmpty && !name.toLowerCase().contains(q)) continue;
-      result.add({
+      final fallbackTs = (loc.updatedAt ?? DateTime.now().toUtc()).toIso8601String();
+      result.add(<String, dynamic>{
         'id': id,
+        'location_u_u_i_d': loc.locationUUID,
         'location_uuid': loc.locationUUID,
         'name': name,
         'latitude': loc.latitude ?? 0.0,
@@ -276,7 +278,9 @@ class OfflineCacheStore {
         'provides_hot_water': loc.providesHotWater,
         'tariff': loc.tariff,
         'fias_house_guid': loc.fiasHouseGuid,
+        'fias_a_o_guid': loc.fiasAOGuid,
         'fias_ao_guid': loc.fiasAOGuid,
+        'created_at': fallbackTs,
         'updated_at': loc.updatedAt?.toIso8601String(),
       });
     }
@@ -291,8 +295,10 @@ class OfflineCacheStore {
     final result = <Map<String, dynamic>>[];
     for (final bh in rows) {
       if (bh.backendId == 0) continue;
-      result.add({
+      final fallbackTs = (bh.updatedAt ?? DateTime.now().toUtc()).toIso8601String();
+      result.add(<String, dynamic>{
         'id': bh.backendId,
+        'boiler_house_u_u_i_d': bh.boilerHouseUUID,
         'boiler_house_uuid': bh.boilerHouseUUID,
         'address': bh.name ?? '',
         'latitude': bh.latitude ?? 0.0,
@@ -301,6 +307,7 @@ class OfflineCacheStore {
         'site_manager': bh.siteManager,
         'site_manager_id': bh.siteManagerId,
         'total_boilers_count': bh.totalBoilersCount,
+        'created_at': fallbackTs,
         'updated_at': bh.updatedAt?.toIso8601String(),
       });
     }

@@ -15,11 +15,15 @@ import '../services/sync_worker.dart';
 import '../models/gis_details_models.dart';
 import '../services/base_api_service.dart';
 import '../services/gis_details_service.dart';
+import '../services/offline_cache_interceptor.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
 import '../utils/gis_dictionaries.dart';
+import '../utils/network_errors.dart';
 import '../widgets/bulk_fields_sheet.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/offline_guard.dart';
+import '../widgets/resilient_ui.dart';
 import 'account_form_screen.dart';
 import 'accounts_bulk_screen.dart';
 import 'account_gis_screen.dart';
@@ -27,11 +31,13 @@ import 'announcement_editor_screen.dart';
 import 'dossier_review_queue_screen.dart';
 import 'payment_documents_screen.dart';
 
-/// Экран лицевых счетов дома с поиском и навигацией к платежным документам
+/// Экран лицевых счетов (по дому или по всей организации) с поиском,
+/// редактированием офлайн и навигацией к платёжным документам.
 class AccountsListScreen extends ConsumerStatefulWidget {
-  final int locationId;
+  /// null — показать все лицевые счета организации.
+  final int? locationId;
 
-  const AccountsListScreen({super.key, required this.locationId});
+  const AccountsListScreen({super.key, this.locationId});
 
   @override
   ConsumerState<AccountsListScreen> createState() => _AccountsListScreenState();
@@ -42,6 +48,8 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
   List<Map<String, dynamic>> _filteredAccounts = [];
   bool _isLoading = true;
   String? _error;
+  bool _servedFromCache = false;
+  DateTime? _cachedAt;
   final _searchController = TextEditingController();
   String _locationName = '';
 
@@ -106,10 +114,12 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
   /// Подъезды дома. Ошибку глушим: без списка поле массовой правки
   /// остаётся обычным вводом.
   Future<void> _loadEntrances() async {
+    final locId = widget.locationId;
+    if (locId == null) return;
     try {
       final items = await ref
           .read(gisDetailsServiceProvider)
-          .getEntrances(widget.locationId);
+          .getEntrances(locId);
       if (!mounted) return;
       setState(() => _houseEntrances = items
           .map((Entrance e) => e.number.trim())
@@ -124,25 +134,44 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
     setState(() { _isLoading = true; _error = null; });
     try {
       final dio = ref.read(dioProvider);
-      final response = await dio.get('/accounts/', queryParameters: {
-        'location_id': widget.locationId,
+      final queryParams = <String, dynamic>{
         'limit': 10000,
-      });
+        if (widget.locationId != null) 'location_id': widget.locationId,
+      };
+      final response = await dio.get('/accounts/', queryParameters: queryParams);
 
       if (response.statusCode == 200) {
-        final data = (response.data as List).cast<Map<String, dynamic>>();
-        // Имя дома — из первого счёта
-        if (data.isNotEmpty) {
-          _locationName = data.first['location_name'] ?? data.first['address'] ?? '';
+        final rawList = response.data is List ? response.data as List : const [];
+        final data = rawList
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        final fromCache = response.extra[offlineCacheExtraKey] == true;
+        final savedAtRaw = response.extra[offlineCacheSavedAtExtraKey]?.toString();
+        // Имя дома — из первого счёта (только если открыты счета конкретного дома)
+        if (widget.locationId != null && data.isNotEmpty) {
+          _locationName = data.first['location_name']?.toString() ??
+              data.first['address']?.toString() ??
+              '';
         }
+        if (!mounted) return;
         setState(() {
           _accounts = data;
           _filteredAccounts = data;
+          _servedFromCache = fromCache;
+          _cachedAt = savedAtRaw != null ? DateTime.tryParse(savedAtRaw) : null;
           _isLoading = false;
         });
+        if (_searchController.text.trim().isNotEmpty) {
+          _filterAccounts();
+        }
       }
     } catch (e) {
-      setState(() { _error = 'Ошибка: $e'; _isLoading = false; });
+      if (!mounted) return;
+      setState(() {
+        _error = ErrorMessageMapper.map(e);
+        _isLoading = false;
+      });
     }
   }
 
@@ -316,17 +345,63 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
       count: _selected.length,
       fields: fields,
       onSubmit: (payload, {required overwrite, required dryRun}) async {
-        final response = await ref.read(dioProvider).post(
-              '/accounts/bulk-update',
-              data: {
-                'account_ids': _selected.toList(),
-                'fields': payload,
-                'overwrite': overwrite,
-                'dry_run': dryRun,
-              },
-              options: Options(receiveTimeout: const Duration(minutes: 5)),
-            );
-        return (response.data as Map).cast<String, dynamic>();
+        Future<Map<String, dynamic>> runOffline() async {
+          if (!ref.read(canEditOfflineProvider)) {
+            throw const OfflineWriteNotPermitted();
+          }
+          var updatedCount = 0;
+          var skippedCount = 0;
+          final offlineAccounts = ref.read(offlineAccountsProvider);
+          final byId = {
+            for (final a in _accounts)
+              if (a['id'] is int) a['id'] as int: a,
+          };
+          for (final id in _selected) {
+            final existing = byId[id];
+            if (existing == null) continue;
+            final delta = <String, dynamic>{};
+            for (final entry in payload.entries) {
+              if (overwrite || _isBlank(existing, entry.key)) {
+                delta[entry.key] = entry.value;
+              }
+            }
+            if (delta.isEmpty) {
+              skippedCount++;
+              continue;
+            }
+            updatedCount++;
+            if (!dryRun) {
+              await offlineAccounts.update(id, AccountUpdate.fromJson(delta));
+            }
+          }
+          return <String, dynamic>{
+            'updated': updatedCount,
+            'skipped': skippedCount,
+            'total': _selected.length,
+          };
+        }
+
+        if (ref.read(isOfflineProvider)) {
+          return runOffline();
+        }
+        try {
+          final response = await ref.read(dioProvider).post(
+                '/accounts/bulk-update',
+                data: {
+                  'account_ids': _selected.toList(),
+                  'fields': payload,
+                  'overwrite': overwrite,
+                  'dry_run': dryRun,
+                },
+                options: Options(receiveTimeout: const Duration(minutes: 5)),
+              );
+          return Map<String, dynamic>.from(response.data as Map);
+        } catch (e) {
+          if (wasNotDelivered(e) && ref.read(canEditOfflineProvider)) {
+            return runOffline();
+          }
+          rethrow;
+        }
       },
     );
 
@@ -402,9 +477,10 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
               title: Text(
                   _locationName.isNotEmpty ? _locationName : 'Лицевые счета'),
               actions: [
-                if (ref
-                    .watch(permissionStateProvider)
-                    .hasPermission(PermissionKey.announcementCreate)) ...[
+                if (widget.locationId != null &&
+                    ref
+                        .watch(permissionStateProvider)
+                        .hasPermission(PermissionKey.announcementCreate)) ...[
                   IosCircleIconButton(
                     icon: Icons.campaign_rounded,
                     iconColor: AppTheme.orange(context),
@@ -463,15 +539,17 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    // Массовое создание по номерам квартир: придумывать
-                    // номер для каждой квартиры вручную не нужно.
-                    FloatingActionButton.small(
-                      heroTag: 'bulk',
-                      tooltip: 'Создать счета по квартирам',
-                      onPressed: _bulkCreate,
-                      child: const Icon(Icons.playlist_add),
-                    ),
-                    const SizedBox(height: 10),
+                    if (widget.locationId != null) ...[
+                      // Массовое создание по номерам квартир: придумывать
+                      // номер для каждой квартиры вручную не нужно.
+                      FloatingActionButton.small(
+                        heroTag: 'bulk',
+                        tooltip: 'Создать счета по квартирам',
+                        onPressed: _bulkCreate,
+                        child: const Icon(Icons.playlist_add),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
                     FloatingActionButton.extended(
                       heroTag: 'single',
                       onPressed: _createAccount,
@@ -485,6 +563,14 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
         child: IosAdaptiveBody(
           child: Column(
             children: [
+              if (_servedFromCache)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: OfflineFreshnessBadge(
+                    cachedAt: _cachedAt,
+                    onRefresh: _loadAccounts,
+                  ),
+                ),
               // Поиск
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
@@ -869,6 +955,14 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
               ],
             ),
           ),
+          // Явная кнопка редактирования ЛС (на десктопе и мобильных, не только свайп)
+          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountUpdate))
+            IconButton(
+              key: accountId != null ? Key('edit_account_$accountId') : null,
+              icon: Icon(Icons.edit_outlined, size: 19, color: AppTheme.accent(context)),
+              tooltip: 'Редактировать лицевой счёт',
+              onPressed: () => _editAccount(account),
+            ),
           // Правка данных ГИС ЖКХ по этому лицевому счёту: ЕЛС, СНИЛС,
           // площади и прочее из шаблона импорта ЛС.
           IconButton(
@@ -885,14 +979,21 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
 
   Future<void> _editAccount(Map<String, dynamic> account) async {
     try {
-      final model = AccountResponse.fromJson(account);
+      final normalized = Map<String, dynamic>.from(account);
+      normalized['created_at'] ??=
+          normalized['updated_at'] ?? DateTime.now().toUtc().toIso8601String();
+      final model = AccountResponse.fromJson(normalized);
+      final targetLocId = model.locationId ?? widget.locationId ?? 0;
+      final targetLocName = _locationName.isNotEmpty
+          ? _locationName
+          : (account['location_name']?.toString() ?? '');
       final changed = await Navigator.push<bool>(
         context,
         MaterialPageRoute(
           builder: (_) => AccountFormScreen(
             account: model,
-            locationId: widget.locationId,
-            locationName: _locationName,
+            locationId: targetLocId,
+            locationName: targetLocName.isNotEmpty ? targetLocName : null,
           ),
         ),
       );
@@ -903,13 +1004,15 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
   }
 
   Future<void> _bulkCreate() async {
+    final locId = widget.locationId;
+    if (locId == null) return;
     final changed = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (_) => OfflineGuard(
           feature: 'Массовое создание ЛС',
           child: AccountsBulkScreen(
-            locationId: widget.locationId,
+            locationId: locId,
             locationName: _locationName,
           ),
         ),
@@ -922,16 +1025,81 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
   }
 
   Future<void> _createAccount() async {
+    int? targetLocId = widget.locationId;
+    String? targetLocName = _locationName.isNotEmpty ? _locationName : null;
+
+    if (targetLocId == null) {
+      final picked = await _pickLocationForNewAccount();
+      if (picked == null || !mounted) return;
+      targetLocId = picked.$1;
+      targetLocName = picked.$2;
+    }
+
     final changed = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (_) => AccountFormScreen(
-          locationId: widget.locationId,
-          locationName: _locationName,
+          locationId: targetLocId!,
+          locationName: targetLocName,
         ),
       ),
     );
     if (changed == true) await _loadAccounts();
+  }
+
+  Future<(int, String)?> _pickLocationForNewAccount() async {
+    try {
+      final resp = await ref.read(dioProvider).get('/locations/', queryParameters: {'limit': 5000});
+      final houses = (resp.data is List ? resp.data as List : const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .where((e) => e['id'] is int)
+          .toList();
+      if (!mounted) return null;
+      if (houses.isEmpty) {
+        _toast('Нет доступных домов для создания лицевого счёта', AppTheme.orange(context));
+        return null;
+      }
+      return showModalBottomSheet<(int, String)>(
+        context: context,
+        isScrollControlled: true,
+        builder: (ctx) {
+          return SafeArea(
+            child: SizedBox(
+              height: MediaQuery.of(ctx).size.height * 0.65,
+              child: Column(
+                children: [
+                  IosSheetHeader(
+                    title: 'Выберите дом',
+                    icon: Icons.apartment_rounded,
+                    iconColor: AppTheme.accent(ctx),
+                    onClose: () => Navigator.pop(ctx),
+                  ),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: houses.length,
+                      itemBuilder: (_, i) {
+                        final h = houses[i];
+                        final id = h['id'] as int;
+                        final name = h['name']?.toString() ?? 'Дом #$id';
+                        return ListTile(
+                          leading: const Icon(Icons.home_outlined),
+                          title: Text(name),
+                          onTap: () => Navigator.pop(ctx, (id, name)),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    } catch (e) {
+      if (mounted) _toast(ErrorMessageMapper.map(e), AppTheme.red(context));
+      return null;
+    }
   }
 
   /// Удаление с подтверждением: вместе со счётом уходят его платёжные
@@ -1010,7 +1178,10 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
   /// Список приходит сырыми Map, собираем AccountResponse из той же JSON.
   Future<void> _openGis(Map<String, dynamic> account) async {
     try {
-      final model = AccountResponse.fromJson(account);
+      final normalized = Map<String, dynamic>.from(account);
+      normalized['created_at'] ??=
+          normalized['updated_at'] ?? DateTime.now().toUtc().toIso8601String();
+      final model = AccountResponse.fromJson(normalized);
       final changed = await Navigator.push<bool>(
         context,
         MaterialPageRoute(builder: (_) => AccountGisScreen(account: model)),

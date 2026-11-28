@@ -6,14 +6,26 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../database/database.dart';
 import '../providers/cached_tile_provider.dart';
+import '../providers/connectivity_provider.dart';
 import '../providers/map_tile_provider.dart';
 import '../utils/app_logger.dart';
+import 'background_process_gate.dart';
 
 final offlineTileWarmerProvider = Provider<OfflineTileWarmer>((ref) {
-  return OfflineTileWarmer(
+  final gate = ref.read(backgroundProcessGateProvider);
+  final warmer = OfflineTileWarmer(
     db: () => ref.read(databaseProvider),
     tileConfig: () => ref.read(resolvedMapTileSourceProvider),
+    isOffline: () => ref.read(isOfflineProvider),
+    isBackgroundAllowed: () => gate.isBackgroundWorkAllowed,
   );
+  gate.registerPauseHook('offline_tile_warmer', (_) => warmer.cancel());
+  ref.onDispose(() {
+    gate.unregisterPauseHook('offline_tile_warmer');
+    warmer.cancel();
+    warmer.progress.dispose();
+  });
+  return warmer;
 });
 
 /// Ход загрузки карты для работы без сети.
@@ -50,12 +62,21 @@ class TileXYZ {
 class OfflineTileWarmer {
   final AppDatabase Function() _db;
   final MapTileConfig Function() _tileConfig;
+  final bool Function() _isOffline;
+  final bool Function() _isBackgroundAllowed;
+  final Future<bool> Function(String url)? _prefetchTileOverride;
 
   OfflineTileWarmer({
     required AppDatabase Function() db,
     required MapTileConfig Function() tileConfig,
+    bool Function()? isOffline,
+    bool Function()? isBackgroundAllowed,
+    Future<bool> Function(String url)? prefetchTileOverride,
   })  : _db = db,
-        _tileConfig = tileConfig;
+        _tileConfig = tileConfig,
+        _isOffline = isOffline ?? (() => false),
+        _isBackgroundAllowed = isBackgroundAllowed ?? (() => true),
+        _prefetchTileOverride = prefetchTileOverride;
 
   static const maxTiles = 3000;
 
@@ -71,6 +92,8 @@ class OfflineTileWarmer {
 
   bool get isRunning => progress.value.running;
 
+  bool get _shouldStop => _cancelled || _isOffline() || !_isBackgroundAllowed();
+
   void cancel() => _cancelled = true;
 
   /// [force] — кнопка «Загрузить карту»: без проверки интервала и типа сети.
@@ -78,6 +101,10 @@ class OfflineTileWarmer {
   /// трафика без спроса недопустимы.
   Future<void> warmAroundObjects({bool force = false}) async {
     if (isRunning) return;
+    if (_isOffline() || !_isBackgroundAllowed()) {
+      logDebug('🗺️ [TileWarm] Skipped — offline or BackgroundProcessGate paused');
+      return;
+    }
     final prefs = await SharedPreferences.getInstance();
     if (!force) {
       final last = DateTime.tryParse(prefs.getString(_lastWarmKey) ?? '');
@@ -91,6 +118,7 @@ class OfflineTileWarmer {
       }
     }
 
+    if (_isOffline() || !_isBackgroundAllowed()) return;
     final points = await _objectPoints();
     if (points.isEmpty) return;
     final tiles = tilesFor(points, maxTiles: maxTiles);
@@ -103,10 +131,15 @@ class OfflineTileWarmer {
     var done = 0;
     var index = 0;
     var failuresInRow = 0;
+    final prefetchFn = _prefetchTileOverride ?? CachedTileProviderManager.instance.prefetchTile;
     Future<void> worker() async {
-      while (!_cancelled && index < tiles.length) {
+      while (!_shouldStop && index < tiles.length) {
         final tile = tiles[index++];
-        final ok = await CachedTileProviderManager.instance.prefetchTile(tileUrl(config, tile));
+        final ok = await prefetchFn(tileUrl(config, tile));
+        if (_shouldStop) {
+          _cancelled = true;
+          break;
+        }
         // Сервер тайлов недоступен (Wi-Fi без интернета, блокировка) —
         // не перебираем тысячи тайлов по таймауту каждый.
         failuresInRow = ok ? 0 : failuresInRow + 1;
@@ -123,12 +156,12 @@ class OfflineTileWarmer {
 
     try {
       await Future.wait(List.generate(_concurrency, (_) => worker()));
-      if (!_cancelled) {
+      if (!_shouldStop) {
         await prefs.setString(_lastWarmKey, DateTime.now().toIso8601String());
       }
     } finally {
       progress.value = TileWarmProgress(done: done, total: tiles.length, running: false);
-      logDebug('🗺️ [TileWarm] Done: $done/${tiles.length}${_cancelled ? ' (cancelled)' : ''}');
+      logDebug('🗺️ [TileWarm] Done: $done/${tiles.length}${_shouldStop ? ' (cancelled)' : ''}');
     }
   }
 

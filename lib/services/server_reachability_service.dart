@@ -47,21 +47,59 @@ final connectionStatusProvider = Provider<ConnectionStatus>((ref) {
 typedef ConnectivityService = ServerReachabilityNotifier;
 
 class ServerReachabilityNotifier extends Notifier<ServerReachability> {
-  static const _probeInterval = Duration(seconds: 15);
-  static const _probeTimeout = Duration(seconds: 3);
-  static const _failureDebounce = Duration(seconds: 2);
+  static const _probeIntervalFast = Duration(seconds: 6);
+  static const _probeTimeout = Duration(seconds: 6);
+  static const defaultFailureDebounce = Duration(seconds: 2);
+
+  /// Анти-флап (паритет с iOS Pulse `ServerReachabilityService` и `TeploserviceMap/ServerHealthMonitor`):
+  /// - повторные успешные HTTP-ответы в пределах 5s не спамят UI/таймеры, но всегда обновляют `_lastSuccessAt`;
+  /// - если живой HTTP-ответ был < 4s назад, одиночный ретрай соседнего запроса не мигает баннером `reconnecting`;
+  /// - при живом сетевом интерфейсе `reportFailure()` сначала тихо проверяет `/health/ping` (6s, переиспользуемый `Dio`),
+  ///   и только 2 подтверждённых провала подряд переводят статус в `unreachable`;
+  /// - при пропаже сетевого интерфейса (`hasNetwork == false`) drop мгновенный.
+  static const successDebounceWindow = Duration(seconds: 5);
+  static const recentTrafficGraceWindow = Duration(seconds: 4);
+  static const recentSuccessWindow = Duration(seconds: 15);
+  static const failureThreshold = 2;
 
   final Future<bool> Function()? _pingOverride;
+  final DateTime Function() _clock;
+  final Duration _failureDebounce;
+  final int _failureThreshold;
 
-  ServerReachabilityNotifier([this._pingOverride]);
+  ServerReachabilityNotifier([
+    this._pingOverride,
+    DateTime Function()? clock,
+    Duration failureDebounce = defaultFailureDebounce,
+    int failureThreshold = ServerReachabilityNotifier.failureThreshold,
+  ])  : _clock = clock ?? DateTime.now,
+        _failureDebounce = failureDebounce,
+        _failureThreshold = failureThreshold < 1 ? 1 : failureThreshold;
 
   Timer? _probeTimer;
   Timer? _debounceTimer;
   Future<bool>? _inFlightProbe;
+  Dio? _probeDio;
   StreamSubscription<bool>? _wsSub;
   StreamSubscription<List<ConnectivityResult>>? _connSub;
   DateTime? _lastProbeAt;
+  DateTime? _lastSuccessAt;
+  int _consecutiveFailures = 0;
+  bool _hasNetworkInterface = true;
+  ConnectivityResult? _lastPrimaryInterface;
   bool _disposed = false;
+
+  final _httpProbeSucceededController = StreamController<void>.broadcast();
+  final _interfaceTransitionController = StreamController<String>.broadcast();
+
+  /// Событие успешного HTTP-зонда `/health/ping` — будит WebSocket (`nudgedReconnect`).
+  Stream<void> get onHttpProbeSucceeded => _httpProbeSucceededController.stream;
+
+  /// Событие смены активного сетевого интерфейса (напр. `wifi->mobile`) —
+  /// сигнал для сброса «зомби» TCP-сокета WebSocket.
+  Stream<String> get onInterfaceTransition => _interfaceTransitionController.stream;
+
+  bool get hasNetworkInterface => _hasNetworkInterface;
 
   @override
   ServerReachability build() {
@@ -72,14 +110,22 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
       _debounceTimer?.cancel();
       _wsSub?.cancel();
       _connSub?.cancel();
+      _probeDio?.close(force: true);
+      _probeDio = null;
+      _httpProbeSucceededController.close();
+      _interfaceTransitionController.close();
     });
 
     // WebSocket поднялся — надёжное подтверждение связи.
     if (_pingOverride == null) {
-      final realtime = ref.read(realtimeServiceProvider);
-      _wsSub = realtime.connectionState.listen((connected) {
-        if (connected) reportSuccess();
-      });
+      try {
+        final realtime = ref.read(realtimeServiceProvider);
+        _wsSub = realtime.connectionState.listen((connected) {
+          if (connected) recordSuccessFast();
+        });
+      } catch (_) {
+        // Игнорируем в тестах с частичным Fake-моком RealtimeService.
+      }
 
       // Смена сетевого интерфейса (Wi-Fi/LTE/none) + мгновенная проверка при старте.
       final connectivity = Connectivity();
@@ -87,9 +133,12 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
         try {
           final initial = await connectivity.checkConnectivity();
           if (_disposed) return;
+          _lastPrimaryInterface = _primaryInterface(initial);
           final hasNetwork = initial.any((r) => r != ConnectivityResult.none);
+          _hasNetworkInterface = hasNetwork;
           if (!hasNetwork) {
             _debounceTimer?.cancel();
+            _consecutiveFailures = _failureThreshold;
             _set(ServerReachability.unreachable);
             _ensureProbeTimer();
           }
@@ -98,22 +147,65 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
         }
       });
 
-      _connSub = connectivity.onConnectivityChanged.listen((results) {
-        final hasNetwork = results.any((r) => r != ConnectivityResult.none);
-        if (hasNetwork) {
-          if (state == ServerReachability.unreachable) {
-            _set(ServerReachability.reconnecting);
-          }
-          _scheduleDebouncedProbe();
-        } else {
-          _debounceTimer?.cancel();
-          _set(ServerReachability.unreachable);
-          _ensureProbeTimer();
-        }
-      });
+      _connSub = connectivity.onConnectivityChanged.listen(handleConnectivityChanged);
     }
 
     return ServerReachability.unknown;
+  }
+
+  static ConnectivityResult _primaryInterface(List<ConnectivityResult> results) {
+    if (results.contains(ConnectivityResult.ethernet)) return ConnectivityResult.ethernet;
+    if (results.contains(ConnectivityResult.wifi)) return ConnectivityResult.wifi;
+    if (results.contains(ConnectivityResult.mobile)) return ConnectivityResult.mobile;
+    if (results.contains(ConnectivityResult.vpn)) return ConnectivityResult.vpn;
+    for (final r in results) {
+      if (r != ConnectivityResult.none) return r;
+    }
+    return ConnectivityResult.none;
+  }
+
+  /// Обрабатывает смену сетевого интерфейса (Wi-Fi ↔ Cellular ↔ none).
+  /// Вынесено в публичный метод для детерминированного тестирования.
+  void handleConnectivityChanged(List<ConnectivityResult> results) {
+    if (_disposed) return;
+    final hasNetwork = results.any((r) => r != ConnectivityResult.none);
+    final nextInterface = _primaryInterface(results);
+    final prevInterface = _lastPrimaryInterface;
+    final hadNetwork = _hasNetworkInterface;
+
+    _hasNetworkInterface = hasNetwork;
+    _lastPrimaryInterface = nextInterface;
+
+    if (!hasNetwork) {
+      // Мгновенный drop в unreachable без задержек и порогов.
+      _debounceTimer?.cancel();
+      _debounceTimer = null;
+      _consecutiveFailures = _failureThreshold;
+      _set(ServerReachability.unreachable);
+      _ensureProbeTimer();
+      return;
+    }
+
+    // Детект смены WiFi ↔ Cellular (или Ethernet) при живой сети.
+    final switchedInterface = hadNetwork &&
+        prevInterface != null &&
+        prevInterface != ConnectivityResult.none &&
+        nextInterface != ConnectivityResult.none &&
+        prevInterface != nextInterface;
+    if (switchedInterface) {
+      final transition = '${prevInterface.name}->${nextInterface.name}';
+      logDebug('📡 [Reachability] Network interface transition: $transition');
+      if (!_interfaceTransitionController.isClosed) {
+        _interfaceTransitionController.add(transition);
+      }
+      _scheduleDebouncedProbe();
+      return;
+    }
+
+    if (state == ServerReachability.unreachable) {
+      _set(ServerReachability.reconnecting);
+      _scheduleDebouncedProbe();
+    }
   }
 
   bool get isReachable => state != ServerReachability.unreachable;
@@ -130,8 +222,20 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
     }
   }
 
-  /// Сервер ответил (любым статусом < 500).
-  void reportSuccess() {
+  /// Быстрая фиксация успешного HTTP-ответа с 5s debounce (не грузит UI на каждом запросе),
+  /// но ВСЕГДА обновляет `_lastSuccessAt`, чтобы `recentSuccessWindow` был точным.
+  void recordSuccessFast() {
+    if (_disposed) return;
+    if (!_hasNetworkInterface) return;
+    final now = _clock();
+    final prevSuccess = _lastSuccessAt;
+    _lastSuccessAt = now;
+    _consecutiveFailures = 0;
+    if (state == ServerReachability.reachable &&
+        prevSuccess != null &&
+        now.difference(prevSuccess) < successDebounceWindow) {
+      return;
+    }
     _probeTimer?.cancel();
     _probeTimer = null;
     _debounceTimer?.cancel();
@@ -139,18 +243,35 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
     _set(ServerReachability.reachable);
   }
 
+  /// Сервер ответил (любым статусом < 500).
+  void reportSuccess() => recordSuccessFast();
+
   /// Идёт повторный запрос при нестабильной связи (не переводим сразу в offline).
+  /// Если другой параллельный запрос только что (< 4s) успешно прошёл — игнорируем,
+  /// чтобы единичный медленный/сброшенный запрос не мигал жёлтым баннером.
   void reportReconnecting() {
+    if (_disposed || !_hasNetworkInterface) return;
+    if (_lastSuccessAt != null &&
+        _clock().difference(_lastSuccessAt!) < recentTrafficGraceWindow) {
+      return;
+    }
     if (state != ServerReachability.unreachable) {
       _set(ServerReachability.reconnecting);
     }
   }
 
-  /// Запрос не дошёл до сервера после ретраев — запускаем проверку `/health/ping`
-  /// с дебаунсом (без спама запросами).
+  /// Запрос не дошёл до сервера после ретраев — тихо запускаем `/health/ping`.
+  /// КРИТИЧНО: при живом сетевом интерфейсе НЕ мигаем баннером `reconnecting`
+  /// ДО ответа `/health/ping` (один упавший тяжёлый эндпоинт ≠ пропажа связи).
   void reportFailure() {
-    if (state != ServerReachability.unreachable) {
-      _set(ServerReachability.reconnecting);
+    if (_disposed) return;
+    if (!_hasNetworkInterface) {
+      _debounceTimer?.cancel();
+      _debounceTimer = null;
+      _consecutiveFailures = _failureThreshold;
+      _set(ServerReachability.unreachable);
+      _ensureProbeTimer();
+      return;
     }
     _scheduleDebouncedProbe();
   }
@@ -164,7 +285,7 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
   }
 
   void _scheduleDebouncedProbe() {
-    final now = DateTime.now();
+    final now = _clock();
     if (_lastProbeAt != null &&
         now.difference(_lastProbeAt!) < _failureDebounce) {
       _debounceTimer ??= Timer(_failureDebounce, () {
@@ -183,20 +304,44 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
   }
 
   Future<bool> _probe() async {
-    _lastProbeAt = DateTime.now();
+    _lastProbeAt = _clock();
     final ok = await (_pingOverride != null ? _pingOverride() : _ping());
     if (_disposed) return ok;
     if (ok) {
-      reportSuccess();
+      _consecutiveFailures = 0;
+      _lastSuccessAt = _clock();
+      _probeTimer?.cancel();
+      _probeTimer = null;
+      _debounceTimer?.cancel();
+      _debounceTimer = null;
+      _set(ServerReachability.reachable);
+      if (!_httpProbeSucceededController.isClosed) {
+        _httpProbeSucceededController.add(null);
+      }
     } else {
-      _set(ServerReachability.unreachable);
-      _ensureProbeTimer();
+      _consecutiveFailures++;
+      if (_hasNetworkInterface && _consecutiveFailures < _failureThreshold) {
+        // Двухшаговое подтверждение при живом сетевом интерфейсе:
+        // после провала 6-секундного `/health/ping` показываем `reconnecting`
+        // и подтверждаем через `_failureDebounce` (2s) до перехода в `unreachable`.
+        if (state != ServerReachability.unreachable) {
+          _set(ServerReachability.reconnecting);
+        }
+        _debounceTimer?.cancel();
+        _debounceTimer = Timer(_failureDebounce, () {
+          _debounceTimer = null;
+          if (!_disposed) probeNow(force: true);
+        });
+      } else {
+        _set(ServerReachability.unreachable);
+        _ensureProbeTimer();
+      }
     }
     return ok;
   }
 
   void _ensureProbeTimer() {
-    _probeTimer ??= Timer.periodic(_probeInterval, (_) => probeNow());
+    _probeTimer ??= Timer.periodic(_probeIntervalFast, (_) => probeNow());
   }
 
   void _set(ServerReachability value) {
@@ -205,17 +350,21 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
     state = value;
   }
 
-  /// Лёгкий `GET /api/v1/health/ping` (таймаут 3 сек).
+  Dio _ensureProbeDio() {
+    return _probeDio ??= Dio(BaseOptions(
+      connectTimeout: _probeTimeout,
+      receiveTimeout: _probeTimeout,
+      sendTimeout: _probeTimeout,
+      validateStatus: (_) => true,
+    ));
+  }
+
+  /// Лёгкий `GET /api/v1/health/ping` (таймаут 6 сек, переиспользуемый keep-alive `Dio`).
   /// Если сервер старой версии ответил 404 — fallback на `GET {root}/health`.
   Future<bool> _ping() async {
     try {
       final baseUrl = AppConstants.baseUrl.replaceAll(RegExp(r'/+$'), '');
-      final dio = Dio(BaseOptions(
-        connectTimeout: _probeTimeout,
-        receiveTimeout: _probeTimeout,
-        sendTimeout: _probeTimeout,
-        validateStatus: (_) => true,
-      ));
+      final dio = _ensureProbeDio();
       final pingResp = await dio.get('$baseUrl/health/ping');
       final pingStatus = pingResp.statusCode ?? 599;
       if (pingStatus == 200) return true;

@@ -126,6 +126,7 @@ class OfflineCacheInterceptor extends Interceptor {
       // приоритет у точного HTTP-кэша (в нём полная история / точные периоды),
       // и лишь при его отсутствии собираем ответ из предзагруженных записей.
       final preferHttpFirst = OfflineResolver._docDetailsById.hasMatch(path) ||
+          OfflineResolver._docOperationsById.hasMatch(path) ||
           path == '/payment-documents/periods' ||
           path == '/payment-documents/locations';
       if (preferHttpFirst) {
@@ -141,7 +142,8 @@ class OfflineCacheInterceptor extends Interceptor {
       // и правками без сети, а сохранённый ответ застыл на момент запроса.
       final resolved = await OfflineResolver.resolve(store, path, query);
       if (resolved != null) {
-        final savedAt = await store.warmedAt('all');
+        final savedAt = await store.warmedAt('all') ??
+            await store.warmedAt(OfflineResolver.sectionForPath(path));
         logDebug('📴 [OfflineCache] Resolved offline: $path');
         return _response(options, resolved, savedAt);
       }
@@ -224,10 +226,31 @@ class OfflineResolver {
   static final _accountById = RegExp(r'^/accounts/(\d+)$');
   static final _docsByAccount = RegExp(r'^/payment-documents/by-account/(\d+)$');
   static final _docDetailsById = RegExp(r'^/payment-documents/(\d+)/details$');
+  static final _docOperationsById = RegExp(r'^/payment-documents/(\d+)/operations$');
   static final _locationById = RegExp(r'^/locations/(\d+)$');
   static final _boilerHouseById = RegExp(r'^/boiler-houses/(\d+)$');
   static final _mcById = RegExp(r'^/management-companies/([^/]+)$');
   static final _userById = RegExp(r'^/users/(\d+)$');
+
+  static String sectionForPath(String path) {
+    if (path.startsWith('/payment-documents')) return 'payment_documents';
+    if (path.startsWith('/accounts')) return 'accounts';
+    if (path.startsWith('/locations')) return 'locations';
+    if (path.startsWith('/boiler-houses')) return 'boiler_houses';
+    if (path.startsWith('/management-companies')) return 'management_companies';
+    if (path.startsWith('/users')) return 'users';
+    return 'all';
+  }
+
+  static Future<bool> _hasOrWarmed(
+    OfflineCacheStore store,
+    String collection,
+    String section,
+  ) async {
+    if (await store.hasCollection(collection)) return true;
+    if (await store.warmedAt(section) != null) return true;
+    return await store.warmedAt('all') != null;
+  }
 
   static Future<Object?> resolve(
     OfflineCacheStore store,
@@ -238,16 +261,20 @@ class OfflineResolver {
       return store.getDefaultOrgRequisites();
     }
     if (path == '/org-requisites') {
-      if (!await store.hasCollection(OfflineCollections.orgRequisites)) return null;
+      if (!await _hasOrWarmed(store, OfflineCollections.orgRequisites, 'org_requisites')) {
+        return null;
+      }
       final rows = await store.getRecords(OfflineCollections.orgRequisites);
       return rows.where((r) => r['id'] != null).toList();
     }
     if (path == '/tariffs') {
-      if (!await store.hasCollection(OfflineCollections.tariff)) return null;
+      if (!await _hasOrWarmed(store, OfflineCollections.tariff, 'tariffs')) return null;
       return store.getRecords(OfflineCollections.tariff);
     }
     if (path == '/extra-services') {
-      if (!await store.hasCollection(OfflineCollections.extraService)) return null;
+      if (!await _hasOrWarmed(store, OfflineCollections.extraService, 'tariffs')) {
+        return null;
+      }
       return store.getRecords(OfflineCollections.extraService);
     }
     if (path == '/payment-documents/reports/cashier-shift') {
@@ -258,7 +285,7 @@ class OfflineResolver {
     }
 
     if (path == '/accounts/count') {
-      if (!await store.hasCollection(OfflineCollections.account)) return null;
+      if (!await _hasOrWarmed(store, OfflineCollections.account, 'accounts')) return null;
       final locationId = int.tryParse(query['location_id'] ?? '');
       final rows = await store.getRecords(OfflineCollections.account,
           parentId: locationId);
@@ -266,7 +293,7 @@ class OfflineResolver {
     }
 
     if (path == '/accounts') {
-      if (!await store.hasCollection(OfflineCollections.account)) return null;
+      if (!await _hasOrWarmed(store, OfflineCollections.account, 'accounts')) return null;
       final locationId = int.tryParse(query['location_id'] ?? '');
       final rows = await store.getRecords(OfflineCollections.account,
           parentId: locationId);
@@ -279,7 +306,10 @@ class OfflineResolver {
     }
 
     if (path == '/payment-documents') {
-      if (!await store.hasCollection(OfflineCollections.paymentDocument)) return null;
+      if (!await _hasOrWarmed(
+          store, OfflineCollections.paymentDocument, 'payment_documents')) {
+        return null;
+      }
       var rows = await _paymentDocs(store, query);
       final reqPeriod = (query['period_date'] ?? '').trim();
       if (reqPeriod.isNotEmpty) {
@@ -293,8 +323,11 @@ class OfflineResolver {
       _sortDocs(rows, query);
       final skip = int.tryParse(query['skip'] ?? '') ?? 0;
       final limit = int.tryParse(query['limit'] ?? '') ?? 100;
-      return {
-        'items': rows.skip(skip).take(limit).toList(),
+      // ВАЖНО: явная типизация <String, dynamic> и <Map<String, dynamic>> —
+      // без неё Dart выводит `_Map<String, Object>`, и экраны с
+      // `response.data as Map<String, dynamic>` падают в TypeError!
+      return <String, dynamic>{
+        'items': <Map<String, dynamic>>[...rows.skip(skip).take(limit)],
         'total': rows.length,
         'skip': skip,
         'limit': limit,
@@ -302,7 +335,10 @@ class OfflineResolver {
     }
 
     if (_docsByAccount.firstMatch(path) case final m?) {
-      if (!await store.hasCollection(OfflineCollections.paymentDocument)) return null;
+      if (!await _hasOrWarmed(
+          store, OfflineCollections.paymentDocument, 'payment_documents')) {
+        return null;
+      }
       final accountId = int.parse(m.group(1)!);
       final rows = await store.getRecords(OfflineCollections.paymentDocument,
           parentId: accountId);
@@ -311,7 +347,10 @@ class OfflineResolver {
     }
 
     if (path == '/payment-documents/statistics') {
-      if (!await store.hasCollection(OfflineCollections.paymentDocument)) return null;
+      if (!await _hasOrWarmed(
+          store, OfflineCollections.paymentDocument, 'payment_documents')) {
+        return null;
+      }
       var rows = await _paymentDocs(store, query);
       final reqPeriod = (query['period_date'] ?? '').trim();
       if (reqPeriod.isNotEmpty) {
@@ -335,7 +374,7 @@ class OfflineResolver {
         if (debt > 0.01) debtorsCount++;
         if (debt < -0.01) overpaidCount++;
       }
-      return {
+      return <String, dynamic>{
         'total_count': rows.length,
         'debtors_count': debtorsCount,
         'overpaid_count': overpaidCount,
@@ -346,7 +385,10 @@ class OfflineResolver {
     }
 
     if (path == '/payment-documents/periods') {
-      if (!await store.hasCollection(OfflineCollections.paymentDocument)) return null;
+      if (!await _hasOrWarmed(
+          store, OfflineCollections.paymentDocument, 'payment_documents')) {
+        return null;
+      }
       final rows = await store.getRecords(OfflineCollections.paymentDocument);
       final periods = <String>{
         for (final d in rows)
@@ -358,7 +400,10 @@ class OfflineResolver {
     }
 
     if (path == '/payment-documents/locations') {
-      if (!await store.hasCollection(OfflineCollections.paymentDocument)) return null;
+      if (!await _hasOrWarmed(
+          store, OfflineCollections.paymentDocument, 'payment_documents')) {
+        return null;
+      }
       final docs = await store.getRecords(OfflineCollections.paymentDocument);
       final accounts = await store.getRecords(OfflineCollections.account);
       final accountToLoc = <int, int>{};
@@ -388,9 +433,9 @@ class OfflineResolver {
           if (nm.isNotEmpty && !locNames.containsKey(lid)) locNames[lid] = nm;
         }
       }
-      final out = [
+      final out = <Map<String, dynamic>>[
         for (final e in counts.entries)
-          {
+          <String, dynamic>{
             'id': e.key,
             'name': locNames[e.key] ?? 'Дом #${e.key}',
             'docs_count': e.value,
@@ -450,6 +495,24 @@ class OfflineResolver {
       final doc = await store.getRecord(OfflineCollections.paymentDocument, m.group(1)!);
       if (doc != null) {
         return _buildFallbackDocDetails(doc);
+      }
+    }
+
+    if (_docOperationsById.firstMatch(path) case final m?) {
+      final doc = await store.getRecord(OfflineCollections.paymentDocument, m.group(1)!);
+      if (doc != null) {
+        final docId = int.tryParse(m.group(1)!) ?? 0;
+        final limit = int.tryParse(query['limit'] ?? '') ?? 200;
+        final offset = int.tryParse(query['offset'] ?? '') ?? 0;
+        return <String, dynamic>{
+          'doc_id': docId,
+          'count': 0,
+          'total': 0,
+          'limit': limit,
+          'offset': offset,
+          'truncated': false,
+          'operations': <Map<String, dynamic>>[],
+        };
       }
     }
 
@@ -635,37 +698,62 @@ class OfflineResolver {
       }
     }
 
-    return {
+    // Если документ нулевой (все 6 базовых услуг 0 и допуслуг нет), добавляем
+    // базовые строки с нулями, чтобы кассир мог провести начисление или
+    // корректировку офлайн (иначе dropdown услуг окажется пустым).
+    if (services.isEmpty) {
+      for (final (key, label) in baseServices) {
+        services.add(<String, dynamic>{
+          'key': key,
+          'label': label,
+          'debt_start': 0.0,
+          'charged': 0.0,
+          'paid': 0.0,
+          'recalc': 0.0,
+          'debt_end': 0.0,
+        });
+      }
+    }
+
+    return <String, dynamic>{
       ...doc,
       'services': services,
-      'totals': {
+      'totals': <String, dynamic>{
         'debt_start': doc['total_debt_start'] ?? sumDebtStart,
         'charged': doc['total_charged'] ?? sumCharged,
         'paid': doc['total_paid'] ?? sumPaid,
         'recalc': doc['total_recalc'] ?? sumRecalc,
         'debt_end': doc['total_debt_end'] ?? sumDebtEnd,
       },
-      'period_history': const [],
-      'ledger': const [],
+      'period_history': <Map<String, dynamic>>[],
+      'ledger': <Map<String, dynamic>>[],
     };
   }
 
   static List<OfflineRecord> accountRecords(List<dynamic> data) => [
         for (final a in data)
-          if (a is Map<String, dynamic> && a['id'] != null)
-            OfflineRecord('${a['id']}', a, parentId: _int(a['location_id'])),
+          if (a is Map && a['id'] != null)
+            OfflineRecord(
+              '${a['id']}',
+              Map<String, dynamic>.from(a),
+              parentId: _int(a['location_id']),
+            ),
       ];
 
   static List<OfflineRecord> paymentDocRecords(List<dynamic> data) => [
         for (final d in data)
-          if (d is Map<String, dynamic> && d['id'] != null)
-            OfflineRecord('${d['id']}', d, parentId: _int(d['account_id'])),
+          if (d is Map && d['id'] != null)
+            OfflineRecord(
+              '${d['id']}',
+              Map<String, dynamic>.from(d),
+              parentId: _int(d['account_id']),
+            ),
       ];
 
   static List<OfflineRecord> idRecords(List<dynamic> data) => [
         for (final d in data)
-          if (d is Map<String, dynamic> && d['id'] != null)
-            OfflineRecord('${d['id']}', d),
+          if (d is Map && d['id'] != null)
+            OfflineRecord('${d['id']}', Map<String, dynamic>.from(d)),
       ];
 
   static Future<List<Map<String, dynamic>>> _paymentDocs(
@@ -680,9 +768,12 @@ class OfflineResolver {
     if (locationId != null) {
       final accounts = await store.getRecords(OfflineCollections.account,
           parentId: locationId);
-      final ids = accounts.map((a) => _int(a['id'])).whereType<int>().toList();
-      if (ids.isEmpty) return [];
-      return store.getRecords(OfflineCollections.paymentDocument, parentIds: ids);
+      final ids = accounts.map((a) => _int(a['id'])).whereType<int>().toSet();
+      if (ids.isNotEmpty) {
+        return store.getRecords(OfflineCollections.paymentDocument, parentIds: ids);
+      }
+      final allDocs = await store.getRecords(OfflineCollections.paymentDocument);
+      return allDocs.where((d) => _int(d['location_id']) == locationId).toList();
     }
     return store.getRecords(OfflineCollections.paymentDocument);
   }

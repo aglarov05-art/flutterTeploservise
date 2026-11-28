@@ -8,6 +8,8 @@ import '../services/boiler_house_service.dart';
 import '../services/location_service.dart';
 import '../services/incident_service.dart';
 import '../utils/app_logger.dart';
+import '../utils/ui_update_coalescer.dart';
+import 'connectivity_provider.dart';
 
 part 'map_providers.g.dart';
 
@@ -102,6 +104,8 @@ const Object _sentinel = Object();
 class MapData extends _$MapData {
   bool _disposed = false;
   Timer? _retryTimer;
+  final UIUpdateCoalescer _uiCoalescer = UIUpdateCoalescer();
+  MapDataState Function(MapDataState)? _pendingUpdater;
 
   @override
   MapDataState build() {
@@ -196,6 +200,8 @@ class MapData extends _$MapData {
       // Снимаем флаг: иначе следующий экземпляр решит, что загрузка идёт.
       _isFetching = false;
       _retryTimer?.cancel();
+      _uiCoalescer.dispose();
+      _pendingUpdater = null;
       bhSub.cancel();
       locSub.cancel();
       incSub.cancel();
@@ -207,9 +213,35 @@ class MapData extends _$MapData {
     return MapDataState(isLoading: true);
   }
 
-  /// Applies state update immediately (reliance is on SyncRepository debounce)
+  bool _isOfflineSafe() {
+    try {
+      return ref.read(isOfflineProvider);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Коалесинг обновлений карты (200ms, паритет с iOS Pulse UIUpdateCoalescer):
+  /// - при первом кадре (`isLoading`) или офлайн-режиме применяем немедленно
+  ///   (мгновенный отклик локальных правок из SQLite/Drift);
+  /// - при серии онлайн-обновлений (WS / синк) схлопываем в один перерендер.
   void _applyBatchUpdate(MapDataState Function(MapDataState) updater) {
-    state = updater(state);
+    if (_disposed) return;
+    final prev = _pendingUpdater;
+    _pendingUpdater = prev == null ? updater : (s) => updater(prev(s));
+
+    final shouldFlushImmediately = state.isLoading || _isOfflineSafe();
+    _uiCoalescer.schedule(() {
+      if (_disposed) return;
+      final fn = _pendingUpdater;
+      _pendingUpdater = null;
+      if (fn != null) {
+        state = fn(state);
+      }
+    });
+    if (shouldFlushImmediately) {
+      _uiCoalescer.flushNow();
+    }
   }
 
   bool _isFetching = false;
@@ -222,6 +254,10 @@ class MapData extends _$MapData {
       return;
     }
     if (_disposed) return;
+    if (_isOfflineSafe()) {
+      logDebug('📴 [MapData] Offline — serving map straight from Drift without network fetch');
+      return;
+    }
     _isFetching = true;
 
     try {

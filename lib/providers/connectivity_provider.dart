@@ -17,10 +17,13 @@ final connectivityProvider = StreamProvider<List<ConnectivityResult>>((ref) asyn
 });
 
 /// Нет ни одного сетевого интерфейса (авиарежим, Wi-Fi и сотовая выключены).
+/// КРИТИЧНО: `connectivity_plus` v6+ возвращает список всех адаптеров — при VPN
+/// или нескольких интерфейсах в списке может быть `[wifi, none]`. Считаем сеть
+/// отсутствующей только когда НЕТ ни одного активного интерфейса.
 final noNetworkInterfaceProvider = Provider<bool>((ref) {
   final result = ref.watch(connectivityProvider).value;
   if (result == null) return false;
-  return result.contains(ConnectivityResult.none) || result.isEmpty;
+  return result.isEmpty || !result.any((r) => r != ConnectivityResult.none);
 });
 
 /// Сеть есть, но сервер не отвечает (плохая связь, captive-портал,

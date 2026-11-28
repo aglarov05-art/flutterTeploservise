@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:developer' as dev;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/api_models.dart';
+import '../services/background_process_gate.dart';
 import '../services/realtime_service.dart';
 import '../services/tenant_service.dart';
 import '../services/user_service.dart';
+import 'connectivity_provider.dart';
 
 /// ─────────────────────────────────────────────────
 /// Presence data for a single user
@@ -212,31 +214,36 @@ class UsersNotifier extends Notifier<UsersState> {
         );
       }
 
-      // Подгружаем свежие координаты активных сотрудников за 12 ч (GET /users/active).
+      // Подгружаем свежие координаты активных сотрудников за 12 ч (GET /users/active)
+      // только при живой связи и открытом BackgroundProcessGate.
       try {
-        final activeLocs = await userService.getActiveUserLocations();
-        if (!ref.mounted || TenantService.currentOrganizationId != requestedOrg) {
-          return;
-        }
-        for (final loc in activeLocs) {
-          final uid = int.tryParse(loc['user_id']?.toString() ?? '');
-          final lat = (loc['latitude'] as num?)?.toDouble();
-          final lng = (loc['longitude'] as num?)?.toDouble();
-          if (uid == null || lat == null || lng == null) continue;
-          DateTime? ts;
-          final tsRaw = loc['timestamp']?.toString();
-          if (tsRaw != null) {
-            try {
-              ts = DateTime.parse(tsRaw);
-            } catch (_) {}
+        final isOffline = ref.read(isOfflineProvider);
+        final allowed = ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed;
+        if (!isOffline && allowed) {
+          final activeLocs = await userService.getActiveUserLocations();
+          if (!ref.mounted || TenantService.currentOrganizationId != requestedOrg) {
+            return;
           }
-          final prev = presenceMap[uid];
-          presenceMap[uid] = UserPresence(
-            isOnline: prev?.isOnline ?? false,
-            lastSeen: ts ?? prev?.lastSeen,
-            lastLatitude: lat,
-            lastLongitude: lng,
-          );
+          for (final loc in activeLocs) {
+            final uid = int.tryParse(loc['user_id']?.toString() ?? '');
+            final lat = (loc['latitude'] as num?)?.toDouble();
+            final lng = (loc['longitude'] as num?)?.toDouble();
+            if (uid == null || lat == null || lng == null) continue;
+            DateTime? ts;
+            final tsRaw = loc['timestamp']?.toString();
+            if (tsRaw != null) {
+              try {
+                ts = DateTime.parse(tsRaw);
+              } catch (_) {}
+            }
+            final prev = presenceMap[uid];
+            presenceMap[uid] = UserPresence(
+              isOnline: prev?.isOnline ?? false,
+              lastSeen: ts ?? prev?.lastSeen,
+              lastLatitude: lat,
+              lastLongitude: lng,
+            );
+          }
         }
       } catch (_) {}
 
@@ -267,6 +274,7 @@ class UsersNotifier extends Notifier<UsersState> {
     final realtimeService = ref.read(realtimeServiceProvider);
     _wsSubscription = realtimeService.messages.listen(_handleWsMessage);
     _reconnectSubscription = realtimeService.onReconnect.listen((_) {
+      if (!ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed) return;
       dev.log('UsersNotifier: WebSocket reconnected, reloading users', name: 'PRESENCE');
       loadUsers();
     });

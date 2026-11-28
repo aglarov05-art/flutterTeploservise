@@ -6,6 +6,7 @@ import '../repositories/sync_repository.dart';
 import 'base_api_service.dart';
 import 'device_id_service.dart';
 import '../utils/offline_write.dart';
+import '../utils/single_flight_cache.dart';
 
 final boilerHouseServiceProvider = Provider<BoilerHouseService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -18,8 +19,20 @@ class BoilerHouseService {
   final Dio _dio;
   final SyncRepository _syncRepository;
   final DeviceIdService? _deviceIdService;
+  final SingleFlightCache<List<BoilerHouseResponse>> _allBoilerHousesFlight;
 
-  BoilerHouseService(this._dio, this._syncRepository, [this._deviceIdService]);
+  BoilerHouseService(
+    this._dio,
+    this._syncRepository, [
+    this._deviceIdService,
+    Duration singleFlightTtl = const Duration(seconds: 3),
+    DateTime Function()? clock,
+  ]) : _allBoilerHousesFlight = SingleFlightCache<List<BoilerHouseResponse>>(
+          ttl: singleFlightTtl,
+          clock: clock,
+        );
+
+  void invalidateAllBoilerHousesCache() => _allBoilerHousesFlight.invalidate();
 
   String _resolveMediaUrl(String path) {
     if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('file:')) {
@@ -46,32 +59,37 @@ class BoilerHouseService {
     return response.data as int;
   }
 
-  Future<List<BoilerHouseResponse>> getAllBoilerHouses() async {
-    final allBhs = <BoilerHouseResponse>[];
-    int skip = 0;
-    const int limit = 500;
-    
-    while (true) {
-      final response = await _dio.get('/boiler-houses/', queryParameters: {
-        'skip': skip,
-        'limit': limit,
-      });
-      final batch = (response.data as List)
-          .map((e) => BoilerHouseResponse.fromJson(e))
-          .toList();
-      allBhs.addAll(batch);
-      
-      if (batch.length < limit) break;
-      skip += limit;
-    }
-    
-    // Cache to local DB
-    await _syncRepository.upsertBoilerHouses(allBhs);
-    
-    // Remove local boiler houses that no longer exist on the server
-    await _syncRepository.reconcileBoilerHouses(allBhs.map((b) => b.id).toList());
-    
-    return allBhs;
+  Future<List<BoilerHouseResponse>> getAllBoilerHouses({bool forceRefresh = false}) {
+    return _allBoilerHousesFlight.run(
+      () async {
+        final allBhs = <BoilerHouseResponse>[];
+        int skip = 0;
+        const int limit = 500;
+
+        while (true) {
+          final response = await _dio.get('/boiler-houses/', queryParameters: {
+            'skip': skip,
+            'limit': limit,
+          });
+          final batch = (response.data as List)
+              .map((e) => BoilerHouseResponse.fromJson(e))
+              .toList();
+          allBhs.addAll(batch);
+
+          if (batch.length < limit) break;
+          skip += limit;
+        }
+
+        // Cache to local DB
+        await _syncRepository.upsertBoilerHouses(allBhs);
+
+        // Remove local boiler houses that no longer exist on the server
+        await _syncRepository.reconcileBoilerHouses(allBhs.map((b) => b.id).toList());
+
+        return allBhs;
+      },
+      forceRefresh: forceRefresh,
+    );
   }
 
   Future<BoilerHouseResponse> getBoilerHouse(int id) async {
@@ -91,6 +109,7 @@ class BoilerHouseService {
     
     // Cache to local DB so map UI updates immediately on this device
     await _syncRepository.upsertBoilerHouses([result]);
+    invalidateAllBoilerHousesCache();
     
     return result;
   }
@@ -113,6 +132,7 @@ class BoilerHouseService {
     
     // Cache to local DB so map UI updates immediately on this device
     await _syncRepository.upsertBoilerHouses([result]);
+    invalidateAllBoilerHousesCache();
     
     return result;
   }
@@ -128,12 +148,14 @@ class BoilerHouseService {
         // Котельная уже удалена на сервере (например, с другого устройства)
         // Удаляем из локального кеша
         await _syncRepository.deleteBoilerHouse(id);
+        invalidateAllBoilerHousesCache();
         return;
       }
       rethrow;
     }
     // Успешное удаление — очищаем локальный кеш
     await _syncRepository.deleteBoilerHouse(id);
+    invalidateAllBoilerHousesCache();
   }
 
   /// Массовая смена начальника участка во всех котельных
@@ -147,6 +169,7 @@ class BoilerHouseService {
       'new_manager_id': newManagerId,
       'new_site_number': ?newSiteNumber,
     });
+    invalidateAllBoilerHousesCache();
     return ReassignManagerResult.fromJson(response.data);
   }
 
@@ -195,6 +218,7 @@ class BoilerHouseService {
       '/boiler-houses/$boilerHouseId/photos/',
       data: formData,
     );
+    invalidateAllBoilerHousesCache();
     return _normalizePhotoUrls(PhotoInfo.fromJson(response.data as Map<String, dynamic>));
   }
 
@@ -210,6 +234,7 @@ class BoilerHouseService {
         '/boiler-houses/$boilerHouseId/photos/$photoId',
         queryParameters: {'device_id': devId},
       );
+      invalidateAllBoilerHousesCache();
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) return;
       rethrow;

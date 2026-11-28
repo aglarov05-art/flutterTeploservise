@@ -28,6 +28,7 @@ class OutboxOperationType {
   static const cashierCharge = 'cashier_charge';
   static const cashierCorrection = 'cashier_correction';
   static const cashierRedo = 'cashier_redo';
+  static const cashierCreateDocument = 'cashier_create_document';
   static const incidentChatMessage = 'incident_chat_message';
 
   static bool isCashierOperation(String type) => type.startsWith('cashier_');

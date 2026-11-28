@@ -1,3 +1,4 @@
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +9,7 @@ import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/user_role.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/repositories/offline_accounts.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
@@ -60,7 +62,11 @@ void main() {
         final container = ProviderContainer(
           overrides: [
             serverReachabilityProvider.overrideWith(
-              () => ServerReachabilityNotifier(() async => pingResult),
+              () => ServerReachabilityNotifier(
+                () async => pingResult,
+                null,
+                const Duration(milliseconds: 10),
+              ),
             ),
           ],
         );
@@ -123,12 +129,83 @@ void main() {
         expect((offlineResp.data as Map)['total'], 1);
         expect(((offlineResp.data as Map)['items'] as List).single['fio'], 'Иванов Иван');
 
-        // ReachabilityInterceptor тоже получил финальную ошибку и перевёл статус в unreachable
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        // ReachabilityInterceptor тоже получил финальную ошибку и после 2-шаговой
+        // проверки /health/ping перевёл статус в unreachable.
+        await Future<void>.delayed(const Duration(milliseconds: 50));
         expect(
           container.read(serverReachabilityProvider),
           ServerReachability.unreachable,
         );
+      },
+    );
+
+    test(
+      'анти-флап: [wifi, none] онлайн, 1-й ретрай тихий, reportFailure с живым ping не мигает баннером, 2 сбоя ping переводят в unreachable',
+      () async {
+        // 1. noNetworkInterfaceProvider: [wifi, none] НЕ должен считаться офлайном
+        final multiAdapter = ProviderContainer(
+          overrides: [
+            connectivityProvider.overrideWithValue(
+              const AsyncData([ConnectivityResult.wifi, ConnectivityResult.none]),
+            ),
+          ],
+        );
+        addTearDown(multiAdapter.dispose);
+        expect(multiAdapter.read(noNetworkInterfaceProvider), isFalse);
+
+        final noAdapter = ProviderContainer(
+          overrides: [
+            connectivityProvider.overrideWithValue(
+              const AsyncData([ConnectivityResult.none]),
+            ),
+          ],
+        );
+        addTearDown(noAdapter.dispose);
+        expect(noAdapter.read(noNetworkInterfaceProvider), isTrue);
+
+        // 2. reportFailure() при живом /health/ping НЕ мигает reconnecting
+        var now = DateTime(2026, 11, 28, 12, 0, 0);
+        var pingOK = true;
+        final observedStates = <ServerReachability>[];
+        final reachContainer = ProviderContainer(
+          overrides: [
+            serverReachabilityProvider.overrideWith(
+              () => ServerReachabilityNotifier(
+                () async => pingOK,
+                () => now,
+                const Duration(milliseconds: 15),
+              ),
+            ),
+          ],
+        );
+        addTearDown(reachContainer.dispose);
+        reachContainer.listen<ServerReachability>(
+          serverReachabilityProvider,
+          (_, next) => observedStates.add(next),
+        );
+
+        final notifier = reachContainer.read(serverReachabilityProvider.notifier);
+        notifier.reportSuccess();
+        expect(reachContainer.read(serverReachabilityProvider), ServerReachability.reachable);
+
+        // Внутри 4s recentTrafficGraceWindow reportReconnecting игнорируется
+        now = now.add(const Duration(seconds: 2));
+        notifier.reportReconnecting();
+        expect(reachContainer.read(serverReachabilityProvider), ServerReachability.reachable);
+
+        // reportFailure() при живом /health/ping вообще не переводит в reconnecting
+        notifier.reportFailure();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(observedStates.contains(ServerReachability.reconnecting), isFalse);
+        expect(reachContainer.read(serverReachabilityProvider), ServerReachability.reachable);
+
+        // 3. Вне recentSuccessWindow: 1-й провал ping -> reconnecting, 2-й -> unreachable
+        now = now.add(const Duration(seconds: 30));
+        pingOK = false;
+        await notifier.probeNow(force: false);
+        expect(reachContainer.read(serverReachabilityProvider), ServerReachability.reconnecting);
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        expect(reachContainer.read(serverReachabilityProvider), ServerReachability.unreachable);
       },
     );
   });

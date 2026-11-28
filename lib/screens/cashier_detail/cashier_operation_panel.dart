@@ -9,6 +9,7 @@ import '../../models/cashier_detail_models.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../repositories/offline_outbox_repository.dart';
 import '../../services/cashier_service.dart';
+import '../../services/user_cache_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/error_message_mapper.dart';
 import '../../utils/money_format.dart';
@@ -662,9 +663,13 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       if (!isNetworkError(e)) rethrow;
       final repo = ref.read(offlineOutboxRepositoryProvider);
       final scope = ref.read(outboxActorScopeProvider);
+      var userId = scope.userId;
+      if (userId <= 0) {
+        userId = (await UserCacheService.getCachedUser())?.id ?? 0;
+      }
       await repo.enqueue(
         organizationId: scope.organizationId,
-        userId: scope.userId,
+        userId: userId,
         idempotencyKey: payload['client_tx_id']?.toString(),
         operationType: opType,
         title: title,

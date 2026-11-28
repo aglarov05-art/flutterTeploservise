@@ -27,9 +27,9 @@ final dioProvider = Provider<Dio>((ref) {
       // Дифференцированные таймауты (Resilient Online-First):
       // тяжёлые выгрузки (Excel/PDF) и загрузка файлов передают увеличенные
       // Options(sendTimeout/receiveTimeout) на уровне конкретного вызова.
-      connectTimeout: const Duration(seconds: 8),
+      connectTimeout: const Duration(seconds: 12),
       sendTimeout: const Duration(seconds: 15),
-      receiveTimeout: const Duration(seconds: 25),
+      receiveTimeout: const Duration(seconds: 30),
     ),
   );
 
@@ -60,7 +60,13 @@ final dioProvider = Provider<Dio>((ref) {
   dio.interceptors.add(
     RetryInterceptor(
       dio: dio,
-      onRetrying: (_) => reachability.reportReconnecting(),
+      // 1-я повторная попытка (500 мс) — тихая (keep-alive reset / краткий джиттер),
+      // чтобы не мигать жёлтым баннером «Переподключаемся...» при живом интернете.
+      onRetrying: (attempt) {
+        if (attempt >= 2) {
+          reachability.reportReconnecting();
+        }
+      },
       onRecovered: reachability.reportSuccess,
     ),
   );
@@ -93,7 +99,8 @@ class ReachabilityInterceptor extends Interceptor {
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
-    if (err.requestOptions.extra[offlineSkipFallbackExtraKey] == true) {
+    if (err.requestOptions.extra[offlineSkipFallbackExtraKey] == true ||
+        err.requestOptions.extra[offlineShortCircuitExtraKey] == true) {
       handler.next(err);
       return;
     }

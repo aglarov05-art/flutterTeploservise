@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'connectivity_provider.dart';
 import '../services/auth_service.dart';
+import '../services/background_process_gate.dart';
 import 'map_providers.dart';
 import 'user_presence_provider.dart';
 import '../services/offline_auth_vault_service.dart';
@@ -77,6 +78,10 @@ class Auth extends _$Auth {
     _eventSubscription = eventService.events.listen((event) {
       if (event == AppEvent.logout) {
         logDebug('🔑 [Auth] Received logout event — redirecting to login');
+        ref.read(backgroundProcessGateProvider).transitionTo(
+          BackgroundProcessMode.login,
+          reason: 'auth_event_logout',
+        );
         // Сессия истекла (401 + неудачный refresh) — права тоже недействительны.
         ref.read(permissionStateProvider.notifier).clear();
         UserCacheService.clear();
@@ -378,13 +383,24 @@ class Auth extends _$Auth {
     // >>> LAST GASP: Отправляем финальный pong с GPS ДО очистки токенов
     try {
       final realtimeService = ref.read(realtimeServiceProvider);
-      realtimeService.sendLastPong();
-      // Даём WebSocket 500мс на фактическую отправку фрейма
-      await Future.delayed(const Duration(milliseconds: 500));
-      realtimeService.disconnect();
+      if (realtimeService.isConnected) {
+        realtimeService.sendLastPong();
+        // Даём WebSocket 500мс на фактическую отправку фрейма
+        await Future.delayed(const Duration(milliseconds: 500));
+      }
     } catch (_) {
       // RealtimeService может быть не инициализирован — не критично
     }
+
+    // Мгновенно замораживаем все фоновые процессы (WS, прогрев БД, тайлы, presence)
+    // ДО очистки локальных данных и токенов.
+    ref.read(backgroundProcessGateProvider).transitionTo(
+      BackgroundProcessMode.transitioning,
+      reason: 'logout',
+    );
+    try {
+      ref.read(realtimeServiceProvider).disconnect();
+    } catch (_) {}
     
     // OFFLINE:
     // - Неотправленные правки PendingChanges очищаются при выходе (предупреждено
@@ -414,6 +430,10 @@ class Auth extends _$Auth {
     ref.invalidate(currentUserProvider);
     ref.read(currentOrganizationProvider.notifier).set(null);
     ref.invalidate(usersWithPresenceProvider);
+    ref.read(backgroundProcessGateProvider).transitionTo(
+      BackgroundProcessMode.login,
+      reason: 'logout_complete',
+    );
     state = AuthState(status: AuthStatus.unauthenticated);
   }
 }

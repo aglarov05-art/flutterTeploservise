@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/permission_key.dart';
 import '../repositories/sync_repository.dart';
 import '../utils/app_logger.dart';
+import 'background_process_gate.dart';
 import 'base_api_service.dart';
 import 'boiler_house_service.dart';
 import 'incident_service.dart';
@@ -39,12 +40,14 @@ class OfflineWarmProgress {
 }
 
 final offlineCacheServiceProvider = Provider<OfflineCacheService>((ref) {
+  final gate = ref.read(backgroundProcessGateProvider);
   final service = OfflineCacheService(
     dio: ref.watch(dioProvider),
     store: ref.watch(offlineCacheStoreProvider),
     repository: ref.watch(syncRepositoryProvider),
     hasPermission: (key) => ref.read(permissionStateProvider).hasPermission(key),
     permissionsLoaded: () => ref.read(permissionStateProvider).isLoaded,
+    isBackgroundAllowed: () => gate.isBackgroundWorkAllowed,
     refreshProfile: () async {
       ref.invalidate(currentUserProvider);
       await ref.read(currentUserProvider.future);
@@ -59,7 +62,11 @@ final offlineCacheServiceProvider = Provider<OfflineCacheService>((ref) {
       await ref.read(incidentServiceProvider).getAllIncidents();
     },
   );
-  ref.onDispose(service.dispose);
+  gate.registerPauseHook('offline_cache_service', (_) => service.cancel());
+  ref.onDispose(() {
+    gate.unregisterPauseHook('offline_cache_service');
+    service.dispose();
+  });
   return service;
 });
 
@@ -82,6 +89,7 @@ class OfflineCacheService {
   final SyncRepository _repository;
   final bool Function(String key) _hasPermission;
   final bool Function() _permissionsLoaded;
+  final bool Function() _isBackgroundAllowed;
   final Future<void> Function() _refreshProfile;
   final Future<void> Function()? _warmBoilerHousesFn;
   final Future<void> Function()? _warmLocationsFn;
@@ -96,6 +104,7 @@ class OfflineCacheService {
     required SyncRepository repository,
     required bool Function(String key) hasPermission,
     bool Function()? permissionsLoaded,
+    bool Function()? isBackgroundAllowed,
     required Future<void> Function() refreshProfile,
     Future<void> Function()? warmBoilerHouses,
     Future<void> Function()? warmLocations,
@@ -105,6 +114,7 @@ class OfflineCacheService {
         _repository = repository,
         _hasPermission = hasPermission,
         _permissionsLoaded = permissionsLoaded ?? (() => true),
+        _isBackgroundAllowed = isBackgroundAllowed ?? (() => true),
         _refreshProfile = refreshProfile,
         _warmBoilerHousesFn = warmBoilerHouses,
         _warmLocationsFn = warmLocations,
@@ -124,11 +134,19 @@ class OfflineCacheService {
   static const _pageYield = Duration(milliseconds: 60);
 
   Future<void>? _running;
+  bool _cancelled = false;
   int _downloadedAccounts = 0;
   int _downloadedDocs = 0;
   int _doneSections = 0;
   int _totalSections = 0;
   String? _lastError;
+
+  /// Немедленно прерывает текущий прогрев (при обрыве сети или logout).
+  void cancel() {
+    _cancelled = true;
+  }
+
+  bool get _isAborted => _cancelled || !_isBackgroundAllowed();
 
   /// [force] — не смотреть на [minInterval] (кнопка «Обновить сейчас»,
   /// восстановление сети или включение офлайн-права).
@@ -163,7 +181,12 @@ class OfflineCacheService {
       logDebug('📦 [OfflineCache] Warm deferred — permissions not loaded yet');
       return;
     }
+    if (!_isBackgroundAllowed()) {
+      logDebug('📦 [OfflineCache] Warm skipped — BackgroundProcessGate paused');
+      return;
+    }
 
+    _cancelled = false;
     if (!force) {
       final last = await _store.warmedAt(allKey);
       if (last != null &&
@@ -202,6 +225,11 @@ class OfflineCacheService {
 
     final results = <bool>[];
     for (final (key, label, body) in steps) {
+      if (_isAborted) {
+        logDebug('📦 [OfflineCache] Warm aborted before section "$key"');
+        results.add(false);
+        break;
+      }
       _emitProgress(label);
       final ok = await _section(key, body);
       results.add(ok);
@@ -209,11 +237,13 @@ class OfflineCacheService {
       _emitProgress(label);
     }
 
-    await _store.pruneHttp();
+    if (!_isAborted) {
+      await _store.pruneHttp();
+    }
 
     // «Обновлено» ставится, только если всё, что положено пользователю,
-    // загрузилось: иначе баннер обещал бы актуальность, которой нет.
-    if (results.every((ok) => ok)) {
+    // загрузилось без прерывания: иначе баннер обещал бы актуальность, которой нет.
+    if (!_isAborted && results.length == steps.length && results.every((ok) => ok)) {
       await _store.markWarmed(allKey);
     }
 
@@ -291,11 +321,13 @@ class OfflineCacheService {
     final dirty = await _pendingIds('account');
     var skip = 0;
     while (true) {
+      if (_isAborted) return;
       final response = await _dio.get(
         '/accounts/',
         queryParameters: {'skip': skip, 'limit': _accountsPage},
         options: _noStore,
       );
+      if (_isAborted) return;
       final page = response.data as List;
       final records = OfflineResolver.accountRecords(page)
           .where((r) => !dirty.contains(int.tryParse(r.id)))
@@ -307,13 +339,19 @@ class OfflineCacheService {
       skip += _accountsPage;
       await Future<void>.delayed(_pageYield);
     }
+    if (_isAborted) return;
     // Пропущенные «грязные» счета освежаем отметкой времени, чтобы очистка
     // ниже их не тронула.
     for (final id in dirty) {
       await _store.mergeRecord(OfflineCollections.account, '$id', const {});
     }
     // Всё, что не обновилось в этом проходе, на сервере удалено.
-    await _store.replaceRecords(OfflineCollections.account, const [], olderThan: startedAt);
+    // Запас 2 сек защищает от округления DateTime до секунд в SQLite/Drift.
+    await _store.replaceRecords(
+      OfflineCollections.account,
+      const [],
+      olderThan: startedAt.subtract(const Duration(seconds: 2)),
+    );
   }
 
   /// Только последний период каждого счёта: это и есть текущий долг,
@@ -323,6 +361,7 @@ class OfflineCacheService {
     final startedAt = DateTime.now();
     var skip = 0;
     while (true) {
+      if (_isAborted) return;
       final response = await _dio.get(
         '/payment-documents/',
         queryParameters: {
@@ -334,6 +373,7 @@ class OfflineCacheService {
         },
         options: _noStore,
       );
+      if (_isAborted) return;
       final data = response.data;
       if (data is! Map) break;
       final items = (data['items'] as List?) ?? const [];
@@ -347,10 +387,11 @@ class OfflineCacheService {
       skip += _docsPage;
       await Future<void>.delayed(_pageYield);
     }
+    if (_isAborted) return;
     await _store.replaceRecords(
       OfflineCollections.paymentDocument,
       const [],
-      olderThan: startedAt,
+      olderThan: startedAt.subtract(const Duration(seconds: 2)),
     );
 
     // Заодно прогреваем справочники фильтров экрана «Платёжные документы» в HTTP-кэш.

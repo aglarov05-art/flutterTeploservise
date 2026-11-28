@@ -17,6 +17,7 @@ import 'providers/cached_tile_provider.dart';
 
 import 'services/sync_worker.dart';
 import 'services/outbox_sync_service.dart';
+import 'services/background_process_gate.dart';
 import 'services/realtime_service.dart';
 import 'services/data_sync_service.dart';
 import 'services/sync_service.dart';
@@ -122,7 +123,12 @@ class MyApp extends ConsumerStatefulWidget {
 class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   bool _syncInitialized = false;
   StreamSubscription<Map<String, dynamic>>? _permissionSub;
+  StreamSubscription<String>? _forceLogoutSub;
+  StreamSubscription<void>? _wsReconnectSub;
+  StreamSubscription<void>? _httpProbeSub;
+  StreamSubscription<String>? _interfaceTransitionSub;
   ProviderSubscription<ServerReachability>? _reachabilitySub;
+  ProviderSubscription<bool>? _gateOfflineSub;
   ProviderSubscription<bool>? _offlineAccessSub;
   ProviderSubscription<SyncWorker>? _syncWorkerSub;
   ProviderSubscription<OutboxSyncService>? _outboxSyncSub;
@@ -137,19 +143,28 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   /// 2. Затем восстанавливаем актуальные данные из базы (изменения других пользователей:
   ///    котельные, дома, инциденты, счета, платёжные документы, УК, сотрудники).
   Future<void> _onServerBack() async {
-    if (_catchingUp) return;
+    if (_catchingUp || !_syncInitialized) return;
     _catchingUp = true;
-    logDebug('🌐 [Main] Server reachable again — catching up');
+    final gate = ref.read(backgroundProcessGateProvider);
+    final gen = gate.transitionTo(
+      BackgroundProcessMode.active,
+      reason: 'server_back',
+    );
+    logDebug('🌐 [Main] Server reachable again — catching up (gen=$gen)');
     try {
       ref.invalidate(currentUserProvider);
       await ref.read(permissionStateProvider.notifier).loadFromServer();
+      if (!mounted || !gate.isGenerationCurrent(gen)) return;
       await ref.read(outboxSyncServiceProvider).syncNow();
+      if (!mounted || !gate.isGenerationCurrent(gen)) return;
       await ref.read(syncWorkerProvider).syncNow();
+      if (!mounted || !gate.isGenerationCurrent(gen)) return;
       final realtime = ref.read(realtimeServiceProvider);
       if (!realtime.isConnected) {
         realtime.reconnectNow().ignore();
       }
       await ref.read(syncServiceProvider).incrementalSync();
+      if (!mounted || !gate.isGenerationCurrent(gen)) return;
       // Полный reconcile основных коллекций в Drift, чтобы подтянуть правки других пользователей.
       await Future.wait([
         () async {
@@ -174,6 +189,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           }
         }(),
       ]);
+      if (!mounted || !gate.isGenerationCurrent(gen)) return;
       ref.invalidate(allIncidentsProvider);
       ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
       // force: true — гарантированно забираем изменения других пользователей в счетах и ПД.
@@ -190,18 +206,23 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   /// - реквизиты, тарифы и смена греются для всех;
   /// - полная поэтапная выгрузка базы (дома, котельные, инциденты, счета, ПД,
   ///   УК, сотрудники, тайлы карты) — если включено право работы без интернета.
+  /// - защищён generation counter'ом [BackgroundProcessGate] (BUG-11).
   void _warmOfflineCache({bool force = false}) {
+    final gate = ref.read(backgroundProcessGateProvider);
+    if (!gate.isBackgroundWorkAllowed || ref.read(isOfflineProvider)) return;
+    final gen = gate.generation;
     Future.microtask(() async {
       try {
-        if (ref.read(isOfflineProvider)) return;
+        if (!mounted || !gate.isGenerationCurrent(gen) || ref.read(isOfflineProvider)) return;
         await Future.wait([
           ref.read(currentUserProvider.future),
           ref.read(permissionStateProvider.notifier).ensureLoaded(),
         ]);
-        if (ref.read(isOfflineProvider)) return;
+        if (!mounted || !gate.isGenerationCurrent(gen) || ref.read(isOfflineProvider)) return;
         await ref.read(offlineCacheServiceProvider).warmResilientEssentials();
-        if (!ref.read(canEditOfflineProvider)) return;
+        if (!mounted || !gate.isGenerationCurrent(gen) || !ref.read(canEditOfflineProvider)) return;
         await ref.read(offlineCacheServiceProvider).warmCache(force: force);
+        if (!mounted || !gate.isGenerationCurrent(gen) || ref.read(isOfflineProvider)) return;
         await ref.read(offlineTileWarmerProvider).warmAroundObjects();
       } catch (e) {
         logDebug('⚠️ [Main] Offline cache warming failed: $e');
@@ -243,6 +264,11 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // До подтверждения авторизации фоновые сетевые процессы закрыты.
+    ref.read(backgroundProcessGateProvider).transitionTo(
+      BackgroundProcessMode.login,
+      reason: 'app_init',
+    );
     // Start the background sync worker (outgoing pending changes).
     // OFFLINE: listenManual, а не однократный read: провайдер пересоздаётся
     // при смене организации (другой файл БД), и новый экземпляр раньше
@@ -265,15 +291,33 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     );
   }
 
+  void _cancelSessionSubscriptions() {
+    _permissionSub?.cancel();
+    _permissionSub = null;
+    _forceLogoutSub?.cancel();
+    _forceLogoutSub = null;
+    _wsReconnectSub?.cancel();
+    _wsReconnectSub = null;
+    _httpProbeSub?.cancel();
+    _httpProbeSub = null;
+    _interfaceTransitionSub?.cancel();
+    _interfaceTransitionSub = null;
+    _reachabilitySub?.close();
+    _reachabilitySub = null;
+    _gateOfflineSub?.close();
+    _gateOfflineSub = null;
+    _offlineAccessSub?.close();
+    _offlineAccessSub = null;
+    _periodicWarmTimer?.cancel();
+    _periodicWarmTimer = null;
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _permissionSub?.cancel();
-    _reachabilitySub?.close();
-    _offlineAccessSub?.close();
+    _cancelSessionSubscriptions();
     _syncWorkerSub?.close();
     _outboxSyncSub?.close();
-    _periodicWarmTimer?.cancel();
     super.dispose();
   }
 
@@ -298,12 +342,28 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           final reachable = await ref
               .read(serverReachabilityProvider.notifier)
               .probeOnAppResume();
-          if (reachable) {
-            await ref.read(outboxSyncServiceProvider).syncPending();
-            await ref.read(syncWorkerProvider).syncPending();
-            final realtimeService = ref.read(realtimeServiceProvider);
-            await realtimeService.reconnectNow();
+          if (!mounted || !_syncInitialized) return;
+          if (!reachable) {
+            ref.read(backgroundProcessGateProvider).transitionTo(
+              BackgroundProcessMode.offline,
+              reason: 'app_resumed_unreachable',
+            );
+            return;
           }
+
+          final gate = ref.read(backgroundProcessGateProvider);
+          final gen = gate.transitionTo(
+            BackgroundProcessMode.active,
+            reason: 'app_resumed_reachable',
+          );
+
+          await ref.read(outboxSyncServiceProvider).syncPending();
+          if (!mounted || !gate.isGenerationCurrent(gen)) return;
+          await ref.read(syncWorkerProvider).syncPending();
+          if (!mounted || !gate.isGenerationCurrent(gen)) return;
+          final realtimeService = ref.read(realtimeServiceProvider);
+          await realtimeService.reconnectNow();
+          if (!mounted || !gate.isGenerationCurrent(gen)) return;
 
           // Обновляем права доступа при возврате из фона
           // (администратор мог изменить права, пока приложение было свёрнуто)
@@ -312,6 +372,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           // Догоняем пропущенные данные через HTTP
           final syncService = ref.read(syncServiceProvider);
           await syncService.incrementalSync();
+          if (!mounted || !gate.isGenerationCurrent(gen)) return;
 
           // Полный reconcile инцидентов
           try {
@@ -322,6 +383,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
             debugPrint('⚠️ [Main] Post-resume incident refresh failed: $e');
           }
 
+          if (!mounted || !gate.isGenerationCurrent(gen)) return;
           ref.invalidate(allIncidentsProvider);
           ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
         } catch (e) {
@@ -348,16 +410,65 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     if (_syncInitialized) return;
     _syncInitialized = true;
 
+    // Синхронно открываем или паркуем BackgroundProcessGate ещё до microtask.
+    final gate = ref.read(backgroundProcessGateProvider);
+    final initialOffline = ref.read(isOfflineProvider);
+    gate.transitionTo(
+      initialOffline
+          ? BackgroundProcessMode.offline
+          : BackgroundProcessMode.active,
+      reason: 'sync_pipeline_init',
+    );
+    final initGen = gate.generation;
+
     Future.microtask(() async {
+      if (!mounted || !_syncInitialized) return;
+
       // 0. Force fresh re-read from local DB
       ref.invalidate(allIncidentsProvider);
 
-      // 1. Connect WebSocket
       final realtimeService = ref.read(realtimeServiceProvider);
-      await realtimeService.connect();
+      final dataSyncService = ref.read(dataSyncServiceProvider);
+      final syncService = ref.read(syncServiceProvider);
+
+      // 1. Синхронизируем BackgroundProcessGate с офлайн-состоянием:
+      // при обрыве сети мгновенно гасит WS, прогрев кэша, тайлы и presence.
+      _gateOfflineSub?.close();
+      _gateOfflineSub = ref.listenManual<bool>(
+        isOfflineProvider,
+        (prev, isOffline) {
+          if (!_syncInitialized) return;
+          ref.read(backgroundProcessGateProvider).transitionTo(
+            isOffline
+                ? BackgroundProcessMode.offline
+                : BackgroundProcessMode.active,
+            reason: isOffline ? 'connectivity_offline' : 'connectivity_online',
+          );
+        },
+        fireImmediately: true,
+      );
+
+      // 1.1 Связка HTTP-зонда и смены сетевого интерфейса с WebSocket
+      // (паритет с iOS Pulse: onHttpProbeSucceeded → nudgedReconnect,
+      // onInterfaceTransition → сброс протухшего TCP-сокета).
+      final reachabilityNotifier = ref.read(serverReachabilityProvider.notifier);
+      _httpProbeSub?.cancel();
+      _httpProbeSub = reachabilityNotifier.onHttpProbeSucceeded.listen((_) {
+        if (!mounted || !_syncInitialized) return;
+        if (!ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed) return;
+        realtimeService.nudgedReconnect(reason: 'http_probe_ok').ignore();
+      });
+      _interfaceTransitionSub?.cancel();
+      _interfaceTransitionSub =
+          reachabilityNotifier.onInterfaceTransition.listen((transition) {
+        if (!mounted || !_syncInitialized) return;
+        if (!ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed) return;
+        realtimeService.handleNetworkInterfaceTransition(transition).ignore();
+      });
 
       // 1.5 КРИТИЧНО: Слушаем force_logout (деактивация/блокировка админом)
-      realtimeService.onForceLogout.listen((reason) async {
+      _forceLogoutSub?.cancel();
+      _forceLogoutSub = realtimeService.onForceLogout.listen((reason) async {
         logDebug('⛔ [Main] Force logout received: $reason');
         
         // Очищаем сохраненные токены
@@ -388,14 +499,9 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       });
 
       // 2. Start DataSyncService (listens to WS messages)
-      final dataSyncService = ref.read(dataSyncServiceProvider);
       await dataSyncService.start();
 
       // 2.5 Права от администратора в реальном времени.
-      // BUGFIX: RealtimeService публиковал permission_update в
-      // onPermissionUpdate, но подписчика не было — изменения прав доходили
-      // только после перезахода или 403. Кэш прав — основа offline-режима,
-      // поэтому он должен обновляться сразу.
       _permissionSub?.cancel();
       _permissionSub = realtimeService.onPermissionUpdate.listen((payload) {
         Map<String, bool> toBoolMap(dynamic raw) => raw is Map
@@ -412,9 +518,6 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       });
 
       // 2.6 OFFLINE: сервер снова доступен → догоняем всё, что пропустили.
-      // КРИТИЧНО: при возврате Wi-Fi состояние идёт unreachable → reconnecting → reachable!
-      // Поэтому запоминаем `_wasOffline = true` при unreachable и реагируем на
-      // приход `reachable`, даже если между ними было `reconnecting`.
       _reachabilitySub?.close();
       _wasOffline = ref.read(isOfflineProvider);
       _reachabilitySub = ref.listenManual<ServerReachability>(
@@ -447,34 +550,19 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       _periodicWarmTimer?.cancel();
       _periodicWarmTimer = Timer.periodic(OfflineCacheService.minInterval, (_) {
         if (!mounted || !_syncInitialized) return;
-        if (!ref.read(isOfflineProvider) && ref.read(canEditOfflineProvider)) {
+        if (!ref.read(isOfflineProvider) &&
+            ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed &&
+            ref.read(canEditOfflineProvider)) {
           _warmOfflineCache();
         }
       });
 
-      // 3. Run initial incremental sync (catch-up via HTTP)
-      // OFFLINE (1.4): старт без сети допустим — incrementalSync и
-      // getAllIncidents ловят свои ошибки сами, а при появлении связи
-      // догонит _onServerBack. Пока сервер известен как недоступный,
-      // запросы отклоняются сразу (OfflineCacheInterceptor), без таймаутов.
-      final syncService = ref.read(syncServiceProvider);
-      await syncService.incrementalSync();
-
-      // 3.5 Full incident refresh: reconcile local DB against server
-      try {
-        final incidentService = ref.read(incidentServiceProvider);
-        await incidentService.getAllIncidents();
-        logDebug('✅ [Main] Full incident refresh completed');
-      } catch (e) {
-        logDebug('⚠️ [Main] Full incident refresh failed: $e');
-      }
-      // 3.6 Загружаем непрочитанные сообщения чатов инцидентов сразу при старте,
-      // чтобы и кнопка «Инциденты» на карте, и журнал сразу показывали счётчики.
-      ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
-
-      // 4. Listen for WS reconnects → gap detection (debounced)
+      // 2.8 Listen for WS reconnects → gap detection (debounced)
       DateTime? lastReconnectHandled;
-      realtimeService.onReconnect.listen((_) async {
+      _wsReconnectSub?.cancel();
+      _wsReconnectSub = realtimeService.onReconnect.listen((_) async {
+        if (!mounted || !_syncInitialized) return;
+        if (!ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed) return;
         final now = DateTime.now();
         if (lastReconnectHandled != null &&
             now.difference(lastReconnectHandled!).inSeconds < 10) {
@@ -485,10 +573,6 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         logDebug('🔄 [Main] WS reconnected — checking for gap');
         await syncService.checkAndFillGap(dataSyncService.lastWSActionLogId);
         
-        // КРИТИЧНО: Полный reconcile инцидентов при reconnect.
-        // Если инциденты были удалены напрямую из БД (не через API),
-        // action_log не создаётся и WebSocket не уведомляет.
-        // reconcileIncidents() сверяет локальную БД с сервером и удаляет стейл записи.
         try {
           final incidentService = ref.read(incidentServiceProvider);
           await incidentService.getAllIncidents();
@@ -497,12 +581,37 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           logDebug('⚠️ [Main] Incident reconcile on reconnect failed: $e');
         }
         
-        // Drift watch streams are reactive — data from incrementalSync + getAllIncidents
-        // flows through automatically. No need to invalidate mapDataProvider (which would
-        // trigger a full _fetchInitialData() storm with 3 parallel API calls).
         ref.invalidate(allIncidentsProvider);
         ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
       });
+
+      // Если стартуем уже в офлайне — все подписки готовы, но сетевой шторм
+      // (WS, incrementalSync, прогрев) откладываем до _onServerBack().
+      if (!gate.isGenerationCurrent(initGen)) {
+        logDebug('📴 [Main] Sync pipeline listeners ready (paused — gate=${gate.mode})');
+        return;
+      }
+
+      // 3. Connect WebSocket
+      await realtimeService.connect();
+      if (!mounted || !gate.isGenerationCurrent(initGen)) return;
+
+      // 3.1 Run initial incremental sync (catch-up via HTTP)
+      await syncService.incrementalSync();
+      if (!mounted || !gate.isGenerationCurrent(initGen)) return;
+
+      // 3.5 Full incident refresh: reconcile local DB against server
+      try {
+        final incidentService = ref.read(incidentServiceProvider);
+        await incidentService.getAllIncidents();
+        logDebug('✅ [Main] Full incident refresh completed');
+      } catch (e) {
+        logDebug('⚠️ [Main] Full incident refresh failed: $e');
+      }
+      if (!mounted || !gate.isGenerationCurrent(initGen)) return;
+
+      // 3.6 Загружаем непрочитанные сообщения чатов инцидентов сразу при старте
+      ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
 
       logDebug('✅ [Main] Sync pipeline initialized');
 
@@ -525,14 +634,11 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     // Reset sync flag when user logs out so the pipeline re-initializes on next login
     if (authState.status != AuthStatus.authenticated) {
       if (_syncInitialized) {
-        _permissionSub?.cancel();
-        _permissionSub = null;
-        _reachabilitySub?.close();
-        _reachabilitySub = null;
-        _offlineAccessSub?.close();
-        _offlineAccessSub = null;
-        _periodicWarmTimer?.cancel();
-        _periodicWarmTimer = null;
+        _cancelSessionSubscriptions();
+        ref.read(backgroundProcessGateProvider).transitionTo(
+          BackgroundProcessMode.login,
+          reason: 'unauthenticated',
+        );
         Future.microtask(() {
           ref.read(unreadCountsProvider.notifier).reset();
         });

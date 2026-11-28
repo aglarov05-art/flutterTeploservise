@@ -171,10 +171,11 @@ class SyncWorker {
       do {
         _rerunRequested = false;
         final now = DateTime.now();
-        final pendingChanges = (await _repository.getPendingChanges())
+        final due = (await _repository.getPendingChanges())
             .where((c) => ignoreSchedule || _isDue(c, now))
             .toList();
-        if (pendingChanges.isEmpty) break;
+        if (due.isEmpty) break;
+        final pendingChanges = sortByDependencyOrder(due);
 
         logDebug('🔄 [SyncWorker] Processing ${pendingChanges.length} pending changes');
         _activityController.add(SyncActivity(isSyncing: true, lastSentCount: sent));
@@ -202,6 +203,52 @@ class SyncWorker {
       _activityController.add(SyncActivity(isSyncing: false, lastSentCount: sent));
     }
     return sent;
+  }
+
+  /// Порядок зависимостей (паритет с iOS Pulse `sortByDependencyOrder`):
+  /// для create/update родители уходят на сервер раньше детей:
+  ///   management_company → boiler_house → saved_location → account → incident → incident_comment → incident_photo.
+  /// Для delete — обратный порядок (дети удаляются раньше родителей).
+  static int dependencyRank(String entityType) {
+    switch (entityType) {
+      case 'management_company':
+        return 0;
+      case 'boiler_house':
+        return 1;
+      case 'saved_location':
+        return 2;
+      case 'account':
+        return 3;
+      case 'incident':
+        return 4;
+      case 'incident_comment':
+        return 5;
+      case 'incident_photo':
+        return 6;
+      default:
+        return 7;
+    }
+  }
+
+  static int _sortWeight(PendingChangeDb c) {
+    final rank = dependencyRank(c.entityType);
+    if (c.actionType == 'delete') {
+      // Удаления идут после create/update и в обратном порядке зависимостей.
+      return 20 + (7 - rank);
+    }
+    return rank;
+  }
+
+  static List<PendingChangeDb> sortByDependencyOrder(List<PendingChangeDb> changes) {
+    final sorted = List<PendingChangeDb>.from(changes);
+    sorted.sort((a, b) {
+      final wCmp = _sortWeight(a).compareTo(_sortWeight(b));
+      if (wCmp != 0) return wCmp;
+      final tCmp = a.createdAt.compareTo(b.createdAt);
+      if (tCmp != 0) return tCmp;
+      return a.id.compareTo(b.id);
+    });
+    return sorted;
   }
 
   /// Backoff для повторов после ошибки сервера: 1, 2, 4 … 600 с.
