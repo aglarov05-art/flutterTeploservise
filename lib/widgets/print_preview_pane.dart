@@ -99,9 +99,13 @@ class _PrintPreviewPaneState extends State<PrintPreviewPane> {
                         icon: const Icon(Icons.chevron_right_rounded, size: 20),
                       ),
                     ] else
-                      Text(
-                        widget.subtitle ?? 'Предпросмотр листа',
-                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                      Flexible(
+                        child: Text(
+                          widget.subtitle ?? 'Предпросмотр листа',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                        ),
                       ),
                   ],
                 ),

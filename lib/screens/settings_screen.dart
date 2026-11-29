@@ -23,6 +23,7 @@ import '../services/base_api_service.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../services/full_dump_service.dart';
+import '../services/print_service.dart';
 import '../repositories/sync_repository.dart';
 import '../utils/app_legal_config.dart';
 import '../utils/app_theme.dart';
@@ -111,6 +112,191 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void _onFocusChange() {
     if (mounted) {
       setState(() => _isSearchFocused = _searchFocusNode.hasFocus);
+    }
+  }
+
+  Future<void> _showDefaultReceiptStyleDialog(BuildContext hostContext) async {
+    final printSvc = ref.read(printServiceProvider);
+    final loaded = await printSvc.loadPreferences();
+    if (!hostContext.mounted) return;
+    var selectedStyle = loaded.receiptStyle;
+    var selectedLayout = loaded.receiptLayout;
+
+    final saved = await showDialog<bool>(
+      context: hostContext,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final accent = AppTheme.accent(ctx);
+          return AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.style_rounded, size: 22),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Вид чека по умолчанию',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 460,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Выбранный стандарт будет автоматически открываться в окне печати каждого чека.',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: Theme.of(ctx).colorScheme.onSurface.withAlpha(165),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Стандарт отображения чека',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 6),
+                    for (final st in ReceiptDisplayStyle.values)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: InkWell(
+                          onTap: () => setDialogState(() => selectedStyle = st),
+                          borderRadius: BorderRadius.circular(12),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 9,
+                            ),
+                            decoration: BoxDecoration(
+                              color: selectedStyle == st
+                                  ? accent.withAlpha(24)
+                                  : AppTheme.subtleFill(ctx),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: selectedStyle == st
+                                    ? accent
+                                    : AppTheme.glassBorder(ctx),
+                                width: selectedStyle == st ? 1.5 : 0.8,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  selectedStyle == st
+                                      ? Icons.star_rounded
+                                      : Icons.radio_button_unchecked_rounded,
+                                  size: 18,
+                                  color: selectedStyle == st
+                                      ? accent
+                                      : Theme.of(ctx).colorScheme.onSurface.withAlpha(120),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Text(
+                                            st.label,
+                                            style: const TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            st.standardRef,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w600,
+                                              color: accent,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        st.subtitle,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: Theme.of(ctx)
+                                              .colorScheme
+                                              .onSurface
+                                              .withAlpha(160),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Формат бумаги по умолчанию',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final lay in ReceiptPrintLayout.values)
+                          ChoiceChip(
+                            selected: selectedLayout == lay,
+                            label: Text(lay.label, style: const TextStyle(fontSize: 12)),
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) =>
+                                setDialogState(() => selectedLayout = lay),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Отмена'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('Сохранить по умолчанию'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (saved == true) {
+      final clampedSector =
+          loaded.receiptSector.clamp(1, selectedLayout.maxSectors);
+      await printSvc.savePreferences(
+        loaded.copyWith(
+          receiptStyle: selectedStyle,
+          receiptLayout: selectedLayout,
+          receiptSector: clampedSector,
+        ),
+      );
+      if (hostContext.mounted) {
+        ScaffoldMessenger.of(hostContext).showSnackBar(
+          SnackBar(
+            content: Text(
+              'По умолчанию: ${selectedStyle.label} (${selectedLayout.label})',
+            ),
+            backgroundColor: AppTheme.green(hostContext),
+          ),
+        );
+      }
     }
   }
 
@@ -654,6 +840,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   'квитанция', 'печать', 'pdf', 'счет', 'qr', 'чек', 'платежка',
                 ],
                 onTap: () => _pushScreen(hostContext, const ReceiptGenerationScreen()),
+              ),
+              SettingsEntry(
+                id: 'receipt_default_style',
+                title: 'Вид чека по умолчанию',
+                subtitle: 'Стандарт чека (Подробный, Компактный, ЕПД 43/пр, ПД-4, 54-ФЗ) и формат бумаги',
+                icon: Icons.style_rounded,
+                iconColor: Colors.green,
+                keywords: const [
+                  'вид чека', 'стандарт', 'по умолчанию', 'чек', 'пд-4', 'епд', '54-фз', 'компактный', 'подробный',
+                ],
+                onTap: () => _showDefaultReceiptStyleDialog(hostContext),
               ),
               SettingsEntry(
                 id: 'archives',

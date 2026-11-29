@@ -33,14 +33,34 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
   bool _isCharging = false;
   bool _isUndoing = false;
   bool _isClosingPeriod = false;
+  bool _isUndoingClose = false;
+  bool _isDeletingPeriods = false;
   Map<String, dynamic>? _result;
   Map<String, dynamic>? _undoResult;
   Map<String, dynamic>? _closePeriodResult;
+  Map<String, dynamic>? _undoCloseResult;
+  Map<String, dynamic>? _deletePeriodsResult;
   String? _error;
+
+  // Режим массового удаления выбранных периодов
+  bool _isDeleteMode = false;
+  final Set<String> _periodsToDelete = {};
 
   // История начислений (последние)
   List<Map<String, dynamic>> _recentPeriods = [];
   bool _loadingPeriods = true;
+
+  Map<String, dynamic>? get _selectedPeriodInfo {
+    for (final p in _recentPeriods) {
+      final dt = DateTime.tryParse(p['period']?.toString() ?? '');
+      if (dt != null &&
+          dt.year == _selectedDate.year &&
+          dt.month == _selectedDate.month) {
+        return p;
+      }
+    }
+    return null;
+  }
 
   static const Map<String, String> serviceLabels = {
     'heating': 'Отопление',
@@ -76,19 +96,41 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
   }
 
   Future<void> _loadRecentPeriods() async {
-    setState(() => _loadingPeriods = true);
+    if (mounted) setState(() => _loadingPeriods = true);
     try {
       final dio = ref.read(dioProvider);
+      final queryParams = <String, dynamic>{'limit': 24};
+      if (_selectedLocationId != null) {
+        queryParams['location_id'] = _selectedLocationId;
+      }
+      try {
+        final resp = await dio.get(
+          '/tariffs/billing-periods',
+          queryParameters: queryParams,
+        );
+        if (resp.statusCode == 200 && resp.data is List && mounted) {
+          setState(() {
+            _recentPeriods = (resp.data as List)
+                .map((e) => Map<String, dynamic>.from(e as Map))
+                .toList();
+          });
+          return;
+        }
+      } catch (_) {
+        // Fallback на старый эндпоинт списка дат
+      }
       final resp = await dio.get('/payment-documents/periods');
-      if (resp.statusCode == 200) {
+      if (resp.statusCode == 200 && mounted) {
         setState(() {
           _recentPeriods = (resp.data as List)
               .map((e) => {'period': e.toString()})
               .toList();
         });
       }
-    } catch (_) {}
-    setState(() => _loadingPeriods = false);
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _loadingPeriods = false);
+    }
   }
 
   Future<void> _runMassCharge() async {
@@ -189,24 +231,14 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
           receiveTimeout: const Duration(seconds: 180),
         ),
       );
-      if (resp.statusCode == 200) {
+      if (resp.statusCode == 200 && mounted) {
         setState(() => _result = resp.data as Map<String, dynamic>);
+        _loadRecentPeriods();
       }
-    } on DioException catch (e) {
-      final detail = e.response?.data;
-      String msg;
-      if (detail is Map && detail.containsKey('detail')) {
-        msg = detail['detail'].toString();
-      } else if (detail is String && detail.isNotEmpty) {
-        msg = detail;
-      } else {
-        msg = 'Ошибка сервера: ${e.response?.statusCode ?? "нет ответа"}';
-      }
-      setState(() => _error = msg);
     } catch (e) {
-      setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = ErrorMessageMapper.map(e));
     }
-    setState(() => _isCharging = false);
+    if (mounted) setState(() => _isCharging = false);
   }
 
   Future<void> _undoMassCharge() async {
@@ -271,24 +303,14 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
           receiveTimeout: const Duration(seconds: 180),
         ),
       );
-      if (resp.statusCode == 200) {
+      if (resp.statusCode == 200 && mounted) {
         setState(() => _undoResult = resp.data as Map<String, dynamic>);
+        _loadRecentPeriods();
       }
-    } on DioException catch (e) {
-      final detail = e.response?.data;
-      String msg;
-      if (detail is Map && detail.containsKey('detail')) {
-        msg = detail['detail'].toString();
-      } else if (detail is String && detail.isNotEmpty) {
-        msg = detail;
-      } else {
-        msg = 'Ошибка сервера: ${e.response?.statusCode ?? "нет ответа"}';
-      }
-      setState(() => _error = msg);
     } catch (e) {
-      setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = ErrorMessageMapper.map(e));
     }
-    setState(() => _isUndoing = false);
+    if (mounted) setState(() => _isUndoing = false);
   }
 
   /// Закрытие текущего периода (POST /payment-documents/period/close):
@@ -324,8 +346,10 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
             _warningBox(
               ctx,
               AppTheme.systemMint,
-              'Создаст платёжные документы на следующий месяц с переносом '
-              'конечного долга в начальный. Уже созданные документы будут пропущены.',
+              'Создаст недостающие ПД на следующий месяц с переносом долгов и '
+              'переплат (по базовым и доп. услугам). Если следующий месяц уже '
+              'создан — сверит входящие остатки и протянет изменения вперёд по '
+              'всем последующим месяцам.',
             ),
           ],
         ),
@@ -347,6 +371,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
     setState(() {
       _isClosingPeriod = true;
       _closePeriodResult = null;
+      _undoCloseResult = null;
       _error = null;
     });
 
@@ -376,6 +401,315 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
       if (mounted) setState(() => _error = ErrorMessageMapper.map(e));
     }
     if (mounted) setState(() => _isClosingPeriod = false);
+  }
+
+  /// Отмена случайного закрытия периода (POST /payment-documents/period/close/undo):
+  /// удаляет пустые ПД следующего месяца, созданные при закрытии выбранного периода.
+  Future<void> _undoClosePeriod() async {
+    final nextMonth = DateTime(_selectedDate.year, _selectedDate.month + 1, 1);
+    final info = _selectedPeriodInfo;
+    final isClosed = info?['is_closed'] == true;
+    final canUndoClose = info?['can_undo_close'] == true;
+    final blockReason = info?['undo_close_block_reason']?.toString();
+    final closedDocsCount = (info?['closed_docs_count'] as num?)?.toInt() ?? 0;
+
+    if (isClosed && !canUndoClose && blockReason != null && blockReason.isNotEmpty) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          icon: IosSquircleIcon(
+            icon: Icons.lock_rounded,
+            color: AppTheme.orange(ctx),
+            size: 48,
+          ),
+          title: const Text('Нельзя отменить закрытие'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _infoRow(ctx, Icons.calendar_today_rounded, 'Период',
+                  _formatPeriod(_selectedDate)),
+              const SizedBox(height: 8),
+              _infoRow(ctx, Icons.arrow_forward_rounded, 'Следующий период',
+                  _formatPeriod(nextMonth)),
+              const SizedBox(height: 14),
+              _warningBox(ctx, AppTheme.orange(ctx), blockReason),
+            ],
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Понятно'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: IosSquircleIcon(
+          icon: Icons.lock_open_rounded,
+          color: AppTheme.orange(ctx),
+          size: 48,
+        ),
+        title: const Text('Отменить закрытие периода'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _infoRow(ctx, Icons.calendar_today_rounded, 'Открываемый период',
+                _formatPeriod(_selectedDate)),
+            const SizedBox(height: 8),
+            _infoRow(
+              ctx,
+              Icons.delete_outline_rounded,
+              'Удаляемый период',
+              closedDocsCount > 0
+                  ? '${_formatPeriod(nextMonth)} ($closedDocsCount ПД)'
+                  : _formatPeriod(nextMonth),
+            ),
+            const SizedBox(height: 8),
+            _infoRow(ctx, Icons.home_rounded, 'Дом', _selectedLocationName),
+            const SizedBox(height: 14),
+            _warningBox(
+              ctx,
+              AppTheme.orange(ctx),
+              'Будут удалены пустые платёжные документы за ${_formatPeriod(nextMonth)}, '
+              'созданные при закрытии ${_formatPeriod(_selectedDate)}. '
+              'Период ${_formatPeriod(_selectedDate)} снова станет открытым.',
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.lock_open_rounded, size: 18),
+            label: const Text('Отменить закрытие'),
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.orange(ctx)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    setState(() {
+      _isUndoingClose = true;
+      _undoCloseResult = null;
+      _closePeriodResult = null;
+      _error = null;
+    });
+
+    try {
+      final dio = ref.read(dioProvider);
+      final body = <String, dynamic>{
+        'current_period': _selectedDate.toIso8601String().substring(0, 10),
+      };
+      if (_selectedLocationId != null) {
+        body['location_id'] = _selectedLocationId;
+      }
+      final resp = await dio.post(
+        '/payment-documents/period/close/undo',
+        data: body,
+        options: Options(
+          sendTimeout: const Duration(seconds: 180),
+          receiveTimeout: const Duration(seconds: 180),
+        ),
+      );
+      if (resp.statusCode == 200 && mounted) {
+        setState(() =>
+            _undoCloseResult = Map<String, dynamic>.from(resp.data as Map));
+        _loadRecentPeriods();
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = ErrorMessageMapper.map(e));
+    }
+    if (mounted) setState(() => _isUndoingClose = false);
+  }
+
+  /// Полное удаление выбранных месяцев (POST /payment-documents/periods/delete).
+  Future<void> _deleteSelectedPeriods() async {
+    if (_periodsToDelete.isEmpty) return;
+
+    final selectedItems = _recentPeriods
+        .where((p) => _periodsToDelete.contains(p['period']?.toString()))
+        .toList();
+    final periodKeys = _periodsToDelete.toList()..sort();
+    final labels = periodKeys.map((s) {
+      final dt = DateTime.tryParse(s);
+      return dt != null ? _formatPeriod(dt) : s;
+    }).toList();
+
+    int totalDocs = 0;
+    double totalCharged = 0;
+    double totalPaid = 0;
+    for (final p in selectedItems) {
+      totalDocs += (p['docs_count'] as num?)?.toInt() ?? 0;
+      totalCharged += (p['total_charged'] as num?)?.toDouble() ?? 0;
+      totalPaid += (p['total_paid'] as num?)?.toDouble() ?? 0;
+    }
+    final hasPayments = totalPaid > 0.005;
+    final periodsPreview = labels.length <= 6
+        ? labels.join(', ')
+        : '${labels.take(5).join(', ')} и ещё ${labels.length - 5}';
+
+    bool confirmPayments = !hasPayments;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final red = AppTheme.red(ctx);
+          return AlertDialog(
+            icon: IosSquircleIcon(
+              icon: Icons.delete_forever_rounded,
+              color: red,
+              size: 48,
+            ),
+            title: const Text('Удалить выбранные месяцы'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _infoRow(
+                    ctx,
+                    Icons.calendar_month_rounded,
+                    'Месяцы (${labels.length})',
+                    periodsPreview,
+                  ),
+                  const SizedBox(height: 8),
+                  _infoRow(
+                    ctx,
+                    Icons.description_outlined,
+                    'Документов',
+                    '$totalDocs ПД',
+                  ),
+                  const SizedBox(height: 8),
+                  _infoRow(
+                    ctx,
+                    Icons.calculate_outlined,
+                    'Начислено',
+                    '${_formatMoney(totalCharged)} ₽',
+                  ),
+                  if (hasPayments) ...[
+                    const SizedBox(height: 8),
+                    _infoRow(
+                      ctx,
+                      Icons.payments_outlined,
+                      'Оплачено',
+                      '${_formatMoney(totalPaid)} ₽',
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  _infoRow(
+                    ctx,
+                    Icons.home_rounded,
+                    'Дом',
+                    _selectedLocationName,
+                  ),
+                  const SizedBox(height: 14),
+                  _warningBox(
+                    ctx,
+                    red,
+                    hasPayments
+                        ? 'В выбранных месяцах есть оплаты! Платёжные документы и '
+                            'все связанные кассовые операции будут удалены без '
+                            'возможности восстановления.'
+                        : 'Платёжные документы и связанные операции за выбранные '
+                            'месяцы будут удалены без возможности восстановления.',
+                  ),
+                  if (hasPayments) ...[
+                    const SizedBox(height: 8),
+                    CheckboxListTile(
+                      value: confirmPayments,
+                      onChanged: (v) =>
+                          setDialogState(() => confirmPayments = v == true),
+                      title: const Text(
+                        'Подтверждаю удаление периодов с оплатами',
+                        style: TextStyle(fontSize: 13),
+                      ),
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      activeColor: red,
+                      dense: true,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Отмена'),
+              ),
+              FilledButton.icon(
+                onPressed: confirmPayments
+                    ? () => Navigator.pop(ctx, true)
+                    : null,
+                icon: const Icon(Icons.delete_forever_rounded, size: 18),
+                label: const Text('Удалить навсегда'),
+                style: FilledButton.styleFrom(backgroundColor: red),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (confirmed != true) return;
+
+    setState(() {
+      _isDeletingPeriods = true;
+      _deletePeriodsResult = null;
+      _result = null;
+      _undoResult = null;
+      _closePeriodResult = null;
+      _undoCloseResult = null;
+      _error = null;
+    });
+
+    try {
+      final dio = ref.read(dioProvider);
+      final body = <String, dynamic>{
+        'periods': periodKeys,
+        'force_with_payments': hasPayments,
+      };
+      if (_selectedLocationId != null) {
+        body['location_id'] = _selectedLocationId;
+      }
+      final resp = await dio.post(
+        '/payment-documents/periods/delete',
+        data: body,
+        options: Options(
+          sendTimeout: const Duration(seconds: 180),
+          receiveTimeout: const Duration(seconds: 180),
+        ),
+      );
+      if (resp.statusCode == 200 && mounted) {
+        setState(() {
+          _deletePeriodsResult = Map<String, dynamic>.from(resp.data as Map);
+          _isDeleteMode = false;
+          _periodsToDelete.clear();
+        });
+        await _loadRecentPeriods();
+        if (mounted && _recentPeriods.isNotEmpty && _selectedPeriodInfo == null) {
+          final firstDt =
+              DateTime.tryParse(_recentPeriods.first['period'].toString());
+          if (firstDt != null) {
+            setState(() =>
+                _selectedDate = DateTime(firstDt.year, firstDt.month, 1));
+          }
+        }
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = ErrorMessageMapper.map(e));
+    }
+    if (mounted) setState(() => _isDeletingPeriods = false);
   }
 
   String _formatPeriod(DateTime d) {
@@ -464,86 +798,134 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                 const SizedBox(height: 22),
 
                 // Кнопка запуска
-                SizedBox(
-                  width: double.infinity,
-                  height: 52,
-                  child: FilledButton.icon(
-                    onPressed: _isCharging ? null : _runMassCharge,
-                    icon: _isCharging
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                                strokeWidth: 2, color: Colors.white),
-                          )
-                        : const Icon(Icons.calculate_rounded, size: 22),
-                    label: Text(
-                      _isCharging ? 'Начисление...' : 'Запустить начисление',
-                      style: const TextStyle(
-                          fontSize: 16, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ),
+                ...(() {
+                  final busy = _isCharging ||
+                      _isUndoing ||
+                      _isClosingPeriod ||
+                      _isUndoingClose ||
+                      _isDeletingPeriods;
+                  final selectedInfo = _selectedPeriodInfo;
+                  final isSelectedClosed = selectedInfo?['is_closed'] == true;
+                  final docsCount =
+                      (selectedInfo?['docs_count'] as num?)?.toInt() ?? 0;
+                  final closedDocsCount =
+                      (selectedInfo?['closed_docs_count'] as num?)?.toInt() ??
+                          0;
+                  final isFullyClosed = isSelectedClosed &&
+                      (docsCount == 0 || closedDocsCount >= docsCount);
+                  final orange = AppTheme.orange(context);
 
-                const SizedBox(height: 10),
-
-                // Кнопка закрытия периода
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: OutlinedButton.icon(
-                    onPressed: (_isClosingPeriod || _isCharging || _isUndoing)
-                        ? null
-                        : _closePeriod,
-                    icon: _isClosingPeriod
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.lock_clock, size: 20),
-                    label: Text(
-                      _isClosingPeriod
-                          ? 'Закрытие периода...'
-                          : 'Закрыть период и перенести остатки',
-                      style: const TextStyle(
-                          fontSize: 14, fontWeight: FontWeight.w600),
+                  return <Widget>[
+                    SizedBox(
+                      width: double.infinity,
+                      height: 52,
+                      child: FilledButton.icon(
+                        onPressed: busy ? null : _runMassCharge,
+                        icon: _isCharging
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Icon(Icons.calculate_rounded, size: 22),
+                        label: Text(
+                          _isCharging
+                              ? 'Начисление...'
+                              : 'Запустить начисление (${_formatPeriod(_selectedDate)})',
+                          style: const TextStyle(
+                              fontSize: 15.5, fontWeight: FontWeight.w600),
+                        ),
+                      ),
                     ),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppTheme.systemMint,
-                      side: BorderSide(color: AppTheme.systemMint.withAlpha(150)),
+                    if (!isFullyClosed) ...[
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 48,
+                        child: OutlinedButton.icon(
+                          onPressed: busy ? null : _closePeriod,
+                          icon: _isClosingPeriod
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2),
+                                )
+                              : const Icon(Icons.lock_clock, size: 20),
+                          label: Text(
+                            _isClosingPeriod
+                                ? 'Закрытие периода...'
+                                : 'Закрыть период (${_formatPeriod(_selectedDate)})',
+                            style: const TextStyle(
+                                fontSize: 14, fontWeight: FontWeight.w600),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppTheme.systemMint,
+                            side: BorderSide(
+                                color: AppTheme.systemMint.withAlpha(150)),
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (isSelectedClosed) ...[
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 48,
+                        child: OutlinedButton.icon(
+                          onPressed: busy ? null : _undoClosePeriod,
+                          icon: _isUndoingClose
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2),
+                                )
+                              : const Icon(Icons.lock_open_rounded, size: 20),
+                          label: Text(
+                            _isUndoingClose
+                                ? 'Отмена закрытия...'
+                                : 'Отменить закрытие периода (${_formatPeriod(_selectedDate)})',
+                            style: const TextStyle(
+                                fontSize: 14, fontWeight: FontWeight.w600),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: orange,
+                            side: BorderSide(color: orange.withAlpha(160)),
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: OutlinedButton.icon(
+                        onPressed: busy ? null : _undoMassCharge,
+                        icon: _isUndoing
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.undo_rounded, size: 20),
+                        label: Text(
+                          _isUndoing
+                              ? 'Отмена...'
+                              : 'Отменить начисление (${_formatPeriod(_selectedDate)})',
+                          style: const TextStyle(
+                              fontSize: 14, fontWeight: FontWeight.w600),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: red,
+                          side: BorderSide(color: red.withAlpha(150)),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-
-                const SizedBox(height: 10),
-
-                // Кнопка отмены
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: OutlinedButton.icon(
-                    onPressed: (_isUndoing || _isCharging || _isClosingPeriod)
-                        ? null
-                        : _undoMassCharge,
-                    icon: _isUndoing
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.undo_rounded, size: 20),
-                    label: Text(
-                      _isUndoing ? 'Отмена...' : 'Отменить последнее начисление',
-                      style: const TextStyle(
-                          fontSize: 14, fontWeight: FontWeight.w600),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: red,
-                      side: BorderSide(color: red.withAlpha(150)),
-                    ),
-                  ),
-                ),
+                  ];
+                })(),
 
                 if (_result != null) ...[
                   const SizedBox(height: 20),
@@ -553,9 +935,17 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                   const SizedBox(height: 20),
                   _buildClosePeriodResultCard(context),
                 ],
+                if (_undoCloseResult != null) ...[
+                  const SizedBox(height: 20),
+                  _buildUndoCloseResultCard(context),
+                ],
                 if (_undoResult != null) ...[
                   const SizedBox(height: 20),
                   _buildUndoResultCard(context),
+                ],
+                if (_deletePeriodsResult != null) ...[
+                  const SizedBox(height: 20),
+                  _buildDeletePeriodsResultCard(context),
                 ],
                 if (_error != null) ...[
                   const SizedBox(height: 20),
@@ -563,7 +953,12 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                 ],
 
                 const SizedBox(height: 24),
-                const IosSectionHeader('Доступные периоды'),
+                _buildPeriodsHeader(context),
+                if (_isDeleteMode) ...[
+                  const SizedBox(height: 8),
+                  _buildDeleteModeBar(context),
+                  const SizedBox(height: 10),
+                ],
                 _buildPeriodsCard(context),
               ],
             ),
@@ -584,18 +979,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
         children: [
           InkWell(
             borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
-            onTap: () async {
-              final picked = await showDatePicker(
-                context: context,
-                initialDate: _selectedDate,
-                firstDate: DateTime(2020),
-                lastDate: DateTime(2100),
-              );
-              if (picked != null) {
-                setState(
-                    () => _selectedDate = DateTime(picked.year, picked.month, 1));
-              }
-            },
+            onTap: _pickMonthYear,
             child: InputDecorator(
               decoration: const InputDecoration(
                 labelText: 'Период начисления',
@@ -838,9 +1222,20 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
   Widget _buildClosePeriodResultCard(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final r = _closePeriodResult!;
-    final created = r['created'] ?? 0;
-    final skipped = r['skipped'] ?? 0;
+    final created = (r['created'] as num?)?.toInt() ?? 0;
+    final synced = (r['synced'] as num?)?.toInt() ?? 0;
+    final cascaded = (r['cascaded'] as num?)?.toInt() ?? 0;
+    final skipped = (r['skipped'] as num?)?.toInt() ?? 0;
+    final overpayments = (r['overpayments_carried'] as num?)?.toInt() ?? 0;
     final nextPeriod = r['next_period']?.toString() ?? '';
+
+    final parts = <String>[
+      'создано $created',
+      if (synced > 0) 'сверено остатков $synced',
+      if (cascaded > 0) 'протянуто будущих ПД $cascaded',
+      if (overpayments > 0) 'перенесено переплат $overpayments',
+      if (skipped > 0) 'без изменений $skipped',
+    ];
 
     return IosGlassCard(
       tintColor: AppTheme.systemMint,
@@ -867,7 +1262,104 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Новый период: $nextPeriod · создано $created, пропущено $skipped',
+                  'Следующий период: $nextPeriod · ${parts.join(', ')}',
+                  style: TextStyle(
+                      fontSize: 13, color: cs.onSurface.withAlpha(160)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildUndoCloseResultCard(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final orange = AppTheme.orange(context);
+    final r = _undoCloseResult!;
+    final deleted = r['deleted'] ?? 0;
+    final curPeriod = r['current_period']?.toString() ?? '';
+    final nextPeriod = r['next_period']?.toString() ?? '';
+
+    return IosGlassCard(
+      tintColor: orange,
+      padding: const EdgeInsets.all(16),
+      child: Row(
+        children: [
+          IosSquircleIcon(
+            icon: Icons.lock_open_rounded,
+            color: orange,
+            size: 38,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Закрытие периода отменено',
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                    color: orange,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Удалено $deleted ПД за $nextPeriod · период $curPeriod снова открыт',
+                  style: TextStyle(
+                      fontSize: 13, color: cs.onSurface.withAlpha(160)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDeletePeriodsResultCard(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final red = AppTheme.red(context);
+    final r = _deletePeriodsResult!;
+    final deletedDocs = (r['deleted_documents'] as num?)?.toInt() ?? 0;
+    final deletedOps = (r['deleted_operations'] as num?)?.toInt() ?? 0;
+    final resynced = (r['resynced_documents'] as num?)?.toInt() ?? 0;
+    final periodsCount = (r['periods'] as List?)?.length ?? 0;
+
+    final details = <String>[
+      'удалено $deletedDocs ПД',
+      if (deletedOps > 0) '$deletedOps операций',
+      if (resynced > 0) 'пересчитано будущих ПД: $resynced',
+    ];
+
+    return IosGlassCard(
+      tintColor: red,
+      padding: const EdgeInsets.all(16),
+      child: Row(
+        children: [
+          IosSquircleIcon(
+            icon: Icons.delete_sweep_rounded,
+            color: red,
+            size: 38,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Удалено периодов: $periodsCount',
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                    color: red,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  details.join(' · '),
                   style: TextStyle(
                       fontSize: 13, color: cs.onSurface.withAlpha(160)),
                 ),
@@ -952,9 +1444,251 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
     );
   }
 
+  Future<void> _pickMonthYear() async {
+    const shortMonths = [
+      'Янв',
+      'Фев',
+      'Мар',
+      'Апр',
+      'Май',
+      'Июн',
+      'Июл',
+      'Авг',
+      'Сен',
+      'Окт',
+      'Ноя',
+      'Дек',
+    ];
+    int pickerYear = _selectedDate.year;
+    final picked = await showDialog<DateTime>(
+      context: context,
+      builder: (ctx) {
+        final accent = AppTheme.accent(ctx);
+        final cs = Theme.of(ctx).colorScheme;
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                IconButton(
+                  onPressed: pickerYear > 2020
+                      ? () => setDialogState(() => pickerYear--)
+                      : null,
+                  icon: const Icon(Icons.chevron_left_rounded),
+                ),
+                Text(
+                  '$pickerYear',
+                  style: const TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.w700),
+                ),
+                IconButton(
+                  onPressed: pickerYear < 2100
+                      ? () => setDialogState(() => pickerYear++)
+                      : null,
+                  icon: const Icon(Icons.chevron_right_rounded),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 300,
+              child: GridView.builder(
+                shrinkWrap: true,
+                itemCount: 12,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 3,
+                  mainAxisSpacing: 8,
+                  crossAxisSpacing: 8,
+                  childAspectRatio: 2.1,
+                ),
+                itemBuilder: (ctx, index) {
+                  final month = index + 1;
+                  final isCurrent = pickerYear == _selectedDate.year &&
+                      month == _selectedDate.month;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => Navigator.pop(
+                      ctx,
+                      DateTime(pickerYear, month, 1),
+                    ),
+                    child: Container(
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        color: isCurrent
+                            ? accent
+                            : cs.surfaceContainerHighest.withAlpha(110),
+                      ),
+                      child: Text(
+                        shortMonths[index],
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight:
+                              isCurrent ? FontWeight.w700 : FontWeight.w500,
+                          color: isCurrent ? Colors.white : cs.onSurface,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Отмена'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _selectedDate = picked;
+        _error = null;
+      });
+    }
+  }
+
+  String _formatMoney(double value) {
+    final fixed = value.toStringAsFixed(2);
+    final parts = fixed.split('.');
+    final intPart = parts[0];
+    final buf = StringBuffer();
+    for (int i = 0; i < intPart.length; i++) {
+      if (i > 0 && (intPart.length - i) % 3 == 0 && intPart[i - 1] != '-') {
+        buf.write(' ');
+      }
+      buf.write(intPart[i]);
+    }
+    return '${buf.toString()},${parts[1]}';
+  }
+
+  Widget _buildPeriodsHeader(BuildContext context) {
+    final red = AppTheme.red(context);
+    final busy = _isCharging ||
+        _isUndoing ||
+        _isClosingPeriod ||
+        _isUndoingClose ||
+        _isDeletingPeriods;
+
+    return Row(
+      children: [
+        const Expanded(child: IosSectionHeader('Доступные периоды')),
+        if (_recentPeriods.isNotEmpty && !_isDeleteMode)
+          TextButton.icon(
+            onPressed: busy
+                ? null
+                : () => setState(() {
+                      _isDeleteMode = true;
+                      _periodsToDelete.clear();
+                    }),
+            icon: Icon(Icons.delete_outline_rounded, size: 17, color: red),
+            label: Text(
+              'Удалить месяцы',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: red,
+              ),
+            ),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+          ),
+        if (_isDeleteMode) ...[
+          TextButton(
+            onPressed: _isDeletingPeriods
+                ? null
+                : () => setState(() {
+                      final allKeys = _recentPeriods
+                          .take(24)
+                          .map((p) => p['period'].toString())
+                          .toSet();
+                      if (_periodsToDelete.length == allKeys.length) {
+                        _periodsToDelete.clear();
+                      } else {
+                        _periodsToDelete
+                          ..clear()
+                          ..addAll(allKeys);
+                      }
+                    }),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Text(
+              _periodsToDelete.length == _recentPeriods.take(24).length
+                  ? 'Снять все'
+                  : 'Выбрать все',
+              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+            ),
+          ),
+          TextButton(
+            onPressed: _isDeletingPeriods
+                ? null
+                : () => setState(() {
+                      _isDeleteMode = false;
+                      _periodsToDelete.clear();
+                    }),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text(
+              'Отмена',
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildDeleteModeBar(BuildContext context) {
+    final red = AppTheme.red(context);
+    final count = _periodsToDelete.length;
+    return SizedBox(
+      width: double.infinity,
+      height: 46,
+      child: FilledButton.icon(
+        onPressed: (count == 0 || _isDeletingPeriods)
+            ? null
+            : _deleteSelectedPeriods,
+        icon: _isDeletingPeriods
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                    strokeWidth: 2, color: Colors.white),
+              )
+            : const Icon(Icons.delete_forever_rounded, size: 20),
+        label: Text(
+          _isDeletingPeriods
+              ? 'Удаление выбранных месяцев...'
+              : count == 0
+                  ? 'Отметьте месяцы для удаления'
+                  : 'Удалить выбранные месяцы ($count)',
+          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+        ),
+        style: FilledButton.styleFrom(
+          backgroundColor: red,
+          disabledBackgroundColor: red.withAlpha(70),
+        ),
+      ),
+    );
+  }
+
   Widget _buildPeriodsCard(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
+    final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
+    final red = AppTheme.red(context);
     if (_loadingPeriods) {
       return const IosGlassCard(
         padding: EdgeInsets.all(24),
@@ -972,7 +1706,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
         ),
       );
     }
-    final items = _recentPeriods.take(12).toList();
+    final items = _recentPeriods.take(24).toList();
     return IosGroupedSection(
       dividerIndent: 56,
       children: items.map((p) {
@@ -982,17 +1716,119 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
         final isSelected = dt != null &&
             dt.year == _selectedDate.year &&
             dt.month == _selectedDate.month;
+        final isMarkedDelete =
+            _isDeleteMode && _periodsToDelete.contains(periodStr);
+        final docsCount = (p['docs_count'] as num?)?.toInt();
+        final totalCharged = (p['total_charged'] as num?)?.toDouble();
+        final hasCharge = totalCharged != null && totalCharged > 0.005;
+        final hasClosedFlag = p.containsKey('is_closed');
+        final isClosed = p['is_closed'] == true;
+        final closedDocsCount = (p['closed_docs_count'] as num?)?.toInt() ?? 0;
+        final isPartiallyClosed =
+            isClosed && docsCount != null && closedDocsCount < docsCount;
+
+        String? subtitle;
+        if (docsCount != null && totalCharged != null) {
+          subtitle = hasCharge
+              ? 'Начислено ${_formatMoney(totalCharged)} ₽ · $docsCount ПД'
+              : 'Не начислен (0 ₽) · $docsCount ПД';
+        }
+
+        final iconColor = isMarkedDelete
+            ? red
+            : (!_isDeleteMode && isSelected
+                ? accent
+                : (totalCharged == null
+                    ? Colors.blueGrey
+                    : (hasCharge ? green : orange)));
+
+        Widget? statusBadge;
+        if (hasClosedFlag) {
+          final badgeColor = isClosed ? AppTheme.systemMint : orange;
+          final badgeText = isPartiallyClosed
+              ? 'Закрыт ($closedDocsCount/$docsCount)'
+              : (isClosed ? 'Закрыт' : 'Открыт');
+          statusBadge = Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+            decoration: BoxDecoration(
+              color: badgeColor.withAlpha(28),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: badgeColor.withAlpha(110),
+                width: 0.8,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  isClosed ? Icons.lock_rounded : Icons.lock_open_rounded,
+                  size: 12.5,
+                  color: badgeColor,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  badgeText,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: badgeColor,
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+
+        final trailing = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ?statusBadge,
+            if (_isDeleteMode) ...[
+              if (statusBadge != null) const SizedBox(width: 8),
+              Icon(
+                isMarkedDelete
+                    ? Icons.check_box_rounded
+                    : Icons.check_box_outline_blank_rounded,
+                color: isMarkedDelete ? red : cs.onSurface.withAlpha(120),
+                size: 22,
+              ),
+            ] else if (isSelected) ...[
+              if (statusBadge != null) const SizedBox(width: 8),
+              Icon(Icons.check_circle_rounded, color: accent, size: 20),
+            ],
+          ],
+        );
+
         return IosNavTile(
-          icon: Icons.date_range_rounded,
-          iconColor: isSelected ? accent : Colors.blueGrey,
+          icon: isMarkedDelete
+              ? Icons.delete_outline_rounded
+              : (hasCharge
+                  ? Icons.check_circle_outline_rounded
+                  : Icons.date_range_rounded),
+          iconColor: iconColor,
           title: label,
-          trailing: isSelected
-              ? Icon(Icons.check_circle_rounded, color: accent, size: 20)
+          subtitle: subtitle,
+          trailing: (_isDeleteMode || statusBadge != null || isSelected)
+              ? trailing
               : null,
-          showChevron: !isSelected,
+          showChevron: !_isDeleteMode && !isSelected,
           onTap: () {
+            if (_isDeleteMode) {
+              setState(() {
+                if (_periodsToDelete.contains(periodStr)) {
+                  _periodsToDelete.remove(periodStr);
+                } else {
+                  _periodsToDelete.add(periodStr);
+                }
+              });
+              return;
+            }
             if (dt != null) {
-              setState(() => _selectedDate = DateTime(dt.year, dt.month, 1));
+              setState(() {
+                _selectedDate = DateTime(dt.year, dt.month, 1);
+                _error = null;
+              });
             }
           },
         );
@@ -1058,6 +1894,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                                 _selectedLocationName = 'Все дома';
                               });
                               Navigator.pop(ctx);
+                              _loadRecentPeriods();
                             },
                           ),
                           Divider(
@@ -1085,6 +1922,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                                         l['name'] ?? 'ID: ${l['id']}';
                                   });
                                   Navigator.pop(ctx);
+                                  _loadRecentPeriods();
                                 },
                               )),
                         ],

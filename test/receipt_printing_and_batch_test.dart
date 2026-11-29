@@ -16,6 +16,7 @@ import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/print_service.dart';
 import 'package:teploservice_flutter/services/receipt_pdf_generator.dart';
 import 'package:teploservice_flutter/utils/error_message_mapper.dart';
+import 'package:teploservice_flutter/utils/money_format.dart';
 import 'package:teploservice_flutter/utils/web_print.dart';
 
 class _ReceiptsMockAdapter implements HttpClientAdapter {
@@ -133,9 +134,11 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  test('ReceiptPdfGenerator generates valid PDF bytes for all 7 layouts and sectors', () async {
+  test('ReceiptPdfGenerator generates valid PDF bytes for all 7 layouts and sectors (including 8-month advance + overpayment)', () async {
     final fontBytes = File('assets/fonts/Roboto-Regular.ttf').readAsBytesSync();
+    final boldBytes = File('assets/fonts/Roboto-Bold.ttf').readAsBytesSync();
     final cyrillicFont = pw.Font.ttf(fontBytes.buffer.asByteData());
+    final cyrillicBold = pw.Font.ttf(boldBytes.buffer.asByteData());
     final data = _sampleReceipt();
     for (final layout in ReceiptPrintLayout.values) {
       for (var sector = 1; sector <= layout.maxSectors; sector++) {
@@ -145,14 +148,126 @@ void main() {
           sector: sector,
           cutLines: true,
           overrideFont: cyrillicFont,
+          overrideBoldFont: cyrillicBold,
         );
         expect(bytes.length, greaterThan(400), reason: '${layout.code} sector=$sector');
         expect(String.fromCharCodes(bytes.take(4)), '%PDF');
       }
     }
+
+    // Пользовательский кейс: 03.26..08.26 (долг) + 09.26..10.26 (авансом) + Переплата за Ноябрь 2026
+    final longAdvanceData = ReceiptDataModel(
+      docId: 99,
+      receiptScope: 'operation',
+      receiptNumber: 'Ч-99-1',
+      paymentDate: '2026-08-25',
+      cashierName: 'Иванова М.П.',
+      accountNumber: '236128В0020',
+      fio: 'Абдуллаев Магомед Расулович',
+      address: 'г. Махачкала, ул. Ленина, д. 10, кв. 4',
+      area: 62.5,
+      periodDate: '2026-08-01',
+      periodLabel: 'Август 2026',
+      services: const [
+        ReceiptServiceLine(
+          key: 'maintenance',
+          label: 'Содержание и ремонт',
+          debtStart: 5000.0,
+          charged: 1000.0,
+          paid: 8350.0,
+          debtEnd: -2350.0,
+        ),
+      ],
+      totalDebtStart: 5000.0,
+      totalPaid: 8350.0,
+      totalCharged: 1000.0,
+      totalDebt: 0.0,
+      overpayment: 2350.0,
+      paidMonthsBreakdown: const [
+        PaidMonthBreakdown(periodDate: '2026-03-01', periodLabel: 'Март 2026', shortLabel: 'Мар 2026', amount: 1000.0, status: 'closed'),
+        PaidMonthBreakdown(periodDate: '2026-04-01', periodLabel: 'Апрель 2026', shortLabel: 'Апр 2026', amount: 1000.0, status: 'closed'),
+        PaidMonthBreakdown(periodDate: '2026-05-01', periodLabel: 'Май 2026', shortLabel: 'Май 2026', amount: 1000.0, status: 'closed'),
+        PaidMonthBreakdown(periodDate: '2026-06-01', periodLabel: 'Июнь 2026', shortLabel: 'Июн 2026', amount: 1000.0, status: 'closed'),
+        PaidMonthBreakdown(periodDate: '2026-07-01', periodLabel: 'Июль 2026', shortLabel: 'Июл 2026', amount: 1000.0, status: 'closed'),
+        PaidMonthBreakdown(periodDate: '2026-08-01', periodLabel: 'Август 2026', shortLabel: 'Авг 2026', amount: 1000.0, status: 'closed'),
+      ],
+      advanceBreakdown: const AdvanceBreakdown(
+        amount: 2350.0,
+        monthlyCharge: 1000.0,
+        fullMonthsCount: 2,
+        remainder: 350.0,
+        remainderPeriodDate: '2026-11-01',
+        remainderPeriodLabel: 'Ноябрь 2026',
+        remainderText: 'Переплата за Ноябрь 2026: 350,00 ₽',
+        targetPeriodDate: '2026-09-01',
+        targetPeriodLabel: 'Сентябрь 2026',
+        monthsLabel: 'Сентябрь, Октябрь 2026 и частично Ноябрь 2026',
+        coveredMonths: [
+          AdvanceCoveredMonth(periodDate: '2026-09-01', periodLabel: 'Сентябрь 2026', amount: 1000.0, isFull: true),
+          AdvanceCoveredMonth(periodDate: '2026-10-01', periodLabel: 'Октябрь 2026', amount: 1000.0, isFull: true),
+          AdvanceCoveredMonth(periodDate: '2026-11-01', periodLabel: 'Ноябрь 2026', amount: 350.0, isFull: false),
+        ],
+        text: 'Переплата за Сентябрь, Октябрь 2026 и частично Ноябрь 2026: 2 350,00 ₽',
+      ),
+      balanceAfterPayment: const BalanceAfterPayment(
+        debtBefore: 6000.0,
+        paidAmount: 8350.0,
+        balanceAfter: -2350.0,
+        status: 'overpaid',
+        label: 'Переплата (аванс) после оплаты: 2 350,00 ₽',
+      ),
+      paymentPeriodLines: const [],
+      recalcLines: const [],
+      debtPeriodLabel: '',
+      qrAmount: 0.0,
+      org: const {
+        'name': 'ТСН «ЗВЕЗДА ВОСТОКА»',
+        'inn': '0571012345',
+        'kpp': '057101001',
+        'bank_name': 'ПАО Сбербанк',
+        'bik': '044525225',
+        'account_number': '40703810100000012345',
+        'corr_account': '30101810400000000225',
+      },
+    );
+
+    final ppd = longAdvanceData.effectivePaymentPeriodDisplay;
+    expect(ppd, isNotNull);
+    expect(ppd!.header, 'Оплачено от 03.2026 по 10.2026 включительно');
+    expect(ppd.items.length, 8);
+    expect(ppd.items[0].displayLabel, 'Март');
+    expect(ppd.items[0].isAdvance, isFalse);
+    expect(ppd.items[6].displayLabel, 'Сентябрь');
+    expect(ppd.items[6].isAdvance, isTrue);
+    expect(ppd.items[7].displayLabel, 'Октябрь');
+    expect(ppd.items[7].isAdvance, isTrue);
+    expect(ppd.hasOverpayment, isTrue);
+    expect(ppd.overpaymentText, 'Переплата за Ноябрь 2026: 350,00 ₽');
+
+    // Все 5 стандартов × все 7 макетов генерируют валидный и реально различающийся PDF.
+    final a4HalfByStyle = <ReceiptDisplayStyle, int>{};
+    for (final style in ReceiptDisplayStyle.values) {
+      for (final layout in ReceiptPrintLayout.values) {
+        final bytes = await ReceiptPdfGenerator.generate(
+          data: longAdvanceData,
+          layout: layout,
+          style: style,
+          sector: 1,
+          cutLines: true,
+          overrideFont: cyrillicFont,
+          overrideBoldFont: cyrillicBold,
+        );
+        expect(bytes.length, greaterThan(400), reason: '${style.code} ${layout.code}');
+        expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+        if (layout == ReceiptPrintLayout.a4Half) {
+          a4HalfByStyle[style] = bytes.length;
+        }
+      }
+    }
+    expect(a4HalfByStyle.values.toSet().length, greaterThanOrEqualTo(4));
   });
 
-  testWidgets('CashierReceiptDialog shows paid months, advance breakdown, 7 layouts & sector selector',
+  testWidgets('CashierReceiptDialog shows paid months, advance breakdown, 5 styles, 7 layouts & sector selector',
       (tester) async {
     tester.view.physicalSize = const Size(1200, 860);
     tester.view.devicePixelRatio = 1.0;
@@ -170,13 +285,51 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    // Видны оплаченные месяцы, переплата/аванс и итоговое сальдо.
+    // Видны «Период оплаты» (с полным годом), оплаченные месяцы, полные подписи без сокращений.
     expect(find.byKey(const Key('receipt_breakdown_card')), findsOneWidget);
-    expect(find.textContaining('Сентябрь 2026: 1 200,00 ₽'), findsOneWidget);
+    expect(find.textContaining('Период оплаты: Оплачено от 09.2026 по 10.2026 включительно'), findsOneWidget);
+    expect(find.textContaining('Долг на начало:'), findsWidgets);
+    expect(find.textContaining('Начислено:'), findsWidgets);
+    expect(find.textContaining('• Сентябрь'), findsOneWidget);
+    expect(find.textContaining('1 200,00 ₽'), findsWidgets);
     expect(find.byKey(const Key('receipt_advance_box')), findsOneWidget);
+    expect(find.textContaining('Переплата за Ноябрь 2026: 500,00 ₽'), findsWidgets);
     expect(find.byKey(const Key('receipt_balance_after_text')), findsOneWidget);
 
-    // Все 7 шаблонов присутствуют.
+    // По умолчанию выбран Подробный — виден бейдж «По умолчанию».
+    expect(find.byKey(const Key('receipt_style_is_default_badge')), findsOneWidget);
+
+    // Все 5 стандартов отображения присутствуют и переключают живое WYSIWYG-превью.
+    for (final style in ReceiptDisplayStyle.values) {
+      final chip = find.byKey(Key('receipt_style_${style.code}'));
+      expect(chip, findsOneWidget);
+      await tester.ensureVisible(chip);
+      await tester.pumpAndSettle();
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+      expect(find.byKey(Key('preview_style_${style.code}')), findsOneWidget);
+    }
+    // Пока не нажали «По умолчанию», сохранённый стандарт остаётся detailed, а кнопка доступна.
+    expect(find.byKey(const Key('receipt_style_set_default_btn')), findsOneWidget);
+    final beforeDefault = await PrintService(isWebOverride: true).loadPreferences();
+    expect(beforeDefault.receiptStyle, ReceiptDisplayStyle.detailed);
+
+    // Нажимаем «По умолчанию» для kkt54 -> сохраняется в SharedPreferences и бейдж активен.
+    final setDefBtn = find.byKey(const Key('receipt_style_set_default_btn'));
+    await tester.ensureVisible(setDefBtn);
+    await tester.tap(setDefBtn);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('receipt_style_is_default_badge')), findsOneWidget);
+    final savedPrefs = await PrintService(isWebOverride: true).loadPreferences();
+    expect(savedPrefs.receiptStyle, ReceiptDisplayStyle.kkt54);
+
+    // Возвращаем Подробный (и делаем его по умолчанию обратно) + проверяем все 7 форматов печати.
+    final detChip = find.byKey(const Key('receipt_style_detailed'));
+    await tester.ensureVisible(detChip);
+    await tester.tap(detChip);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('receipt_style_set_default_btn')));
+    await tester.pumpAndSettle();
     for (final layout in ReceiptPrintLayout.values) {
       expect(find.byKey(Key('receipt_layout_${layout.code}')), findsOneWidget);
     }
@@ -719,5 +872,146 @@ void main() {
       expect(find.byKey(const Key('receipt_cashier_name_field')), findsOneWidget);
       expect(find.byKey(const Key('receipt_layout_a4_quarter')), findsOneWidget);
     });
+
+    testWidgets(
+      '13-month payment shows ALL 3 services & ALL 13 months without truncation, full Russian labels, and remembers default style across openings',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final paidMonths = <PaidMonthBreakdown>[
+          for (var m = 1; m <= 11; m++)
+            PaidMonthBreakdown(
+              periodDate: '2026-${m.toString().padLeft(2, '0')}-01',
+              periodLabel: '${monthsRu[m]} 2026',
+              shortLabel: '${monthsRu[m].substring(0, 3)} 2026',
+              amount: 1479.0,
+              status: 'closed',
+            ),
+        ];
+        final data13 = ReceiptDataModel(
+          docId: 381598,
+          receiptScope: 'operation',
+          receiptNumber: 'Ч-381598-597788',
+          paymentDate: '2026-11-29',
+          cashierName: 'Магомедова Р.Д.',
+          accountNumber: '10232169000010',
+          fio: 'Не указано',
+          address: 'г. Махачкала, ул. Мирзабекова, д. 169, кв. 1',
+          periodDate: '2026-11-01',
+          periodLabel: 'Ноябрь 2026',
+          services: const [
+            ReceiptServiceLine(key: 'heating', label: 'Отопление', debtStart: 4930, charged: 493, paid: 6666.66, debtEnd: -1243.66),
+            ReceiptServiceLine(key: 'hot_water', label: 'Горячая вода', debtStart: 4930, charged: 493, paid: 6666.67, debtEnd: -1243.67),
+            ReceiptServiceLine(key: 'maintenance', label: 'Техобслуживание', debtStart: 4930, charged: 493, paid: 6666.67, debtEnd: -1243.67),
+          ],
+          totalDebtStart: 14790.0,
+          totalPaid: 20000.0,
+          totalCharged: 1479.0,
+          totalDebt: 0.0,
+          overpayment: 3731.0,
+          paidMonthsBreakdown: paidMonths,
+          advanceBreakdown: const AdvanceBreakdown(
+            amount: 3731.0,
+            monthlyCharge: 1479.0,
+            fullMonthsCount: 2,
+            remainder: 773.0,
+            remainderPeriodDate: '2027-02-01',
+            remainderPeriodLabel: 'Февраль 2027',
+            remainderText: 'Переплата за Февраль 2027: 773,00 ₽',
+            targetPeriodDate: '2026-12-01',
+            targetPeriodLabel: 'Декабрь 2026',
+            monthsLabel: 'Декабрь 2026, Январь 2027 и частично Февраль 2027',
+            coveredMonths: [
+              AdvanceCoveredMonth(periodDate: '2026-12-01', periodLabel: 'Декабрь 2026', amount: 1479.0, isFull: true),
+              AdvanceCoveredMonth(periodDate: '2027-01-01', periodLabel: 'Январь 2027', amount: 1479.0, isFull: true),
+              AdvanceCoveredMonth(periodDate: '2027-02-01', periodLabel: 'Февраль 2027', amount: 773.0, isFull: false),
+            ],
+            text: 'Переплата за Декабрь 2026, Январь 2027 и частично Февраль 2027: 3 731,00 ₽',
+          ),
+          paymentPeriodLines: const [],
+          recalcLines: const [],
+          debtPeriodLabel: '',
+          qrAmount: 0.0,
+          org: const {'name': 'АО Единый оператор', 'inn': '0571012345'},
+        );
+
+        // Проверяем генерацию PDF для всех 5 стандартов × 7 форматов (13 месяцев без ошибок/переполнения).
+        final fontBytes = File('assets/fonts/Roboto-Regular.ttf').readAsBytesSync();
+        final boldBytes = File('assets/fonts/Roboto-Bold.ttf').readAsBytesSync();
+        final cyrFont = pw.Font.ttf(fontBytes.buffer.asByteData());
+        final cyrBold = pw.Font.ttf(boldBytes.buffer.asByteData());
+        for (final st in ReceiptDisplayStyle.values) {
+          for (final lay in ReceiptPrintLayout.values) {
+            final pdf = await ReceiptPdfGenerator.generate(
+              data: data13,
+              layout: lay,
+              style: st,
+              overrideFont: cyrFont,
+              overrideBoldFont: cyrBold,
+            );
+            expect(String.fromCharCodes(pdf.take(4)), '%PDF', reason: '${st.code}/${lay.code}');
+          }
+        }
+
+        await tester.pumpWidget(ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: CashierReceiptDialog(docId: 381598, preloadedData: data13),
+            ),
+          ),
+        ));
+        await tester.pumpAndSettle();
+
+        // В «Подробном» видна полная таблица всех 3 услуг (Услуга / Долг на начало / Начислено / Оплачено / Итого) и все 13 месяцев!
+        expect(find.byKey(const Key('preview_services_table')), findsOneWidget);
+        expect(find.text('Отопление'), findsWidgets);
+        expect(find.text('Горячая вода'), findsWidgets);
+        expect(find.text('Техобслуживание'), findsWidgets);
+        expect(find.text('ИТОГО'), findsOneWidget);
+        expect(find.text('ОПЛАЧЕНО · ДОЛГА НЕТ'), findsOneWidget);
+        expect(find.textContaining('Долг на начало'), findsWidgets);
+        expect(find.textContaining('Начислено'), findsWidgets);
+        expect(find.textContaining('…и ещё'), findsNothing);
+        expect(find.textContaining('Январь 2026'), findsWidgets);
+        expect(find.textContaining('Январь 2027'), findsWidgets);
+
+        // В Кассовом (54-ФЗ) видны ВСЕ 3 услуги (включая 3. Техобслуживание) и ВСЕ 13 месяцев!
+        final kktChip = find.byKey(const Key('receipt_style_kkt54'));
+        await tester.ensureVisible(kktChip);
+        await tester.pumpAndSettle();
+        await tester.tap(kktChip);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('1. Отопление'), findsOneWidget);
+        expect(find.textContaining('2. Горячая вода'), findsOneWidget);
+        expect(find.textContaining('3. Техобслуживание'), findsOneWidget);
+        expect(find.textContaining('…и ещё'), findsNothing);
+        expect(find.textContaining('Январь 2027'), findsWidgets);
+
+        // Ставим Кассовый (54-ФЗ) по умолчанию -> переоткрытие диалога сразу открывает его!
+        final setDefBtn = find.byKey(const Key('receipt_style_set_default_btn'));
+        await tester.ensureVisible(setDefBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(setDefBtn);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('receipt_style_is_default_badge')), findsOneWidget);
+
+        await tester.pumpWidget(ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: CashierReceiptDialog(
+                key: const Key('reopened_dialog'),
+                docId: 381598,
+                preloadedData: data13,
+              ),
+            ),
+          ),
+        ));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('preview_style_kkt54')), findsOneWidget);
+        expect(find.byKey(const Key('receipt_style_is_default_badge')), findsOneWidget);
+      },
+    );
   });
 }

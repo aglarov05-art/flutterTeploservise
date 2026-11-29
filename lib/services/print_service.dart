@@ -95,11 +95,72 @@ enum ReceiptPrintLayout {
   }
 }
 
+/// 5 стандартов содержания и оформления чека / квитанции (выбор кассира / пользователя).
+enum ReceiptDisplayStyle {
+  detailed(
+    code: 'detailed',
+    label: 'Подробный',
+    shortLabel: 'Подробный',
+    subtitle: 'Таблица услуг, помесячная расшифровка периода, аванс, переплата и реквизиты',
+    standardRef: 'Стандарт УК',
+  ),
+  compact(
+    code: 'compact',
+    label: 'Компактный',
+    shortLabel: 'Компактный',
+    subtitle: 'Экономный вид: сводка сальдо и диапазон периода (от 01.2026 по 01.2027) без лишних строк',
+    standardRef: 'Эконом',
+  ),
+  epd43(
+    code: 'epd43',
+    label: 'ЕПД 43/пр',
+    shortLabel: 'ЕПД 43/пр',
+    subtitle: 'Официальная структура платёжного документа по Приказу Минстроя РФ № 43/пр (разделы 1–3)',
+    standardRef: 'Минстрой № 43/пр',
+  ),
+  pd4(
+    code: 'pd4',
+    label: 'ПД-4 (Банк)',
+    shortLabel: 'ПД-4',
+    subtitle: 'Банковская форма ПД-4: Извещение / Квитанция, реквизиты получателя, ГОСТ QR и подпись',
+    standardRef: 'Форма ПД-4 · ГОСТ',
+  ),
+  kkt54(
+    code: 'kkt54',
+    label: 'Кассовый (54-ФЗ)',
+    shortLabel: '54-ФЗ',
+    subtitle: 'Чек-ордер ПРИХОД с позициями услуг, «Без НДС», периодом оплаты и чековыми разделителями',
+    standardRef: '54-ФЗ / БСО',
+  );
+
+  final String code;
+  final String label;
+  final String shortLabel;
+  final String subtitle;
+  final String standardRef;
+
+  const ReceiptDisplayStyle({
+    required this.code,
+    required this.label,
+    required this.shortLabel,
+    required this.subtitle,
+    required this.standardRef,
+  });
+
+  static ReceiptDisplayStyle fromCode(String? code) {
+    for (final v in values) {
+      if (v.code == code) return v;
+    }
+    return ReceiptDisplayStyle.detailed;
+  }
+}
+
 /// Сохранённые настройки печати (SharedPreferences).
 class PrintPreferences {
   final String? defaultPrinterUrl;
   final String? defaultPrinterName;
   final ReceiptPrintLayout receiptLayout;
+  final ReceiptDisplayStyle receiptStyle;
   final int receiptSector;
   final bool autoAdvanceSector;
   final bool cutLines;
@@ -111,6 +172,7 @@ class PrintPreferences {
     this.defaultPrinterUrl,
     this.defaultPrinterName,
     this.receiptLayout = ReceiptPrintLayout.a4Quarter,
+    this.receiptStyle = ReceiptDisplayStyle.detailed,
     this.receiptSector = 1,
     this.autoAdvanceSector = true,
     this.cutLines = true,
@@ -124,6 +186,7 @@ class PrintPreferences {
     String? defaultPrinterName,
     bool clearPrinter = false,
     ReceiptPrintLayout? receiptLayout,
+    ReceiptDisplayStyle? receiptStyle,
     int? receiptSector,
     bool? autoAdvanceSector,
     bool? cutLines,
@@ -138,6 +201,7 @@ class PrintPreferences {
       defaultPrinterName:
           clearPrinter ? null : (defaultPrinterName ?? this.defaultPrinterName),
       receiptLayout: receiptLayout ?? this.receiptLayout,
+      receiptStyle: receiptStyle ?? this.receiptStyle,
       receiptSector: receiptSector ?? this.receiptSector,
       autoAdvanceSector: autoAdvanceSector ?? this.autoAdvanceSector,
       cutLines: cutLines ?? this.cutLines,
@@ -235,6 +299,7 @@ class PrintService {
   static const _kPrinterUrl = 'print_default_printer_url_v1';
   static const _kPrinterName = 'print_default_printer_name_v1';
   static const _kReceiptLayout = 'print_receipt_layout_v1';
+  static const _kReceiptStyle = 'print_receipt_style_v1';
   static const _kReceiptSector = 'print_receipt_sector_v1';
   static const _kAutoAdvance = 'print_receipt_auto_advance_v1';
   static const _kCutLines = 'print_cut_lines_v1';
@@ -346,6 +411,7 @@ class PrintService {
     try {
       final prefs = await SharedPreferences.getInstance();
       final layout = ReceiptPrintLayout.fromCode(prefs.getString(_kReceiptLayout));
+      final style = ReceiptDisplayStyle.fromCode(prefs.getString(_kReceiptStyle));
       final rawSector = prefs.getInt(_kReceiptSector) ?? 1;
       final clampedSector = rawSector.clamp(1, layout.maxSectors);
       final rawPerPage = prefs.getInt(_kBatchPerPage) ?? 4;
@@ -356,6 +422,7 @@ class PrintService {
         defaultPrinterUrl: prefs.getString(_kPrinterUrl),
         defaultPrinterName: prefs.getString(_kPrinterName),
         receiptLayout: layout,
+        receiptStyle: style,
         receiptSector: clampedSector,
         autoAdvanceSector: prefs.getBool(_kAutoAdvance) ?? true,
         cutLines: prefs.getBool(_kCutLines) ?? true,
@@ -392,6 +459,7 @@ class PrintService {
         await prefs.remove(_kReceiptCashierName);
       }
       await prefs.setString(_kReceiptLayout, value.receiptLayout.code);
+      await prefs.setString(_kReceiptStyle, value.receiptStyle.code);
       await prefs.setInt(
         _kReceiptSector,
         value.receiptSector.clamp(1, value.receiptLayout.maxSectors),

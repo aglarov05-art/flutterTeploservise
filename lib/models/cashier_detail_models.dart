@@ -1055,6 +1055,9 @@ class AdvanceBreakdown {
   final double monthlyCharge;
   final int fullMonthsCount;
   final double remainder;
+  final String? remainderPeriodDate;
+  final String? remainderPeriodLabel;
+  final String? remainderText;
   final String? targetPeriodDate;
   final String? targetPeriodLabel;
   final String? monthsLabel;
@@ -1066,6 +1069,9 @@ class AdvanceBreakdown {
     this.monthlyCharge = 0.0,
     this.fullMonthsCount = 0,
     this.remainder = 0.0,
+    this.remainderPeriodDate,
+    this.remainderPeriodLabel,
+    this.remainderText,
     this.targetPeriodDate,
     this.targetPeriodLabel,
     this.monthsLabel,
@@ -1078,6 +1084,9 @@ class AdvanceBreakdown {
         monthlyCharge: _toDouble(j['monthly_charge']),
         fullMonthsCount: _toInt(j['full_months_count']),
         remainder: _toDouble(j['remainder']),
+        remainderPeriodDate: j['remainder_period_date']?.toString(),
+        remainderPeriodLabel: j['remainder_period_label']?.toString(),
+        remainderText: j['remainder_text']?.toString(),
         targetPeriodDate: j['target_period_date']?.toString(),
         targetPeriodLabel: j['target_period_label']?.toString(),
         monthsLabel: j['months_label']?.toString(),
@@ -1087,6 +1096,315 @@ class AdvanceBreakdown {
             .toList(),
         text: (j['text'] ?? '').toString(),
       );
+}
+
+class PaymentPeriodDisplayItem {
+  final String? periodDate;
+  final String periodLabel;
+  final String displayLabel;
+  final String shortLabel;
+  final double amount;
+  final String status; // prior | closed | partial | advance
+  final bool isAdvance;
+  final double remaining;
+  final String note;
+
+  const PaymentPeriodDisplayItem({
+    this.periodDate,
+    required this.periodLabel,
+    required this.displayLabel,
+    required this.shortLabel,
+    required this.amount,
+    required this.status,
+    this.isAdvance = false,
+    this.remaining = 0.0,
+    this.note = '',
+  });
+
+  factory PaymentPeriodDisplayItem.fromJson(Map<String, dynamic> j) {
+    final pLbl = (j['period_label'] ?? '—').toString();
+    final st = (j['status'] ?? 'closed').toString();
+    return PaymentPeriodDisplayItem(
+      periodDate: j['period_date']?.toString(),
+      periodLabel: pLbl,
+      displayLabel: (j['display_label'] ?? pLbl).toString(),
+      shortLabel: (j['short_label'] ?? pLbl).toString(),
+      amount: _toDouble(j['amount']),
+      status: st,
+      isAdvance: j['is_advance'] == true || st == 'advance',
+      remaining: _toDouble(j['remaining']),
+      note: (j['note'] ?? '').toString(),
+    );
+  }
+}
+
+class PaymentPeriodDisplay {
+  final String header;
+  final String? fromShort;
+  final String? toShort;
+  final bool allSameYear;
+  final List<PaymentPeriodDisplayItem> items;
+  final String? overpaymentPeriodDate;
+  final String? overpaymentPeriodLabel;
+  final double overpaymentAmount;
+  final String? overpaymentText;
+
+  const PaymentPeriodDisplay({
+    required this.header,
+    this.fromShort,
+    this.toShort,
+    this.allSameYear = false,
+    required this.items,
+    this.overpaymentPeriodDate,
+    this.overpaymentPeriodLabel,
+    this.overpaymentAmount = 0.0,
+    this.overpaymentText,
+  });
+
+  bool get hasOverpayment =>
+      overpaymentAmount >= 0.01 &&
+      overpaymentText != null &&
+      overpaymentText!.isNotEmpty;
+
+  factory PaymentPeriodDisplay.fromJson(Map<String, dynamic> j) =>
+      PaymentPeriodDisplay(
+        header: (j['header'] ?? '').toString(),
+        fromShort: j['from_short']?.toString(),
+        toShort: j['to_short']?.toString(),
+        allSameYear: j['all_same_year'] == true,
+        items: ((j['items'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => PaymentPeriodDisplayItem.fromJson(
+                  Map<String, dynamic>.from(e),
+                ))
+            .toList(),
+        overpaymentPeriodDate: j['overpayment_period_date']?.toString(),
+        overpaymentPeriodLabel: j['overpayment_period_label']?.toString(),
+        overpaymentAmount: _toDouble(j['overpayment_amount']),
+        overpaymentText: j['overpayment_text']?.toString(),
+      );
+
+  /// Fallback-построитель (для офлайн-чеков, тестов и старых сборок сервера).
+  static PaymentPeriodDisplay? fromFallback({
+    required List<PaidMonthBreakdown> paidMonths,
+    required AdvanceBreakdown? advance,
+    required double totalPaid,
+  }) {
+    String mmYy(DateTime d) =>
+        '${d.month.toString().padLeft(2, '0')}.${d.year.toString().padLeft(4, '0')}';
+
+    DateTime? parseIso(String? raw) {
+      if (raw == null || raw.isEmpty) return null;
+      final dt = DateTime.tryParse(raw.length >= 10 ? raw.substring(0, 10) : raw);
+      return dt != null ? DateTime(dt.year, dt.month, 1) : null;
+    }
+
+    DateTime nextMonth(DateTime d) => DateTime(d.year, d.month + 1, 1);
+
+    final rawItems = <({
+      String? periodDate,
+      String periodLabel,
+      String monthName,
+      String shortLabel,
+      int? year,
+      double amount,
+      String status,
+      bool isAdvance,
+      double remaining,
+      String note,
+    })>[];
+    final seenDates = <String>{};
+
+    for (final m in paidMonths) {
+      if (m.amount < 0.005) continue;
+      final dt = parseIso(m.periodDate);
+      if (m.periodDate != null) seenDates.add(m.periodDate!);
+      final isAdv = m.status == 'advance';
+      rawItems.add((
+        periodDate: m.periodDate,
+        periodLabel: m.periodLabel,
+        monthName: dt != null ? monthsRu[dt.month] : m.periodLabel,
+        shortLabel: m.shortLabel,
+        year: dt?.year,
+        amount: m.amount,
+        status: m.status,
+        isAdvance: isAdv,
+        remaining: m.remaining,
+        note: m.status == 'partial' && m.remaining >= 0.005
+            ? 'частично, ост. ${formatRub(m.remaining)}'
+            : (isAdv ? 'авансом' : ''),
+      ));
+    }
+
+    if (advance != null) {
+      for (final cm in advance.coveredMonths) {
+        if (!cm.isFull || cm.amount < 0.005) continue;
+        if (cm.periodDate != null && seenDates.contains(cm.periodDate!)) {
+          continue;
+        }
+        final dt = parseIso(cm.periodDate);
+        if (cm.periodDate != null) seenDates.add(cm.periodDate!);
+        rawItems.add((
+          periodDate: cm.periodDate,
+          periodLabel: cm.periodLabel,
+          monthName: dt != null ? monthsRu[dt.month] : cm.periodLabel,
+          shortLabel: formatShortPeriodRu(cm.periodDate),
+          year: dt?.year,
+          amount: cm.amount,
+          status: 'advance',
+          isAdvance: true,
+          remaining: 0.0,
+          note: 'авансом',
+        ));
+      }
+    }
+
+    rawItems.sort((a, b) {
+      final pa = a.status == 'prior' ? 0 : 1;
+      final pb = b.status == 'prior' ? 0 : 1;
+      if (pa != pb) return pa.compareTo(pb);
+      return (a.periodDate ?? '').compareTo(b.periodDate ?? '');
+    });
+
+    final years = {for (final x in rawItems) if (x.year != null) x.year!};
+    final datedCount = rawItems.where((x) => x.year != null).length;
+    final useShortMonth = years.length == 1 && datedCount >= 2;
+
+    final items = [
+      for (final x in rawItems)
+        PaymentPeriodDisplayItem(
+          periodDate: x.periodDate,
+          periodLabel: x.periodLabel,
+          displayLabel: x.status == 'prior'
+              ? 'Входящая задолженность'
+              : (useShortMonth && x.year != null ? x.monthName : x.periodLabel),
+          shortLabel: x.shortLabel,
+          amount: x.amount,
+          status: x.status,
+          isAdvance: x.isAdvance,
+          remaining: x.remaining,
+          note: x.note,
+        ),
+    ];
+
+    final fullDates = <DateTime>[];
+    for (final x in rawItems) {
+      if (x.status != 'closed' && x.status != 'advance') continue;
+      final d = parseIso(x.periodDate);
+      if (d != null && !fullDates.contains(d)) fullDates.add(d);
+    }
+    fullDates.sort();
+
+    final runs = <(DateTime, DateTime)>[];
+    for (final d in fullDates) {
+      if (runs.isEmpty) {
+        runs.add((d, d));
+      } else {
+        final prev = runs.last;
+        if (nextMonth(prev.$2) == d) {
+          runs[runs.length - 1] = (prev.$1, d);
+        } else {
+          runs.add((d, d));
+        }
+      }
+    }
+
+    final partialDates = <DateTime>[
+      for (final x in rawItems)
+        if (x.status == 'partial' && parseIso(x.periodDate) != null)
+          parseIso(x.periodDate)!,
+    ];
+    final hasPrior = rawItems.any((x) => x.status == 'prior');
+    final allAdvance = rawItems.isNotEmpty && rawItems.every((x) => x.isAdvance);
+    final isAdvOnlyStmt = totalPaid < 0.005 && allAdvance;
+
+    var header = '';
+    if (runs.length == 1) {
+      final (s, e) = runs.first;
+      if (s == e) {
+        final prefix = isAdvOnlyStmt ? 'Оплачено авансом за' : 'Оплачено за';
+        final sfx = (allAdvance && !isAdvOnlyStmt) ? ', авансом' : '';
+        header = '$prefix ${monthsRu[s.month]} ${s.year} (${mmYy(s)}$sfx)';
+      } else {
+        final prefix = isAdvOnlyStmt ? 'Оплачено авансом' : 'Оплачено';
+        final sfx = (allAdvance && !isAdvOnlyStmt) ? ' (авансом)' : '';
+        header = '$prefix от ${mmYy(s)} по ${mmYy(e)} включительно$sfx';
+      }
+    } else if (runs.length > 1) {
+      final parts = [
+        for (final (s, e) in runs)
+          s == e ? mmYy(s) : 'от ${mmYy(s)} по ${mmYy(e)} включительно',
+      ];
+      final prefix = isAdvOnlyStmt ? 'Оплачено авансом:' : 'Оплачено:';
+      header = '$prefix ${parts.join(', ')}';
+    } else if (partialDates.isNotEmpty) {
+      final p0 = partialDates.first;
+      header = partialDates.length == 1
+          ? 'Частичная оплата за ${monthsRu[p0.month]} ${p0.year} (${mmYy(p0)})'
+          : 'Частичная оплата: ${partialDates.map(mmYy).join(', ')}';
+    } else if (hasPrior) {
+      header = 'Погашение входящей задолженности';
+    }
+
+    if (header.isNotEmpty && fullDates.isNotEmpty && partialDates.isNotEmpty) {
+      header = '$header, частично ${partialDates.map(mmYy).join(', ')}';
+    }
+    if (header.isNotEmpty && fullDates.isNotEmpty && hasPrior) {
+      header = '$header (+ входящий долг)';
+    }
+
+    var overpayAmt = 0.0;
+    String? overpayDate;
+    String? overpayLabel;
+    String? overpayText;
+    if (advance != null) {
+      final remVal = _round2(advance.remainder);
+      if (remVal >= 0.01) {
+        overpayAmt = remVal;
+        overpayDate = advance.remainderPeriodDate ?? advance.targetPeriodDate;
+        overpayLabel = advance.remainderPeriodLabel;
+        if (overpayLabel == null || overpayLabel.isEmpty) {
+          final partialCm = advance.coveredMonths.where((c) => !c.isFull).toList();
+          if (partialCm.isNotEmpty) {
+            overpayLabel = partialCm.first.periodLabel;
+            overpayDate ??= partialCm.first.periodDate;
+          } else {
+            overpayLabel = advance.targetPeriodLabel;
+          }
+        }
+        overpayText = (advance.remainderText != null && advance.remainderText!.isNotEmpty)
+            ? advance.remainderText
+            : ((overpayLabel != null && overpayLabel.isNotEmpty)
+                ? 'Переплата за $overpayLabel: ${formatRub(remVal)}'
+                : 'Переплата (аванс): ${formatRub(remVal)}');
+      } else if (advance.fullMonthsCount == 0 && advance.amount >= 0.01) {
+        overpayAmt = advance.amount;
+        overpayDate = advance.targetPeriodDate;
+        overpayLabel = advance.targetPeriodLabel;
+        overpayText = (advance.remainderText != null && advance.remainderText!.isNotEmpty)
+            ? advance.remainderText
+            : ((overpayLabel != null && overpayLabel.isNotEmpty)
+                ? 'Переплата за $overpayLabel: ${formatRub(overpayAmt)}'
+                : advance.text);
+      }
+    }
+
+    if (items.isEmpty && (overpayText == null || overpayText.isEmpty)) {
+      return null;
+    }
+
+    return PaymentPeriodDisplay(
+      header: header,
+      fromShort: fullDates.isNotEmpty ? mmYy(fullDates.first) : null,
+      toShort: fullDates.isNotEmpty ? mmYy(fullDates.last) : null,
+      allSameYear: useShortMonth,
+      items: items,
+      overpaymentPeriodDate: overpayDate,
+      overpaymentPeriodLabel: overpayLabel,
+      overpaymentAmount: overpayAmt,
+      overpaymentText: overpayText,
+    );
+  }
 }
 
 String _formatAdvanceMonthsLabelRu(List<DateTime> months) {
@@ -1185,11 +1503,24 @@ AdvanceBreakdown _buildLocalAdvanceBreakdown(
       text = 'Переплата в счёт $nxtLabel (частично): ${formatRub(amt)}';
     }
 
+    final remIso = partialDate != null
+        ? '${partialDate.year.toString().padLeft(4, '0')}-${partialDate.month.toString().padLeft(2, '0')}-01'
+        : null;
+    final remLabel = partialDate != null
+        ? '${monthsRu[partialDate.month]} ${partialDate.year}'
+        : null;
+    final remText = (remainder >= 0.01 && remLabel != null)
+        ? 'Переплата за $remLabel: ${formatRub(remainder)}'
+        : null;
+
     return AdvanceBreakdown(
       amount: amt,
       monthlyCharge: charge,
       fullMonthsCount: fullCount,
       remainder: remainder,
+      remainderPeriodDate: remIso,
+      remainderPeriodLabel: remLabel,
+      remainderText: remText,
       targetPeriodDate: nxtIso,
       targetPeriodLabel: nxtLabel,
       monthsLabel: monthsLabel,
@@ -1203,6 +1534,11 @@ AdvanceBreakdown _buildLocalAdvanceBreakdown(
     monthlyCharge: charge,
     fullMonthsCount: 0,
     remainder: amt,
+    remainderPeriodDate: nxtIso.isNotEmpty ? nxtIso : null,
+    remainderPeriodLabel: nxtLabel,
+    remainderText: nxtLabel != null
+        ? 'Переплата за $nxtLabel: ${formatRub(amt)}'
+        : 'Переплата (аванс): ${formatRub(amt)}',
     targetPeriodDate: nxtIso,
     targetPeriodLabel: nxtLabel ?? 'будущие периоды',
     monthsLabel: nxtLabel,
@@ -1325,6 +1661,7 @@ class ReceiptDataModel {
   final double penaltiesTotal;
   final List<PaidMonthBreakdown> paidMonthsBreakdown;
   final AdvanceBreakdown? advanceBreakdown;
+  final PaymentPeriodDisplay? paymentPeriodDisplay;
   final BalanceAfterPayment? balanceAfterPayment;
   final List<Map<String, String>> paymentPeriodLines;
   final List<Map<String, String>> recalcLines;
@@ -1336,6 +1673,7 @@ class ReceiptDataModel {
   final String? qrError;
   final Map<String, String> org;
   final bool isOfflinePending;
+  final bool targetedPayment;
 
   const ReceiptDataModel({
     required this.docId,
@@ -1360,6 +1698,7 @@ class ReceiptDataModel {
     this.penaltiesTotal = 0.0,
     required this.paidMonthsBreakdown,
     this.advanceBreakdown,
+    this.paymentPeriodDisplay,
     this.balanceAfterPayment,
     required this.paymentPeriodLines,
     required this.recalcLines,
@@ -1371,6 +1710,7 @@ class ReceiptDataModel {
     this.qrError,
     required this.org,
     this.isOfflinePending = false,
+    this.targetedPayment = false,
   });
 
   factory ReceiptDataModel.fromJson(
@@ -1413,6 +1753,11 @@ class ReceiptDataModel {
               Map<String, dynamic>.from(j['advance_breakdown'] as Map),
             )
           : null,
+      paymentPeriodDisplay: j['payment_period_display'] is Map
+          ? PaymentPeriodDisplay.fromJson(
+              Map<String, dynamic>.from(j['payment_period_display'] as Map),
+            )
+          : null,
       balanceAfterPayment: j['balance_after_payment'] is Map
           ? BalanceAfterPayment.fromJson(
               Map<String, dynamic>.from(j['balance_after_payment'] as Map),
@@ -1443,6 +1788,7 @@ class ReceiptDataModel {
       qrError: j['qr_error']?.toString(),
       org: orgRaw.map((k, v) => MapEntry(k, (v ?? '').toString())),
       isOfflinePending: isOfflinePending || j['is_offline_pending'] == true,
+      targetedPayment: j['targeted_payment'] == true,
     );
   }
 
@@ -1612,6 +1958,11 @@ class ReceiptDataModel {
       penaltiesTotal: details.penaltiesSummary.total,
       paidMonthsBreakdown: paidMonths,
       advanceBreakdown: adv,
+      paymentPeriodDisplay: PaymentPeriodDisplay.fromFallback(
+        paidMonths: paidMonths,
+        advance: adv,
+        totalPaid: totalPaid,
+      ),
       balanceAfterPayment: balanceAfter,
       paymentPeriodLines: const [],
       recalcLines: const [],
@@ -1625,6 +1976,15 @@ class ReceiptDataModel {
       isOfflinePending: isOfflinePending,
     );
   }
+
+  /// Единый блок «Период оплаты» + «Переплата за <Месяц>» (с сервера или fallback).
+  PaymentPeriodDisplay? get effectivePaymentPeriodDisplay =>
+      paymentPeriodDisplay ??
+      PaymentPeriodDisplay.fromFallback(
+        paidMonths: paidMonthsBreakdown,
+        advance: advanceBreakdown,
+        totalPaid: totalPaid,
+      );
 
   /// Возвращает копию с переопределённым ФИО кассира (null / пустая строка скрывают строку).
   ReceiptDataModel copyWithCashierName(String? nextCashierName) {
@@ -1652,6 +2012,7 @@ class ReceiptDataModel {
       penaltiesTotal: penaltiesTotal,
       paidMonthsBreakdown: paidMonthsBreakdown,
       advanceBreakdown: advanceBreakdown,
+      paymentPeriodDisplay: paymentPeriodDisplay,
       balanceAfterPayment: balanceAfterPayment,
       paymentPeriodLines: paymentPeriodLines,
       recalcLines: recalcLines,
@@ -1663,6 +2024,7 @@ class ReceiptDataModel {
       qrError: qrError,
       org: org,
       isOfflinePending: isOfflinePending,
+      targetedPayment: targetedPayment,
     );
   }
 }

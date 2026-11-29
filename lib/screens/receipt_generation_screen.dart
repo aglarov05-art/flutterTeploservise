@@ -1167,6 +1167,28 @@ class _ReceiptGenerationScreenState
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: fs - 0.8, color: Colors.black54),
                   ),
+                ] else if (_selectedTemplate == 'epd43') ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                    color: const Color(0xFFEEF4FB),
+                    child: Text(
+                      'ЕПД · Минстрой РФ № 43/пр (разделы 1–2)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: fs - 0.6,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF1D4ED8),
+                      ),
+                    ),
+                  ),
+                  for (final s in svcs.take(micro ? 2 : (compact ? 4 : 7)))
+                    Text(
+                      '${s['label']}: ${formatMoneyNumber((s['debt_end'] as num?) ?? 0)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: fs - 0.6),
+                    ),
                 ] else if (_selectedTemplate == 'compact') ...[
                   Text(
                     'Сводка сальдо (без таблицы услуг)',
@@ -1186,10 +1208,24 @@ class _ReceiptGenerationScreenState
                 const Spacer(),
                 Text(
                   overpay >= 0.005
-                      ? ((item['advance_breakdown'] is Map &&
-                              ((item['advance_breakdown']['months_label'] ?? '').toString().isNotEmpty))
-                          ? 'Переплата (${item['advance_breakdown']['months_label']}): ${formatRub(overpay)}'
-                          : 'Переплата: ${formatRub(overpay)}')
+                      ? (() {
+                          final ppd = item['payment_period_display'];
+                          if (ppd is Map) {
+                            final hdr = (ppd['header'] ?? '').toString().trim();
+                            final ovt = (ppd['overpayment_text'] ?? '').toString().trim();
+                            if (hdr.isNotEmpty && ovt.isNotEmpty) return '$hdr · $ovt';
+                            if (hdr.isNotEmpty) return hdr;
+                            if (ovt.isNotEmpty) return ovt;
+                          }
+                          final adv = item['advance_breakdown'];
+                          if (adv is Map && (adv['remainder_text'] ?? '').toString().isNotEmpty) {
+                            return adv['remainder_text'].toString();
+                          }
+                          if (adv is Map && (adv['months_label'] ?? '').toString().isNotEmpty) {
+                            return 'Переплата (${adv['months_label']}): ${formatRub(overpay)}';
+                          }
+                          return 'Переплата: ${formatRub(overpay)}';
+                        })()
                       : (debt >= 0.005
                           ? 'К ОПЛАТЕ: ${formatRub(debt)}'
                           : 'ЗАДОЛЖЕННОСТИ НЕТ'),
