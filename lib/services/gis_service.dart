@@ -246,18 +246,33 @@ class GisService {
   Future<GisExportResult> exportAccounts({List<int>? accountIds}) =>
       _download('/gis/export/accounts', query: _ids('account_ids', accountIds));
 
-  Future<GisExportResult> exportPaymentDocuments({DateTime? period, List<int>? accountIds}) =>
+  Future<GisExportResult> exportPaymentDocuments({
+    DateTime? period,
+    DateTime? periodFrom,
+    DateTime? periodTo,
+    List<int>? accountIds,
+  }) =>
       _download('/gis/export/payment-documents', query: {
         if (period != null) 'period': _date(period),
+        if (period == null && periodFrom != null)
+          'period_from': _date(periodFrom),
+        if (period == null && periodTo != null) 'period_to': _date(periodTo),
         ..._ids('account_ids', accountIds),
       });
 
   /// Файл «Проблемные платежные документы»: что не вошло в файл ПД и
   /// почему (нет ЖКУ, тарифа, услуг) — с подсказкой, что исправить.
-  Future<GisExportResult> exportPaymentDocumentsProblems(
-          {DateTime? period, List<int>? accountIds}) =>
+  Future<GisExportResult> exportPaymentDocumentsProblems({
+    DateTime? period,
+    DateTime? periodFrom,
+    DateTime? periodTo,
+    List<int>? accountIds,
+  }) =>
       _download('/gis/export/payment-documents/problems', query: {
         if (period != null) 'period': _date(period),
+        if (period == null && periodFrom != null)
+          'period_from': _date(periodFrom),
+        if (period == null && periodTo != null) 'period_to': _date(periodTo),
         ..._ids('account_ids', accountIds),
       });
 
@@ -443,6 +458,39 @@ class GisService {
         if (dryRun) 'dry_run': true,
       },
       // Три выгрузки по полтораста строк разбираются не мгновенно.
+      options: Options(
+        receiveTimeout: const Duration(minutes: 10),
+        sendTimeout: const Duration(minutes: 10),
+      ),
+    );
+    return (response.data as Map).cast<String, dynamic>();
+  }
+
+  /// Массовая загрузка выгрузок платёжных документов с портала ГИС ЖКХ
+  /// («Выгрузка платежных документов от … .xlsx» за любые месяцы сразу).
+  /// Сервер сам определяет период (ММ.ГГГГ) каждого файла по колонке I
+  /// листа «Основная информация», обновляет номера ПД портала (`ТО-0926/4`),
+  /// 18-значные идентификаторы ПД (`…-6051..6101`) и сведения о сквитированных
+  /// суммах из листа «Квитанции об оплате».
+  Future<Map<String, dynamic>> importPaymentDocumentsBatch(
+    List<UploadFile> files, {
+    bool fillEmptyOnly = false,
+    bool dryRun = false,
+  }) async {
+    final form = FormData();
+    for (final file in files) {
+      form.files.add(MapEntry('files', await file.toMultipartFile()));
+    }
+    if (dryRun) {
+      form.fields.add(const MapEntry('dry_run', 'true'));
+    }
+    final response = await _dio.post(
+      '/gis/import/payment-documents',
+      data: form,
+      queryParameters: {
+        'fill_empty_only': fillEmptyOnly,
+        if (dryRun) 'dry_run': true,
+      },
       options: Options(
         receiveTimeout: const Duration(minutes: 10),
         sendTimeout: const Duration(minutes: 10),

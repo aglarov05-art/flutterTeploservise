@@ -4,12 +4,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/organization_models.dart';
 import '../services/backup_service.dart';
+import '../services/full_dump_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 
 final backupsProvider =
     FutureProvider.family<BackupList, int>((ref, orgId) async {
   return ref.watch(backupServiceProvider).list(orgId);
+});
+
+final fullDumpManifestPreviewProvider =
+    FutureProvider<FullDumpManifestPreview>((ref) async {
+  return ref.watch(fullDumpServiceProvider).fetchServerManifestPreview();
 });
 
 /// Резервные копии одной организации.
@@ -28,9 +34,67 @@ class BackupsScreen extends ConsumerStatefulWidget {
 
 class _BackupsScreenState extends ConsumerState<BackupsScreen> {
   bool _busy = false;
+  bool _dumpingServer = false;
+  bool _dumpingLocal = false;
+  double? _downloadProgress;
   String? _lastSafetyId;
 
   int get _orgId => widget.organization.id;
+
+  bool get _anyBusy => _busy || _dumpingServer || _dumpingLocal;
+
+  Future<void> _downloadFullServerDump() async {
+    setState(() {
+      _dumpingServer = true;
+      _downloadProgress = null;
+    });
+    try {
+      final res = await ref
+          .read(fullDumpServiceProvider)
+          .downloadAndExportServerFullDump(
+            includeMedia: true,
+            onProgress: (p) {
+              if (mounted) setState(() => _downloadProgress = p);
+            },
+          );
+      final details = [
+        if (res.tablesCount != null) 'таблиц: ${res.tablesCount}',
+        if (res.totalRows != null) 'строк: ${res.totalRows}',
+        if (res.mediaFilesCount != null) 'медиа: ${res.mediaFilesCount}',
+      ].join(' · ');
+      _toastSuccess(
+        details.isEmpty
+            ? 'Полный дамп сервера выгружен (${res.fileName})'
+            : 'Полный дамп выгружен ($details)',
+      );
+    } catch (e) {
+      _toastError(_errorText(e));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _dumpingServer = false;
+          _downloadProgress = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _exportLocalDump() async {
+    setState(() => _dumpingLocal = true);
+    try {
+      final artifact =
+          await ref.read(fullDumpServiceProvider).exportLocalDatabaseDump();
+      final tables = artifact.manifest['tables_count'] ?? 0;
+      final rows = artifact.manifest['total_rows'] ?? 0;
+      _toastSuccess(
+        'Локальный дамп проверен и выгружен (таблиц: $tables, строк: $rows)',
+      );
+    } catch (e) {
+      _toastError(_errorText(e));
+    } finally {
+      if (mounted) setState(() => _dumpingLocal = false);
+    }
+  }
 
   Future<void> _create() async {
     final note = await _askNote();
@@ -260,13 +324,18 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
             tooltip: 'Обновить',
-            onPressed: _busy ? null : () => ref.invalidate(backupsProvider(_orgId)),
+            onPressed: _anyBusy
+                ? null
+                : () {
+                    ref.invalidate(backupsProvider(_orgId));
+                    ref.invalidate(fullDumpManifestPreviewProvider);
+                  },
           ),
           const SizedBox(width: 12),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _busy ? null : _create,
+        onPressed: _anyBusy ? null : _create,
         icon: _busy
             ? const SizedBox(
                 width: 16, height: 16,
@@ -300,6 +369,8 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
               children: [
+                _fullDumpCard(cs),
+                const SizedBox(height: 16),
                 _intro(list, cs),
                 const SizedBox(height: 20),
                 IosSectionHeader('Копии (${list.manual.length} из ${list.limitPerKind})'),
@@ -331,6 +402,124 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _fullDumpCard(ColorScheme cs) {
+    final previewAsync = ref.watch(fullDumpManifestPreviewProvider);
+    final accent = AppTheme.accent(context);
+    final green = AppTheme.green(context);
+
+    return IosGlassCard(
+      tintColor: accent,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              IosSquircleIcon(
+                icon: Icons.archive_rounded,
+                color: accent,
+                size: 36,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Полный дамп всей БД (100%)',
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                    Text(
+                      'Нативный pg_dump + все медиафайлы + manifest.json + автопроверка',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: cs.onSurface.withAlpha(155),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          previewAsync.when(
+            loading: () => Text(
+              'Подсчёт таблиц и вложений на сервере…',
+              style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(140)),
+            ),
+            error: (_, _) => const SizedBox.shrink(),
+            data: (preview) => Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                IosStatusPill(
+                  label: 'Таблиц: ${preview.tablesCount}',
+                  color: accent,
+                ),
+                IosStatusPill(
+                  label: 'Строк: ${preview.totalRows}',
+                  color: green,
+                ),
+                IosStatusPill(
+                  label: 'Медиа: ${preview.mediaFilesCount} (${preview.mediaSizeLabel})',
+                  color: AppTheme.orange(context),
+                ),
+              ],
+            ),
+          ),
+          if (_dumpingServer) ...[
+            const SizedBox(height: 12),
+            LinearProgressIndicator(value: _downloadProgress),
+          ],
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              FilledButton.icon(
+                onPressed: _anyBusy ? null : _downloadFullServerDump,
+                icon: _dumpingServer
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.download_rounded, size: 18),
+                label: Text(
+                  _dumpingServer
+                      ? 'Выгрузка дампа сервера…'
+                      : 'Скачать полный дамп сервера (.zip)',
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: _anyBusy ? null : _exportLocalDump,
+                icon: _dumpingLocal
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.storage_rounded, size: 18),
+                label: Text(
+                  _dumpingLocal
+                      ? 'Сборка локальной БД…'
+                      : 'Локальная БД (.zip)',
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

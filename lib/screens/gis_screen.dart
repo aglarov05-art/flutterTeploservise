@@ -69,9 +69,51 @@ class GisScreen extends ConsumerStatefulWidget {
   ConsumerState<GisScreen> createState() => _GisScreenState();
 }
 
+/// 5 независимых направлений работы с ГИС ЖКХ.
+enum _GisSectionTab {
+  housesAndAccounts(
+    label: '1. Дома и счета',
+    shortLabel: 'Дома и ЛС',
+    icon: Icons.home_work_rounded,
+  ),
+  billingPd(
+    label: '2. Начисления (ПД)',
+    shortLabel: 'Начисления (ПД)',
+    icon: Icons.receipt_long_rounded,
+  ),
+  paymentsAndKvit(
+    label: '3. Оплаты и квитирование',
+    shortLabel: 'Квитирование',
+    icon: Icons.fact_check_rounded,
+  ),
+  appeals(
+    label: '4. Обращения граждан',
+    shortLabel: 'Обращения',
+    icon: Icons.forum_rounded,
+  ),
+  houseWorks(
+    label: '5. Работы по домам',
+    shortLabel: 'Работы и акты',
+    icon: Icons.handyman_rounded,
+  );
+
+  final String label;
+  final String shortLabel;
+  final IconData icon;
+
+  const _GisSectionTab({
+    required this.label,
+    required this.shortLabel,
+    required this.icon,
+  });
+}
+
 class _GisScreenState extends ConsumerState<GisScreen> {
   String? _busyKind;
   DateTime? _pdPeriod;
+  DateTime? _pdPeriodFrom;
+  DateTime? _pdPeriodTo;
+  _GisSectionTab _activeTab = _GisSectionTab.housesAndAccounts;
 
   static const _mime =
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -96,7 +138,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           result = await service.exportAccounts();
           break;
         case 'pd':
-          result = await service.exportPaymentDocuments(period: _pdPeriod);
+          result = await service.exportPaymentDocuments(
+            period: _pdPeriod,
+            periodFrom: _pdPeriodFrom,
+            periodTo: _pdPeriodTo,
+          );
           break;
         case 'payments':
           // Период необязателен: организация может разместить плату за
@@ -177,7 +223,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       return;
     }
 
-    if (r.skipped == 0) {
+    if (r.skipped == 0 && (r.exported > 0 || r.warnings.isEmpty)) {
       _toast('Файл готов: ${r.exported} записей. '
           'Загрузите его в личном кабинете ГИС ЖКХ.');
       return;
@@ -185,84 +231,156 @@ class _GisScreenState extends ConsumerState<GisScreen> {
 
     await showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (r.notInWork > 0) ...[
-                // Главная причина отказов портала по обращениям:
-                // ответ принимается только у взятых в работу.
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  margin: const EdgeInsets.only(bottom: 10),
-                  decoration: BoxDecoration(
-                    color: AppTheme.orange(ctx).withAlpha(30),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    'Не включено обращений: ${r.notInWork} — они не в '
-                    'статусе «В работе», и портал ответ по ним не примет. '
-                    'Возьмите их в работу в личном кабинете ГИС ЖКХ, '
-                    'заново загрузите выгрузку обращений и повторите.',
-                    style: const TextStyle(fontSize: 12),
+      builder: (ctx) {
+        final cs = Theme.of(ctx).colorScheme;
+        return Dialog(
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IosSheetHeader(
+                  title: title,
+                  subtitle: 'Итог формирования шаблона ГИС ЖКХ',
+                  icon: Icons.fact_check_rounded,
+                  iconColor: AppTheme.accent(ctx),
+                  showHandle: false,
+                  onClose: () => Navigator.pop(ctx),
+                ),
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (r.notInWork > 0) ...[
+                          IosGlassCard(
+                            tintColor: AppTheme.orange(ctx),
+                            padding: const EdgeInsets.all(12),
+                            margin: const EdgeInsets.only(bottom: 12),
+                            child: Text(
+                              'Не включено обращений: ${r.notInWork} — они не в '
+                              'статусе «В работе», и портал ответ по ним не примет. '
+                              'Возьмите их в работу в личном кабинете ГИС ЖКХ, '
+                              'заново загрузите выгрузку обращений и повторите.',
+                              style: const TextStyle(fontSize: 12.5, height: 1.35),
+                            ),
+                          ),
+                        ],
+                        IosGlassCard(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Text('Выгружено записей',
+                                      style: TextStyle(fontSize: 13.5)),
+                                  Text('${r.exported}',
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w700, fontSize: 15)),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Text('Пропущено',
+                                      style: TextStyle(fontSize: 13.5)),
+                                  Text('${r.skipped}',
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 15,
+                                          color: AppTheme.orange(ctx))),
+                                ],
+                              ),
+                              if (r.problems > 0) ...[
+                                const SizedBox(height: 6),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    const Text('В файле проблем',
+                                        style: TextStyle(fontSize: 13.5)),
+                                    Text('${r.problems}',
+                                        style: TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 15,
+                                            color: AppTheme.red(ctx))),
+                                  ],
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          'Портал сопоставляет записи по идентификаторам (ИЖКУ, ЕЛС, ФИАС). '
+                          'Записи без обязательных идентификаторов вынесены из файла, чтобы портал не отклонил весь пакет.',
+                          style: TextStyle(
+                              fontSize: 12,
+                              height: 1.35,
+                              color: cs.onSurface.withAlpha(170)),
+                        ),
+                        if (r.warnings.isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          IosGlassCard(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                ...r.warnings.map((w) => Padding(
+                                      padding: const EdgeInsets.only(bottom: 5),
+                                      child: Text('• $w',
+                                          style: const TextStyle(
+                                              fontSize: 12, height: 1.35)),
+                                    )),
+                                if (r.warningsHidden > 0)
+                                  Text(
+                                    'и ещё ${r.warningsHidden} — полный список в журнале сервера',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontStyle: FontStyle.italic,
+                                      color: cs.onSurface.withAlpha(140),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 16),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            if (r.problems > 0) ...[
+                              OutlinedButton.icon(
+                                onPressed: () {
+                                  Navigator.pop(ctx);
+                                  _downloadPdProblems();
+                                },
+                                icon: Icon(Icons.warning_amber_rounded,
+                                    size: 17, color: AppTheme.red(ctx)),
+                                label: const Text('Скачать файл проблем'),
+                              ),
+                              const SizedBox(width: 8),
+                            ],
+                            FilledButton(
+                              onPressed: () => Navigator.pop(ctx),
+                              child: const Text('Понятно'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ],
-              Text('Выгружено записей: ${r.exported}',
-                  style: const TextStyle(fontWeight: FontWeight.w600)),
-              const SizedBox(height: 4),
-              Text('Пропущено: ${r.skipped}',
-                  style: TextStyle(color: AppTheme.orange(ctx))),
-              if (r.problems > 0) ...[
-                const SizedBox(height: 4),
-                // Документы без ЖКУ, тарифа или услуг портал отклонил бы
-                // (INT008207, INT008051), поэтому они вынесены в отдельный
-                // файл с причиной и подсказкой.
-                Text('В файле проблем: ${r.problems}',
-                    style: TextStyle(color: AppTheme.red(ctx))),
-              ],
-              const SizedBox(height: 10),
-              const Text(
-                'Портал сопоставляет записи по идентификаторам. Без них '
-                'строка не принимается, поэтому такие записи в файл не '
-                'попали — заполните их в карточке и выгрузите снова.',
-                style: TextStyle(fontSize: 12),
-              ),
-              if (r.warnings.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                ...r.warnings.map((w) => Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: Text('• $w', style: const TextStyle(fontSize: 11.5)),
-                    )),
-                // В заголовок ответа влезает только часть замечаний:
-                // без этой строки показанные выглядели бы как все.
-                if (r.warningsHidden > 0)
-                  Text(
-                    'и ещё ${r.warningsHidden} — полный список в журнале '
-                    'сервера',
-                    style: const TextStyle(
-                        fontSize: 11.5, fontStyle: FontStyle.italic),
-                  ),
-              ],
-            ],
-          ),
-        ),
-        actions: [
-          if (r.problems > 0)
-            TextButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _downloadPdProblems();
-              },
-              child: const Text('Скачать файл проблем'),
             ),
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('Понятно')),
-        ],
-      ),
+          ),
+        );
+      },
     );
   }
 
@@ -272,7 +390,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     try {
       final result = await ref
           .read(gisServiceProvider)
-          .exportPaymentDocumentsProblems(period: _pdPeriod);
+          .exportPaymentDocumentsProblems(
+            period: _pdPeriod,
+            periodFrom: _pdPeriodFrom,
+            periodTo: _pdPeriodTo,
+          );
       await FileExportHelper.exportBytes(
         bytes: result.bytes,
         fileName: result.fileName,
@@ -311,18 +433,75 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   /// Пояснение под заголовком карточки шаблона.
   String? _templateHint(String kind) {
     switch (kind) {
+      case 'mkd':
+        return 'Выгружает дома, подъезды, квартиры и комнаты вашей организации.';
+      case 'ls':
+        return 'Выгружает лицевые счета жильцов и привязывает их к помещениям.';
+      case 'pd':
+        return 'Ежемесячные квитанции (начисления) по всем активным лицевым счетам.';
       case 'payments':
-        return 'Шаг 1 квитирования: размещает в портале ваши оплаты. '
-            'Загрузите готовый файл на портал — он создаст извещения о '
-            'принятии к исполнению распоряжений.';
+        return 'Размещает в ГИС ЖКХ оплаты, принятые вами (касса и ведомости), чтобы портал создал извещения и присвоил каждому платежу 32-значный номер.';
       case 'kvit':
-        return 'Шаг 2: при выгрузке приложите выгрузку «Извещения о '
-            'принятии к исполнению распоряжений без оферты» из портала — '
-            'из неё берутся уникальные номера платежей, без них портал '
-            'отклоняет файл целиком.';
+        return 'Связывает (сквитирует) размещённые оплаты с начислениями в платёжных документах.';
       case 'appeals':
-        return 'Можно загружать как .xlsx, так и .zip-архив с портала ГИС ЖКХ '
-            'напрямую — распаковывать вручную не нужно.';
+        return 'Загрузка обращений граждан с портала (.xlsx или .zip без распаковки) и выгрузка готовых ответов обратно.';
+      default:
+        return null;
+    }
+  }
+
+  String? _templateStepBadge(String kind) {
+    switch (kind) {
+      case 'mkd':
+        return 'Шаг 1';
+      case 'ls':
+        return 'Шаг 2';
+      case 'pd':
+        return 'Ежемесячно';
+      case 'payments':
+        return 'Шаг 1 из 3';
+      case 'kvit':
+        return 'Шаг 3 из 3';
+      case 'appeals':
+        return 'Шаг 2 из 2';
+      default:
+        return null;
+    }
+  }
+
+  /// Куда размещать выгруженный файл на сайте my.dom.gosuslugi.ru.
+  String? _templateExportWhereOnPortal(String kind) {
+    switch (kind) {
+      case 'mkd':
+        return 'На сайте ГИС ЖКХ: «Объекты управления» → «Объекты жилищного фонда» → кнопка «Загрузить данные» внизу списка.';
+      case 'ls':
+        return 'На сайте ГИС ЖКХ: «Объекты управления» → «Лицевые счета» → кнопка «Загрузить данные».';
+      case 'pd':
+        return 'На сайте ГИС ЖКХ: «Оплата ЖКУ» → «Платежные документы» → кнопка «Загрузить данные».';
+      case 'payments':
+        return 'На сайте ГИС ЖКХ: «Оплата ЖКУ» → «Реестр извещений о принятии к исполнению распоряжений» (или «Информации о внесении платы») → кнопка «Загрузить информацию».';
+      case 'kvit':
+        return 'На сайте ГИС ЖКХ: «Оплата ЖКУ» → «Квитирование» → кнопка «Загрузить информацию».';
+      case 'appeals':
+        return 'На сайте ГИС ЖКХ: «Обращения» → «Реестр обращений» → убедитесь, что обращение в статусе «В работе» → загрузите файл ответов.';
+      default:
+        return null;
+    }
+  }
+
+  /// Какой файл с сайта ГИС ЖКХ нужно прикреплять по кнопке «Загрузить».
+  String? _templateImportWhatFromPortal(String kind) {
+    switch (kind) {
+      case 'mkd':
+        return 'С сайта ГИС ЖКХ: заполненный шаблон МКД или файл результата обработки из «Реестра статусов обработки файлов».';
+      case 'ls':
+        return 'С сайта ГИС ЖКХ: шаблон лицевых счетов или файл с присвоенными ЕЛС и идентификаторами ЖКУ.';
+      case 'pd':
+        return 'С сайта ГИС ЖКХ: «Оплата ЖКУ» → «Платежные документы» → «Выгрузить информацию» (переносит 18-значные идентификаторы ПД от портала в приложение).';
+      case 'kvit':
+        return 'С сайта ГИС ЖКХ: файл результата обработки квитирования (`Квитирование ..._Результат.xlsx`) для сверки статусов.';
+      case 'appeals':
+        return 'С сайта ГИС ЖКХ: «Обращения» → «Реестр обращений» → «Выгрузить информацию» (файл .xlsx или архив .zip).';
       default:
         return null;
     }
@@ -357,132 +536,260 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     return showDialog<_AcknowledgmentOptions>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialog) => AlertDialog(
-          title: const Text('Выгрузка квитирования'),
-          content: SizedBox(
-            width: 460,
-            child: SingleChildScrollView(
+        builder: (ctx, setDialog) {
+          final green = AppTheme.green(ctx);
+          final red = AppTheme.red(ctx);
+          return Dialog(
+            insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 500),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Порядок такой:\n'
-                    '1. выгрузите «Информация о внесении платы» и '
-                    'загрузите её на портал;\n'
-                    '2. выгрузите из портала «Извещения о принятии к '
-                    'исполнению распоряжений без оферты»;\n'
-                    '3. приложите эту выгрузку здесь — из неё возьмутся '
-                    'уникальные номера платежей.',
-                    style: TextStyle(fontSize: 13, height: 1.4),
+                  IosSheetHeader(
+                    title: 'Выгрузка квитирования',
+                    subtitle: 'Шаг 3 из 3 — связка оплат с начислениями',
+                    icon: Icons.fact_check_rounded,
+                    iconColor: green,
+                    showHandle: false,
+                    onClose: () => Navigator.pop(ctx),
                   ),
-                  const SizedBox(height: 16),
-                  const Text('Период оплат',
-                      style: TextStyle(fontWeight: FontWeight.w600,
-                          fontSize: 13)),
-                  const SizedBox(height: 4),
-                  Text(
-                    from == null && to == null
-                        ? 'За всё время'
-                        : '${from == null ? '…' : _dmy(from!)} — '
-                          '${to == null ? '…' : _dmy(to!)}',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  Row(
-                    children: [
-                      TextButton.icon(
-                        icon: const Icon(Icons.event, size: 18),
-                        label: const Text('Выбрать месяц'),
-                        onPressed: () async {
-                          final picked = await showDatePicker(
-                            context: ctx,
-                            initialDate: DateTime(now.year, now.month),
-                            firstDate: DateTime(2020),
-                            lastDate: DateTime(now.year + 2, 12, 31),
-                            helpText: 'Месяц оплат',
-                          );
-                          if (picked != null) {
-                            setDialog(() {
-                              from = DateTime(picked.year, picked.month, 1);
-                              to = DateTime(picked.year, picked.month + 1, 0);
-                            });
-                          }
-                        },
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          IosGlassCard(
+                            tintColor: green,
+                            padding: const EdgeInsets.all(12),
+                            child: const Text(
+                              'Пошаговый порядок на сайте my.dom.gosuslugi.ru:\n'
+                              '0. Убедитесь, что во вкладке «2. Начисления (ПД)» вы уже выгрузили и разместили на сайте ПД за ВСЕ месяцы, за которые квитируете оплаты (иначе сайт вернёт SRV012008 «ПД не найдены»);\n'
+                              '1. Загрузите «Информацию о внесении платы» и дождитесь статуса «Обработан»;\n'
+                              '2. На сайте откройте «Оплата ЖКУ» → «Реестр извещений о принятии к исполнению распоряжений» → «Выгрузить информацию» → «Шаблон выгрузки информации о внесении платы (без оферты)»;\n'
+                              '3. Выберите период («От» и «До», 1 месяц или всё время), прикрепите скачанный файл извещений ниже и нажмите «Выгрузить».\n\n'
+                              'Подсказка по ответам сайта ГИС ЖКХ:\n'
+                              '• SRV012032 («отсутствует сумма остатка к оплате») — ПД за этот месяц УЖЕ на 100% сквитирован порталом автоматически при загрузке оплат (остаток по ПД = 0 ₽). Если жилец платил сразу за несколько месяцев, остаток платежа относится к ПД прошлых месяцев.\n'
+                              '• SRV012008 («ПД не найдены») — на сайте ещё не размещены ПД за этот месяц (выгрузите их во вкладке «2. Начисления (ПД)» через «От» и «До» и загрузите на сайт).',
+                              style: TextStyle(fontSize: 12.2, height: 1.38),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          IosGlassCard(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text('Период оплат (выберите месяц, диапазон «От и До» или всё время)',
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.w600, fontSize: 13)),
+                                const SizedBox(height: 6),
+                                Text(
+                                  from == null && to == null
+                                      ? 'За всё время'
+                                      : '${from == null ? '…' : _dmy(from!)} — '
+                                        '${to == null ? '…' : _dmy(to!)}',
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold, fontSize: 14),
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: OutlinedButton.icon(
+                                        icon: const Icon(Icons.calendar_today_rounded, size: 16),
+                                        label: Text(
+                                          from == null ? 'От: с начала' : 'От: ${_dmy(from!)}',
+                                          style: const TextStyle(fontSize: 12.5),
+                                        ),
+                                        onPressed: () async {
+                                          final picked = await showDatePicker(
+                                            context: ctx,
+                                            initialDate: from ?? DateTime(now.year, now.month, 1),
+                                            firstDate: DateTime(2020),
+                                            lastDate: DateTime(now.year + 2, 12, 31),
+                                            helpText: 'Начало периода (От)',
+                                          );
+                                          if (picked != null) {
+                                            setDialog(() {
+                                              from = DateTime(picked.year, picked.month, picked.day);
+                                              if (to != null && to!.isBefore(from!)) {
+                                                to = DateTime(picked.year, picked.month + 1, 0);
+                                              }
+                                            });
+                                          }
+                                        },
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: OutlinedButton.icon(
+                                        icon: const Icon(Icons.event_available_rounded, size: 16),
+                                        label: Text(
+                                          to == null ? 'До: по сегодня' : 'До: ${_dmy(to!)}',
+                                          style: const TextStyle(fontSize: 12.5),
+                                        ),
+                                        onPressed: () async {
+                                          final picked = await showDatePicker(
+                                            context: ctx,
+                                            initialDate: to ?? DateTime(now.year, now.month + 1, 0),
+                                            firstDate: DateTime(2020),
+                                            lastDate: DateTime(now.year + 2, 12, 31),
+                                            helpText: 'Конец периода (До)',
+                                          );
+                                          if (picked != null) {
+                                            setDialog(() {
+                                              to = DateTime(picked.year, picked.month, picked.day);
+                                              if (from != null && from!.isAfter(to!)) {
+                                                from = DateTime(picked.year, picked.month, 1);
+                                              }
+                                            });
+                                          }
+                                        },
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Wrap(
+                                  spacing: 8,
+                                  children: [
+                                    TextButton.icon(
+                                      icon: const Icon(Icons.event, size: 18),
+                                      label: const Text('Выбрать 1 месяц'),
+                                      onPressed: () async {
+                                        final picked = await showDatePicker(
+                                          context: ctx,
+                                          initialDate: from ?? DateTime(now.year, now.month),
+                                          firstDate: DateTime(2020),
+                                          lastDate: DateTime(now.year + 2, 12, 31),
+                                          helpText: 'Месяц оплат',
+                                        );
+                                        if (picked != null) {
+                                          setDialog(() {
+                                            from = DateTime(picked.year, picked.month, 1);
+                                            to = DateTime(picked.year, picked.month + 1, 0);
+                                          });
+                                        }
+                                      },
+                                    ),
+                                    if (from != null || to != null)
+                                      TextButton(
+                                        onPressed: () => setDialog(() {
+                                          from = null;
+                                          to = null;
+                                        }),
+                                        child: const Text('Сбросить (За всё время)'),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          IosGlassCard(
+                            tintColor: noticesName == null ? red : green,
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text('Файл извещений с сайта ГИС ЖКХ *',
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.w600, fontSize: 13)),
+                                const SizedBox(height: 6),
+                                Row(
+                                  children: [
+                                    Icon(
+                                      noticesName == null
+                                          ? Icons.warning_amber_rounded
+                                          : Icons.check_circle_rounded,
+                                      size: 17,
+                                      color: noticesName == null ? red : green,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        noticesName ??
+                                            'Файл не выбран — без него портал не опознает 32-значные номера платежей',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          color: noticesName == null ? red : null,
+                                          fontWeight: noticesName == null
+                                              ? FontWeight.w600
+                                              : FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: OutlinedButton.icon(
+                                    icon: const Icon(Icons.attach_file, size: 18),
+                                    label: Text(noticesName == null
+                                        ? 'Выбрать файл извещений (.xlsx / .zip)'
+                                        : 'Выбрать другой файл'),
+                                    onPressed: () async {
+                                      final picked = await FilePicker.pickFiles(
+                                        type: FileType.custom,
+                                        allowedExtensions: gisImportAllowedExtensions,
+                                        dialogTitle:
+                                            'Выберите выгрузку извещений (.xlsx или .zip)',
+                                        withData: kIsWeb,
+                                      );
+                                      final pf = picked?.files.single;
+                                      final upload = pf != null
+                                          ? UploadFile.fromPlatformFile(pf)
+                                          : null;
+                                      if (upload != null) {
+                                        setDialog(() {
+                                          noticesFile = upload;
+                                          noticesName = upload.name;
+                                        });
+                                      }
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx),
+                                child: const Text('Отмена'),
+                              ),
+                              const SizedBox(width: 8),
+                              FilledButton.icon(
+                                onPressed: noticesFile == null
+                                    ? null
+                                    : () => Navigator.pop(
+                                          ctx,
+                                          _AcknowledgmentOptions(
+                                            from: from,
+                                            to: to,
+                                            noticesFile: noticesFile!,
+                                          ),
+                                        ),
+                                icon: const Icon(Icons.download_rounded, size: 18),
+                                label: const Text('Выгрузить'),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
-                      if (from != null || to != null)
-                        TextButton(
-                          onPressed: () => setDialog(() {
-                            from = null;
-                            to = null;
-                          }),
-                          child: const Text('За всё время'),
-                        ),
-                    ],
-                  ),
-                  const Divider(height: 24),
-                  const Text('Выгрузка извещений из портала',
-                      style: TextStyle(fontWeight: FontWeight.w600,
-                          fontSize: 13)),
-                  const SizedBox(height: 4),
-                  Text(
-                    noticesName ??
-                        'Файл не выбран — без него портал отклонит файл '
-                        'целиком',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: noticesName == null ? AppTheme.red(ctx) : null,
-                      fontWeight: noticesName == null
-                          ? FontWeight.w600 : FontWeight.normal,
                     ),
-                  ),
-                  const SizedBox(height: 6),
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.attach_file, size: 18),
-                    label: Text(noticesName == null
-                        ? 'Выбрать файл извещений'
-                        : 'Выбрать другой файл'),
-                    onPressed: () async {
-                      final picked = await FilePicker.pickFiles(
-                        type: FileType.custom,
-                        allowedExtensions: gisImportAllowedExtensions,
-                        dialogTitle: 'Выберите выгрузку извещений (.xlsx или .zip)',
-                        withData: kIsWeb,
-                      );
-                      final pf = picked?.files.single;
-                      final upload =
-                          pf != null ? UploadFile.fromPlatformFile(pf) : null;
-                      if (upload != null) {
-                        setDialog(() {
-                          noticesFile = upload;
-                          noticesName = upload.name;
-                        });
-                      }
-                    },
                   ),
                 ],
               ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Отмена'),
-            ),
-            FilledButton(
-              onPressed: noticesFile == null
-                  ? null
-                  : () => Navigator.pop(
-                        ctx,
-                        _AcknowledgmentOptions(
-                          from: from,
-                          to: to,
-                          noticesFile: noticesFile!,
-                        ),
-                      ),
-              child: const Text('Выгрузить'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -500,69 +807,173 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     return showDialog<_PeriodRange>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialog) => AlertDialog(
-          title: Text(title),
-          content: SizedBox(
-            width: 440,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(explanation,
-                    style: const TextStyle(fontSize: 13, height: 1.4)),
-                const SizedBox(height: 16),
-                Text(
-                  from == null && to == null
-                      ? 'За всё время'
-                      : '${_dmy(from!)} — ${_dmy(to!)}',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                Row(
-                  children: [
-                    TextButton.icon(
-                      icon: const Icon(Icons.event, size: 18),
-                      label: const Text('Выбрать месяц'),
-                      onPressed: () async {
-                        final picked = await showDatePicker(
-                          context: ctx,
-                          initialDate: DateTime(now.year, now.month),
-                          firstDate: DateTime(2020),
-                          lastDate: DateTime(now.year + 2, 12, 31),
-                          helpText: 'Месяц оплат',
-                        );
-                        if (picked != null) {
-                          setDialog(() {
-                            from = DateTime(picked.year, picked.month, 1);
-                            to = DateTime(picked.year, picked.month + 1, 0);
-                          });
-                        }
-                      },
+        builder: (ctx, setDialog) {
+          final accent = AppTheme.accent(ctx);
+          return Dialog(
+            insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IosSheetHeader(
+                    title: title,
+                    subtitle: 'Шаг 1 из 3 — размещение оплат в ГИС ЖКХ',
+                    icon: Icons.payments_rounded,
+                    iconColor: accent,
+                    showHandle: false,
+                    onClose: () => Navigator.pop(ctx),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        IosGlassCard(
+                          tintColor: accent,
+                          padding: const EdgeInsets.all(12),
+                          child: Text(
+                            explanation,
+                            style: const TextStyle(fontSize: 12.5, height: 1.4),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        IosGlassCard(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Период оплат (выберите месяц, диапазон «От и До» или всё время)',
+                                  style: TextStyle(
+                                      fontWeight: FontWeight.w600, fontSize: 13)),
+                              const SizedBox(height: 6),
+                              Text(
+                                from == null && to == null
+                                    ? 'За всё время'
+                                    : '${from == null ? '…' : _dmy(from!)} — ${to == null ? '…' : _dmy(to!)}',
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.bold, fontSize: 14),
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: OutlinedButton.icon(
+                                      icon: const Icon(Icons.calendar_today_rounded, size: 16),
+                                      label: Text(
+                                        from == null ? 'От: с начала' : 'От: ${_dmy(from!)}',
+                                        style: const TextStyle(fontSize: 12.5),
+                                      ),
+                                      onPressed: () async {
+                                        final picked = await showDatePicker(
+                                          context: ctx,
+                                          initialDate: from ?? DateTime(now.year, now.month, 1),
+                                          firstDate: DateTime(2020),
+                                          lastDate: DateTime(now.year + 2, 12, 31),
+                                          helpText: 'Начало периода (От)',
+                                        );
+                                        if (picked != null) {
+                                          setDialog(() {
+                                            from = DateTime(picked.year, picked.month, picked.day);
+                                            if (to != null && to!.isBefore(from!)) {
+                                              to = DateTime(picked.year, picked.month + 1, 0);
+                                            }
+                                          });
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: OutlinedButton.icon(
+                                      icon: const Icon(Icons.event_available_rounded, size: 16),
+                                      label: Text(
+                                        to == null ? 'До: по сегодня' : 'До: ${_dmy(to!)}',
+                                        style: const TextStyle(fontSize: 12.5),
+                                      ),
+                                      onPressed: () async {
+                                        final picked = await showDatePicker(
+                                          context: ctx,
+                                          initialDate: to ?? DateTime(now.year, now.month + 1, 0),
+                                          firstDate: DateTime(2020),
+                                          lastDate: DateTime(now.year + 2, 12, 31),
+                                          helpText: 'Конец периода (До)',
+                                        );
+                                        if (picked != null) {
+                                          setDialog(() {
+                                            to = DateTime(picked.year, picked.month, picked.day);
+                                            if (from != null && from!.isAfter(to!)) {
+                                              from = DateTime(picked.year, picked.month, 1);
+                                            }
+                                          });
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Wrap(
+                                spacing: 8,
+                                children: [
+                                  TextButton.icon(
+                                    icon: const Icon(Icons.event, size: 18),
+                                    label: const Text('Выбрать 1 месяц'),
+                                    onPressed: () async {
+                                      final picked = await showDatePicker(
+                                        context: ctx,
+                                        initialDate: from ?? DateTime(now.year, now.month),
+                                        firstDate: DateTime(2020),
+                                        lastDate: DateTime(now.year + 2, 12, 31),
+                                        helpText: 'Месяц оплат',
+                                      );
+                                      if (picked != null) {
+                                        setDialog(() {
+                                          from = DateTime(picked.year, picked.month, 1);
+                                          to = DateTime(picked.year, picked.month + 1, 0);
+                                        });
+                                      }
+                                    },
+                                  ),
+                                  if (from != null || to != null)
+                                    TextButton(
+                                      onPressed: () => setDialog(() {
+                                        from = null;
+                                        to = null;
+                                      }),
+                                      child: const Text('Сбросить (За всё время)'),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(ctx),
+                              child: const Text('Отмена'),
+                            ),
+                            const SizedBox(width: 8),
+                            FilledButton.icon(
+                              onPressed: () => Navigator.pop(
+                                  ctx, _PeriodRange(from: from, to: to)),
+                              icon: const Icon(Icons.download_rounded, size: 18),
+                              label: Text(actionLabel),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
-                    if (from != null)
-                      TextButton(
-                        onPressed: () => setDialog(() {
-                          from = null;
-                          to = null;
-                        }),
-                        child: const Text('За всё время'),
-                      ),
-                  ],
-                ),
-              ],
+                  ),
+                ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Отмена'),
-            ),
-            FilledButton(
-              onPressed: () =>
-                  Navigator.pop(ctx, _PeriodRange(from: from, to: to)),
-              child: Text(actionLabel),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -571,13 +982,57 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     final now = DateTime.now();
     final picked = await showDatePicker(
       context: context,
-      initialDate: _pdPeriod ?? DateTime(now.year, now.month),
+      initialDate: _pdPeriod ?? _pdPeriodFrom ?? DateTime(now.year, now.month),
       firstDate: DateTime(2020),
       lastDate: DateTime(now.year + 2, 12),
-      helpText: 'Расчётный период платёжных документов',
+      helpText: 'Расчётный период платёжных документов (1 месяц)',
     );
     if (picked != null) {
-      setState(() => _pdPeriod = DateTime(picked.year, picked.month));
+      setState(() {
+        _pdPeriod = DateTime(picked.year, picked.month);
+        _pdPeriodFrom = null;
+        _pdPeriodTo = null;
+      });
+    }
+  }
+
+  Future<void> _pickPdPeriodFrom() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _pdPeriodFrom ?? _pdPeriod ?? DateTime(now.year, now.month),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(now.year + 2, 12),
+      helpText: 'Начальный месяц ПД (От)',
+    );
+    if (picked != null) {
+      setState(() {
+        _pdPeriod = null;
+        _pdPeriodFrom = DateTime(picked.year, picked.month);
+        if (_pdPeriodTo != null && _pdPeriodTo!.isBefore(_pdPeriodFrom!)) {
+          _pdPeriodTo = _pdPeriodFrom;
+        }
+      });
+    }
+  }
+
+  Future<void> _pickPdPeriodTo() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _pdPeriodTo ?? _pdPeriodFrom ?? _pdPeriod ?? DateTime(now.year, now.month),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(now.year + 2, 12),
+      helpText: 'Конечный месяц ПД (До)',
+    );
+    if (picked != null) {
+      setState(() {
+        _pdPeriod = null;
+        _pdPeriodTo = DateTime(picked.year, picked.month);
+        if (_pdPeriodFrom != null && _pdPeriodFrom!.isAfter(_pdPeriodTo!)) {
+          _pdPeriodFrom = _pdPeriodTo;
+        }
+      });
     }
   }
 
@@ -666,70 +1121,29 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             label: const Text('Повторить'),
           ),
         ),
-        data: (list) => Center(
-          child: IosAdaptiveBody(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-              children: [
-                _intro(),
-                const SizedBox(height: 18),
-                const IosSectionHeader('Подготовка и перенос'),
-                // Справочник исполнителей — заметной карточкой, а не только
-                // иконкой в заголовке: его заполняют ДО первого ответа на
-                // обращение, и в иконке его просто не находят.
-                _executorsEntry(),
-                const SizedBox(height: 10),
-                // Перенос из выгрузок личного кабинета — рядом с шаблонами,
-                // но отдельной карточкой: это не шаблон портала, а
-                // заполнение приложения тем, что в портале уже есть.
-                if (canImport) ...[
-                  _transferEntry(),
-                  const SizedBox(height: 10),
-                  // Сведения о внесённой плате: без них квитирование уходит
-                  // с «квитирование возможно? = Нет» — портал опознаёт
-                  // платёж только по идентификатору извещения или по
-                  // номеру платежа, присвоенному при его размещении.
-                  _noticesEntry(),
+        data: (list) {
+          final byKind = <String, GisTemplateInfo>{
+            for (final t in list) t.kind: t,
+          };
+          return Center(
+            child: IosAdaptiveBody(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+                children: [
+                  _intro(),
+                  const SizedBox(height: 14),
+                  _buildSectionTabBar(),
+                  const SizedBox(height: 14),
+                  ..._buildActiveSectionContent(
+                    byKind: byKind,
+                    canExport: canExport,
+                    canImport: canImport,
+                  ),
                 ],
-                if (list.isNotEmpty) ...[
-                  const SizedBox(height: 20),
-                  const IosSectionHeader('Официальные шаблоны ГИС ЖКХ'),
-                  for (final t in list)
-                    _TemplateCard(
-                      info: t,
-                      busyKind: _busyKind,
-                      canExport: canExport,
-                      canImport: canImport,
-                      // «Информация о внесении платы» едет только В портал:
-                      // обратно её не загружают, оттуда приходит выгрузка
-                      // извещений (её просит сама выгрузка квитирования).
-                      importable: t.kind != 'payments',
-                      hint: _templateHint(t.kind),
-                      period: t.kind == 'pd' ? _pdPeriod : null,
-                      onPickPeriod: t.kind == 'pd' ? _pickPeriod : null,
-                      onClearPeriod: t.kind == 'pd' && _pdPeriod != null
-                          ? () => setState(() => _pdPeriod = null)
-                          : null,
-                      onExport: () => _export(t.kind, t.title),
-                      onImport: () => _openImportCenterForKind(t.kind),
-                      onBlank: () => _downloadBlank(t.kind, t.title),
-                    ),
-                ],
-                // Перечень работ и услуг: шаблон собирается из данных домов,
-                // а не из /gis/templates, поэтому отдельной карточкой.
-                if (canExport || canImport) ...[
-                  const SizedBox(height: 12),
-                  const IosSectionHeader('Работы и услуги по домам'),
-                  _worksExportEntry(canExport: canExport, canImport: canImport),
-                  const SizedBox(height: 10),
-                  _workPlansExportEntry(canExport: canExport, canImport: canImport),
-                  const SizedBox(height: 10),
-                  _workReportsExportEntry(canExport: canExport, canImport: canImport),
-                ],
-              ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -2160,14 +2574,25 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Сведения о внесённой плате',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 3),
+                Row(
+                  children: [
+                    IosStatusPill(
+                      label: 'Шаг 2 из 3',
+                      color: Colors.indigo,
+                    ),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Загрузить извещения с сайта ГИС ЖКХ',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 5),
                 Text(
-                  'Выгрузка из «Реестра извещений о принятии к исполнению '
-                  'распоряжений». Без неё квитирование уходит с «квитирование '
-                  'возможно? = Нет»: портал не опознаёт платёж по номеру кассы',
-                  style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(155), height: 1.3),
+                  'На сайте ГИС ЖКХ откройте «Оплата ЖКУ» → «Реестр извещений о принятии к исполнению распоряжений» → нажмите «Выгрузить информацию» → выберите «Шаблон выгрузки информации о внесении платы (без оферты)» → скачайте готовый файл и загрузите сюда (либо прикрепите его сразу на Шаге 3 при выгрузке Квитирования).',
+                  style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(175), height: 1.35),
                 ),
               ],
             ),
@@ -2177,6 +2602,208 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         ],
       ),
     );
+  }
+
+  /// Массовая загрузка выгрузок платёжных документов с сайта ГИС ЖКХ
+  /// («Выгрузка платежных документов от ... .xlsx» — по одному файлу на каждый месяц).
+  Widget _portalPdBatchImportEntry({String badgeLabel = 'Синхронизация ПД с сайтом'}) {
+    final cs = Theme.of(context).colorScheme;
+    final busy = _busyKind == 'import_pd_batch';
+    final accent = AppTheme.accent(context);
+    return IosGlassCard(
+      tintColor: accent,
+      onTap: busy || _busy ? null : _importPortalPaymentDocumentsBatch,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              busy
+                  ? const SizedBox(
+                      width: 38,
+                      height: 38,
+                      child: Center(
+                        child: SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      ),
+                    )
+                  : IosSquircleIcon(
+                      icon: Icons.library_add_check_rounded,
+                      color: accent,
+                      size: 38,
+                    ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        IosStatusPill(
+                          label: badgeLabel,
+                          color: accent,
+                        ),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Загрузить все выгрузки ПД с сайта ГИС ЖКХ (за любые месяцы сразу)',
+                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      'Если платёжные документы уже были размещены на сайте ГИС ЖКХ ранее (с другими номерами ПД), скачайте на сайте в разделе «Оплата ЖКУ» → «Платежные документы» → «Выгрузить информацию» файлы «Выгрузка платежных документов от ... .xlsx» (портал даёт по 1 файлу на каждый месяц) и выберите здесь сразу ВСЕ файлы (например, за 5, 6, 7, 8, 9, 10 месяцы). Приложение само определит месяцы по содержанию, обновит в базе номера ПД портала, 18-значные идентификаторы ПД и учтёт уже сквитированные суммы для безошибочного квитирования.',
+                      style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(185), height: 1.35),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: busy || _busy ? null : _importPortalPaymentDocumentsBatch,
+              icon: const Icon(Icons.upload_file_rounded, size: 18),
+              label: const Text('Выбрать файлы выгрузки ПД с портала (.xlsx / .zip, можно несколько сразу)'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _importPortalPaymentDocumentsBatch() async {
+    final picked = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: gisImportAllowedExtensions,
+      allowMultiple: true,
+      dialogTitle:
+          'Выберите все файлы «Выгрузка платежных документов от ... .xlsx» с сайта ГИС ЖКХ',
+      withData: kIsWeb,
+    );
+    if (picked == null || picked.files.isEmpty) return;
+    final uploads = picked.files
+        .map(UploadFile.fromPlatformFile)
+        .whereType<UploadFile>()
+        .toList();
+    if (uploads.isEmpty) return;
+
+    setState(() => _busyKind = 'import_pd_batch');
+    try {
+      final service = ref.read(gisServiceProvider);
+      final data = await service.importPaymentDocumentsBatch(uploads);
+      final created = data['created'] as int? ?? 0;
+      final updated = data['updated'] as int? ?? 0;
+      final skipped = data['skipped'] as int? ?? 0;
+      final filesProcessed = data['files_processed'] as int? ?? uploads.length;
+      final periods = (data['detected_periods'] as List? ?? const [])
+          .map((e) => '$e')
+          .toList();
+      final perFile = (data['files'] as List? ?? const [])
+          .map((e) => (e as Map).cast<String, dynamic>())
+          .toList();
+      final warnings = (data['warnings'] as List? ?? const [])
+          .map((e) => '$e')
+          .toList();
+      final errors = (data['errors'] as List? ?? const [])
+          .map((e) => '$e')
+          .toList();
+
+      if (!mounted) return;
+      await showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Платёжные документы из ГИС ЖКХ загружены'),
+          content: SizedBox(
+            width: 560,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Файлов обработано: $filesProcessed\n'
+                    'Определены расчётные периоды: ${periods.isEmpty ? "—" : periods.join(", ")}\n'
+                    'Обновлено записей в базе: $updated (создано: $created, без изменений/пропущено: $skipped)',
+                    style: const TextStyle(fontSize: 13.5, height: 1.45),
+                  ),
+                  if (perFile.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    const Text(
+                      'По каждому файлу:',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                    ),
+                    const SizedBox(height: 6),
+                    for (final f in perFile)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text(
+                          '• ${f['file'] ?? f['filename']} — период: ${((f['periods'] ?? f['detected_periods']) as List? ?? const []).join(", ")}, '
+                          'обновлено ПД: ${f['updated'] ?? 0}'
+                          '${(f['errors_total'] ?? 0) != 0 ? ', ошибок: ${f['errors_total']}' : ''}',
+                          style: const TextStyle(fontSize: 12.5, height: 1.35),
+                        ),
+                      ),
+                  ],
+                  if (errors.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      'Ошибки (${errors.length}):',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                        color: AppTheme.red(ctx),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    for (final err in errors.take(15))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 3),
+                        child: Text('• $err', style: const TextStyle(fontSize: 12)),
+                      ),
+                  ],
+                  if (warnings.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      'Замечания (${warnings.length}):',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                        color: AppTheme.orange(ctx),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    for (final w in warnings.take(15))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 3),
+                        child: Text('• $w', style: const TextStyle(fontSize: 12)),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Готово'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      _toast(_errorText(e), isError: true);
+    } finally {
+      if (mounted) setState(() => _busyKind = null);
+    }
   }
 
   /// Вход в справочник исполнителей ГИС ЖКХ.
@@ -2218,6 +2845,442 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     );
   }
 
+  Widget _buildSectionTabBar() {
+    final accent = AppTheme.accent(context);
+    final surface = Theme.of(context).colorScheme.surface;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: _GisSectionTab.values.map((tab) {
+          final isSelected = _activeTab == tab;
+          return Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: () => setState(() => _activeTab = tab),
+                borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  curve: Curves.easeOutCubic,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 13,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isSelected
+                        ? Color.alphaBlend(accent.withValues(alpha: 0.16), surface)
+                        : surface,
+                    borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                    border: Border.all(
+                      color: isSelected
+                          ? accent.withValues(alpha: 0.65)
+                          : AppTheme.glassBorder(context),
+                      width: 0.9,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        tab.icon,
+                        size: 16,
+                        color: isSelected ? accent : onSurface.withValues(alpha: 0.65),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        tab.label,
+                        style: TextStyle(
+                          color: isSelected ? accent : onSurface.withValues(alpha: 0.88),
+                          fontSize: 13,
+                          fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  Widget _buildStepGuideCard({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color color,
+    required List<({String badge, String title, String detail})> steps,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return IosGlassCard(
+      tintColor: color,
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              IosSquircleIcon(
+                icon: icon,
+                color: color,
+                size: 36,
+                soft: true,
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: cs.onSurface.withAlpha(155),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          for (int i = 0; i < steps.length; i++) ...[
+            if (i > 0) const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: cs.surface.withValues(alpha: 0.72),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppTheme.glassBorder(context), width: 0.75),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      steps[i].badge,
+                      style: TextStyle(
+                        color: color,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          steps[i].title,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          steps[i].detail,
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.35,
+                            color: cs.onSurface.withAlpha(175),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSingleTemplateCard(
+    GisTemplateInfo t, {
+    required bool canExport,
+    required bool canImport,
+  }) {
+    return _TemplateCard(
+      info: t,
+      busyKind: _busyKind,
+      canExport: canExport,
+      canImport: canImport,
+      importable: t.kind != 'payments',
+      stepBadge: _templateStepBadge(t.kind),
+      hint: _templateHint(t.kind),
+      exportWhereOnPortal: _templateExportWhereOnPortal(t.kind),
+      importWhatFromPortal:
+          t.kind != 'payments' ? _templateImportWhatFromPortal(t.kind) : null,
+      period: t.kind == 'pd' ? _pdPeriod : null,
+      periodFrom: t.kind == 'pd' ? _pdPeriodFrom : null,
+      periodTo: t.kind == 'pd' ? _pdPeriodTo : null,
+      onPickPeriod: t.kind == 'pd' ? _pickPeriod : null,
+      onPickPeriodFrom: t.kind == 'pd' ? _pickPdPeriodFrom : null,
+      onPickPeriodTo: t.kind == 'pd' ? _pickPdPeriodTo : null,
+      onClearPeriod: t.kind == 'pd' &&
+              (_pdPeriod != null || _pdPeriodFrom != null || _pdPeriodTo != null)
+          ? () => setState(() {
+                _pdPeriod = null;
+                _pdPeriodFrom = null;
+                _pdPeriodTo = null;
+              })
+          : null,
+      onExport: () => _export(t.kind, t.title),
+      onImport: () => _openImportCenterForKind(t.kind),
+      onBlank: () => _downloadBlank(t.kind, t.title),
+    );
+  }
+
+  List<Widget> _buildActiveSectionContent({
+    required Map<String, GisTemplateInfo> byKind,
+    required bool canExport,
+    required bool canImport,
+  }) {
+    switch (_activeTab) {
+      case _GisSectionTab.housesAndAccounts:
+        final mkd = byKind['mkd'];
+        final ls = byKind['ls'];
+        return [
+          _buildStepGuideCard(
+            title: 'Раздел 1. Дома и лицевые счета',
+            subtitle: 'Делается при добавлении новых домов/квартир или новых жильцов',
+            icon: Icons.home_work_rounded,
+            color: Colors.teal,
+            steps: const [
+              (
+                badge: 'Шаг 1',
+                title: 'Разместите дома («Сведения о МКД»)',
+                detail: 'Нажмите «Выгрузить» в карточке МКД → на сайте my.dom.gosuslugi.ru откройте «Объекты управления» → «Объекты жилищного фонда» → «Загрузить данные».',
+              ),
+              (
+                badge: 'Шаг 2',
+                title: 'Разместите лицевые счета («Лицевые счета»)',
+                detail: 'Нажмите «Выгрузить» в карточке ЛС → на сайте откройте «Объекты управления» → «Лицевые счета» → «Загрузить данные».',
+              ),
+              (
+                badge: 'Шаг 3',
+                title: 'Заберите с сайта ЕЛС и Идентификаторы ЖКУ',
+                detail: 'На сайте в разделах «Объекты жилищного фонда» и «Лицевые счета» нажмите «Выгрузить информацию», скачайте файлы и загрузите их в блок «Массовое заполнение данных» ниже — счета получат ЕЛС и ИЖКУ.',
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (mkd != null)
+            _buildSingleTemplateCard(mkd, canExport: canExport, canImport: canImport),
+          if (ls != null)
+            _buildSingleTemplateCard(ls, canExport: canExport, canImport: canImport),
+          if (canImport) ...[
+            const SizedBox(height: 4),
+            const IosSectionHeader('Шаг 3 — обратный перенос номеров ЕЛС и ИЖКУ с сайта'),
+            _transferEntry(),
+          ],
+        ];
+
+      case _GisSectionTab.billingPd:
+        final pd = byKind['pd'];
+        return [
+          _buildStepGuideCard(
+            title: 'Раздел 2. Начисления (Платёжные документы)',
+            subtitle: 'Выполняется 1 раз в месяц после расчёта начислений',
+            icon: Icons.receipt_long_rounded,
+            color: AppTheme.accent(context),
+            steps: const [
+              (
+                badge: 'Шаг 1',
+                title: 'Выберите месяц и нажмите «Выгрузить»',
+                detail: 'Приложение соберёт все квитанции за выбранный месяц. Если у счёта нет ИЖКУ или тарифа — приложение предложит скачать «Файл проблем» с подсказкой.',
+              ),
+              (
+                badge: 'Шаг 2',
+                title: 'Загрузите файл на сайт ГИС ЖКХ',
+                detail: 'На сайте my.dom.gosuslugi.ru откройте «Оплата ЖКУ» → «Платежные документы» → нажмите «Загрузить данные» → выберите скачанный файл.',
+              ),
+              (
+                badge: 'Шаг 3',
+                title: 'Синхронизируйте номера ПД с портала (можно сразу за все месяцы)',
+                detail: 'На сайте в разделе «Платежные документы» нажмите «Выгрузить информацию» (портал даёт 1 файл на каждый месяц), скачайте файлы и загрузите их все сразу через кнопку «Загрузить все выгрузки ПД с сайта ГИС ЖКХ» ниже — приложение само определит месяцы и обновит номера и идентификаторы ПД.',
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (pd != null)
+            _buildSingleTemplateCard(pd, canExport: canExport, canImport: canImport),
+          if (canImport) ...[
+            const SizedBox(height: 10),
+            _portalPdBatchImportEntry(badgeLabel: 'Шаг 3 — Массовая загрузка ПД с сайта'),
+          ],
+        ];
+
+      case _GisSectionTab.paymentsAndKvit:
+        final payments = byKind['payments'];
+        final kvit = byKind['kvit'];
+        return [
+          _buildStepGuideCard(
+            title: 'Раздел 3. Оплаты и квитирование (строго по шагам 0 → 1 → 2 → 3)',
+            subtitle: 'Чтобы портал сквитировал оплаты, в приложении должны быть актуальные номера и идентификаторы ПД с сайта, а платежам присвоены 32-значные номера',
+            icon: Icons.fact_check_rounded,
+            color: AppTheme.green(context),
+            steps: const [
+              (
+                badge: 'Шаг 0',
+                title: 'Синхронизируйте выгрузки ПД с сайта за все месяцы (если ПД размещались ранее)',
+                detail: 'Если платёжные документы размещались на сайте ГИС ЖКХ ещё до приложения (например, за май–октябрь) и у них на портале другие номера (ТО-0926/4 вместо ТО-0926/3), нажмите кнопку «Загрузить все выгрузки ПД с сайта ГИС ЖКХ» ниже и выберите сразу все файлы «Выгрузка платежных документов от ... .xlsx». Приложение само определит месяцы, обновит номера ПД и учтёт уже сквитированные суммы.',
+              ),
+              (
+                badge: 'Шаг 1',
+                title: 'Выгрузите «Информацию о внесении платы» и загрузите на сайт',
+                detail: 'Нажмите «Выгрузить» в карточке «Информация о внесении платы» ниже (можно выбрать 1 месяц, диапазон «От и До» или всё время) → на сайте ГИС ЖКХ откройте «Оплата ЖКУ» → «Реестр извещений о принятии к исполнению распоряжений» → «Загрузить информацию». Дождитесь статуса «Обработан».',
+              ),
+              (
+                badge: 'Шаг 2',
+                title: 'Скачайте с сайта файл «Извещения о принятии к исполнению»',
+                detail: 'На сайте ГИС ЖКХ в разделе «Оплата ЖКУ» → «Реестр извещений о принятии к исполнению распоряжений» нажмите «Выгрузить информацию» → выберите «Шаблон выгрузки информации о внесении платы (без оферты)» → скачайте готовый файл из «Реестра статусов обработки файлов».',
+              ),
+              (
+                badge: 'Шаг 3',
+                title: 'Нажмите «Выгрузить» в карточке «Квитирование» и прикрепите файл из Шага 2',
+                detail: 'Выберите период («От и До», 1 месяц или всё время) и прикрепите файл извещений. Приложение сопоставит несквитированные остатки платежей с открытыми ПД за все загруженные месяцы (5..10) по данным ГИС ЖКХ и выдаст безошибочный файл квитирования.',
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _buildStepGuideCard(
+            title: 'Расшифровка ответов сайта ГИС ЖКХ в файле «Квитирование ... Результат»',
+            subtitle: 'Что означает каждый код в колонке «Статус обработки» и нужно ли что-то делать',
+            icon: Icons.help_outline_rounded,
+            color: AppTheme.orange(context),
+            steps: const [
+              (
+                badge: 'ОК.',
+                title: '«ОК. Осуществлено предварительное квитирование» — УСПЕШНО',
+                detail: 'Платёж успешно привязан к платёжному документу на сайте ГИС ЖКХ, получил номер квитанции и статус квитирования «1» (проверить можно в выгрузке ПД с сайта на листе «Квитанции об оплате»).',
+              ),
+              (
+                badge: 'SRV012032',
+                title: '«По платежному документу отсутствует сумма остатка к оплате» — УЖЕ СКВИТИРОВАНО',
+                detail: 'Это НЕ ошибка: платёжный документ за этот месяц УЖЕ на 100% оплачен и автоматически сквитирован порталом в момент загрузки «Информации о внесении платы» (остаток к оплате по ПД на сайте = 0,00 ₽). Если вы загрузили выгрузки ПД с сайта за все месяцы (Шаг 0), приложение автоматически пропускает уже закрытые ПД и направляет остаток платежа на открытые ПД прошлых месяцев.',
+              ),
+              (
+                badge: 'SRV012008',
+                title: '«Платежные документы, соответствующие параметрам запроса, не найдены» — НЕСОВПАДЕНИЕ НОМЕРА ПД ИЛИ НЕТ ПД НА САЙТЕ',
+                detail: 'Возникает, если ПД загружались на сайт до приложения (у них на портале сдвинута нумерация ТО-0926/...) или не размещены вовсе. Решение: скачайте с сайта ГИС ЖКХ файлы «Выгрузка платежных документов от ... .xlsx» за все месяцы (например, 5..10) и загрузите их кнопкой «Загрузить все выгрузки ПД с сайта ГИС ЖКХ» ниже.',
+              ),
+              (
+                badge: 'SRV012007',
+                title: '«В системе не найден документ Извещение о принятии к исполнению распоряжения»',
+                detail: 'Возникает на единичных строках, если платёж поступил напрямую через сторонний банк (у извещения в ГИС ЖКХ стоит ОГРН банка, а не вашей организации) либо извещение было аннулировано на портале.',
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (canImport) ...[
+            _portalPdBatchImportEntry(badgeLabel: 'Шаг 0 из 3'),
+            const SizedBox(height: 10),
+          ],
+          if (payments != null)
+            _buildSingleTemplateCard(payments, canExport: canExport, canImport: canImport),
+          if (canImport) ...[
+            _noticesEntry(),
+            const SizedBox(height: 10),
+          ],
+          if (kvit != null)
+            _buildSingleTemplateCard(kvit, canExport: canExport, canImport: canImport),
+        ];
+
+      case _GisSectionTab.appeals:
+        final appeals = byKind['appeals'];
+        return [
+          _buildStepGuideCard(
+            title: 'Раздел 4. Обращения граждан',
+            subtitle: 'Загрузка обращений с портала и отправка официальных ответов',
+            icon: Icons.forum_rounded,
+            color: AppTheme.orange(context),
+            steps: const [
+              (
+                badge: 'Шаг 1',
+                title: 'Укажите исполнителя (один раз)',
+                detail: 'Откройте «Исполнители ГИС ЖКХ» ниже и добавьте сотрудника, от имени которого уходят ответы.',
+              ),
+              (
+                badge: 'Шаг 2',
+                title: 'Скачайте обращения с сайта и нажмите «Загрузить»',
+                detail: 'На сайте ГИС ЖКХ: «Обращения» → «Реестр обращений» → переведите обращения в статус «В работе» → нажмите «Выгрузить информацию» → загрузите полученный .xlsx или .zip в карточку ниже.',
+              ),
+              (
+                badge: 'Шаг 3',
+                title: 'Напишите ответы в приложении и нажмите «Выгрузить»',
+                detail: 'Готовый файл ответов загрузите на сайте ГИС ЖКХ в разделе «Обращения» → «Реестр обращений».',
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _executorsEntry(),
+          const SizedBox(height: 10),
+          if (appeals != null)
+            _buildSingleTemplateCard(appeals, canExport: canExport, canImport: canImport),
+        ];
+
+      case _GisSectionTab.houseWorks:
+        return [
+          _buildStepGuideCard(
+            title: 'Раздел 5. Работы и услуги по домам',
+            subtitle: 'Годовой перечень, план и акты выполненных работ по каждому МКД',
+            icon: Icons.handyman_rounded,
+            color: Colors.deepPurple,
+            steps: const [
+              (
+                badge: 'Шаг 1',
+                title: 'Скачайте шаблоны домов с сайта ГИС ЖКХ',
+                detail: 'На сайте ГИС ЖКХ в разделе «Объекты управления» → «Перечни работ» / «Планы работ» / «Фиксация работ» выгрузите шаблоны по домам (.xlsx или .zip).',
+              ),
+              (
+                badge: 'Шаг 2',
+                title: 'Загрузите шаблоны сюда и привяжите к домам',
+                detail: 'Нажмите «Загрузить шаблоны с портала» в нужной карточке ниже. Дома с заполненным ФИАС привяжутся автоматически.',
+              ),
+              (
+                badge: 'Шаг 3',
+                title: 'Нажмите иконку скачивания и загрузите готовый файл обратно на сайт',
+                detail: 'Приложение заполнит шаблоны вашими работами и объёмами — загрузите их в тот же раздел на сайте ГИС ЖКХ.',
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (canExport || canImport) ...[
+            _worksExportEntry(canExport: canExport, canImport: canImport),
+            const SizedBox(height: 10),
+            _workPlansExportEntry(canExport: canExport, canImport: canImport),
+            const SizedBox(height: 10),
+            _workReportsExportEntry(canExport: canExport, canImport: canImport),
+          ],
+        ];
+    }
+  }
+
   Widget _intro() {
     final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
@@ -2234,24 +3297,25 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                 color: accent,
                 size: 28,
                 iconSize: 16,
+                soft: true,
               ),
               const SizedBox(width: 10),
-              Text('Как это работает',
+              Expanded(
+                child: Text(
+                  'Все операции разделены на 5 независимых вкладок',
                   style: TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w700,
-                      color: cs.onSurface)),
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                    color: cs.onSurface,
+                  ),
+                ),
+              ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Text(
-            'Выгрузка собирает данные в официальный шаблон ГИС — со всеми '
-            'списками и проверками портала, без изменения формата файла. '
-            'Полученный файл загружается в личном кабинете ГИС ЖКХ.\n\n'
-            'Загрузка читает заполненный шаблон и обновляет записи по '
-            'идентификаторам ГИС (ЖКУ, ЕЛС, ФИАС). Пустые ячейки ничего '
-            'не затирают.',
-            style: TextStyle(fontSize: 12.5, height: 1.4, color: cs.onSurface.withAlpha(175)),
+            'Выберите нужную вкладку ниже — внутри каждого раздела расписано по шагам (1 → 2 → 3), какую кнопку нажать здесь и в какой раздел зайти на сайте my.dom.gosuslugi.ru.',
+            style: TextStyle(fontSize: 12.5, height: 1.38, color: cs.onSurface.withAlpha(175)),
           ),
         ],
       ),
@@ -2264,15 +3328,17 @@ class _TemplateCard extends StatelessWidget {
   final String? busyKind;
   final bool canExport;
   final bool canImport;
-  /// Шаблон, который заполняется для ПОРТАЛА и обратно в приложение не
-  /// загружается: «Информация о внесении платы». Кнопка «Загрузить» у
-  /// него только сбивала бы с толку.
   final bool importable;
-  /// Короткое пояснение под заголовком: что это за шаблон и когда он
-  /// нужен. Без него порядок действий приходится держать в голове.
+  final String? stepBadge;
   final String? hint;
+  final String? exportWhereOnPortal;
+  final String? importWhatFromPortal;
   final DateTime? period;
+  final DateTime? periodFrom;
+  final DateTime? periodTo;
   final VoidCallback? onPickPeriod;
+  final VoidCallback? onPickPeriodFrom;
+  final VoidCallback? onPickPeriodTo;
   final VoidCallback? onClearPeriod;
   final VoidCallback onExport;
   final VoidCallback onImport;
@@ -2284,9 +3350,16 @@ class _TemplateCard extends StatelessWidget {
     required this.canExport,
     required this.canImport,
     this.importable = true,
+    this.stepBadge,
     this.hint,
+    this.exportWhereOnPortal,
+    this.importWhatFromPortal,
     required this.period,
+    this.periodFrom,
+    this.periodTo,
     required this.onPickPeriod,
+    this.onPickPeriodFrom,
+    this.onPickPeriodTo,
     required this.onClearPeriod,
     required this.onExport,
     required this.onImport,
@@ -2301,6 +3374,8 @@ class _TemplateCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final accent = AppTheme.accent(context);
+    final green = AppTheme.green(context);
     final busy = busyKind != null;
     final exporting = busyKind == 'export_${info.kind}';
     final importing = busyKind == 'import_${info.kind}';
@@ -2314,10 +3389,21 @@ class _TemplateCard extends StatelessWidget {
         children: [
           Row(
             children: [
+              if (stepBadge != null) ...[
+                IosStatusPill(
+                  label: stepBadge!,
+                  color: accent,
+                ),
+                const SizedBox(width: 8),
+              ],
               Expanded(
-                child: Text(info.title,
-                    style: const TextStyle(
-                        fontSize: 15, fontWeight: FontWeight.w600)),
+                child: Text(
+                  info.title,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
               ),
               if (info.version != null)
                 IosStatusPill(
@@ -2342,20 +3428,52 @@ class _TemplateCard extends StatelessWidget {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    period == null
-                        ? 'Период: все'
-                        : 'Период: ${_months[period!.month - 1]} ${period!.year}',
+                    period != null
+                        ? 'Период: ${_months[period!.month - 1]} ${period!.year}'
+                        : (periodFrom != null || periodTo != null)
+                            ? 'Период: ${periodFrom != null ? '${_months[periodFrom!.month - 1]} ${periodFrom!.year}' : 'с начала'} — ${periodTo != null ? '${_months[periodTo!.month - 1]} ${periodTo!.year}' : 'по сегодня'}'
+                            : 'Период: все месяцы',
                     style: TextStyle(
-                        fontSize: 12.5, color: cs.onSurface.withAlpha(185)),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: cs.onSurface.withAlpha(200),
+                    ),
                   ),
                 ),
                 if (onClearPeriod != null)
                   TextButton(
-                      onPressed: busy ? null : onClearPeriod,
-                      child: const Text('Сбросить')),
-                TextButton(
-                    onPressed: busy ? null : onPickPeriod,
-                    child: const Text('Выбрать')),
+                    onPressed: busy ? null : onClearPeriod,
+                    child: const Text('Сбросить'),
+                  ),
+              ],
+            ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                TextButton.icon(
+                  onPressed: busy ? null : onPickPeriod,
+                  icon: const Icon(Icons.event_rounded, size: 16),
+                  label: const Text('Выбрать 1 месяц'),
+                ),
+                TextButton.icon(
+                  onPressed: busy ? null : onPickPeriodFrom,
+                  icon: const Icon(Icons.calendar_today_rounded, size: 15),
+                  label: Text(
+                    periodFrom != null
+                        ? 'От: ${_months[periodFrom!.month - 1]} ${periodFrom!.year}'
+                        : 'От: выбрать месяц',
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: busy ? null : onPickPeriodTo,
+                  icon: const Icon(Icons.event_available_rounded, size: 15),
+                  label: Text(
+                    periodTo != null
+                        ? 'До: ${_months[periodTo!.month - 1]} ${periodTo!.year}'
+                        : 'До: выбрать месяц',
+                  ),
+                ),
               ],
             ),
           ],
@@ -2364,8 +3482,64 @@ class _TemplateCard extends StatelessWidget {
             Text(
               hint!,
               style: TextStyle(
-                  fontSize: 12, height: 1.35,
-                  color: cs.onSurface.withAlpha(175)),
+                fontSize: 12.5,
+                height: 1.35,
+                color: cs.onSurface.withAlpha(180),
+              ),
+            ),
+          ],
+          if (exportWhereOnPortal != null || importWhatFromPortal != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerHighest.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppTheme.glassBorder(context), width: 0.7),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (exportWhereOnPortal != null)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.download_rounded, size: 15, color: accent),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Куда разместить «Выгрузить»: $exportWhereOnPortal',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              height: 1.35,
+                              color: cs.onSurface.withAlpha(200),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  if (exportWhereOnPortal != null && importWhatFromPortal != null)
+                    const SizedBox(height: 6),
+                  if (importWhatFromPortal != null)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.upload_file_rounded, size: 15, color: green),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Что прикрепить в «Загрузить»: $importWhatFromPortal',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              height: 1.35,
+                              color: cs.onSurface.withAlpha(200),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
             ),
           ],
           const SizedBox(height: 12),

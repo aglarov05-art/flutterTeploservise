@@ -22,6 +22,7 @@ import '../services/avatar_cache_service.dart';
 import '../services/base_api_service.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
+import '../services/full_dump_service.dart';
 import '../repositories/sync_repository.dart';
 import '../utils/app_legal_config.dart';
 import '../utils/app_theme.dart';
@@ -420,6 +421,112 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ScaffoldMessenger.of(hostContext).showSnackBar(
           SnackBar(
             content: Text('❌ Ошибка: $e'),
+            backgroundColor: AppTheme.red(hostContext),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _handleFullServerDump(BuildContext hostContext) async {
+    showDialog(
+      context: hostContext,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Theme.of(ctx).colorScheme.surface,
+        content: Row(
+          children: [
+            CircularProgressIndicator(color: AppTheme.accent(ctx)),
+            const SizedBox(width: 24),
+            Expanded(
+              child: Text(
+                'Формирование и проверка 100% дампа БД сервера…',
+                style: TextStyle(color: Theme.of(ctx).colorScheme.onSurface),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    try {
+      final res = await ref
+          .read(fullDumpServiceProvider)
+          .downloadAndExportServerFullDump(includeMedia: true);
+      if (hostContext.mounted) {
+        Navigator.pop(hostContext);
+        final summary = [
+          if (res.tablesCount != null) 'таблиц: ${res.tablesCount}',
+          if (res.totalRows != null) 'строк: ${res.totalRows}',
+          if (res.mediaFilesCount != null) 'медиа: ${res.mediaFilesCount}',
+        ].join(' · ');
+        ScaffoldMessenger.of(hostContext).showSnackBar(
+          SnackBar(
+            content: Text(
+              summary.isEmpty
+                  ? 'Полный дамп сервера выгружен: ${res.fileName}'
+                  : 'Полный дамп сервера выгружен ($summary)',
+            ),
+            backgroundColor: AppTheme.green(hostContext),
+          ),
+        );
+      }
+    } catch (e) {
+      if (hostContext.mounted) {
+        Navigator.pop(hostContext);
+        ScaffoldMessenger.of(hostContext).showSnackBar(
+          SnackBar(
+            content: Text('Ошибка выгрузки дампа: $e'),
+            backgroundColor: AppTheme.red(hostContext),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _handleLocalDatabaseDump(BuildContext hostContext) async {
+    showDialog(
+      context: hostContext,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Theme.of(ctx).colorScheme.surface,
+        content: Row(
+          children: [
+            CircularProgressIndicator(color: AppTheme.accent(ctx)),
+            const SizedBox(width: 24),
+            Expanded(
+              child: Text(
+                'Снятие и проверка локального дампа SQLite…',
+                style: TextStyle(color: Theme.of(ctx).colorScheme.onSurface),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    try {
+      final artifact =
+          await ref.read(fullDumpServiceProvider).exportLocalDatabaseDump();
+      if (hostContext.mounted) {
+        Navigator.pop(hostContext);
+        final tables = artifact.manifest['tables_count'] ?? 0;
+        final rows = artifact.manifest['total_rows'] ?? 0;
+        ScaffoldMessenger.of(hostContext).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Локальный дамп проверен и выгружен (таблиц: $tables, строк: $rows)',
+            ),
+            backgroundColor: AppTheme.green(hostContext),
+          ),
+        );
+      }
+    } catch (e) {
+      if (hostContext.mounted) {
+        Navigator.pop(hostContext);
+        ScaffoldMessenger.of(hostContext).showSnackBar(
+          SnackBar(
+            content: Text('Ошибка локального дампа: $e'),
             backgroundColor: AppTheme.red(hostContext),
           ),
         );
@@ -1071,6 +1178,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     ],
                     onTap: () => _pushScreen(hostContext, const OrganizationsScreen()),
                   ),
+                  SettingsEntry(
+                    id: 'full_server_dump',
+                    title: 'Полный дамп БД сервера (.zip)',
+                    subtitle: '100% pg_dump + все медиафайлы + manifest.json + автопроверка',
+                    icon: Icons.archive_outlined,
+                    iconColor: AppTheme.accent(hostContext),
+                    showChevron: false,
+                    keywords: const [
+                      'дамп', 'dump', 'бэкап', 'backup', 'экспорт', 'pg_dump', 'база данных', 'архив',
+                    ],
+                    onTap: () => _handleFullServerDump(hostContext),
+                  ),
                 ],
               ),
           ],
@@ -1201,6 +1320,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   'загрузить', 'обновить', 'кэш', 'пересинхронизация', 'сервер', 'сбросить кэш',
                 ],
                 onTap: () => _handleFullSync(hostContext),
+              ),
+              SettingsEntry(
+                id: 'local_db_dump',
+                title: 'Выгрузить локальную БД (.zip)',
+                subtitle: 'VACUUM INTO + manifest.json + автопроверка всех таблиц',
+                icon: Icons.storage_rounded,
+                iconColor: const Color(0xFF5856D6),
+                showChevron: false,
+                keywords: const [
+                  'дамп', 'dump', 'локальная бд', 'sqlite', 'экспорт', 'архив', 'vacuum',
+                ],
+                onTap: () => _handleLocalDatabaseDump(hostContext),
               ),
             ],
           ),
