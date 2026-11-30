@@ -16,6 +16,7 @@ import '../../utils/app_theme.dart';
 import '../../utils/error_message_mapper.dart';
 import '../../utils/money_format.dart';
 import '../../utils/network_errors.dart';
+import '../../widgets/debt_backfill_dialog.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/isolated_scroll_area.dart';
 import '../../widgets/resilient_ui.dart';
@@ -713,6 +714,39 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
               : null,
           onOpenPeriodDoc: _openPeriodDoc,
           onOpenReceipt: _openReceiptDialog,
+          onBackfillOpeningDebt: (canCreate &&
+                  effectiveDetails.accountId != null &&
+                  !ref.watch(isOfflineProvider))
+              ? () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  final greenColor = AppTheme.green(context);
+                  final rawPeriod =
+                      effectiveDetails.accountingStart?['period_date']
+                              ?.toString() ??
+                          effectiveDetails.periodDate;
+                  final anchorDt = DateTime.tryParse(rawPeriod ?? '') ??
+                      DateTime(DateTime.now().year, DateTime.now().month, 1);
+                  final res = await showDebtBackfillDialog(
+                    context,
+                    anchorPeriod: anchorDt,
+                    accountId: effectiveDetails.accountId,
+                    accountLabel:
+                        'Л/С ${effectiveDetails.accountNumber ?? effectiveDetails.accountId}',
+                  );
+                  if (res != null && mounted) {
+                    final docs = (res['months_created'] as num?)?.toInt() ?? 0;
+                    messenger.showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Входящий долг распределён: создано $docs расчётных ПД',
+                        ),
+                        backgroundColor: greenColor,
+                      ),
+                    );
+                    await _loadDetails(silent: true);
+                  }
+                }
+              : null,
         );
 
     if (isSplit) {

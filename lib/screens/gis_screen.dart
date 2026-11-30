@@ -19,6 +19,7 @@ import '../utils/app_theme.dart';
 import '../utils/upload_file.dart';
 import '../widgets/gis_appeals_actions.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/month_year_picker_dialog.dart';
 import 'gis_transfer_screen.dart';
 import 'gis_executors_screen.dart';
 import 'import_center/import_center_screen.dart';
@@ -660,12 +661,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                       icon: const Icon(Icons.event, size: 18),
                                       label: const Text('Выбрать 1 месяц'),
                                       onPressed: () async {
-                                        final picked = await showDatePicker(
+                                        final picked = await showMonthYearPickerDialog(
                                           context: ctx,
                                           initialDate: from ?? DateTime(now.year, now.month),
-                                          firstDate: DateTime(2020),
-                                          lastDate: DateTime(now.year + 2, 12, 31),
-                                          helpText: 'Месяц оплат',
+                                          firstYear: 2020,
+                                          lastYear: now.year + 2,
+                                          title: 'Месяц оплат',
                                         );
                                         if (picked != null) {
                                           setDialog(() {
@@ -921,12 +922,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                     icon: const Icon(Icons.event, size: 18),
                                     label: const Text('Выбрать 1 месяц'),
                                     onPressed: () async {
-                                      final picked = await showDatePicker(
+                                      final picked = await showMonthYearPickerDialog(
                                         context: ctx,
                                         initialDate: from ?? DateTime(now.year, now.month),
-                                        firstDate: DateTime(2020),
-                                        lastDate: DateTime(now.year + 2, 12, 31),
-                                        helpText: 'Месяц оплат',
+                                        firstYear: 2020,
+                                        lastYear: now.year + 2,
+                                        title: 'Месяц оплат',
                                       );
                                       if (picked != null) {
                                         setDialog(() {
@@ -980,12 +981,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
 
   Future<void> _pickPeriod() async {
     final now = DateTime.now();
-    final picked = await showDatePicker(
+    final picked = await showMonthYearPickerDialog(
       context: context,
       initialDate: _pdPeriod ?? _pdPeriodFrom ?? DateTime(now.year, now.month),
-      firstDate: DateTime(2020),
-      lastDate: DateTime(now.year + 2, 12),
-      helpText: 'Расчётный период платёжных документов (1 месяц)',
+      firstYear: 2020,
+      lastYear: now.year + 2,
+      title: 'Расчётный период ПД (1 месяц)',
     );
     if (picked != null) {
       setState(() {
@@ -998,12 +999,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
 
   Future<void> _pickPdPeriodFrom() async {
     final now = DateTime.now();
-    final picked = await showDatePicker(
+    final picked = await showMonthYearPickerDialog(
       context: context,
       initialDate: _pdPeriodFrom ?? _pdPeriod ?? DateTime(now.year, now.month),
-      firstDate: DateTime(2020),
-      lastDate: DateTime(now.year + 2, 12),
-      helpText: 'Начальный месяц ПД (От)',
+      firstYear: 2020,
+      lastYear: now.year + 2,
+      title: 'Начальный месяц ПД (От)',
     );
     if (picked != null) {
       setState(() {
@@ -1018,12 +1019,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
 
   Future<void> _pickPdPeriodTo() async {
     final now = DateTime.now();
-    final picked = await showDatePicker(
+    final picked = await showMonthYearPickerDialog(
       context: context,
       initialDate: _pdPeriodTo ?? _pdPeriodFrom ?? _pdPeriod ?? DateTime(now.year, now.month),
-      firstDate: DateTime(2020),
-      lastDate: DateTime(now.year + 2, 12),
-      helpText: 'Конечный месяц ПД (До)',
+      firstYear: 2020,
+      lastYear: now.year + 2,
+      title: 'Конечный месяц ПД (До)',
     );
     if (picked != null) {
       setState(() {

@@ -1692,19 +1692,49 @@ class ImportExecutionResult {
   bool get hasInteractivePreview =>
       dryRun && !reconcileOnly && (previewItems.isNotEmpty || previewMeta != null);
 
+  Map<String, dynamic> get _statsMap =>
+      (raw['statistics'] is Map)
+          ? (raw['statistics'] as Map).cast<String, dynamic>()
+          : const {};
+
+  Map<String, dynamic> get _stats2Map =>
+      (raw['statistics_2bd9'] is Map)
+          ? (raw['statistics_2bd9'] as Map).cast<String, dynamic>()
+          : const {};
+
+  int _statInt(Map<String, dynamic> m, String key) {
+    final v = m[key];
+    return v is num ? v.toInt() : 0;
+  }
+
+  bool get hasBillingXlsBreakdown =>
+      _statsMap.containsKey('payment_docs_created') ||
+      _statsMap.containsKey('payment_docs_updated');
+
+  int get paymentDocsCreated => _statInt(_statsMap, 'payment_docs_created');
+  int get paymentDocsUpdated => _statInt(_statsMap, 'payment_docs_updated');
+  int get accountsCreated => _statInt(_statsMap, 'accounts_created');
+  int get accountsUpdated => _statInt(_statsMap, 'accounts_updated');
+  int get locationsCreated => _statInt(_statsMap, 'locations_created');
+  int get bd9Imported => _statInt(_stats2Map, 'imported');
+  int get bd9Updated => _statInt(_stats2Map, 'updated');
+  int get totalXlsRows => _statInt(_statsMap, 'total_rows');
+
   factory ImportExecutionResult.fromJson(
     Map<String, dynamic> json, {
     bool? fallbackDryRun,
   }) {
     final stats =
         (json['statistics'] as Map?)?.cast<String, dynamic>() ?? const {};
-    int pickInt(List<String> keys) {
+    int? tryPickInt(List<String> keys) {
       for (final k in keys) {
         final v = json[k] ?? stats[k];
         if (v is num) return v.toInt();
       }
-      return 0;
+      return null;
     }
+
+    int pickInt(List<String> keys) => tryPickInt(keys) ?? 0;
 
     Map<String, int> parseCountMap(dynamic rawMap) {
       if (rawMap is! Map) return const {};
@@ -1716,19 +1746,36 @@ class ImportExecutionResult {
       return out;
     }
 
-    final createdCount = pickInt([
-      'would_create',
-      'total_created',
-      'created',
-      'accounts_created',
-    ]);
-    final updatedCount = pickInt([
-      'total_updated',
-      'updated',
-      'accounts_updated',
-      'documents_updated',
-    ]);
-    final skippedCount = pickInt(['total_skipped', 'skipped']);
+    final hasXlsDocCounters = stats.containsKey('payment_docs_created') ||
+        stats.containsKey('payment_docs_updated');
+
+    final int createdCount;
+    final int updatedCount;
+    if (hasXlsDocCounters &&
+        tryPickInt(['would_create', 'total_created', 'created']) == null) {
+      createdCount = ((stats['locations_created'] as num?)?.toInt() ?? 0) +
+          ((stats['accounts_created'] as num?)?.toInt() ?? 0) +
+          ((stats['payment_docs_created'] as num?)?.toInt() ?? 0);
+      updatedCount = ((stats['accounts_updated'] as num?)?.toInt() ?? 0) +
+          ((stats['payment_docs_updated'] as num?)?.toInt() ?? 0);
+    } else {
+      createdCount = pickInt([
+        'would_create',
+        'total_created',
+        'created',
+        'payment_docs_created',
+        'documents_created',
+        'accounts_created',
+      ]);
+      updatedCount = pickInt([
+        'total_updated',
+        'updated',
+        'payment_docs_updated',
+        'documents_updated',
+        'accounts_updated',
+      ]);
+    }
+    final skippedCount = pickInt(['total_skipped', 'skipped', 'rows_skipped']);
 
     final warningsList = ((json['warnings'] as List?) ?? const [])
         .map((e) => e.toString())

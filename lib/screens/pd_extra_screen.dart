@@ -6,6 +6,7 @@ import '../models/gis_details_models.dart';
 import '../services/gis_details_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/month_year_picker_dialog.dart';
 
 /// Дополнительные листы платёжного документа: «Неустойки и судебные
 /// расходы», «ДПД», «Составляющие стоимости ЭЭ», «Платежные реквизиты».
@@ -429,11 +430,12 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen> {
                             '${period!.year}'),
                     trailing: const Icon(Icons.calendar_today_rounded, size: 18),
                     onTap: () async {
-                      final picked = await showDatePicker(
+                      final picked = await showMonthYearPickerDialog(
                         context: ctx,
                         initialDate: period ?? DateTime.now(),
-                        firstDate: DateTime(2000),
-                        lastDate: DateTime(2100),
+                        firstYear: 2000,
+                        lastYear: 2100,
+                        title: 'Период задолженности',
                       );
                       if (picked != null) {
                         // Период — всегда первое число месяца.

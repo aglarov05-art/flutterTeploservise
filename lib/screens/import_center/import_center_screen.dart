@@ -17,10 +17,12 @@ import '../../utils/app_theme.dart';
 import '../../utils/gis_dictionaries.dart';
 import '../../utils/upload_file.dart';
 import '../../widgets/copyable_reasons.dart';
+import '../../widgets/debt_backfill_dialog.dart';
 import '../../widgets/field_update_policy_card.dart';
 import '../../widgets/import_preview_manager.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/missing_house_policy_card.dart';
+import '../../widgets/month_year_picker_dialog.dart';
 import '../address_compare_screen.dart';
 
 /// Единый центр массовой загрузки данных:
@@ -401,12 +403,12 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen> {
   }
 
   Future<void> _selectPeriod() async {
-    final picked = await showDatePicker(
+    final picked = await showMonthYearPickerDialog(
       context: context,
       initialDate: _selectedPeriod,
-      firstDate: DateTime(2020, 1, 1),
-      lastDate: DateTime(2032, 12, 31),
-      helpText: 'Выберите период (месяц)',
+      firstYear: 2020,
+      lastYear: 2035,
+      title: 'Период начислений (месяц)',
     );
     if (picked != null) {
       setState(() {
@@ -1344,7 +1346,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen> {
             children: [
               Expanded(
                 child: Text(
-                  'Период начислений: $_periodStr',
+                  'Период начислений: ${formatMonthYearRu(_selectedPeriod)}',
                   style: const TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
@@ -1711,16 +1713,55 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen> {
               spacing: 6,
               runSpacing: 6,
               children: [
-                IosStatusPill(
-                  label:
-                      '${res.dryRun ? 'Будет создано' : 'Создано'}: ${res.created}',
-                  color: green,
-                ),
-                IosStatusPill(
-                  label:
-                      '${res.dryRun ? 'Будет обновлено' : 'Обновлено'}: ${res.updated}',
-                  color: accent,
-                ),
+                if (res.hasBillingXlsBreakdown) ...[
+                  if (res.paymentDocsCreated > 0 || res.paymentDocsUpdated == 0)
+                    IosStatusPill(
+                      label:
+                          '${res.dryRun ? 'ПД будет создано' : 'ПД создано'}: ${res.paymentDocsCreated}',
+                      color: green,
+                    ),
+                  if (res.paymentDocsUpdated > 0)
+                    IosStatusPill(
+                      label:
+                          '${res.dryRun ? 'ПД будет обновлено' : 'ПД обновлено'}: ${res.paymentDocsUpdated}',
+                      color: accent,
+                    ),
+                  if (res.accountsCreated > 0)
+                    IosStatusPill(
+                      label:
+                          '${res.dryRun ? 'Л/С будет создано' : 'Л/С создано'}: ${res.accountsCreated}',
+                      color: green,
+                    ),
+                  if (res.accountsUpdated > 0)
+                    IosStatusPill(
+                      label:
+                          '${res.dryRun ? 'Л/С будет обновлено' : 'Л/С обновлено'}: ${res.accountsUpdated}',
+                      color: accent,
+                    ),
+                  if (res.locationsCreated > 0)
+                    IosStatusPill(
+                      label:
+                          '${res.dryRun ? 'Домов будет создано' : 'Домов создано'}: ${res.locationsCreated}',
+                      color: green,
+                    ),
+                  if (res.bd9Imported + res.bd9Updated > 0)
+                    IosStatusPill(
+                      label:
+                          'Оплаты BD9GISTO: ${res.bd9Imported + res.bd9Updated}',
+                      color: AppTheme.systemIndigo,
+                    ),
+                ] else ...[
+                  IosStatusPill(
+                    label:
+                        '${res.dryRun ? 'Будет создано' : 'Создано'}: ${res.created}',
+                    color: green,
+                  ),
+                  IosStatusPill(
+                    label:
+                        '${res.dryRun ? 'Будет обновлено' : 'Обновлено'}: ${res.updated}',
+                    color: accent,
+                  ),
+                ],
                 if (res.skipped > 0)
                   IosStatusPill(
                     label: 'Пропущено: ${res.skipped}',
@@ -1993,6 +2034,79 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen> {
             CopyableReasons(
               title: 'Ошибки (${res.errors.length})',
               items: res.errors,
+            ),
+          ],
+
+          // После успешного XLS-импорта — кнопка распределения входящего долга по месяцам
+          if (!res.dryRun &&
+              !res.reconcileOnly &&
+              _scenario == ImportScenario.billingXls) ...[
+            const Divider(height: 22),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppTheme.systemIndigo.withAlpha(20),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppTheme.systemIndigo.withAlpha(90)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.auto_fix_high_rounded,
+                        size: 18,
+                        color: AppTheme.systemIndigo,
+                      ),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Входящая задолженность по месяцам',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.systemIndigo,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Математически сверит тарифы и разложит входящий долг на прошлые '
+                    'месяцы, чтобы в чеках печатались точные месяцы оплаты вместо «Входящая задолженность».',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: cs.onSurface.withAlpha(185),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  FilledButton.tonalIcon(
+                    key: const ValueKey('import_xls_backfill_debt_btn'),
+                    onPressed: () async {
+                      final bfRes = await showDebtBackfillDialog(
+                        context,
+                        anchorPeriod: _selectedPeriod,
+                      );
+                      if (bfRes != null && mounted) {
+                        final accs = (bfRes['accounts_processed'] as num?)?.toInt() ?? 0;
+                        final docs = (bfRes['months_created'] as num?)?.toInt() ?? 0;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Долг распределён: $accs ЛС, создано $docs расчётных ПД',
+                            ),
+                            backgroundColor: AppTheme.green(context),
+                          ),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.auto_fix_high_rounded, size: 17),
+                    label: const Text('Распределить входящий долг по месяцам'),
+                  ),
+                ],
+              ),
             ),
           ],
 

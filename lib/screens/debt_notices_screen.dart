@@ -12,6 +12,7 @@ import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/month_year_picker_dialog.dart';
 
 /// Экран уведомлений о задолженности — переработанный.
 /// Разные шаблоны карточек по типам, массовые операции, PDF, WhatsApp.
@@ -1201,7 +1202,13 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
               InkWell(
                 borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
                 onTap: () async {
-                  final d = await showDatePicker(context: ctx, initialDate: period, firstDate: DateTime(2020), lastDate: DateTime(2100));
+                  final d = await showMonthYearPickerDialog(
+                    context: ctx,
+                    initialDate: period,
+                    firstYear: 2020,
+                    lastYear: 2100,
+                    title: 'Период уведомлений',
+                  );
                   if (d != null) ss(() => period = DateTime(d.year, d.month, 1));
                 },
                 child: InputDecorator(

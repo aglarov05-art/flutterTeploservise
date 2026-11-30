@@ -31,6 +31,7 @@ import '../utils/media_permission_helper.dart';
 import '../utils/time_formatter.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/create_user_sheet.dart';
+import '../widgets/debt_backfill_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/websocket_diagnostics_sheet.dart';
 import 'accounts_list_screen.dart';
@@ -112,6 +113,54 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void _onFocusChange() {
     if (mounted) {
       setState(() => _isSearchFocused = _searchFocusNode.hasFocus);
+    }
+  }
+
+  Future<void> _openDebtBackfillFromSettings(BuildContext hostContext) async {
+    final messenger = ScaffoldMessenger.of(hostContext);
+    final greenColor = AppTheme.green(hostContext);
+    DateTime anchor = DateTime(DateTime.now().year, DateTime.now().month, 1);
+
+    try {
+      final dio = ref.read(dioProvider);
+      final resp = await dio.get(
+        '/tariffs/billing-periods',
+        queryParameters: {'limit': 12, 'include_backfill': false},
+      );
+      if (resp.statusCode == 200 && resp.data is List && (resp.data as List).isNotEmpty) {
+        final periods = (resp.data as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        // Приоритет — самый свежий период с входящим долгом, иначе самый свежий период в БД.
+        final withDebt = periods.firstWhere(
+          (p) => ((p['accounts_with_opening_debt'] as num?)?.toInt() ?? 0) > 0,
+          orElse: () => periods.first,
+        );
+        final parsed = DateTime.tryParse(withDebt['period']?.toString() ?? '');
+        if (parsed != null) {
+          anchor = DateTime(parsed.year, parsed.month, 1);
+        }
+      }
+    } catch (_) {
+      // Fallback — текущий месяц; пользователь может сменить период прямо в диалоге.
+    }
+
+    if (!hostContext.mounted) return;
+    final res = await showDebtBackfillDialog(
+      hostContext,
+      anchorPeriod: anchor,
+      locationName: 'Все дома',
+    );
+    if (res != null && mounted) {
+      final accs = (res['accounts_processed'] as num?)?.toInt() ?? 0;
+      final docs = (res['months_created'] as num?)?.toInt() ?? 0;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Долг распределён: $accs ЛС, создано $docs расчётных ПД'),
+          backgroundColor: greenColor,
+        ),
+      );
     }
   }
 
@@ -822,13 +871,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               SettingsEntry(
                 id: 'billing_run',
                 title: 'Начисления',
-                subtitle: 'Массовое начисление по тарифам за выбранный период',
+                subtitle: 'Массовое начисление по тарифам, закрытие периодов и разбивка долга',
                 icon: Icons.calculate_outlined,
                 iconColor: Colors.purple,
                 keywords: const [
                   'начислить', 'расчет', 'биллинг', 'месяц', 'период', 'массовое',
+                  'разбивка', 'разбить', 'распределить долг', 'закрыть период', 'удалить месяцы',
                 ],
                 onTap: () => _pushScreen(hostContext, const BillingScreen()),
+              ),
+              SettingsEntry(
+                id: 'debt_backfill',
+                title: 'Распределить долг по месяцам',
+                subtitle: 'Разбивка входящей задолженности по прошлым месяцам с проверкой тарифов',
+                icon: Icons.auto_fix_high_rounded,
+                iconColor: AppTheme.systemIndigo,
+                keywords: const [
+                  'разбить по месяцам', 'разбить', 'разбивка', 'распределить долг',
+                  'распределить', 'входящая задолженность', 'входящий долг',
+                  'по месяцам', 'долг', 'тариф', 'xls', 'baosna', 'bd9gisto', 'чеки',
+                ],
+                onTap: () => _openDebtBackfillFromSettings(hostContext),
               ),
               SettingsEntry(
                 id: 'receipts',

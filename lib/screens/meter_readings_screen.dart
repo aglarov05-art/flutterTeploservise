@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/month_year_picker_dialog.dart';
 
 /// Экран показаний счётчиков — аналог pokas.SCX, BT12, BE9 из FoxPro.
 /// Ввод и просмотр показаний приборов учёта (газ, электричество, вода).
@@ -466,12 +467,13 @@ class _MeterReadingsScreenState extends ConsumerState<MeterReadingsScreen> {
                       controller: periodCtrl,
                       readOnly: true,
                       onTap: () async {
-                        final d = await showDatePicker(
+                        final d = await showMonthYearPickerDialog(
                           context: ctx,
                           initialDate:
                               DateTime.tryParse(periodCtrl.text) ?? DateTime.now(),
-                          firstDate: DateTime(2020),
-                          lastDate: DateTime(2100),
+                          firstYear: 2020,
+                          lastYear: 2100,
+                          title: 'Период показаний',
                         );
                         if (d != null) {
                           periodCtrl.text = DateTime(d.year, d.month, 1)

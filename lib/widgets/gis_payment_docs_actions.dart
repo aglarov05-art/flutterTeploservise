@@ -11,6 +11,7 @@ import '../utils/app_theme.dart';
 import '../utils/upload_file.dart';
 import 'gis_appeals_actions.dart';
 import 'ios_ui.dart';
+import 'month_year_picker_dialog.dart';
 
 const List<String> _xlsImportAllowedExtensions = ['xls', 'xlsx'];
 
@@ -171,13 +172,13 @@ Future<GisPaymentDocsExportOptions?> pickGisPaymentDocsExportOptions(
                             children: [
                               InkWell(
                                 onTap: () async {
-                                  final picked = await showDatePicker(
+                                  final picked =
+                                      await showMonthYearPickerDialog(
                                     context: ctx,
                                     initialDate: selectedMonth,
-                                    firstDate: DateTime(2020),
-                                    lastDate: DateTime(now.year + 2, 12, 31),
-                                    helpText:
-                                        'Расчётный период платёжных документов',
+                                    firstYear: 2020,
+                                    lastYear: now.year + 2,
+                                    title: 'Расчётный период ПД',
                                   );
                                   if (picked != null) {
                                     setSheet(() {

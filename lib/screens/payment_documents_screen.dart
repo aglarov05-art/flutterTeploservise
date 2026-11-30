@@ -29,6 +29,7 @@ import '../utils/platform_info.dart';
 import '../widgets/gis_appeals_actions.dart';
 import '../widgets/gis_payment_docs_actions.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/month_year_picker_dialog.dart';
 import '../widgets/resilient_ui.dart';
 import '../widgets/sync_center_sheet.dart';
 import 'cashier_detail_screen.dart';
@@ -2668,16 +2669,12 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                       subtitle: Text(_formatPeriod(periodStr)),
                       trailing: const Icon(Icons.edit_calendar_rounded),
                       onTap: () async {
-                        final first = DateTime(2000);
-                        final last = DateTime(2035);
-                        var initial = periodDate;
-                        if (initial.isBefore(first)) initial = first;
-                        if (initial.isAfter(last)) initial = last;
-                        final picked = await showDatePicker(
+                        final picked = await showMonthYearPickerDialog(
                           context: ctx,
-                          initialDate: initial,
-                          firstDate: first,
-                          lastDate: last,
+                          initialDate: periodDate,
+                          firstYear: 2000,
+                          lastYear: 2035,
+                          title: 'Расчётный период',
                         );
                         if (picked != null) {
                           setDlg(() => periodDate = DateTime(picked.year, picked.month, 1));

@@ -2481,7 +2481,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
           const SizedBox(height: 2),
           Text(
             'Л/С ${d.accountNumber ?? '—'} · ${d.fio ?? '—'} (${d.periodLabel})',
-            maxLines: 1,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: fs - 0.2, fontWeight: FontWeight.w600),
           ),
@@ -2624,42 +2624,29 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
             ],
           ),
           secBar('Раздел 1. Плательщик и исполнитель'),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Исполнитель: ${d.org['name'] ?? 'УК'}${(d.org['inn'] ?? '').isNotEmpty ? ' (ИНН ${d.org['inn']})' : ''}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: fs - 0.6),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  'Плательщик: Л/С ${d.accountNumber ?? '—'} · ${d.fio ?? '—'}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: fs - 0.6, fontWeight: FontWeight.w600),
-                ),
-              ),
-            ],
-          ),
           Expanded(
             child: ClipRect(
               child: SingleChildScrollView(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                  if ((d.address ?? '').isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 1),
-                      child: Text(
-                        'Адрес: ${d.address!}',
-                        style: TextStyle(fontSize: fs - 0.7, color: Colors.black54),
-                      ),
+                    Text(
+                      'Исполнитель: ${d.org['name'] ?? 'УК'}${(d.org['inn'] ?? '').isNotEmpty ? ' (ИНН ${d.org['inn']})' : ''}',
+                      style: TextStyle(fontSize: fs - 0.6),
                     ),
-                  secBar('Раздел 2. Расчёт платы по услугам'),
+                    Text(
+                      'Плательщик: Л/С ${d.accountNumber ?? '—'} · ${d.fio ?? '—'}',
+                      style: TextStyle(fontSize: fs - 0.6, fontWeight: FontWeight.w600),
+                    ),
+                    if ((d.address ?? '').isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 1),
+                        child: Text(
+                          'Адрес: ${d.address!}',
+                          style: TextStyle(fontSize: fs - 0.7, color: Colors.black54),
+                        ),
+                      ),
+                    secBar('Раздел 2. Расчёт платы по услугам'),
                     _miniServicesTable(d, compact: compact, numbered: true),
                     secBar('Раздел 3. Период оплаты и справочные сведения'),
                     Row(

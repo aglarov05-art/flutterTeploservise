@@ -7,7 +7,9 @@ import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
 import '../widgets/cashier_financial_guard.dart';
+import '../widgets/debt_backfill_dialog.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/month_year_picker_dialog.dart';
 
 /// Экран массового начисления — аналог nachtm.prg / NACHIK.PRG из FoxPro.
 /// Позволяет выбрать период, дом и услуги, запустить массовое начисление
@@ -35,11 +37,15 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
   bool _isClosingPeriod = false;
   bool _isUndoingClose = false;
   bool _isDeletingPeriods = false;
+  bool _isUndoingBackfill = false;
+  bool _showBackfillPeriods = false;
   Map<String, dynamic>? _result;
   Map<String, dynamic>? _undoResult;
   Map<String, dynamic>? _closePeriodResult;
   Map<String, dynamic>? _undoCloseResult;
   Map<String, dynamic>? _deletePeriodsResult;
+  Map<String, dynamic>? _backfillResult;
+  Map<String, dynamic>? _undoBackfillResult;
   String? _error;
 
   // Режим массового удаления выбранных периодов
@@ -99,7 +105,10 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
     if (mounted) setState(() => _loadingPeriods = true);
     try {
       final dio = ref.read(dioProvider);
-      final queryParams = <String, dynamic>{'limit': 24};
+      final queryParams = <String, dynamic>{
+        'limit': _showBackfillPeriods ? 200 : 24,
+        'include_backfill': _showBackfillPeriods,
+      };
       if (_selectedLocationId != null) {
         queryParams['location_id'] = _selectedLocationId;
       }
@@ -712,6 +721,149 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
     if (mounted) setState(() => _isDeletingPeriods = false);
   }
 
+  /// Открывает диалог предпросмотра и запуска математического распределения
+  /// входящей задолженности по месяцам для выбранного периода.
+  Future<void> _openDebtBackfillDialog() async {
+    final services = _selectAll ? null : _selectedServices.toList();
+    final res = await showDebtBackfillDialog(
+      context,
+      anchorPeriod: _selectedDate,
+      locationId: _selectedLocationId,
+      locationName: _selectedLocationName,
+      services: services,
+    );
+    if (res != null && mounted) {
+      setState(() {
+        _backfillResult = res;
+        _undoBackfillResult = null;
+        _error = null;
+      });
+      await _loadRecentPeriods();
+    }
+  }
+
+  /// Откат расчётной разбивки долга (`POST /payment-documents/period/backfill-debt/undo`).
+  Future<void> _undoDebtBackfill() async {
+    final info = _selectedPeriodInfo;
+    final canUndo = info?['can_undo_debt_backfill'] == true;
+    final blockReason = info?['undo_debt_backfill_block_reason']?.toString();
+    final bfDocsCount = (info?['debt_backfill_docs_count'] as num?)?.toInt() ?? 0;
+    final bfPeriodsCount =
+        (info?['debt_backfill_periods_count'] as num?)?.toInt() ?? 0;
+
+    if (!canUndo && blockReason != null && blockReason.isNotEmpty) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          icon: IosSquircleIcon(
+            icon: Icons.lock_rounded,
+            color: AppTheme.orange(ctx),
+            size: 48,
+          ),
+          title: const Text('Нельзя отменить разбивку'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _infoRow(ctx, Icons.calendar_today_rounded, 'Опорный период',
+                  _formatPeriod(_selectedDate)),
+              const SizedBox(height: 12),
+              _warningBox(ctx, AppTheme.orange(ctx), blockReason),
+            ],
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Понятно'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: IosSquircleIcon(
+          icon: Icons.history_rounded,
+          color: AppTheme.orange(ctx),
+          size: 48,
+        ),
+        title: const Text('Отменить разбивку долга'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _infoRow(ctx, Icons.calendar_today_rounded, 'Опорный период',
+                _formatPeriod(_selectedDate)),
+            const SizedBox(height: 8),
+            _infoRow(ctx, Icons.home_rounded, 'Дом', _selectedLocationName),
+            if (bfDocsCount > 0) ...[
+              const SizedBox(height: 8),
+              _infoRow(ctx, Icons.description_outlined, 'Будет удалено',
+                  '$bfDocsCount расчётных ПД ($bfPeriodsCount мес.)'),
+            ],
+            const SizedBox(height: 12),
+            _warningBox(
+              ctx,
+              AppTheme.orange(ctx),
+              'Будут удалены только расчётные прошлые месяцы, созданные от '
+              '${_formatPeriod(_selectedDate)}. Сам период ${_formatPeriod(_selectedDate)} '
+              'и все оплаты останутся без изменений.',
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.history_rounded, size: 18),
+            label: const Text('Отменить разбивку'),
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.orange(ctx)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    setState(() {
+      _isUndoingBackfill = true;
+      _undoBackfillResult = null;
+      _backfillResult = null;
+      _error = null;
+    });
+
+    try {
+      final dio = ref.read(dioProvider);
+      final body = <String, dynamic>{
+        'anchor_period': _selectedDate.toIso8601String().substring(0, 10),
+      };
+      if (_selectedLocationId != null) {
+        body['location_id'] = _selectedLocationId;
+      }
+      final resp = await dio.post(
+        '/payment-documents/period/backfill-debt/undo',
+        data: body,
+        options: Options(
+          sendTimeout: const Duration(seconds: 180),
+          receiveTimeout: const Duration(seconds: 180),
+        ),
+      );
+      if (resp.statusCode == 200 && mounted) {
+        setState(() => _undoBackfillResult =
+            Map<String, dynamic>.from(resp.data as Map));
+        await _loadRecentPeriods();
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = ErrorMessageMapper.map(e));
+    }
+    if (mounted) setState(() => _isUndoingBackfill = false);
+  }
+
   String _formatPeriod(DateTime d) {
     const months = [
       '',
@@ -803,9 +955,22 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                       _isUndoing ||
                       _isClosingPeriod ||
                       _isUndoingClose ||
-                      _isDeletingPeriods;
+                      _isDeletingPeriods ||
+                      _isUndoingBackfill;
                   final selectedInfo = _selectedPeriodInfo;
                   final isSelectedClosed = selectedInfo?['is_closed'] == true;
+                  final isSelectedBackfillOnly =
+                      selectedInfo?['is_backfill_only'] == true;
+                  final hasDebtBackfill =
+                      selectedInfo?['has_debt_backfill'] == true;
+                  final bfDocsCount =
+                      (selectedInfo?['debt_backfill_docs_count'] as num?)
+                              ?.toInt() ??
+                          0;
+                  final openingDebtAccs =
+                      (selectedInfo?['accounts_with_opening_debt'] as num?)
+                              ?.toInt() ??
+                          0;
                   final docsCount =
                       (selectedInfo?['docs_count'] as num?)?.toInt() ?? 0;
                   final closedDocsCount =
@@ -814,6 +979,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                   final isFullyClosed = isSelectedClosed &&
                       (docsCount == 0 || closedDocsCount >= docsCount);
                   final orange = AppTheme.orange(context);
+                  final indigo = AppTheme.systemIndigo;
 
                   return <Widget>[
                     SizedBox(
@@ -924,12 +1090,75 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                         ),
                       ),
                     ),
+                    if (!isSelectedBackfillOnly) ...[
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 48,
+                        child: OutlinedButton.icon(
+                          key: const Key('billing_backfill_debt_btn'),
+                          onPressed: busy ? null : _openDebtBackfillDialog,
+                          icon: const Icon(Icons.auto_fix_high_rounded, size: 20),
+                          label: Text(
+                            openingDebtAccs > 0
+                                ? 'Распределить долг по месяцам (${_formatPeriod(_selectedDate)} · $openingDebtAccs ЛС)'
+                                : 'Распределить входящий долг по месяцам (${_formatPeriod(_selectedDate)})',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 13.5, fontWeight: FontWeight.w600),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: indigo,
+                            side: BorderSide(color: indigo.withAlpha(155)),
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (hasDebtBackfill) ...[
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 46,
+                        child: OutlinedButton.icon(
+                          key: const Key('billing_undo_backfill_btn'),
+                          onPressed: busy ? null : _undoDebtBackfill,
+                          icon: _isUndoingBackfill
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2),
+                                )
+                              : const Icon(Icons.history_rounded, size: 20),
+                          label: Text(
+                            _isUndoingBackfill
+                                ? 'Отмена разбивки...'
+                                : 'Отменить разбивку долга ($bfDocsCount расч. ПД)',
+                            style: const TextStyle(
+                                fontSize: 13.5, fontWeight: FontWeight.w600),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: orange,
+                            side: BorderSide(color: orange.withAlpha(155)),
+                          ),
+                        ),
+                      ),
+                    ],
                   ];
                 })(),
 
                 if (_result != null) ...[
                   const SizedBox(height: 20),
                   _buildResultCard(context),
+                ],
+                if (_backfillResult != null) ...[
+                  const SizedBox(height: 20),
+                  _buildBackfillResultCard(context),
+                ],
+                if (_undoBackfillResult != null) ...[
+                  const SizedBox(height: 20),
+                  _buildUndoBackfillResultCard(context),
                 ],
                 if (_closePeriodResult != null) ...[
                   const SizedBox(height: 20),
@@ -1219,6 +1448,102 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
     );
   }
 
+  Widget _buildBackfillResultCard(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final indigo = AppTheme.systemIndigo;
+    final r = _backfillResult!;
+    final accs = (r['accounts_processed'] as num?)?.toInt() ?? 0;
+    final created = (r['months_created'] as num?)?.toInt() ?? 0;
+    final periods = (r['distinct_periods_count'] as num?)?.toInt() ?? 0;
+    final dist = (r['total_debt_distributed'] as num?)?.toDouble() ?? 0;
+    final earliest = r['earliest_label']?.toString();
+    final latest = r['latest_label']?.toString();
+    final range = (earliest != null && latest != null)
+        ? (earliest == latest ? earliest : '$earliest — $latest')
+        : '';
+
+    return IosGlassCard(
+      tintColor: indigo,
+      padding: const EdgeInsets.all(16),
+      child: Row(
+        children: [
+          IosSquircleIcon(
+            icon: Icons.auto_fix_high_rounded,
+            color: indigo,
+            size: 38,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Долг распределён по месяцам',
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                    color: indigo,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '$accs ЛС · $created расчётных ПД ($periods мес.${range.isNotEmpty ? ': $range' : ''}) · ${_formatMoney(dist)} ₽',
+                  style: TextStyle(
+                      fontSize: 12.5, color: cs.onSurface.withAlpha(170)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildUndoBackfillResultCard(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final orange = AppTheme.orange(context);
+    final r = _undoBackfillResult!;
+    final deleted = (r['deleted_documents'] as num?)?.toInt() ?? 0;
+    final accs = (r['affected_accounts'] as num?)?.toInt() ?? 0;
+    final anchorLabel = r['anchor_label']?.toString() ?? '';
+
+    return IosGlassCard(
+      tintColor: orange,
+      padding: const EdgeInsets.all(16),
+      child: Row(
+        children: [
+          IosSquircleIcon(
+            icon: Icons.history_rounded,
+            color: orange,
+            size: 38,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Разбивка долга отменена',
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                    color: orange,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Удалено $deleted расчётных ПД ($accs ЛС) для $anchorLabel',
+                  style: TextStyle(
+                      fontSize: 12.5, color: cs.onSurface.withAlpha(170)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildClosePeriodResultCard(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final r = _closePeriodResult!;
@@ -1445,102 +1770,12 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
   }
 
   Future<void> _pickMonthYear() async {
-    const shortMonths = [
-      'Янв',
-      'Фев',
-      'Мар',
-      'Апр',
-      'Май',
-      'Июн',
-      'Июл',
-      'Авг',
-      'Сен',
-      'Окт',
-      'Ноя',
-      'Дек',
-    ];
-    int pickerYear = _selectedDate.year;
-    final picked = await showDialog<DateTime>(
+    final picked = await showMonthYearPickerDialog(
       context: context,
-      builder: (ctx) {
-        final accent = AppTheme.accent(ctx);
-        final cs = Theme.of(ctx).colorScheme;
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) => AlertDialog(
-            title: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                IconButton(
-                  onPressed: pickerYear > 2020
-                      ? () => setDialogState(() => pickerYear--)
-                      : null,
-                  icon: const Icon(Icons.chevron_left_rounded),
-                ),
-                Text(
-                  '$pickerYear',
-                  style: const TextStyle(
-                      fontSize: 18, fontWeight: FontWeight.w700),
-                ),
-                IconButton(
-                  onPressed: pickerYear < 2100
-                      ? () => setDialogState(() => pickerYear++)
-                      : null,
-                  icon: const Icon(Icons.chevron_right_rounded),
-                ),
-              ],
-            ),
-            content: SizedBox(
-              width: 300,
-              child: GridView.builder(
-                shrinkWrap: true,
-                itemCount: 12,
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 3,
-                  mainAxisSpacing: 8,
-                  crossAxisSpacing: 8,
-                  childAspectRatio: 2.1,
-                ),
-                itemBuilder: (ctx, index) {
-                  final month = index + 1;
-                  final isCurrent = pickerYear == _selectedDate.year &&
-                      month == _selectedDate.month;
-                  return InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () => Navigator.pop(
-                      ctx,
-                      DateTime(pickerYear, month, 1),
-                    ),
-                    child: Container(
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(10),
-                        color: isCurrent
-                            ? accent
-                            : cs.surfaceContainerHighest.withAlpha(110),
-                      ),
-                      child: Text(
-                        shortMonths[index],
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight:
-                              isCurrent ? FontWeight.w700 : FontWeight.w500,
-                          color: isCurrent ? Colors.white : cs.onSurface,
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Отмена'),
-              ),
-            ],
-          ),
-        );
-      },
+      initialDate: _selectedDate,
+      firstYear: 2020,
+      lastYear: 2100,
+      title: 'Расчётный период',
     );
     if (picked != null && mounted) {
       setState(() {
@@ -1566,15 +1801,55 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
 
   Widget _buildPeriodsHeader(BuildContext context) {
     final red = AppTheme.red(context);
+    final indigo = AppTheme.systemIndigo;
     final busy = _isCharging ||
         _isUndoing ||
         _isClosingPeriod ||
         _isUndoingClose ||
-        _isDeletingPeriods;
+        _isDeletingPeriods ||
+        _isUndoingBackfill;
+    final hiddenBackfillCount = _recentPeriods.isNotEmpty
+        ? ((_recentPeriods.first['hidden_backfill_periods_count'] as num?)
+                ?.toInt() ??
+            0)
+        : 0;
+    final visibleLimit = _showBackfillPeriods ? 200 : 24;
 
     return Row(
       children: [
         const Expanded(child: IosSectionHeader('Доступные периоды')),
+        if ((hiddenBackfillCount > 0 || _showBackfillPeriods) && !_isDeleteMode)
+          TextButton.icon(
+            key: const Key('billing_toggle_backfill_periods_btn'),
+            onPressed: busy
+                ? null
+                : () {
+                    setState(() => _showBackfillPeriods = !_showBackfillPeriods);
+                    _loadRecentPeriods();
+                  },
+            icon: Icon(
+              _showBackfillPeriods
+                  ? Icons.visibility_off_outlined
+                  : Icons.auto_fix_high_rounded,
+              size: 16,
+              color: indigo,
+            ),
+            label: Text(
+              _showBackfillPeriods
+                  ? 'Скрыть расчётные'
+                  : 'Расчётные ($hiddenBackfillCount)',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: indigo,
+              ),
+            ),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+          ),
         if (_recentPeriods.isNotEmpty && !_isDeleteMode)
           TextButton.icon(
             onPressed: busy
@@ -1604,7 +1879,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                 ? null
                 : () => setState(() {
                       final allKeys = _recentPeriods
-                          .take(24)
+                          .take(visibleLimit)
                           .map((p) => p['period'].toString())
                           .toSet();
                       if (_periodsToDelete.length == allKeys.length) {
@@ -1621,7 +1896,8 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
             child: Text(
-              _periodsToDelete.length == _recentPeriods.take(24).length
+              _periodsToDelete.length ==
+                      _recentPeriods.take(visibleLimit).length
                   ? 'Снять все'
                   : 'Выбрать все',
               style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
@@ -1706,7 +1982,8 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
         ),
       );
     }
-    final items = _recentPeriods.take(24).toList();
+    final items = _recentPeriods.take(_showBackfillPeriods ? 200 : 24).toList();
+    final indigo = AppTheme.systemIndigo;
     return IosGroupedSection(
       dividerIndent: 56,
       children: items.map((p) {
@@ -1723,27 +2000,59 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
         final hasCharge = totalCharged != null && totalCharged > 0.005;
         final hasClosedFlag = p.containsKey('is_closed');
         final isClosed = p['is_closed'] == true;
+        final isBackfillOnly = p['is_backfill_only'] == true;
         final closedDocsCount = (p['closed_docs_count'] as num?)?.toInt() ?? 0;
         final isPartiallyClosed =
             isClosed && docsCount != null && closedDocsCount < docsCount;
 
         String? subtitle;
         if (docsCount != null && totalCharged != null) {
-          subtitle = hasCharge
-              ? 'Начислено ${_formatMoney(totalCharged)} ₽ · $docsCount ПД'
-              : 'Не начислен (0 ₽) · $docsCount ПД';
+          subtitle = isBackfillOnly
+              ? 'Расчётный долг ${_formatMoney(totalCharged)} ₽ · $docsCount ПД'
+              : (hasCharge
+                  ? 'Начислено ${_formatMoney(totalCharged)} ₽ · $docsCount ПД'
+                  : 'Не начислен (0 ₽) · $docsCount ПД');
         }
 
         final iconColor = isMarkedDelete
             ? red
             : (!_isDeleteMode && isSelected
                 ? accent
-                : (totalCharged == null
-                    ? Colors.blueGrey
-                    : (hasCharge ? green : orange)));
+                : (isBackfillOnly
+                    ? indigo
+                    : (totalCharged == null
+                        ? Colors.blueGrey
+                        : (hasCharge ? green : orange))));
 
         Widget? statusBadge;
-        if (hasClosedFlag) {
+        if (isBackfillOnly) {
+          statusBadge = Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+            decoration: BoxDecoration(
+              color: indigo.withAlpha(26),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: indigo.withAlpha(110),
+                width: 0.8,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.auto_fix_high_rounded, size: 12.5, color: indigo),
+                const SizedBox(width: 4),
+                Text(
+                  'Расчётный',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: indigo,
+                  ),
+                ),
+              ],
+            ),
+          );
+        } else if (hasClosedFlag) {
           final badgeColor = isClosed ? AppTheme.systemMint : orange;
           final badgeText = isPartiallyClosed
               ? 'Закрыт ($closedDocsCount/$docsCount)'

@@ -28,6 +28,7 @@ class CashierUnifiedHistory extends StatefulWidget {
   final VoidCallback? onLoadMoreOperations;
   final ValueChanged<int> onOpenPeriodDoc;
   final void Function({String? txGroupId, int? operationId}) onOpenReceipt;
+  final VoidCallback? onBackfillOpeningDebt;
   final bool isolateScroll;
   final bool fillHeight;
   final double maxListHeight;
@@ -43,6 +44,7 @@ class CashierUnifiedHistory extends StatefulWidget {
     this.onLoadMoreOperations,
     required this.onOpenPeriodDoc,
     required this.onOpenReceipt,
+    this.onBackfillOpeningDebt,
     this.isolateScroll = false,
     this.fillHeight = false,
     this.maxListHeight = 460.0,
@@ -545,6 +547,21 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                                         fontSize: 11.5,
                                         fontWeight: FontWeight.w600,
                                         color: accent,
+                                      ),
+                                    ),
+                                  ),
+                                if (e.kind == 'opening' &&
+                                    e.amount > 0.005 &&
+                                    widget.onBackfillOpeningDebt != null)
+                                  InkWell(
+                                    key: const Key('ledger_opening_backfill_btn'),
+                                    onTap: widget.onBackfillOpeningDebt,
+                                    child: const Text(
+                                      'Разбить по месяцам →',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppTheme.systemIndigo,
                                       ),
                                     ),
                                   ),

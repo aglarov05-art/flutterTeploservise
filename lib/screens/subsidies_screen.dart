@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/month_year_picker_dialog.dart';
 
 /// Экран управления субсидиями — аналог vvodapr / SUBSID.PRG из FoxPro.
 /// Позволяет просматривать, создавать, редактировать и удалять субсидии абонентов.
@@ -462,13 +463,14 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen> {
                             isDense: true,
                           ),
                           onTap: () async {
-                            final picked = await showDatePicker(
+                            final picked = await showMonthYearPickerDialog(
                               context: ctx,
                               initialDate:
                                   DateTime.tryParse(startCtrl.text) ??
                                       DateTime.now(),
-                              firstDate: DateTime(2020),
-                              lastDate: DateTime(2035),
+                              firstYear: 2020,
+                              lastYear: 2035,
+                              title: 'Начало периода',
                             );
                             if (picked != null) {
                               startCtrl.text =
@@ -730,11 +732,12 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen> {
                     const SizedBox(height: 6),
                     IosGlassCard(
                       onTap: () async {
-                        final picked = await showDatePicker(
+                        final picked = await showMonthYearPickerDialog(
                           context: ctx,
                           initialDate: periodStart,
-                          firstDate: DateTime(2000),
-                          lastDate: DateTime(2100),
+                          firstYear: 2000,
+                          lastYear: 2100,
+                          title: 'Период начала субсидии',
                         );
                         if (picked != null) {
                           setSheetState(() => periodStart = picked);
