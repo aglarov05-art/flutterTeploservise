@@ -176,6 +176,8 @@ class _FakeAddressMatcherService extends AddressMatcherService {
   final List<String> exportSchemaCalls = [];
   final List<String> attachServerDbCalls = [];
   final List<ExportConfigPayload> exportConfigCalls = [];
+  final List<Map<String, dynamic>> startCalls = [];
+  final List<Map<String, String>> rerunCalls = [];
   final ExportSchemaData? exportSchemaOverride;
   final ExportSchemaData? attachedSchemaOverride;
 
@@ -440,6 +442,28 @@ class _FakeAddressMatcherService extends AddressMatcherService {
     void Function(int sent, int total)? onProgress,
   }) async {
     uploadCalls.add(filename);
+    if (filename.contains('reestr')) {
+      return InspectedFileInfo(
+        fileId: 'uploaded-reestr',
+        filename: filename,
+        fileType: 'xls',
+        sheets: const [
+          MatcherSheetInfo(
+            name: 'Лист1',
+            columns: ['ЛС', 'Адрес', 'Помещение', 'Полный адрес'],
+            rowCount: 100,
+            previewRows: [
+              {
+                'ЛС': '1001',
+                'Адрес': 'ул.АБДУЛХАМИДАЮСУПОВА,6',
+                'Помещение': '3-А',
+                'Полный адрес': 'ул.АБДУЛХАМИДАЮСУПОВА,6 кв 3-А',
+              },
+            ],
+          ),
+        ],
+      );
+    }
     return InspectedFileInfo(
       fileId: 'uploaded-1',
       filename: filename,
@@ -452,6 +476,47 @@ class _FakeAddressMatcherService extends AddressMatcherService {
           previewRows: [],
         ),
       ],
+    );
+  }
+
+  @override
+  Future<String> startComparison({
+    required MatcherSideState source,
+    required MatcherSideState reference,
+    required Map<String, dynamic> config,
+  }) async {
+    startCalls.add({
+      'source': source.toApiJson(),
+      'reference': reference.toApiJson(),
+      'config': Map<String, dynamic>.from(config),
+    });
+    return 'sess-started-1';
+  }
+
+  @override
+  Future<String> rerunSession({
+    required String sessionId,
+    required String matchMode,
+  }) async {
+    rerunCalls.add({'session_id': sessionId, 'match_mode': matchMode});
+    return 'sess-rerun-$matchMode';
+  }
+
+  @override
+  Future<MatcherSessionInfo> getSessionStatus(String sessionId) async {
+    final mode = sessionId.contains('houses') ? 'houses' : 'apartments';
+    return MatcherSessionInfo(
+      sessionId: sessionId,
+      status: 'completed',
+      stage: 'done',
+      progressCurrent: 10,
+      progressTotal: 10,
+      message: 'Готово',
+      sourceMeta: {'label': 'reestr.xls', 'match_mode': mode},
+      referenceMeta: {'label': 'бд еорд.xlsx', 'match_mode': mode},
+      config: {'match_mode': mode},
+      stats: const MatcherStats(total: 10, auto: 10),
+      createdAt: '2026-12-01T10:00:00Z',
     );
   }
 
@@ -2377,6 +2442,190 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets(
+    'Режим сравнения «Дома / Квартиры»: переключение показывает колонку квартиры, передаёт match_mode=apartments и рисует чип «Квартира»',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final fakeSvc = _FakeAddressMatcherService(
+        sessions: [
+          MatcherSessionInfo(
+            sessionId: 'sess-apt-hist',
+            status: 'completed',
+            stage: 'done',
+            progressCurrent: 50,
+            progressTotal: 50,
+            message: 'Готово',
+            sourceMeta: const {'label': 'реестр.xls', 'match_mode': 'apartments'},
+            referenceMeta: const {'label': 'бд еорд.xlsx'},
+            config: const {'match_mode': 'apartments'},
+            stats: const MatcherStats(total: 50, auto: 48, disputedRemaining: 2),
+            createdAt: '2026-12-01T10:00:00Z',
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            addressMatcherServiceProvider.overrideWithValue(fakeSvc),
+            secureStorageServiceProvider
+                .overrideWithValue(_InMemorySecureStorage()),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: AddressCompareScreen(
+              filePickerOverride: () async => PlatformFile(
+                name: 'reestr.xls',
+                size: 128,
+                bytes: Uint8List.fromList(const [1, 2, 3]),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // По умолчанию выбран режим «Дома», а в недавних проверках виден бейдж «Квартиры»
+      expect(find.byKey(const ValueKey('match_mode_selector')), findsOneWidget);
+      expect(find.text('Дома (улица + дом)'), findsOneWidget);
+      expect(find.text('Квартиры (дом + кв.)'), findsOneWidget);
+      expect(find.text('Квартиры'), findsOneWidget);
+
+      // Загружаем файл с колонками Адрес + Помещение + Полный адрес
+      await tester.tap(find.text('Выбрать .xlsx / .csv').first);
+      await tester.pumpAndSettle();
+      // В режиме «Дома» колонка квартиры скрыта
+      expect(find.text('Колонка с номером квартиры'), findsNothing);
+
+      // Переключаем на «Квартиры (дом + кв.)» -> появляется выбор колонки квартиры (автовыбрана «Помещение»)
+      await tester.tap(find.text('Квартиры (дом + кв.)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Колонка с номером квартиры'), findsOneWidget);
+      expect(find.text('Помещение'), findsWidgets);
+
+      // Запускаем сравнение -> на бэкенд уходит match_mode='apartments' и apartment_column='Помещение'
+      final startBtn = find.byKey(const ValueKey('start_comparison_btn'));
+      await tester.ensureVisible(startBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(startBtn);
+      await tester.pumpAndSettle();
+
+      expect(fakeSvc.startCalls.length, 1);
+      expect(fakeSvc.startCalls.first['config']['match_mode'], 'apartments');
+      expect(fakeSvc.startCalls.first['source']['apartment_column'], 'Помещение');
+
+      // StructuralDiffChips рисует чип «Квартира» при наличии ключа 'apartment'
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const Scaffold(
+            body: StructuralDiffChips(
+              structDiffs: {
+                'street': 'match',
+                'house': 'match',
+                'sub_code': 'match',
+                'apartment': 'warn',
+                'street_kind': 'match',
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Квартира'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Недавняя проверка по домам: кнопка «Изменить на поквартирный» на Шаге 1 и переключение режима на Шаге 2',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final fakeSvc = _FakeAddressMatcherService(
+        sessions: [
+          MatcherSessionInfo(
+            sessionId: 'sess-house-old',
+            status: 'completed',
+            stage: 'done',
+            progressCurrent: 8599,
+            progressTotal: 8599,
+            message: 'Готово',
+            sourceMeta: const {'label': 'реестр на 23.11.2026.XLS'},
+            referenceMeta: const {'label': 'бд еорд.xlsx'},
+            config: const {'match_mode': 'houses'},
+            stats: const MatcherStats(
+              total: 8599,
+              auto: 7,
+              disputedInitial: 6118,
+              disputedRemaining: 6118,
+              notFound: 2474,
+            ),
+            createdAt: '2026-12-01T06:16:00Z',
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            addressMatcherServiceProvider.overrideWithValue(fakeSvc),
+            secureStorageServiceProvider
+                .overrideWithValue(_InMemorySecureStorage()),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: const AddressCompareScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // В «Недавних проверках» виден бейдж «Дома» и кнопка «Изменить на поквартирный»
+      final rerunBtn = find.byKey(const ValueKey('rerun_mode_sess-house-old'));
+      await tester.ensureVisible(rerunBtn);
+      await tester.pumpAndSettle();
+      expect(find.text('Дома'), findsOneWidget);
+      expect(rerunBtn, findsOneWidget);
+
+      // Клик перезапускает проверку в поквартирном режиме и открывает Шаг 2
+      await tester.tap(rerunBtn);
+      await tester.pumpAndSettle();
+
+      expect(fakeSvc.rerunCalls.length, 1);
+      expect(fakeSvc.rerunCalls.first, {
+        'session_id': 'sess-house-old',
+        'match_mode': 'apartments',
+      });
+      expect(find.byKey(const ValueKey('step2_match_mode_bar')), findsOneWidget);
+      expect(
+        find.text('Режим поиска: По квартирам (дом + кв.)'),
+        findsOneWidget,
+      );
+
+      // На Шаге 2 можно переключить обратно на поиск по домам
+      final step2SwitchBtn =
+          find.byKey(const ValueKey('step2_switch_match_mode_btn'));
+      expect(step2SwitchBtn, findsOneWidget);
+      await tester.tap(step2SwitchBtn);
+      await tester.pumpAndSettle();
+
+      expect(fakeSvc.rerunCalls.length, 2);
+      expect(fakeSvc.rerunCalls[1], {
+        'session_id': 'sess-rerun-apartments',
+        'match_mode': 'houses',
+      });
+      expect(
+        find.text('Режим поиска: По домам (улица + дом)'),
+        findsOneWidget,
+      );
+    },
+  );
 }
 
 class _NoExportPermNotifier extends PermissionStateNotifier {

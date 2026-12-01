@@ -94,6 +94,7 @@ class AddressMatcherLabels {
     );
     s = s.replaceAll('sub_code', 'корпус/литера');
     s = s.replaceAll('street_kind', 'тип улицы');
+    s = s.replaceAll('apartment', 'квартира');
     s = s.replaceAll('NO_ADDRESS_DATA', 'Не похоже на адрес');
     s = s.replaceAll('CUSTOM_TEXT', 'Вписано вручную');
     s = s.replaceAll('DISPUTED', 'Требует проверки');
@@ -381,6 +382,7 @@ class StructuralDiffChips extends StatelessWidget {
       ('street', 'Улица'),
       ('house', 'Дом'),
       ('sub_code', 'Корп./Литера'),
+      ('apartment', 'Квартира'),
       ('street_kind', 'Тип улицы'),
     ];
     return Wrap(
@@ -839,6 +841,8 @@ class _QuickEditRowPanelState extends State<QuickEditRowPanel> {
         ('Дом', parsed['house_num'].toString()),
       if ((parsed['sub_code'] ?? '').toString().trim().isNotEmpty)
         ('Корп./Литера', parsed['sub_code'].toString()),
+      if ((parsed['apartment'] ?? '').toString().trim().isNotEmpty)
+        ('Квартира', parsed['apartment'].toString()),
       if ((parsed['street_kind'] ?? '').toString().trim().isNotEmpty)
         ('Тип улицы', _humanStreetKind(parsed['street_kind'].toString())),
     ];

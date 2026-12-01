@@ -180,6 +180,7 @@ class MatcherSideState {
   final String? localityColumn;
   final String? streetColumn;
   final String? houseColumn;
+  final String? apartmentColumn;
   final String? fiasColumn;
   /// Для kind == 'server_db': 'all' | 'unlinked' | 'linked'
   final String serverScope;
@@ -195,6 +196,7 @@ class MatcherSideState {
     this.localityColumn,
     this.streetColumn,
     this.houseColumn,
+    this.apartmentColumn,
     this.fiasColumn,
     this.serverScope = 'all',
     this.boilerHouseId,
@@ -247,6 +249,7 @@ class MatcherSideState {
         if (localityColumn != null) 'locality_column': localityColumn,
         if (streetColumn != null) 'street_column': streetColumn,
         if (houseColumn != null) 'house_column': houseColumn,
+        if (apartmentColumn != null) 'apartment_column': apartmentColumn,
         if (fiasColumn != null) 'fias_column': fiasColumn,
         'server_scope': serverScope,
         if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
@@ -267,6 +270,8 @@ class MatcherSideState {
     bool clearStreetColumn = false,
     String? houseColumn,
     bool clearHouseColumn = false,
+    String? apartmentColumn,
+    bool clearApartmentColumn = false,
     String? fiasColumn,
     bool clearFiasColumn = false,
     String? serverScope,
@@ -286,6 +291,9 @@ class MatcherSideState {
       streetColumn:
           clearStreetColumn ? null : (streetColumn ?? this.streetColumn),
       houseColumn: clearHouseColumn ? null : (houseColumn ?? this.houseColumn),
+      apartmentColumn: clearApartmentColumn
+          ? null
+          : (apartmentColumn ?? this.apartmentColumn),
       fiasColumn: clearFiasColumn ? null : (fiasColumn ?? this.fiasColumn),
       serverScope: serverScope ?? this.serverScope,
       boilerHouseId:
@@ -447,6 +455,13 @@ class MatcherSessionInfo {
   String get entityType =>
       (sourceMeta['entity_type'] ?? referenceMeta['entity_type'] ?? 'houses')
           .toString();
+
+  /// Режим сравнения: 'houses' (дома) | 'apartments' (квартиры).
+  String get matchMode =>
+      (config['match_mode'] ?? sourceMeta['match_mode'] ?? 'houses')
+          .toString();
+
+  bool get isApartmentsMode => matchMode == 'apartments';
 
   bool get isAccountsSession => entityType == 'accounts';
 

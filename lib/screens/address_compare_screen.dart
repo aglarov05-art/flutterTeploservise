@@ -73,10 +73,14 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
   double? _uploadSourceProgress;
   double? _uploadRefProgress;
   bool _starting = false;
+  String? _rerunningSessionId;
   bool _dismissedPartialBanner = false;
 
   MatcherSideState _source = const MatcherSideState(kind: 'upload');
   MatcherSideState _reference = const MatcherSideState(kind: 'server_db');
+
+  /// Режим сравнения: 'houses' (дома: улица + дом) | 'apartments' (квартиры: улица + дом + кв.).
+  String _matchMode = 'houses';
 
   // Пороги алгоритма (динамически пересчитываются из SQLite)
   double _autoThreshold = 95;
@@ -497,12 +501,19 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
   }) {
     final firstSheet = info.sheets.isNotEmpty ? info.sheets.first : null;
     final cols = firstSheet?.columns ?? const [];
-    final guessedAddr = _guessColumn(cols, ['адрес', 'новый адрес', 'address']) ??
+    final guessedAddr = _guessColumn(
+          cols,
+          ['полный адрес', 'адрес', 'новый адрес', 'address'],
+        ) ??
         (cols.isNotEmpty ? cols.first : null);
     final guessedFias = _guessColumn(cols, ['фиас', 'fias', 'guid']);
     final guessedCity = _guessColumn(cols, ['город', 'н.п', 'locality']);
     final guessedStreet = _guessColumn(cols, ['улица', 'street']);
     final guessedHouse = _guessColumn(cols, ['дом', 'house']);
+    final guessedApt = _guessNonEmptyApartmentColumn(
+      cols,
+      firstSheet?.previewRows ?? const [],
+    );
     final isMulti =
         guessedStreet != null && guessedHouse != null && guessedAddr == null;
 
@@ -515,8 +526,98 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
       localityColumn: guessedCity,
       streetColumn: guessedStreet,
       houseColumn: guessedHouse,
+      apartmentColumn: guessedApt,
       fiasColumn: guessedFias,
     );
+  }
+
+  /// Угадывает колонку с номером квартиры, ТОЛЬКО если в превью там реально есть данные
+  /// (если колонка «номер квартиры» пустая, а квартира внутри «адрес» — оставит Авто).
+  String? _guessNonEmptyApartmentColumn(
+    List<String> cols,
+    List<Map<String, dynamic>> previewRows,
+  ) {
+    final candidate = _guessColumn(
+      cols,
+      ['помещен', 'номер кв', 'кварт', 'кв.', 'apt', 'flat'],
+    );
+    if (candidate == null) return null;
+    if (previewRows.isEmpty) return candidate;
+    final hasValues = previewRows.any((r) {
+      final v = (r[candidate] ?? '').toString().trim();
+      return v.isNotEmpty && v != '-' && v != '—';
+    });
+    return hasValues ? candidate : null;
+  }
+
+  Future<void> _onMatchModeChanged(String nextMode) async {
+    if (_matchMode == nextMode) return;
+    final totalAccounts = _summary?.serverDb.totalAccounts ?? 0;
+    var nextSrc = _source;
+    var nextRef = _reference;
+    var refreshSrc = false;
+    var refreshRef = false;
+
+    if (nextMode == 'apartments') {
+      if (nextSrc.kind == 'server_db' && totalAccounts > 0) {
+        nextSrc = MatcherSideState(
+          kind: 'server_accounts',
+          serverScope: nextSrc.serverScope,
+          boilerHouseId: nextSrc.boilerHouseId,
+        );
+        refreshSrc = true;
+      }
+      if (nextRef.kind == 'server_db' && totalAccounts > 0) {
+        nextRef = MatcherSideState(
+          kind: 'server_accounts',
+          serverScope: nextRef.serverScope,
+          boilerHouseId: nextRef.boilerHouseId,
+        );
+        refreshRef = true;
+      }
+      // Подставляем угаданную непустую колонку квартиры для уже загруженных файлов
+      if (nextSrc.fileInfo != null && nextSrc.apartmentColumn == null) {
+        final s = nextSrc.currentSheet;
+        final apt = _guessNonEmptyApartmentColumn(
+          s?.columns ?? const [],
+          s?.previewRows ?? const [],
+        );
+        if (apt != null) nextSrc = nextSrc.copyWith(apartmentColumn: apt);
+      }
+      if (nextRef.fileInfo != null && nextRef.apartmentColumn == null) {
+        final s = nextRef.currentSheet;
+        final apt = _guessNonEmptyApartmentColumn(
+          s?.columns ?? const [],
+          s?.previewRows ?? const [],
+        );
+        if (apt != null) nextRef = nextRef.copyWith(apartmentColumn: apt);
+      }
+    } else {
+      if (nextSrc.kind == 'server_accounts') {
+        nextSrc = MatcherSideState(
+          kind: 'server_db',
+          serverScope: nextSrc.serverScope,
+          boilerHouseId: nextSrc.boilerHouseId,
+        );
+        refreshSrc = true;
+      }
+      if (nextRef.kind == 'server_accounts') {
+        nextRef = MatcherSideState(
+          kind: 'server_db',
+          serverScope: nextRef.serverScope,
+          boilerHouseId: nextRef.boilerHouseId,
+        );
+        refreshRef = true;
+      }
+    }
+
+    setState(() {
+      _matchMode = nextMode;
+      _source = nextSrc;
+      _reference = nextRef;
+    });
+    if (refreshSrc) await _refreshServerPreview(isSource: true);
+    if (refreshRef) await _refreshServerPreview(isSource: false);
   }
 
   String? _guessColumn(List<String> cols, List<String> needles) {
@@ -569,13 +670,17 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
             : const MatcherSideState(kind: 'upload');
       });
     } else if (preset == 'file_vs_server') {
+      final wantServerKind = _matchMode == 'apartments' &&
+              (_summary?.serverDb.totalAccounts ?? 0) > 0
+          ? 'server_accounts'
+          : 'server_db';
       setState(() {
         _source = _source.kind == 'upload'
             ? _source
             : const MatcherSideState(kind: 'upload');
-        _reference = _reference.kind == 'server_db'
+        _reference = _reference.kind == wantServerKind
             ? _reference
-            : const MatcherSideState(kind: 'server_db', serverScope: 'all');
+            : MatcherSideState(kind: wantServerKind, serverScope: 'all');
       });
       await _refreshServerPreview(isSource: false);
     } else if (preset == 'templates') {
@@ -642,10 +747,16 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     try {
       final svc = ref.read(addressMatcherServiceProvider);
       final maxCalls = int.tryParse(_maxCallsCtrl.text.trim()) ?? 200;
+      final isApts = _matchMode == 'apartments';
+      final effectiveSource =
+          isApts ? _source : _source.copyWith(clearApartmentColumn: true);
+      final effectiveRef =
+          isApts ? _reference : _reference.copyWith(clearApartmentColumn: true);
       final sessionId = await svc.startComparison(
-        source: _source,
-        reference: _reference,
+        source: effectiveSource,
+        reference: effectiveRef,
         config: {
+          'match_mode': _matchMode,
           'auto_threshold': _autoThreshold,
           'review_threshold': _reviewThreshold,
           'min_margin': _minMargin,
@@ -814,6 +925,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
       _quickEditItem = null;
       _selectedRowIds.clear();
       final cfg = info.config;
+      _matchMode = info.matchMode;
       if (cfg['auto_threshold'] is num) {
         _autoThreshold = (cfg['auto_threshold'] as num).toDouble();
       }
@@ -829,6 +941,77 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     } else {
       setState(() => _currentStep = 1);
       await Future.wait([_loadResultsItems(), _loadModerationQueue()]);
+    }
+  }
+
+  Future<void> _rerunSessionWithMode(
+    MatcherSessionInfo sess,
+    String nextMode,
+  ) async {
+    if (_rerunningSessionId != null || _starting) return;
+    setState(() => _rerunningSessionId = sess.sessionId);
+    try {
+      final svc = ref.read(addressMatcherServiceProvider);
+      final newSid = await svc.rerunSession(
+        sessionId: sess.sessionId,
+        matchMode: nextMode,
+      );
+      if (!mounted) return;
+      final optimistic = MatcherSessionInfo(
+        sessionId: newSid,
+        status: 'running',
+        stage: 'loading',
+        progressCurrent: 0,
+        progressTotal: 100,
+        message: nextMode == 'apartments'
+            ? 'Запуск поквартирного сравнения...'
+            : 'Запуск сравнения по домам...',
+        sourceMeta: {
+          ...sess.sourceMeta,
+          'match_mode': nextMode,
+        },
+        referenceMeta: {
+          ...sess.referenceMeta,
+          'match_mode': nextMode,
+        },
+        config: {
+          ...sess.config,
+          'match_mode': nextMode,
+        },
+        stats: const MatcherStats(),
+        createdAt: DateTime.now().toIso8601String(),
+      );
+      setState(() {
+        _matchMode = nextMode;
+        _exportSchema = null;
+        _exportSchemaSessionId = null;
+        _exportSchemaError = null;
+        _exportPutRefFirst = false;
+        _dismissedPartialBanner = false;
+        _quickEditItem = null;
+        _selectedRowIds.clear();
+        _resultsItems = [];
+        _resultsTotal = 0;
+        _moderationQueue = [];
+        _streetGroups = [];
+        _unmatchedRefItems = [];
+        _unmatchedRefTotal = 0;
+        _session = optimistic;
+        _currentStep = 1;
+      });
+      _showSnack(
+        nextMode == 'apartments'
+            ? 'Запущен поквартирный поиск по этим же файлам'
+            : 'Запущен поиск по домам по этим же файлам',
+      );
+      _beginPollingSession(newSid, jumpToStep2OnDone: true);
+    } catch (e) {
+      if (mounted) {
+        _showSnack('Не удалось перезапустить проверку: ${_errText(e)}',
+            isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _rerunningSessionId = null);
     }
   }
 
@@ -2899,12 +3082,53 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
         vertical: 16,
       ),
       children: [
-        // Пресеты выбора режима + лаконичные статус-чипы настроек
+        // Пресеты выбора режима + выбор объекта сравнения (Дома / Квартиры)
         IosGlassCard(
           padding: const EdgeInsets.all(14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Text(
+                'Что сравниваем:',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: onSurface.withAlpha(185),
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<String>(
+                  key: const ValueKey('match_mode_selector'),
+                  segments: const [
+                    ButtonSegment(
+                      value: 'houses',
+                      icon: Icon(Icons.apartment_rounded, size: 17),
+                      label: Text('Дома (улица + дом)'),
+                    ),
+                    ButtonSegment(
+                      value: 'apartments',
+                      icon: Icon(Icons.door_front_door_outlined, size: 17),
+                      label: Text('Квартиры (дом + кв.)'),
+                    ),
+                  ],
+                  selected: {_matchMode},
+                  onSelectionChanged: (sel) => _onMatchModeChanged(sel.first),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _matchMode == 'apartments'
+                    ? 'Сравниваются конкретные квартиры: улица, дом, корпус + номер квартиры (из отдельной колонки или прямо из текста адреса).'
+                    : 'Сравниваются адреса зданий (улица, дом, корпус/литера). Номера квартир игнорируются.',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.3,
+                  color: onSurface.withAlpha(155),
+                ),
+              ),
+              const Divider(height: 20),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
@@ -3089,6 +3313,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     final side = isSource ? _source : _reference;
     return SourceSelectorCard(
       isSource: isSource,
+      isApartmentsMode: _matchMode == 'apartments',
       title: isSource ? 'Что проверяем' : 'С чем сравниваем (Эталон)',
       subtitle: isSource
           ? 'Все колонки этого списка сохранятся в итоговом Excel'
@@ -3305,34 +3530,39 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     final frac =
         st.disputedInitial > 0 ? resolved / st.disputedInitial : 1.0;
     final dtStr = _formatSessionDate(s.createdAt);
-    final badgeColor =
-        s.isAccountsSession ? AppTheme.systemIndigo : accent;
+    final isAptsOrAccounts = s.isApartmentsMode || s.isAccountsSession;
+    final badgeColor = isAptsOrAccounts ? AppTheme.systemIndigo : accent;
+    final badgeText = s.isGisReconciliation
+        ? (s.isAccountsSession ? 'ГИС · ЛС' : 'ГИС · Дома')
+        : (s.isApartmentsMode
+            ? 'Квартиры'
+            : (s.isAccountsSession ? 'Лицевые счета' : 'Дома'));
+    final canSwitchMode = !s.isGisReconciliation && !s.isRunning;
+    final targetMode = isAptsOrAccounts ? 'houses' : 'apartments';
+    final isRerunningThis = _rerunningSessionId == s.sessionId;
+    final anyRerunning = _rerunningSessionId != null || _starting;
 
     return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       title: Row(
         children: [
-          if (s.isGisReconciliation || s.isAccountsSession) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-              margin: const EdgeInsets.only(right: 7),
-              decoration: BoxDecoration(
-                color: badgeColor.withAlpha(26),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: badgeColor.withAlpha(90)),
-              ),
-              child: Text(
-                s.isGisReconciliation
-                    ? (s.isAccountsSession ? 'ГИС · ЛС' : 'ГИС · Дома')
-                    : 'Лицевые счета',
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                  color: badgeColor,
-                ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            margin: const EdgeInsets.only(right: 7),
+            decoration: BoxDecoration(
+              color: badgeColor.withAlpha(26),
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: badgeColor.withAlpha(90)),
+            ),
+            child: Text(
+              badgeText,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                color: badgeColor,
               ),
             ),
-          ],
+          ),
           Expanded(
             child: Text(
               '${s.sourceLabel} → ${s.referenceLabel}',
@@ -3362,6 +3592,52 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
                 color: st.disputedRemaining == 0 ? green : accent,
               ),
             ),
+            if (canSwitchMode) ...[
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                key: ValueKey('rerun_mode_${s.sessionId}'),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: targetMode == 'apartments'
+                      ? AppTheme.systemIndigo
+                      : accent,
+                  side: BorderSide(
+                    color: (targetMode == 'apartments'
+                            ? AppTheme.systemIndigo
+                            : accent)
+                        .withAlpha(130),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                ),
+                onPressed: anyRerunning
+                    ? null
+                    : () => _rerunSessionWithMode(s, targetMode),
+                icon: isRerunningThis
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Icon(
+                        targetMode == 'apartments'
+                            ? Icons.door_front_door_outlined
+                            : Icons.apartment_rounded,
+                        size: 16,
+                      ),
+                label: Text(
+                  targetMode == 'apartments'
+                      ? 'Изменить на поквартирный'
+                      : 'Изменить на поиск по домам',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -3370,6 +3646,102 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
         child: const Text('Продолжить'),
       ),
       onTap: () => _openExistingSession(s),
+    );
+  }
+
+  Widget _buildStep2MatchModeBar(MatcherSessionInfo sess, Color accent) {
+    final isAptsOrAccounts = sess.isApartmentsMode || sess.isAccountsSession;
+    final targetMode = isAptsOrAccounts ? 'houses' : 'apartments';
+    final badgeColor = isAptsOrAccounts ? AppTheme.systemIndigo : accent;
+    final isBusy = _rerunningSessionId != null || _starting;
+    final isRerunningThis = _rerunningSessionId == sess.sessionId;
+
+    return IosGlassCard(
+      key: const ValueKey('step2_match_mode_bar'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      tintColor: badgeColor,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 8,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                isAptsOrAccounts
+                    ? Icons.door_front_door_outlined
+                    : Icons.apartment_rounded,
+                size: 20,
+                color: badgeColor,
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      isAptsOrAccounts
+                          ? 'Режим поиска: По квартирам (дом + кв.)'
+                          : 'Режим поиска: По домам (улица + дом)',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                    Text(
+                      isAptsOrAccounts
+                          ? 'Учитываются номера квартир и помещений в обоих списках'
+                          : 'Если в файлах есть квартиры — переключите на поквартирный поиск без повторной загрузки',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: Theme.of(context)
+                            .colorScheme
+                            .onSurface
+                            .withAlpha(170),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          FilledButton.tonalIcon(
+            key: const ValueKey('step2_switch_match_mode_btn'),
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              backgroundColor: (targetMode == 'apartments'
+                      ? AppTheme.systemIndigo
+                      : accent)
+                  .withAlpha(32),
+              foregroundColor: targetMode == 'apartments'
+                  ? AppTheme.systemIndigo
+                  : accent,
+            ),
+            onPressed:
+                isBusy ? null : () => _rerunSessionWithMode(sess, targetMode),
+            icon: isRerunningThis
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(
+                    targetMode == 'apartments'
+                        ? Icons.door_front_door_outlined
+                        : Icons.apartment_rounded,
+                    size: 16,
+                  ),
+            label: Text(
+              targetMode == 'apartments'
+                  ? 'Изменить на поквартирный'
+                  : 'Изменить на поиск по домам',
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -3428,6 +3800,11 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
               children: [
                 if (sess.isRunning) ...[
                   _buildRunningBanner(sess),
+                  const SizedBox(height: 12),
+                ],
+
+                if (sess.isCompleted && !sess.isGisReconciliation) ...[
+                  _buildStep2MatchModeBar(sess, accent),
                   const SizedBox(height: 12),
                 ],
 

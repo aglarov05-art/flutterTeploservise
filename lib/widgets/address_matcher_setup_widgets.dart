@@ -11,6 +11,7 @@ import '../widgets/ios_ui.dart';
 /// («Что проверяем» или «С чем сравниваем (Эталон)»).
 class SourceSelectorCard extends StatefulWidget {
   final bool isSource;
+  final bool isApartmentsMode;
   final String title;
   final String subtitle;
   final IconData icon;
@@ -30,6 +31,7 @@ class SourceSelectorCard extends StatefulWidget {
   const SourceSelectorCard({
     super.key,
     required this.isSource,
+    this.isApartmentsMode = false,
     required this.title,
     required this.subtitle,
     required this.icon,
@@ -442,6 +444,8 @@ class _SourceSelectorCardState extends State<SourceSelectorCard> {
                         sheetName: sn,
                         addressColumn:
                             nextCols.isNotEmpty ? nextCols.first : null,
+                        clearApartmentColumn:
+                            !nextCols.contains(side.apartmentColumn),
                       ),
                     );
                   },
@@ -450,7 +454,7 @@ class _SourceSelectorCardState extends State<SourceSelectorCard> {
               ],
 
               // По умолчанию — одна понятная колонка адреса
-              if (side.columnMode == 'single')
+              if (side.columnMode == 'single') ...[
                 _columnDropdown(
                   label: 'Колонка с адресом',
                   value: cols.contains(side.addressColumn)
@@ -460,6 +464,40 @@ class _SourceSelectorCardState extends State<SourceSelectorCard> {
                   onChanged: (c) =>
                       widget.onSideChanged(side.copyWith(addressColumn: c)),
                 ),
+                if (widget.isApartmentsMode) ...[
+                  const SizedBox(height: 8),
+                  _columnDropdown(
+                    key: ValueKey(
+                      'apt_col_${widget.isSource}_${side.apartmentColumn}_${cols.join("|")}',
+                    ),
+                    label: 'Колонка с номером квартиры',
+                    value: cols.contains(side.apartmentColumn)
+                        ? side.apartmentColumn
+                        : null,
+                    columns: cols,
+                    nullable: true,
+                    nullLabel: 'Авто (из текста адреса)',
+                    onChanged: (c) => widget.onSideChanged(
+                      side.copyWith(
+                        apartmentColumn: c,
+                        clearApartmentColumn: c == null,
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 3, left: 2),
+                    child: Text(
+                      side.apartmentColumn == null
+                          ? 'Если квартира указана внутри адреса («… д. 66 кв. 56»), оставьте «Авто».'
+                          : 'Если в строке колонка пустая, номер квартиры автоматически возьмётся из текста адреса.',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: onSurface.withAlpha(140),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
 
               // Компактный аккордеон «Собрать из нескольких колонок»
               if (cols.length > 1) ...[
@@ -556,6 +594,24 @@ class _SourceSelectorCardState extends State<SourceSelectorCard> {
                       ),
                     ),
                     const SizedBox(height: 6),
+                    if (widget.isApartmentsMode) ...[
+                      _columnDropdown(
+                        label: 'Квартира / помещение',
+                        value: cols.contains(side.apartmentColumn)
+                            ? side.apartmentColumn
+                            : null,
+                        columns: cols,
+                        nullable: true,
+                        nullLabel: 'Авто (из текста адреса)',
+                        onChanged: (c) => widget.onSideChanged(
+                          side.copyWith(
+                            apartmentColumn: c,
+                            clearApartmentColumn: c == null,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                    ],
                   ],
                   _columnDropdown(
                     label: 'Колонка ФИАС (необязательно)',
@@ -588,22 +644,24 @@ class _SourceSelectorCardState extends State<SourceSelectorCard> {
   }
 
   Widget _columnDropdown({
+    Key? key,
     required String label,
     required String? value,
     required List<String> columns,
     required ValueChanged<String?> onChanged,
     bool nullable = false,
+    String nullLabel = '— Не указана —',
   }) {
     return DropdownButtonFormField<String?>(
-      key: ValueKey('col_${label}_${value}_${columns.join("|")}'),
+      key: key ?? ValueKey('col_${label}_${value}_${columns.join("|")}'),
       isExpanded: true,
       initialValue: value,
       decoration: InputDecoration(labelText: label, isDense: true),
       items: [
         if (nullable)
-          const DropdownMenuItem<String?>(
+          DropdownMenuItem<String?>(
             value: null,
-            child: Text('— Не указана —'),
+            child: Text(nullLabel),
           ),
         for (final c in columns)
           DropdownMenuItem<String?>(

@@ -103,6 +103,19 @@ class AddressMatcherService {
     return data['session_id'] as String;
   }
 
+  Future<String> rerunSession({
+    required String sessionId,
+    required String matchMode,
+  }) async {
+    final resp = await _dio.post(
+      '/address-matcher/sessions/$sessionId/rerun',
+      data: {'match_mode': matchMode},
+      options: Options(receiveTimeout: const Duration(minutes: 2)),
+    );
+    final data = (resp.data as Map).cast<String, dynamic>();
+    return data['session_id'] as String;
+  }
+
   Future<List<MatcherSessionInfo>> listSessions({int limit = 15}) async {
     final resp = await _dio.get(
       '/address-matcher/sessions',
