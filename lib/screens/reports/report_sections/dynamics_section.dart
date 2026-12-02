@@ -6,7 +6,7 @@ import '../report_utils.dart';
 import 'section_card.dart';
 
 /// Секция 5: Честная помесячная динамика (текущая собираемость, охват ЛС,
-/// структура поступлений, постоянные vs вернувшиеся плательщики и хроники).
+/// структура поступлений, корректировка сальдо, статус открытого месяца и хроники).
 class DynamicsSection extends StatelessWidget {
   final List<Map<String, dynamic>> periods;
 
@@ -16,7 +16,6 @@ class DynamicsSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    // Масштабируем полосы от max(charged, paid), чтобы полоса оплат не вылезала.
     double maxVal = 1;
     for (final p in periods) {
       final ch = (p['total_charged'] as num?)?.toDouble() ?? 0;
@@ -36,6 +35,10 @@ class DynamicsSection extends StatelessWidget {
                 final charged = (p['total_charged'] as num?)?.toDouble() ?? 0;
                 final paid = (p['total_paid'] as num?)?.toDouble() ?? 0;
                 final recalc = (p['total_recalc'] as num?)?.toDouble() ?? 0;
+                final balAdj = (p['balance_adjustment'] as num?)?.toDouble() ?? 0;
+                final openingGap = (p['opening_gap'] as num?)?.toDouble() ?? 0;
+                final adjCount = (p['accounts_with_adjustment_count'] as num?)?.toInt() ?? 0;
+                final isOpen = p['is_open_period'] == true;
                 final debtEnd = (p['total_debt'] as num?)?.toDouble() ?? 0;
                 final grossDebt = (p['gross_debt'] as num?)?.toDouble() ?? (debtEnd > 0 ? debtEnd : 0);
                 final debtDelta = (p['debt_delta'] as num?)?.toDouble() ?? 0;
@@ -74,7 +77,7 @@ class DynamicsSection extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // Заголовок месяца + дельта долга
+                      // Заголовок месяца + статус Открыт + дельта долга
                       Row(
                         children: [
                           Text(
@@ -83,9 +86,13 @@ class DynamicsSection extends StatelessWidget {
                           ),
                           const SizedBox(width: 6),
                           Text('$count ЛС', style: TextStyle(fontSize: 10.5, color: cs.onSurfaceVariant)),
+                          if (isOpen) ...[
+                            const SizedBox(width: 6),
+                            IosStatusPill(label: 'Открыт', color: AppTheme.orange(context)),
+                          ],
                           const Spacer(),
                           IosStatusPill(
-                            label: 'Долг ${debtDelta >= 0 ? "+" : "−"}${fmtMoney(debtDelta.abs())}₽',
+                            label: 'Долг ${debtDelta >= 0 ? "+" : "−"}${fmtRub(debtDelta.abs())}',
                             color: deltaGood ? AppTheme.green(context) : AppTheme.red(context),
                           ),
                         ],
@@ -96,11 +103,28 @@ class DynamicsSection extends StatelessWidget {
                       _miniBar('Начисл.', charged, maxVal, AppTheme.accent(context), theme),
                       const SizedBox(height: 4),
                       _miniBar('Оплач.', paid, maxVal, AppTheme.green(context), theme),
-                      if (recalc.abs() > 0.01) ...[
+                      if (recalc.abs() > 0.005) ...[
                         const SizedBox(height: 3),
                         Text(
-                          'Перерасчёт: ${recalc >= 0 ? "+" : "−"}${fmtMoney(recalc.abs())}₽',
+                          'Перерасчёт: ${recalc >= 0 ? "+" : "−"}${fmtRub(recalc.abs())}',
                           style: TextStyle(fontSize: 10, color: AppTheme.orange(context)),
+                        ),
+                      ],
+                      if (balAdj.abs() > 0.005 || openingGap.abs() > 0.005) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          [
+                            if (balAdj.abs() > 0.005)
+                              'Корр. сальдо: ${balAdj >= 0 ? "+" : "−"}${fmtRub(balAdj.abs())}'
+                                  '${adjCount > 0 ? " ($adjCount ЛС)" : ""}',
+                            if (openingGap.abs() > 0.005)
+                              'Стык вх. сальдо: ${openingGap >= 0 ? "+" : "−"}${fmtRub(openingGap.abs())}',
+                          ].join(' · '),
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.deepPurple,
+                          ),
                         ),
                       ],
                       const SizedBox(height: 8),
@@ -128,9 +152,9 @@ class DynamicsSection extends StatelessWidget {
                         _stackedBar(context, paidCur, paidOld, paidAdv),
                         const SizedBox(height: 4),
                         Text(
-                          'Деньги: текущие ${fmtMoney(paidCur)}₽'
-                          '${paidOld > 0.01 ? ' · долги ${fmtMoney(paidOld)}₽' : ''}'
-                          '${paidAdv > 0.01 ? ' · аванс ${fmtMoney(paidAdv)}₽' : ''}',
+                          'Деньги: текущие ${fmtRub(paidCur)}'
+                          '${paidOld > 0.01 ? ' · долги ${fmtRub(paidOld)}' : ''}'
+                          '${paidAdv > 0.01 ? ' · аванс ${fmtRub(paidAdv)}' : ''}',
                           style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
                         ),
                       ],
@@ -141,7 +165,7 @@ class DynamicsSection extends StatelessWidget {
                         children: [
                           Expanded(
                             child: Text(
-                              'Сальдо: ${fmtMoney(grossDebt)}₽'
+                              'Сальдо: ${fmtRub(grossDebt)}'
                               '${unpaidAcc > 0 ? ' · $unpaidAcc не платили' : ''}',
                               style: TextStyle(
                                 fontSize: 10.5,
@@ -160,7 +184,7 @@ class DynamicsSection extends StatelessWidget {
                       if (chronicCount > 0) ...[
                         const SizedBox(height: 3),
                         Text(
-                          'Хроники 6+ мес.: $chronicCount ЛС · ${fmtMoney(chronicSum)}₽ (${chronicShare.toStringAsFixed(0)}% долга)',
+                          'Хроники 6+ мес.: $chronicCount ЛС · ${fmtRub(chronicSum)} (${chronicShare.toStringAsFixed(1)}% долга)',
                           style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.w600,
@@ -226,13 +250,10 @@ class DynamicsSection extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
-        SizedBox(
-          width: 70,
-          child: Text(
-            '${fmtMoney(value)}₽',
-            textAlign: TextAlign.right,
-            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color),
-          ),
+        Text(
+          fmtRub(value),
+          textAlign: TextAlign.right,
+          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: color),
         ),
       ],
     );

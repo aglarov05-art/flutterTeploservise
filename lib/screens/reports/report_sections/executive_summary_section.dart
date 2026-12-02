@@ -116,18 +116,33 @@ class ExecutiveInsightsCard extends StatelessWidget {
           (overview['paid_debt'] as num?)?.toDouble() ?? 0;
       final paidAdv = (overview['paid_advance'] as num?)?.toDouble() ?? 0;
 
+      final isOpenPeriod = overview['is_open_period'] == true;
+      final overdueDebt = (overview['overdue_debt'] as num?)?.toDouble() ?? 0;
+      final currentDue = (overview['current_accrual_due'] as num?)?.toDouble() ?? 0;
+      final balAdj = (overview['balance_adjustment'] as num?)?.toDouble() ?? 0;
+      final adjCount = (overview['accounts_with_adjustment_count'] as num?)?.toInt() ?? 0;
+
+      if (isOpenPeriod && currentDue > 0.01) {
+        out.add(_InsightItem(
+          Icons.schedule_rounded,
+          AppTheme.orange(context),
+          'Открытый расчётный период: просроченный долг прошлых месяцев ${fmtRub(overdueDebt)}, '
+          'текущее начисление к оплате — ${fmtRub(currentDue)}.',
+        ));
+      }
+
       if (delta.abs() > 0.5) {
         if (delta < 0) {
           out.add(_InsightItem(
             Icons.trending_down_rounded,
             AppTheme.green(context),
-            'Портфель долга сократился на ${fmtMoney(delta.abs())}₽ — поступления превысили начисления.',
+            'Портфель долга сократился на ${fmtRub(delta.abs())} — поступления превысили начисления.',
           ));
         } else {
           out.add(_InsightItem(
             Icons.trending_up_rounded,
             AppTheme.red(context),
-            'Общий долг вырос на +${fmtMoney(delta)}₽ — текущие оплаты не покрыли начисления периода.',
+            'Общий долг вырос на +${fmtRub(delta)} — текущие оплаты не покрыли начисления периода.',
           ));
         }
       }
@@ -137,8 +152,8 @@ class ExecutiveInsightsCard extends StatelessWidget {
           Icons.info_outline_rounded,
           AppTheme.systemIndigo,
           'Приток к начислениям ${cashflow.toStringAsFixed(0)}%, но текущие начисления закрыты на '
-          '${collCur.toStringAsFixed(1)}%: ${fmtMoney(paidOld)}₽ — погашение старых долгов'
-          '${paidAdv > 0.5 ? ', ${fmtMoney(paidAdv)}₽ — авансы вперёд' : ''}.',
+          '${collCur.toStringAsFixed(1)}%: ${fmtRub(paidOld)} — погашение старых долгов'
+          '${paidAdv > 0.5 ? ', ${fmtRub(paidAdv)} — авансы вперёд' : ''}.',
         ));
       } else if (collCur > 0 || uniqueAcc > 0) {
         out.add(_InsightItem(
@@ -148,15 +163,34 @@ class ExecutiveInsightsCard extends StatelessWidget {
           '${uniqueAcc > 0 ? 'Оплатили $paidAcc из $uniqueAcc ЛС (${payersShare.toStringAsFixed(0)}%), без оплаты — $unpaidAcc ЛС.' : ''}',
         ));
       }
+
+      if (balAdj.abs() > 0.005 || adjCount > 0) {
+        out.add(_InsightItem(
+          Icons.compare_arrows_rounded,
+          Colors.deepPurple,
+          balAdj.abs() > 0.005
+              ? 'Обнаружен разрыв стыка сальдо на ${balAdj >= 0 ? "+" : "−"}${fmtRub(balAdj.abs())}'
+                  '${adjCount > 0 ? ' ($adjCount ЛС)' : ''} — проверьте перенос остатков и ручные правки.'
+              : 'Обнаружены взаимогасящиеся расхождения стыка сальдо ($adjCount ЛС) — проверьте перенос остатков и ручные правки.',
+        ));
+      }
     }
 
-    // Хронический долг и концентрация Парето (из debt_aging или overview).
+    // Хронический долг, суд, риск СИД (>36 мес.) и концентрация Парето.
     final chronicCount = (aging?['chronic_debtors_count'] as num?)?.toInt() ??
         (overview?['chronic_debtors_count'] as num?)?.toInt() ?? 0;
     final chronicSum = (aging?['chronic_debt_sum'] as num?)?.toDouble() ??
         (overview?['chronic_debt_sum'] as num?)?.toDouble() ?? 0;
     final chronicShare = (aging?['chronic_debt_share'] as num?)?.toDouble() ??
         (overview?['chronic_debt_share'] as num?)?.toDouble() ?? 0;
+    final courtCount = (aging?['court_ready_count'] as num?)?.toInt() ??
+        (overview?['court_ready_count'] as num?)?.toInt() ?? 0;
+    final courtSum = (aging?['court_ready_sum'] as num?)?.toDouble() ??
+        (overview?['court_ready_sum'] as num?)?.toDouble() ?? 0;
+    final sidCount = (aging?['sid_over_36m_count'] as num?)?.toInt() ??
+        (overview?['sid_over_36m_count'] as num?)?.toInt() ?? 0;
+    final sidSum = (aging?['sid_over_36m_sum'] as num?)?.toDouble() ??
+        (overview?['sid_over_36m_sum'] as num?)?.toDouble() ?? 0;
     final pareto = (aging?['pareto'] as Map?)?.cast<String, dynamic>();
     final top10Share = (pareto?['top10_share_pct'] as num?)?.toDouble() ??
         (overview?['top10_debt_share_pct'] as num?)?.toDouble() ?? 0;
@@ -165,7 +199,21 @@ class ExecutiveInsightsCard extends StatelessWidget {
       out.add(_InsightItem(
         Icons.gavel_rounded,
         AppTheme.red(context),
-        '${chronicShare.toStringAsFixed(0)}% долга (${fmtMoney(chronicSum)}₽) держат $chronicCount хронических неплательщиков (6+ мес. без оплаты) — здесь нужны претензии и суд, а не общие рассылки.',
+        '${chronicShare.toStringAsFixed(0)}% долга (${fmtRub(chronicSum)}) держат $chronicCount хронических неплательщиков (6+ мес. без оплаты) — здесь нужны претензии и суд, а не общие рассылки.',
+      ));
+    }
+    if (courtCount > 0) {
+      out.add(_InsightItem(
+        Icons.balance_rounded,
+        AppTheme.systemIndigo,
+        'Готово на судебный приказ: $courtCount ЛС на сумму ${fmtRub(courtSum)}.',
+      ));
+    }
+    if (sidCount > 0 && sidSum > 0.01) {
+      out.add(_InsightItem(
+        Icons.warning_rounded,
+        AppTheme.red(context),
+        'Риск сгорания по СИД (>36 мес.): $sidCount ЛС — ${fmtRub(sidSum)} требуют срочного обращения в суд.',
       ));
     }
     if (top10Share >= 40) {
@@ -257,6 +305,27 @@ Future<void> showFinanceGlossarySheet(BuildContext context) {
       'Перерасчёты (+ и −)',
       'Знак «+» означает доначисление (увеличивает счёт жильца и сальдо). '
           'Знак «−» означает снятие / скидку / возврат (уменьшает начисления и выручку).',
+    ),
+    (
+      Icons.gavel_rounded,
+      AppTheme.red(context),
+      'Судебный приказ и СИД (> 36 мес.)',
+      'Готовые на судебный приказ — должники, превысившие заданный порог долга и срока просрочки. '
+          'Риск СИД — часть долга старше 3 лет (36 мес.), которую должник может заявить к списанию в суде.',
+    ),
+    (
+      Icons.compare_arrows_rounded,
+      Colors.deepPurple,
+      'Корректировка стыка сальдо (разрывы)',
+      'Показывает разницу между фактическим сальдо на конец и расчётным (Начало + Начислено + Перерасчёт − Оплачено). '
+          'Возникает при ручных правках остатков или расхождении входящего сальдо между месяцами.',
+    ),
+    (
+      Icons.schedule_rounded,
+      AppTheme.orange(context),
+      'Открытый период (просрочка vs текущий счёт)',
+      'В текущем незакрытом месяце жильцы ещё успеют оплатить до срока: система разделяет '
+          'просроченный долг прошлых месяцев и текущее начисление к оплате, чтобы не записывать добросовестных в должники.',
     ),
   ];
 

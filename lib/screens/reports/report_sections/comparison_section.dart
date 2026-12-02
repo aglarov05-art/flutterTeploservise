@@ -66,7 +66,7 @@ class ComparisonSection extends StatelessWidget {
                         color: payers >= 70 ? AppTheme.green(context) : payers >= 40 ? AppTheme.orange(context) : AppTheme.red(context),
                       ),
                     )),
-                    DataCell(Text('${fmtMoney(avgDebt)}₽', style: const TextStyle(fontSize: 11))),
+                    DataCell(Text(fmtRub(avgDebt), style: const TextStyle(fontSize: 11))),
                     DataCell(Text(
                       '${chronicShare.toStringAsFixed(0)}%',
                       style: TextStyle(

@@ -5,7 +5,7 @@ import '../../../utils/app_theme.dart';
 import '../report_utils.dart';
 import 'section_card.dart';
 
-/// Секция 6: Разбивка по услугам (честное сальдо на конец, тек. собираемость и Δ долга).
+/// Секция 6: Разбивка по услугам (честное сальдо на конец, корр. сальдо, тек. собираемость и Δ долга).
 class ServicesSection extends StatelessWidget {
   final List<Map<String, dynamic>> services;
 
@@ -37,12 +37,18 @@ class ServicesSection extends StatelessWidget {
               children: services.map((s) {
                 final charged = (s['charged'] as num?)?.toDouble() ?? 0;
                 final paid = (s['paid'] as num?)?.toDouble() ?? 0;
+                final recalc = (s['recalc'] as num?)?.toDouble() ?? 0;
+                final balAdj = (s['balance_adjustment'] as num?)?.toDouble() ?? 0;
                 final debt = (s['debt'] as num?)?.toDouble() ?? 0;
                 final debtDelta = (s['debt_delta'] as num?)?.toDouble() ?? 0;
                 final collCurrent = (s['collection_current'] as num?)?.toDouble() ??
                     (charged > 0 ? (paid / charged * 100).clamp(0.0, 100.0) : 0.0);
                 final color = svcColors[s['key']] ?? Colors.teal;
-                final collColor = collCurrent >= 80 ? AppTheme.green(context) : collCurrent >= 50 ? AppTheme.orange(context) : AppTheme.red(context);
+                final collColor = collCurrent >= 80
+                    ? AppTheme.green(context)
+                    : collCurrent >= 50
+                        ? AppTheme.orange(context)
+                        : AppTheme.red(context);
 
                 return IosGlassCard(
                   margin: const EdgeInsets.only(bottom: 8),
@@ -65,7 +71,7 @@ class ServicesSection extends StatelessWidget {
                             ),
                           ),
                           IosStatusPill(
-                            label: 'Тек. сбор ${collCurrent.toStringAsFixed(0)}%',
+                            label: 'Тек. сбор ${collCurrent.toStringAsFixed(1)}%',
                             color: collColor,
                           ),
                         ],
@@ -85,19 +91,29 @@ class ServicesSection extends StatelessWidget {
                         spacing: 12,
                         runSpacing: 4,
                         children: [
-                          Text('Начисл: ${fmtMoney(charged)}₽', style: TextStyle(fontSize: 10.5, color: color)),
-                          Text('Оплач: ${fmtMoney(paid)}₽', style: TextStyle(fontSize: 10.5, color: AppTheme.green(context))),
+                          Text('Начисл: ${fmtRub(charged)}', style: TextStyle(fontSize: 10.5, color: color)),
+                          if (recalc.abs() > 0.005)
+                            Text(
+                              'Перерасчёт: ${recalc >= 0 ? "+" : "−"}${fmtRub(recalc.abs())}',
+                              style: TextStyle(fontSize: 10.5, color: AppTheme.orange(context)),
+                            ),
+                          if (balAdj.abs() > 0.005)
+                            Text(
+                              'Корр. сальдо: ${balAdj >= 0 ? "+" : "−"}${fmtRub(balAdj.abs())}',
+                              style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: Colors.deepPurple),
+                            ),
+                          Text('Оплач: ${fmtRub(paid)}', style: TextStyle(fontSize: 10.5, color: AppTheme.green(context))),
                           Text(
-                            'Сальдо: ${fmtMoney(debt)}₽',
+                            'Сальдо: ${fmtRub(debt)}',
                             style: TextStyle(
                               fontSize: 10.5,
                               fontWeight: FontWeight.w700,
                               color: debt > 0 ? AppTheme.red(context) : AppTheme.green(context),
                             ),
                           ),
-                          if (debtDelta.abs() > 0.01)
+                          if (debtDelta.abs() > 0.005)
                             Text(
-                              'Δ ${debtDelta >= 0 ? "+" : "−"}${fmtMoney(debtDelta.abs())}₽',
+                              'Δ ${debtDelta >= 0 ? "+" : "−"}${fmtRub(debtDelta.abs())}',
                               style: TextStyle(
                                 fontSize: 10,
                                 fontWeight: FontWeight.w600,

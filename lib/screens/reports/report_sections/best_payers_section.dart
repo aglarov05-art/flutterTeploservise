@@ -81,8 +81,8 @@ class BestPayersSection extends StatelessWidget {
                                 overflow: TextOverflow.ellipsis,
                               ),
                             Text(
-                              'Оплачено всего: ${fmtMoney(paidAll)}₽'
-                              '${debtEnd < -0.01 ? ' · аванс ${fmtMoney(debtEnd.abs())}₽' : ' · без долга'}',
+                              'Оплачено всего: ${fmtRub(paidAll)}'
+                              '${debtEnd < -0.01 ? ' · аванс ${fmtRub(debtEnd.abs())}' : ' · без долга'}',
                               style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
                             ),
                           ],

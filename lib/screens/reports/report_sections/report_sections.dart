@@ -13,6 +13,7 @@ export 'best_payers_section.dart';
 export 'trend_section.dart';
 export 'recalc_section.dart';
 export 'debt_aging_section.dart';
+export 'aging_bucket_payments_sheet.dart';
 export 'comparison_section.dart';
 export 'cashier_sections.dart';
 export 'executive_summary_section.dart';

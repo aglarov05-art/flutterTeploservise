@@ -64,7 +64,7 @@ class TrendSection extends StatelessWidget {
                               style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
                             ),
                             Text(
-                              'Долг за мес.: ${debtDelta >= 0 ? "+" : "−"}${fmtMoney(debtDelta.abs())}₽',
+                              'Долг за мес.: ${debtDelta >= 0 ? "+" : "−"}${fmtRub(debtDelta.abs())}',
                               style: TextStyle(
                                 fontSize: 10.5,
                                 fontWeight: FontWeight.w600,

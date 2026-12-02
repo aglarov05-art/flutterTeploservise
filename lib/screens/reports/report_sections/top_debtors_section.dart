@@ -108,7 +108,7 @@ class TopDebtorsSection extends StatelessWidget {
                                 if (courtReady)
                                   const IosStatusPill(label: 'Суд. приказ', color: AppTheme.systemIndigo),
                                 if (sidDebt > 0.01)
-                                  IosStatusPill(label: 'СИД ${fmtMoney(sidDebt)}₽', color: AppTheme.red(context)),
+                                  IosStatusPill(label: 'СИД ${fmtRub(sidDebt)}', color: AppTheme.red(context)),
                                 if (tokenPay)
                                   IosStatusPill(label: 'Символ. опл.', color: AppTheme.orange(context)),
                                 if (debtMonths > 0.1 && (oldestLabel == null || oldestLabel == '—'))

@@ -22,7 +22,7 @@ class OverpaymentsSection extends StatelessWidget {
       icon: Icons.trending_down,
       title: 'Переплаты (авансы)',
       color: Colors.teal,
-      subtitle: '${items.length} ЛС · всего авансов ${fmtMoney(totalOverpay)}₽',
+      subtitle: '${items.length} ЛС · всего авансов ${fmtRub(totalOverpay)}',
       child: items.isEmpty
           ? const Center(child: Text('Нет переплат', style: TextStyle(fontSize: 13)))
           : Column(
@@ -77,7 +77,7 @@ class OverpaymentsSection extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
                           Text(
-                            '+${fmtMoney(overpay)}₽',
+                            '+${fmtRub(overpay)}',
                             style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.teal),
                           ),
                           if (monthsAhead >= 0.5)

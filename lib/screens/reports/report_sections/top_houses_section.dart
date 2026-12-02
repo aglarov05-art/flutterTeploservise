@@ -82,9 +82,9 @@ class TopHousesSection extends StatelessWidget {
                             ),
                           ),
                           Text(
-                            '${fmtMoney(grossDebt)}₽',
+                            fmtRub(grossDebt),
                             style: TextStyle(
-                              fontSize: 14,
+                              fontSize: 13.5,
                               fontWeight: FontWeight.w700,
                               color: grossDebt > 0 ? AppTheme.red(context) : AppTheme.green(context),
                             ),

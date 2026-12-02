@@ -31,7 +31,7 @@ class RecalcSection extends StatelessWidget {
       color: AppTheme.orange(context),
       subtitle: items.isEmpty
           ? 'Перерасчётов нет'
-          : '${items.length} услуг · итог ${netRecalc >= 0 ? "+" : "−"}${fmtMoney(netRecalc.abs())}₽',
+          : '${items.length} услуг · итог ${netRecalc >= 0 ? "+" : "−"}${fmtRub(netRecalc.abs())}',
       child: items.isEmpty
           ? const Center(child: Text('Нет перерасчётов за период', style: TextStyle(fontSize: 13)))
           : Column(
@@ -46,15 +46,15 @@ class RecalcSection extends StatelessWidget {
                       runSpacing: 4,
                       children: [
                         Text(
-                          'Доначислено: +${fmtMoney(addedSum)}₽',
+                          'Доначислено: +${fmtRub(addedSum)}',
                           style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppTheme.orange(context)),
                         ),
                         Text(
-                          'Снято/скидки: −${fmtMoney(deductedSum)}₽',
+                          'Снято/скидки: −${fmtRub(deductedSum)}',
                           style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppTheme.accent(context)),
                         ),
                         Text(
-                          'Чистый итог: ${netRecalc >= 0 ? "+" : "−"}${fmtMoney(netRecalc.abs())}₽',
+                          'Чистый итог: ${netRecalc >= 0 ? "+" : "−"}${fmtRub(netRecalc.abs())}',
                           style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
                         ),
                       ],
@@ -85,7 +85,7 @@ class RecalcSection extends StatelessWidget {
                               Text(s['label'] ?? '', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
                               Text(
                                 '${isAdd ? "Доначисление" : "Снятие / корректировка"} · '
-                                'начисл. ${fmtMoney((s['charged'] as num?)?.toDouble() ?? 0)}₽',
+                                'начисл. ${fmtRub((s['charged'] as num?)?.toDouble() ?? 0)}',
                                 style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
                               ),
                               if (isAnomaly)
@@ -100,7 +100,7 @@ class RecalcSection extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
                             Text(
-                              '${isAdd ? "+" : "−"}${fmtMoney(recalc.abs())}₽',
+                              '${isAdd ? "+" : "−"}${fmtRub(recalc.abs())}',
                               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: badgeColor),
                             ),
                             Text(

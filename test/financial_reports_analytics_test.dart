@@ -1,10 +1,15 @@
 import 'dart:convert';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/screens/benefits_screen.dart';
 import 'package:teploservice_flutter/screens/reports/report_export.dart';
 import 'package:teploservice_flutter/screens/reports/report_models.dart';
 import 'package:teploservice_flutter/screens/reports/report_sections/report_sections.dart';
 import 'package:teploservice_flutter/screens/reports/report_utils.dart';
+import 'package:teploservice_flutter/screens/reports_screen.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 
 void main() {
@@ -344,28 +349,36 @@ void main() {
     expect(find.textContaining('Выше 10% от начислений'), findsOneWidget);
   });
 
-  test('pickDefaultReportPeriod пропускает открытый месяц с 0 ₽ оплат и выбирает последний закрытый', () {
-    final periods = [
+  test('pickDefaultReportPeriod работает с реальным ключом period и fallback period_date', () {
+    // Реальный контракт бэкенда /tariffs/billing-periods: ключ "period"
+    final backendPeriods = [
+      {'period': '2026-12-01', 'is_closed': false, 'total_paid': 0.0},
+      {'period': '2026-11-01', 'is_closed': true, 'total_paid': 150000.0},
+      {'period': '2026-10-01', 'is_closed': true, 'total_paid': 140000.0},
+    ];
+    expect(pickDefaultReportPeriod(backendPeriods), '2026-11-01');
+
+    // Совместимость с ключом "period_date"
+    final legacyPeriods = [
       {'period_date': '2026-12-01', 'is_closed': false, 'total_paid': 0.0},
       {'period_date': '2026-11-01', 'is_closed': true, 'total_paid': 150000.0},
-      {'period_date': '2026-10-01', 'is_closed': true, 'total_paid': 140000.0},
     ];
-    expect(pickDefaultReportPeriod(periods), '2026-11-01');
+    expect(pickDefaultReportPeriod(legacyPeriods), '2026-11-01');
 
     // Если в открытом месяце уже пошли реальные оплаты — оставляем его!
     final activeOpen = [
-      {'period_date': '2026-12-01', 'is_closed': false, 'total_paid': 5000.0},
-      {'period_date': '2026-11-01', 'is_closed': true, 'total_paid': 150000.0},
+      {'period': '2026-12-01', 'is_closed': false, 'total_paid': 5000.0},
+      {'period': '2026-11-01', 'is_closed': true, 'total_paid': 150000.0},
     ];
     expect(pickDefaultReportPeriod(activeOpen), '2026-12-01');
   });
 
-  test('classifyReceiptStatus корректно различает аванс, оплату с прошлым долгом и открытый счёт', () {
-    // Отрицательное сальдо -> overpaid
+  test('classifyReceiptStatus покрывает все 6 статусов, включая partial и recalc (+/−)', () {
+    // 1. Отрицательное сальдо -> overpaid
     expect(classifyReceiptStatus({'total_debt_end': -150.0, 'total_paid': 0.0}), 'overpaid');
-    // Закрыто за счёт аванса (paid == 0, debt_end == 0) -> paid (не unpaid!)
+    // 2. Закрыто за счёт аванса (paid == 0, debt_end == 0) -> paid (не unpaid!)
     expect(classifyReceiptStatus({'total_debt_end': 0.0, 'total_paid': 0.0, 'total_charged': 500.0}), 'paid');
-    // Оплатил текущий месяц полностью, но остался старый долг -> paid_with_debt
+    // 3. Оплатил текущий месяц полностью, но остался старый долг -> paid_with_debt
     expect(
       classifyReceiptStatus({
         'total_debt_start': 3000.0,
@@ -375,7 +388,40 @@ void main() {
       }),
       'paid_with_debt',
     );
-    // Открытый месяц, без просрочки (debt_start == 0, paid == 0) -> open_current
+    // 3b. Отрицательный перерасчёт уменьшает netCharge (1000 - 400 = 600) -> paid_with_debt
+    expect(
+      classifyReceiptStatus({
+        'total_debt_start': 3000.0,
+        'total_charged': 1000.0,
+        'total_recalc': -400.0,
+        'total_paid': 600.0,
+        'total_debt_end': 3000.0,
+      }),
+      'paid_with_debt',
+    );
+    // 4. Частичная оплата (paid < charged + recalc) -> partial
+    expect(
+      classifyReceiptStatus({
+        'total_debt_start': 1000.0,
+        'total_charged': 1000.0,
+        'total_recalc': 0.0,
+        'total_paid': 400.0,
+        'total_debt_end': 1600.0,
+      }),
+      'partial',
+    );
+    // 4b. Положительный перерасчёт (доначисление 500 -> netCharge 1500, paid 1000) -> partial
+    expect(
+      classifyReceiptStatus({
+        'total_debt_start': 2000.0,
+        'total_charged': 1000.0,
+        'total_recalc': 500.0,
+        'total_paid': 1000.0,
+        'total_debt_end': 2500.0,
+      }),
+      'partial',
+    );
+    // 5. Открытый месяц, без просрочки (debt_start == 0, paid == 0) -> open_current
     expect(
       classifyReceiptStatus(
         {'total_debt_start': 0.0, 'total_charged': 800.0, 'total_paid': 0.0, 'total_debt_end': 800.0},
@@ -383,7 +429,7 @@ void main() {
       ),
       'open_current',
     );
-    // Обычная просрочка -> unpaid
+    // 6. Обычная просрочка -> unpaid
     expect(
       classifyReceiptStatus(
         {'total_debt_start': 2000.0, 'total_charged': 800.0, 'total_paid': 0.0, 'total_debt_end': 2800.0},
@@ -391,6 +437,55 @@ void main() {
       ),
       'unpaid',
     );
+
+    // Проверка подписей статусов
+    expect(receiptStatusLabel('overpaid'), 'Аванс');
+    expect(receiptStatusLabel('paid'), 'Без долга (0 ₽)');
+    expect(receiptStatusLabel('paid_with_debt'), 'Тек. опл., есть долг');
+    expect(receiptStatusLabel('partial'), 'Частично');
+    expect(receiptStatusLabel('open_current'), 'Выставлен счёт');
+    expect(receiptStatusLabel('unpaid'), 'Просрочен');
+  });
+
+  test('aggregateTurnoverDocsRange сворачивает диапазон месяцев и считает точную корр. сальдо', () {
+    final agg = aggregateTurnoverDocsRange([
+      {
+        'id': 101,
+        'account_id': 10,
+        'account_number': 'LS-10',
+        'fio': 'Иванов И.И.',
+        'period_date': '2026-10-01',
+        'total_debt_start': 1000.0,
+        'total_charged': 500.0,
+        'total_recalc': 0.0,
+        'total_paid': 200.0,
+        'total_debt_end': 1300.0,
+      },
+      {
+        'id': 202,
+        'account_id': 10,
+        'account_number': 'LS-10',
+        'fio': 'Иванов И.И.',
+        'period_date': '2026-11-01',
+        // Скачок входящего сальдо +50.25 ₽ между месяцами
+        'total_debt_start': 1350.25,
+        'total_charged': 500.0,
+        'total_recalc': -100.0,
+        'total_paid': 300.0,
+        'total_debt_end': 1450.25,
+      },
+    ]);
+
+    expect(agg.length, 1);
+    final row = agg.first;
+    expect(row['id'], 202);
+    expect(row['total_debt_start'], 1000.0);
+    expect(row['total_charged'], 1000.0);
+    expect(row['total_recalc'], -100.0);
+    expect(row['total_paid'], 500.0);
+    expect(row['total_debt_end'], 1450.25);
+    // 1000 + 1000 - 100 - 500 = 1400 -> 1450.25 - 1400 = +50.25
+    expect(row['balance_adjustment'], 50.25);
   });
 
   test('defaultSections не дублирует summary вместе с collection_summary', () {
@@ -530,5 +625,458 @@ void main() {
     expect(find.textContaining('Готово на судебный приказ: 42 ЛС'), findsOneWidget);
     expect(find.textContaining('Риск сгорания по СИД (>36 мес.): 15 ЛС'), findsOneWidget);
     expect(find.textContaining('Открытый период: просроченный долг'), findsOneWidget);
+  });
+
+  Dio createMockReportsDio({
+    List<Map<String, dynamic>>? recordedRequests,
+  }) {
+    final dio = Dio();
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          recordedRequests?.add({
+            'path': options.path,
+            'query': Map<String, dynamic>.from(options.queryParameters),
+          });
+          if (options.path == '/tariffs/billing-periods') {
+            return handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: [
+                {'period': '2026-12-01', 'is_closed': false, 'total_paid': 0.0, 'total_charged': 200000.0},
+                {'period': '2026-11-01', 'is_closed': true, 'total_paid': 185000.0, 'total_charged': 200000.0},
+                {'period': '2026-10-01', 'is_closed': true, 'total_paid': 175000.0, 'total_charged': 200000.0},
+              ],
+            ));
+          }
+          if (options.path == '/benefits/summary') {
+            return handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'total_people': 0,
+                'avg_discount_percent': 0.0,
+                'total_estimated_discount_rub': 0.0,
+                'by_category': [],
+                'items': [],
+              },
+            ));
+          }
+          if (options.path == '/benefits/categories' || options.path == '/benefits/') {
+            return handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: [],
+            ));
+          }
+          if (options.path == '/payment-documents/reports/monthly-dynamics') {
+            return handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: [
+                {
+                  'period': '2026-11-01',
+                  'period_label': 'Ноябрь 2026',
+                  'is_open_period': false,
+                  'count': 10,
+                  'total_debt_start': 5000.0,
+                  'total_charged': 10000.50,
+                  'total_recalc': 0.0,
+                  'total_paid': 9000.25,
+                  'total_debt': 6000.25,
+                  'gross_debt': 6000.25,
+                  'debt_delta': 1000.25,
+                  'collection_current': 90.0,
+                  'cashflow_ratio': 90.0,
+                  'paid_accounts': 9,
+                  'unpaid_accounts': 1,
+                  'payers_share': 90.0,
+                  'paid_current': 9000.25,
+                  'paid_old_debt': 0.0,
+                  'paid_advance': 0.0,
+                },
+              ],
+            ));
+          }
+          if (options.path == '/payment-documents/reports/debtors') {
+            return handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'period': '2026-11-01',
+                'is_open_period': false,
+                'only_overdue': true,
+                'summary': {
+                  'gross_debt': 125432.50,
+                  'overdue_debt_total': 125432.50,
+                  'court_ready_count': 4,
+                  'court_ready_sum': 98765.43,
+                  'sid_over_36m_count': 2,
+                  'sid_over_36m_sum': 12345.67,
+                  'chronic_debtors_count': 3,
+                  'chronic_debt_sum': 80000.0,
+                  'chronic_debt_share': 63.8,
+                  'aging_groups': [],
+                },
+                'items': [
+                  {
+                    'id': 55,
+                    'account_id': 101,
+                    'fio': 'Должников Д.Д.',
+                    'address': 'ул. Мира, д. 1, кв. 5',
+                    'account_number': '001001005',
+                    'total_debt_end': 55432.50,
+                    'overdue_debt': 55432.50,
+                    'total_charged': 2500.0,
+                    'total_paid': 1500.0,
+                    'unpaid_streak': 14,
+                    'never_paid': false,
+                    'oldest_unpaid_label': 'фев 2020',
+                    'oldest_debt_age_months': 70,
+                    'sid_over_36m_debt': 12345.67,
+                    'court_order_ready': true,
+                    'token_payment': false,
+                    'last_paid_label': 'Сентябрь 2025',
+                    'aging_bucket': '12_plus',
+                  },
+                ],
+              },
+            ));
+          }
+          if (options.path == '/payment-documents/reports/debt-aging') {
+            return handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'period': '2026-11-01',
+                'total_accounts': 50,
+                'total_debtors': 20,
+                'gross_debt': 150000.00,
+                'court_min_debt': 5000.0,
+                'court_min_months': 3,
+                'court_ready_count': 4,
+                'court_ready_sum': 98765.43,
+                'sid_over_36m_count': 2,
+                'sid_over_36m_sum': 12345.67,
+                'aging_groups': [
+                  {
+                    'key': 'paying_partial',
+                    'label': 'Гасят частями',
+                    'hint': 'Есть оплата в этом периоде',
+                    'count': 5,
+                    'total': 25000.00,
+                    'share_of_debt': 16.7,
+                  },
+                  {
+                    'key': '1_2',
+                    'label': '1–2 мес. без оплаты',
+                    'hint': 'Свежая просрочка',
+                    'count': 4,
+                    'total': 18000.00,
+                    'share_of_debt': 12.0,
+                  },
+                  {
+                    'key': '3_5',
+                    'label': '3–5 мес. без оплаты',
+                    'hint': 'Досудебная претензия',
+                    'count': 3,
+                    'total': 22000.00,
+                    'share_of_debt': 14.7,
+                  },
+                  {
+                    'key': '6_11',
+                    'label': '6–11 мес. без оплаты',
+                    'hint': 'Хронический долг',
+                    'count': 3,
+                    'total': 30000.00,
+                    'share_of_debt': 20.0,
+                  },
+                  {
+                    'key': '12_plus',
+                    'label': '12+ мес. без оплаты',
+                    'hint': 'Кандидаты в суд',
+                    'count': 5,
+                    'total': 55000.00,
+                    'share_of_debt': 36.6,
+                  },
+                ],
+                'discipline_segments': const [],
+              },
+            ));
+          }
+          if (options.path == '/payment-documents/reports/payments-register') {
+            return handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'total': 1500.25,
+                'count': 1,
+                'truncated': false,
+                'by_channel': {
+                  'cashier': {'amount': 1500.25},
+                  'xls_registry': {'amount': 0.0},
+                },
+                'rows': [
+                  {
+                    'id': 901,
+                    'doc_id': 55,
+                    'account_id': 101,
+                    'account_number': '001001005',
+                    'fio': 'Должников Д.Д.',
+                    'address': 'ул. Мира, д. 1, кв. 5',
+                    'amount': 1500.25,
+                    'date': '2026-11-18',
+                    'channel': 'cashier',
+                    'channel_label': 'Касса',
+                    'service': 'Техобслуживание',
+                    'period_from': '2026-11-01',
+                  },
+                ],
+              },
+            ));
+          }
+          if (options.path == '/payment-documents/') {
+            return handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'items': [
+                  {
+                    'id': 77,
+                    'account_id': 7,
+                    'fio': 'Сверкин С.С.',
+                    'address': 'ул. Садовая, д. 3, кв. 9',
+                    'account_number': '003009',
+                    'period_date': '2026-11-01',
+                    'total_debt_start': 1000.0,
+                    'total_charged': 500.0,
+                    'total_recalc': 0.0,
+                    'total_paid': 500.0,
+                    'total_debt_end': 1050.50,
+                  },
+                ],
+              },
+            ));
+          }
+          if (options.path == '/payment-documents/reports/turnover') {
+            return handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'period': '2026-11-01',
+                'total': {
+                  'unique_accounts': 1,
+                  'debt_start': 1000.0,
+                  'charged': 500.0,
+                  'recalc': 0.0,
+                  'paid': 500.0,
+                  'debt_end': 1050.50,
+                  'balance_adjustment': 50.50,
+                  'accounts_with_adjustment_count': 1,
+                  'collection_current': 100.0,
+                },
+                'by_service': {},
+                'adjustment_accounts': [
+                  {
+                    'doc_id': 77,
+                    'account_id': 7,
+                    'account_number': '003009',
+                    'fio': 'Сверкин С.С.',
+                    'address': 'ул. Садовая, д. 3, кв. 9',
+                    'adjustment': 50.50,
+                    'months': [
+                      {
+                        'period': '2026-11-01',
+                        'period_label': 'Ноябрь 2026',
+                        'delta': 50.50,
+                        'kind': 'inter_month',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ));
+          }
+          return handler.resolve(Response(requestOptions: options, statusCode: 200, data: {}));
+        },
+      ),
+    );
+    return dio;
+  }
+
+  testWidgets('ReportsScreen: умный дефолт с ключом period, баннер «Переключить» и режим Диапазон',
+      (tester) async {
+    final requests = <Map<String, dynamic>>[];
+    final mockDio = createMockReportsDio(recordedRequests: requests);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [dioProvider.overrideWithValue(mockDio)],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const ReportsScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // По умолчанию выбран закрытый Ноябрь 2026, показан баннер с кнопкой «Переключить»
+    expect(find.text('Ноябрь 2026'), findsOneWidget);
+    expect(
+      find.text('Показан закрытый период Ноябрь 2026 · Открытый Декабрь 2026 (только начислено)'),
+      findsOneWidget,
+    );
+    expect(find.text('Переключить'), findsOneWidget);
+
+    // 1-клик переключение на открытый период
+    await tester.tap(find.text('Переключить'));
+    await tester.pumpAndSettle();
+    expect(find.text('Декабрь 2026'), findsOneWidget);
+    expect(find.text('Открыт'), findsOneWidget);
+
+    // Переключаем в режим «Диапазон» -> появляются поля От / До и Помесячная динамика шлёт period_from/period_to
+    await tester.tap(find.text('Диапазон'));
+    await tester.pumpAndSettle();
+    expect(find.text('От'), findsOneWidget);
+    expect(find.text('До'), findsOneWidget);
+
+    await tester.tap(find.text('Помесячная динамика'));
+    await tester.pumpAndSettle();
+
+    final monthlyReq = requests.lastWhere((r) => r['path'] == '/payment-documents/reports/monthly-dynamics');
+    expect(monthlyReq['query']['period_from'], '2026-10-01');
+    expect(monthlyReq['query']['period_to'], '2026-11-01');
+    // Деньги в Помесячной динамике — с копейками!
+    expect(find.textContaining('10\u00A0000.50 ₽'), findsOneWidget);
+  });
+
+  testWidgets('ReportsScreen: empty state «Статистика льгот» имеет кнопку «Добавить льготу» -> BenefitsScreen',
+      (tester) async {
+    final mockDio = createMockReportsDio();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [dioProvider.overrideWithValue(mockDio)],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const ReportsScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.drag(find.byType(ListView).first, const Offset(0, -450));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Статистика льгот'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Льготники не заведены'), findsOneWidget);
+    expect(find.text('Добавить льготу'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Добавить льготу'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Добавить льготу'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BenefitsScreen), findsOneWidget);
+  });
+
+  testWidgets('ReportsScreen: «Список неплательщиков» показывает блок СИД/Суд с копейками и слайдеры порогов',
+      (tester) async {
+    final mockDio = createMockReportsDio();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [dioProvider.overrideWithValue(mockDio)],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const ReportsScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Список неплательщиков'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Судебный конвейер и риск потери денег (СИД 3 года)'), findsOneWidget);
+    expect(find.textContaining('Можно подать на судебный приказ сегодня: 4 ЛС на 98\u00A0765.43 ₽'), findsOneWidget);
+    expect(find.textContaining('Внимание: долг старше 3 лет (риск списания по СИД): 2 ЛС на 12\u00A0345.67 ₽'), findsOneWidget);
+    expect(find.byType(Slider), findsNWidgets(2));
+  });
+
+  testWidgets('ReportsScreen: «Оборотная ведомость» раскрывает расхождения сальдо с адресом и месяцами',
+      (tester) async {
+    final mockDio = createMockReportsDio();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [dioProvider.overrideWithValue(mockDio)],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const ReportsScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Оборотная ведомость'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Корр. сальдо'), findsOneWidget);
+    expect(find.textContaining('Показать 1 Л/С с расхождением сальдо'), findsOneWidget);
+
+    await tester.tap(find.textContaining('Показать 1 Л/С с расхождением сальдо'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('ул. Садовая, д. 3, кв. 9'), findsOneWidget);
+    expect(find.textContaining('Месяцы: Ноябрь 2026 (+50.50 ₽)'), findsOneWidget);
+  });
+
+  testWidgets('ReportsScreen: «Старение долгов и дисциплина» кликабельные строки открывают жильцов и их платежи',
+      (tester) async {
+    final requests = <Map<String, dynamic>>[];
+    final mockDio = createMockReportsDio(recordedRequests: requests);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [dioProvider.overrideWithValue(mockDio)],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const ReportsScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.drag(find.byType(ListView).first, const Offset(0, -350));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Старение долгов и дисциплина'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Старение долгов и дисциплина'));
+    await tester.pumpAndSettle();
+
+    // Видимые подсказки кликабельности и все 5 корзин
+    expect(find.text('Нажмите для просмотра платежей'), findsOneWidget);
+    expect(find.text('Гасят частями'), findsOneWidget);
+    expect(find.text('1–2 мес. без оплаты'), findsOneWidget);
+    expect(find.text('3–5 мес. без оплаты'), findsOneWidget);
+    expect(find.text('6–11 мес. без оплаты'), findsOneWidget);
+    expect(find.text('12+ мес. без оплаты'), findsOneWidget);
+
+    // Клик по «Гасят частями» -> открывается шторка с жильцами и платежами выбранных
+    await tester.ensureVisible(find.text('Гасят частями'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Гасят частями'));
+    await tester.pumpAndSettle();
+
+    final debtorsReq = requests.lastWhere((r) => r['path'] == '/payment-documents/reports/debtors');
+    expect(debtorsReq['query']['aging_bucket'], 'paying_partial');
+
+    expect(find.text('Должников Д.Д.'), findsOneWidget);
+    expect(find.text('Платежи жильца'), findsOneWidget);
+
+    await tester.tap(find.text('Платежи жильца'));
+    await tester.pumpAndSettle();
+
+    final payReq = requests.lastWhere((r) => r['path'] == '/payment-documents/reports/payments-register');
+    expect(payReq['query']['account_ids'], '101');
+    expect(find.text('+1\u00A0500.25 ₽'), findsOneWidget);
   });
 }

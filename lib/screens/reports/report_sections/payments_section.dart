@@ -23,7 +23,7 @@ class PaymentsSection extends StatelessWidget {
       icon: Icons.payment,
       title: 'Крупнейшие оплаты периода',
       color: AppTheme.green(context),
-      subtitle: '${items.length} ЛС · сумма ${fmtMoney(totalShown)}₽',
+      subtitle: '${items.length} ЛС · сумма ${fmtRub(totalShown)}',
       child: items.isEmpty
           ? const Center(child: Text('Нет оплат', style: TextStyle(fontSize: 13)))
           : Column(

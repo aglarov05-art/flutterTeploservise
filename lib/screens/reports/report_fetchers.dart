@@ -11,7 +11,29 @@ mixin ReportFetchers {
   int get topN;
   double get debtThreshold;
   String get paymentSource => 'all';
+  double get courtMinDebt => 5000.0;
+  int get courtMinMonths => 3;
+  bool get onlyOverdue => true;
   Map<String, dynamic> get reportResult;
+
+  // ── Кэш общей сводки и вспомогательных данных для производных секций ──
+  String? _overviewCacheKey;
+  Map<String, dynamic>? _overviewCache;
+  final Map<String, dynamic> _auxData = {};
+
+  /// Вспомогательные данные, загруженные для производных секций
+  /// (не попадают в `reportResult`, чтобы не протекать в UI/экспорт).
+  Map<String, dynamic> get auxData => _auxData;
+
+  /// Сбрасывает кэш перед новой генерацией отчёта.
+  void clearReportCaches() {
+    _overviewCacheKey = null;
+    _overviewCache = null;
+    _auxData.clear();
+  }
+
+  String get _rangeCacheKey =>
+      '${periodFrom ?? ''}|${periodTo ?? ''}|${selectedLocationId ?? ''}';
 
   /// Общие query-параметры для диапазона периодов.
   Map<String, dynamic> get periodRangeParams => {
@@ -20,20 +42,55 @@ mixin ReportFetchers {
     if (selectedLocationId != null) 'location_id': selectedLocationId,
   };
 
-  Future<void> fetchSummary(Dio dio) async {
-    // Если collection_summary уже загружена за тот же диапазон — переиспользуем.
-    if (reportResult['collection_summary'] is Map) {
-      reportResult['summary'] = Map<String, dynamic>.from(reportResult['collection_summary'] as Map);
-      return;
+  /// Загружает общую сводку ровно ОДИН раз для `summary` и `collection_summary`
+  /// независимо от порядка секций (избегает двойного удара по БД).
+  Future<Map<String, dynamic>> _fetchSharedOverview(Dio dio) async {
+    final key = _rangeCacheKey;
+    if (_overviewCache != null && _overviewCacheKey == key) {
+      return Map<String, dynamic>.from(_overviewCache!);
     }
-    final resp = await dio.get(
-      '/payment-documents/reports/statistics-range',
-      queryParameters: periodRangeParams,
-    );
-    reportResult['summary'] = resp.data;
+
+    Response<dynamic> resp;
+    try {
+      resp = await dio.get(
+        '/payment-documents/reports/collection-summary',
+        queryParameters: periodRangeParams,
+      );
+    } on DioException catch (e) {
+      final code = e.response?.statusCode;
+      if (code == 403 || code == 404) {
+        resp = await dio.get(
+          '/payment-documents/reports/statistics-range',
+          queryParameters: periodRangeParams,
+        );
+      } else {
+        rethrow;
+      }
+    }
+
+    final map = resp.data is Map
+        ? Map<String, dynamic>.from(resp.data as Map)
+        : <String, dynamic>{};
+    _overviewCacheKey = key;
+    _overviewCache = map;
+    return Map<String, dynamic>.from(map);
   }
 
-  Future<void> fetchTopHouses(Dio dio) async {
+  Future<void> fetchSummary(Dio dio) async {
+    reportResult['summary'] = await _fetchSharedOverview(dio);
+  }
+
+  Future<void> fetchCollectionSummary(Dio dio) async {
+    reportResult['collection_summary'] = await _fetchSharedOverview(dio);
+  }
+
+  Future<List<dynamic>> _loadTopHousesRaw(Dio dio) async {
+    if (reportResult['top_houses'] is List) {
+      return reportResult['top_houses'] as List;
+    }
+    if (_auxData['top_houses'] is List) {
+      return _auxData['top_houses'] as List;
+    }
     final resp = await dio.get(
       '/payment-documents/reports/top-locations',
       queryParameters: {
@@ -44,7 +101,12 @@ mixin ReportFetchers {
     );
     final data = resp.data;
     final List items = data is List ? data : [];
-    reportResult['top_houses'] = items;
+    _auxData['top_houses'] = items;
+    return items;
+  }
+
+  Future<void> fetchTopHouses(Dio dio) async {
+    reportResult['top_houses'] = await _loadTopHousesRaw(dio);
   }
 
   Future<void> fetchTopDebtors(Dio dio) async {
@@ -54,6 +116,9 @@ mixin ReportFetchers {
         if (periodTo != null) 'period_date': periodTo,
         if (selectedLocationId != null) 'location_id': selectedLocationId,
         if (debtThreshold > 0) 'min_debt': debtThreshold,
+        'court_min_debt': courtMinDebt,
+        'court_min_months': courtMinMonths,
+        'only_overdue': onlyOverdue,
         'limit': topN,
       },
     );
@@ -69,6 +134,7 @@ mixin ReportFetchers {
       '/payment-documents/reports/top-payments',
       queryParameters: {
         ...periodRangeParams,
+        'source': paymentSource,
         'limit': topN,
       },
     );
@@ -77,23 +143,45 @@ mixin ReportFetchers {
     reportResult['last_payments'] = items;
   }
 
-  Future<void> fetchMonthlyDynamics(Dio dio) async {
+  Future<List<dynamic>> _loadMonthlyDynamicsRaw(Dio dio) async {
+    if (reportResult['monthly_dynamics'] is List) {
+      return reportResult['monthly_dynamics'] as List;
+    }
+    if (_auxData['monthly_dynamics'] is List) {
+      return _auxData['monthly_dynamics'] as List;
+    }
     final resp = await dio.get(
       '/payment-documents/reports/monthly-dynamics',
       queryParameters: periodRangeParams,
     );
     final List<dynamic> periods = resp.data is List ? resp.data : [];
-    reportResult['monthly_dynamics'] = periods;
+    _auxData['monthly_dynamics'] = periods;
+    return periods;
   }
 
-  Future<void> fetchByServices(Dio dio) async {
+  Future<void> fetchMonthlyDynamics(Dio dio) async {
+    reportResult['monthly_dynamics'] = await _loadMonthlyDynamicsRaw(dio);
+  }
+
+  Future<List<dynamic>> _loadByServicesRaw(Dio dio) async {
+    if (reportResult['by_services'] is List) {
+      return reportResult['by_services'] as List;
+    }
+    if (_auxData['by_services'] is List) {
+      return _auxData['by_services'] as List;
+    }
     final resp = await dio.get(
       '/payment-documents/reports/by-services',
       queryParameters: periodRangeParams,
     );
     final data = resp.data;
     final List items = data is List ? data : [];
-    reportResult['by_services'] = items;
+    _auxData['by_services'] = items;
+    return items;
+  }
+
+  Future<void> fetchByServices(Dio dio) async {
+    reportResult['by_services'] = await _loadByServicesRaw(dio);
   }
 
   Future<void> fetchOverpayments(Dio dio) async {
@@ -117,7 +205,7 @@ mixin ReportFetchers {
       queryParameters: {
         if (periodTo != null) 'period_to': periodTo,
         if (selectedLocationId != null) 'location_id': selectedLocationId,
-        'limit': topN,
+        'limit': topN.clamp(1, 200),
       },
     );
     final data = resp.data;
@@ -125,13 +213,16 @@ mixin ReportFetchers {
     reportResult['best_payers'] = items;
   }
 
-  /// Старение долгов по срокам неоплаты + сегменты дисциплины + Парето (вся база).
+  /// Старение долгов по срокам неоплаты + сегменты дисциплины + Парето + суд/СИД (вся база).
   Future<void> fetchDebtAging(Dio dio) async {
     final resp = await dio.get(
       '/payment-documents/reports/debt-aging',
       queryParameters: {
         if (periodTo != null) 'period_date': periodTo,
         if (selectedLocationId != null) 'location_id': selectedLocationId,
+        'court_min_debt': courtMinDebt,
+        'court_min_months': courtMinMonths,
+        'only_overdue': onlyOverdue,
       },
     );
     reportResult['debt_aging'] = resp.data is Map ? resp.data : <String, dynamic>{};
@@ -140,8 +231,15 @@ mixin ReportFetchers {
   // ── Compute-методы (derived sections) ──
 
   /// Честный тренд: по текущей собираемости (0–100%), охвату плательщиков и дельте долга.
-  void computePaymentTrend() {
-    final periods = (reportResult['monthly_dynamics'] as List?)?.cast<Map<String, dynamic>>() ?? [];
+  void computePaymentTrend([List<dynamic>? sourcePeriods]) {
+    final raw = sourcePeriods ??
+        (reportResult['monthly_dynamics'] as List?) ??
+        (_auxData['monthly_dynamics'] as List?) ??
+        const [];
+    final periods = raw
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
     if (periods.length < 2) {
       reportResult['payment_trend'] = <Map<String, dynamic>>[];
       return;
@@ -155,7 +253,6 @@ mixin ReportFetchers {
       final prevPaid = (prev['total_paid'] as num?)?.toDouble() ?? 0;
       final currPaid = (curr['total_paid'] as num?)?.toDouble() ?? 0;
 
-      // Берём честную текущую собираемость (0-100%) с бэкенда, fallback — paid/charged.
       final prevColl = (prev['collection_current'] as num?)?.toDouble() ??
           (prevCharged > 0 ? (prevPaid / prevCharged * 100).clamp(0.0, 100.0) : 0.0);
       final currColl = (curr['collection_current'] as num?)?.toDouble() ??
@@ -191,8 +288,15 @@ mixin ReportFetchers {
     reportResult['payment_trend'] = trends;
   }
 
-  void computeRecalcAnalysis() {
-    final services = (reportResult['by_services'] as List?)?.cast<Map<String, dynamic>>() ?? [];
+  void computeRecalcAnalysis([List<dynamic>? sourceServices]) {
+    final raw = sourceServices ??
+        (reportResult['by_services'] as List?) ??
+        (_auxData['by_services'] as List?) ??
+        const [];
+    final services = raw
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
     final analysis = services.where((s) {
       final recalc = (s['recalc'] as num?)?.toDouble() ?? 0;
       return recalc != 0;
@@ -212,10 +316,13 @@ mixin ReportFetchers {
     reportResult['recalc_analysis'] = analysis;
   }
 
-  void computeLocationComparison() {
-    final houses = (reportResult['top_houses'] as List?) ?? [];
+  void computeLocationComparison([List<dynamic>? sourceHouses]) {
+    final houses = sourceHouses ??
+        (reportResult['top_houses'] as List?) ??
+        (_auxData['top_houses'] as List?) ??
+        const [];
     final comparison = houses.map((h) {
-      final m = h as Map<String, dynamic>;
+      final m = Map<String, dynamic>.from(h as Map);
       final count = (m['unique_accounts'] as num?)?.toInt() ??
           (m['count'] as num?)?.toInt() ?? 1;
       final charged = (m['total_charged'] as num?)?.toDouble() ?? 0;
@@ -266,9 +373,6 @@ mixin ReportFetchers {
   }
 
   Future<void> fetchCashierShift(Dio dio) async {
-    // Смена — один день. Если конец выбранного месяца ещё в будущем
-    // (например, выбран текущий месяц), берём сегодняшнюю дату, а не
-    // 30-е число, где операций ещё нет.
     String? shiftDate;
     final to = periodTo;
     if (to != null) {
@@ -298,8 +402,7 @@ mixin ReportFetchers {
     final resp = await dio.get(
       '/payment-documents/reports/payments-register',
       queryParameters: {
-        ...cashierDateParams,
-        'location_id': ?selectedLocationId,
+        ...periodRangeParams,
         'source': paymentSource,
         'limit': 1000,
       },
@@ -322,8 +425,7 @@ mixin ReportFetchers {
     final resp = await dio.get(
       '/payment-documents/reports/payment-structure',
       queryParameters: {
-        ...cashierDateParams,
-        'location_id': ?selectedLocationId,
+        ...periodRangeParams,
         'source': paymentSource,
       },
     );
@@ -339,14 +441,6 @@ mixin ReportFetchers {
       },
     );
     reportResult['debt_distribution'] = resp.data;
-  }
-
-  Future<void> fetchCollectionSummary(Dio dio) async {
-    final resp = await dio.get(
-      '/payment-documents/reports/collection-summary',
-      queryParameters: periodRangeParams,
-    );
-    reportResult['collection_summary'] = resp.data;
   }
 
   Future<void> fetchSection(Dio dio, String section) async {
@@ -376,25 +470,19 @@ mixin ReportFetchers {
         await fetchBestPayers(dio);
         break;
       case 'payment_trend':
-        if (!reportResult.containsKey('monthly_dynamics')) {
-          await fetchMonthlyDynamics(dio);
-        }
-        computePaymentTrend();
+        final periods = await _loadMonthlyDynamicsRaw(dio);
+        computePaymentTrend(periods);
         break;
       case 'recalc_analysis':
-        if (!reportResult.containsKey('by_services')) {
-          await fetchByServices(dio);
-        }
-        computeRecalcAnalysis();
+        final services = await _loadByServicesRaw(dio);
+        computeRecalcAnalysis(services);
         break;
       case 'debt_aging':
         await fetchDebtAging(dio);
         break;
       case 'location_comparison':
-        if (!reportResult.containsKey('top_houses')) {
-          await fetchTopHouses(dio);
-        }
-        computeLocationComparison();
+        final houses = await _loadTopHousesRaw(dio);
+        computeLocationComparison(houses);
         break;
       case 'cashier_shift':
         await fetchCashierShift(dio);

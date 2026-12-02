@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../widgets/ios_ui.dart';
 import '../../../utils/app_theme.dart';
+import '../report_utils.dart';
 import 'section_card.dart';
 
 /// Секции по кассе и платежам.
@@ -8,21 +9,37 @@ import 'section_card.dart';
 /// Все цифры приходят с сервера агрегированными: считать их на клиенте
 /// из выборки с лимитом означало бы показывать срез вместо итога.
 
-String _money(num? v) {
-  final value = (v ?? 0).toDouble();
-  final sign = value < 0 ? '−' : '';
-  final abs = value.abs();
-  final whole = abs.truncate();
-  final cents = ((abs - whole) * 100).round();
-  // Разряды пробелами: «1 234 567,89» читается, «1234567.89» — нет.
-  final digits = whole.toString();
-  final buf = StringBuffer();
-  for (var i = 0; i < digits.length; i++) {
-    if (i > 0 && (digits.length - i) % 3 == 0) buf.write(' ');
-    buf.write(digits[i]);
-  }
-  return cents > 0 ? '$sign$buf,${cents.toString().padLeft(2, '0')} ₽'
-                   : '$sign$buf ₽';
+String _money(num? v) => fmtRub((v ?? 0).toDouble());
+
+String _sourceLabel(String? source) => switch (source) {
+      'cashier' => 'Только касса',
+      'xls' => 'Только реестр XLS',
+      _ => 'Все поступления (Касса + Реестр XLS)',
+    };
+
+Widget _sourceSwitcherRow({
+  required String activeSource,
+  required ValueChanged<String> onChanged,
+}) {
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: SizedBox(
+      width: double.infinity,
+      child: SegmentedButton<String>(
+        segments: const [
+          ButtonSegment(value: 'all', label: Text('Касса + XLS', style: TextStyle(fontSize: 11))),
+          ButtonSegment(value: 'cashier', label: Text('Касса', style: TextStyle(fontSize: 11))),
+          ButtonSegment(value: 'xls', label: Text('Реестр XLS', style: TextStyle(fontSize: 11))),
+        ],
+        selected: {activeSource},
+        onSelectionChanged: (v) => onChanged(v.first),
+        style: const ButtonStyle(
+          visualDensity: VisualDensity.compact,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+      ),
+    ),
+  );
 }
 
 String _period(String? iso) {
@@ -67,7 +84,7 @@ class _Metric extends StatelessWidget {
         children: [
           Text(value,
               style: TextStyle(
-                  fontSize: 16, fontWeight: FontWeight.w700, color: color)),
+                  fontSize: 15, fontWeight: FontWeight.w700, color: color)),
           const SizedBox(height: 2),
           Text(label,
               style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(165))),
@@ -118,7 +135,6 @@ class CashierShiftSection extends StatelessWidget {
               _Metric(label: 'Средний платёж',
                   value: _money(data['average'] as num?), color: Colors.teal),
               if (undone > 0)
-                // Отмены — повод проверить смену, поэтому красным.
                 _Metric(label: 'Отмен', value: '$undone', color: AppTheme.red(context),
                     hint: 'в сумму не входят'),
               if (((data['xls_registry_total'] as num?)?.toDouble() ?? 0) > 0.01)
@@ -201,74 +217,105 @@ class CashierShiftSection extends StatelessWidget {
   }
 }
 
-/// Реестр платежей: построчно для бухгалтерии.
+/// Реестр платежей: построчно для бухгалтерии, с кликом на карточку ЛС и фильтром источника.
 class PaymentsRegisterSection extends StatelessWidget {
   final Map<String, dynamic> data;
+  final void Function(Map<String, dynamic>)? onPersonTap;
+  final String searchQuery;
+  final String? activeSource;
+  final ValueChanged<String>? onSourceChanged;
 
-  const PaymentsRegisterSection({super.key, required this.data});
+  const PaymentsRegisterSection({
+    super.key,
+    required this.data,
+    this.onPersonTap,
+    this.searchQuery = '',
+    this.activeSource,
+    this.onSourceChanged,
+  });
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final rows = ((data['rows'] as List?) ?? const []).cast<Map<String, dynamic>>();
+    final allRows = ((data['rows'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final rows = searchQuery.isEmpty
+        ? allRows
+        : filterItems<Map<String, dynamic>>(
+            allRows,
+            searchQuery,
+            (r) => r['fio']?.toString() ?? '',
+            getLocationName: (r) => r['location_name']?.toString() ?? '',
+            getAddress: (r) => r['address']?.toString() ?? '',
+            getAccountNumber: (r) => r['account_number']?.toString() ?? '',
+          );
     final truncated = data['truncated'] == true;
-    final count = (data['count'] as num?)?.toInt() ?? rows.length;
+    final count = (data['count'] as num?)?.toInt() ?? allRows.length;
     final byChannel = data['by_channel'] as Map?;
     final chCashier = byChannel?['cashier'] as Map?;
     final chXls = byChannel?['xls_registry'] as Map?;
+    final src = activeSource ?? data['source']?.toString() ?? 'all';
 
     return ReportSectionCard(
       icon: Icons.receipt_long,
       title: 'Реестр платежей',
       color: Colors.teal,
-      subtitle: 'платежей: $count · итог: ${_money(data['total'] as num?)}',
-      child: rows.isEmpty
-          ? Text('За период платежей не было',
-              style: TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(150)))
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      subtitle: 'платежей: ${searchQuery.isEmpty ? count : '${rows.length}/$count'} · '
+          'итог: ${_money(data['total'] as num?)} · ${_sourceLabel(src)}',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (onSourceChanged != null)
+            _sourceSwitcherRow(activeSource: src, onChanged: onSourceChanged!),
+          if (chCashier != null || chXls != null) ...[
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
               children: [
-                if (chCashier != null || chXls != null) ...[
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      if (chCashier != null && ((chCashier['count'] as num?)?.toInt() ?? 0) > 0)
-                        IosStatusPill(
-                          label: 'Касса: ${_money(chCashier['amount'] as num?)} (${chCashier['count']})',
-                          color: AppTheme.green(context),
-                        ),
-                      if (chXls != null && ((chXls['count'] as num?)?.toInt() ?? 0) > 0)
-                        IosStatusPill(
-                          label: 'XLS/банк: ${_money(chXls['amount'] as num?)} (${chXls['count']})',
-                          color: AppTheme.accent(context),
-                        ),
-                    ],
+                if (chCashier != null && ((chCashier['count'] as num?)?.toInt() ?? 0) > 0)
+                  IosStatusPill(
+                    label: 'Касса: ${_money(chCashier['amount'] as num?)} (${chCashier['count']})',
+                    color: AppTheme.green(context),
                   ),
-                  const SizedBox(height: 8),
-                ],
-                if (truncated)
-                  // Честно говорим, что показаны не все строки: итог при
-                  // этом посчитан по всему периоду.
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Text(
-                      'Показаны первые ${rows.length} из $count. '
-                      'Итоговая сумма — по всему периоду.',
-                      style: TextStyle(
-                          fontSize: 11, color: AppTheme.orange(context)),
-                    ),
-                  ),
-                ...rows.take(60).map((r) => _entry(context, r)),
-                if (rows.length > 60)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text('…и ещё ${rows.length - 60} в PDF / Excel',
-                        style: TextStyle(
-                            fontSize: 11, color: cs.onSurface.withAlpha(140))),
+                if (chXls != null && ((chXls['count'] as num?)?.toInt() ?? 0) > 0)
+                  IosStatusPill(
+                    label: 'XLS/банк: ${_money(chXls['amount'] as num?)} (${chXls['count']})',
+                    color: AppTheme.accent(context),
                   ),
               ],
             ),
+            const SizedBox(height: 8),
+          ],
+          if (rows.isEmpty)
+            Text(
+              searchQuery.isNotEmpty
+                  ? 'По запросу «$searchQuery» платежей не найдено'
+                  : 'За период платежей не было',
+              style: TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(150)),
+            )
+          else ...[
+            if (truncated)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  'Показаны первые ${allRows.length} из $count. '
+                  'Итоговая сумма — по всему периоду.',
+                  style: TextStyle(fontSize: 11, color: AppTheme.orange(context)),
+                ),
+              ),
+            ...rows.take(60).map((r) => _entry(context, r)),
+            if (rows.length > 60)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text('…и ещё ${rows.length - 60} в PDF / Excel',
+                    style: TextStyle(
+                        fontSize: 11, color: cs.onSurface.withAlpha(140))),
+              ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -277,51 +324,65 @@ class PaymentsRegisterSection extends StatelessWidget {
     final period = r['period_from'] as String?;
     final channelLabel = r['channel_label']?.toString();
     final isXls = r['channel'] == 'xls_registry';
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 7),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    if (channelLabel != null && channelLabel.isNotEmpty) ...[
-                      IosStatusPill(
-                        label: isXls ? 'XLS' : 'Касса',
-                        color: isXls ? AppTheme.accent(context) : AppTheme.green(context),
+    final hasDoc = r['doc_id'] != null;
+    final canTap = onPersonTap != null && hasDoc;
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: canTap ? () => onPersonTap!(r) : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      if (channelLabel != null && channelLabel.isNotEmpty) ...[
+                        IosStatusPill(
+                          label: isXls ? 'XLS' : 'Касса',
+                          color: isXls ? AppTheme.accent(context) : AppTheme.green(context),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      Expanded(
+                        child: Text(
+                          '${r['account_number'] ?? '—'} · ${r['fio'] ?? 'без имени'}',
+                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                      const SizedBox(width: 6),
                     ],
-                    Expanded(
-                      child: Text(
-                        '${r['account_number'] ?? '—'} · ${r['fio'] ?? 'без имени'}',
-                        style: const TextStyle(fontSize: 12.5),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-                Text(
-                  [
-                    _date(r['date'] as String?),
-                    if (r['time'] != null) r['time'].toString(),
-                    r['service']?.toString() ?? '',
-                    if (period != null) 'за ${_period(period)}',
-                    r['cashier']?.toString() ?? '',
-                  ].where((e) => e.isNotEmpty).join(' · '),
-                  style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(140)),
-                ),
-              ],
+                  ),
+                  Text(
+                    [
+                      _date(r['date'] as String?),
+                      if (r['time'] != null) r['time'].toString(),
+                      r['service']?.toString() ?? '',
+                      if (period != null) 'за ${_period(period)}',
+                      r['cashier']?.toString() ?? '',
+                    ].where((e) => e.isNotEmpty).join(' · '),
+                    style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(140)),
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          Text(_money(r['amount'] as num?),
-              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-        ],
+            const SizedBox(width: 8),
+            Text(_money(r['amount'] as num?),
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+            if (canTap) ...[
+              const SizedBox(width: 2),
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(Icons.chevron_right, size: 15, color: cs.onSurfaceVariant),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -401,11 +462,18 @@ class CashierPerformanceSection extends StatelessWidget {
   }
 }
 
-/// Структура поступлений: текущее / долг / аванс.
+/// Структура поступлений: текущее / долг / аванс + каналы и переключатель источника.
 class PaymentStructureSection extends StatelessWidget {
   final Map<String, dynamic> data;
+  final String? activeSource;
+  final ValueChanged<String>? onSourceChanged;
 
-  const PaymentStructureSection({super.key, required this.data});
+  const PaymentStructureSection({
+    super.key,
+    required this.data,
+    this.activeSource,
+    this.onSourceChanged,
+  });
 
   Color _bucketColor(BuildContext context, Object? key) => switch (key) {
     'current' => AppTheme.green(context),
@@ -420,64 +488,89 @@ class PaymentStructureSection extends StatelessWidget {
     final buckets =
         ((data['buckets'] as List?) ?? const []).cast<Map<String, dynamic>>();
     final total = (data['total'] as num?)?.toDouble() ?? 0;
+    final src = activeSource ?? data['source']?.toString() ?? 'all';
+    final byChannel = data['by_channel'] as Map?;
+    final chCashier = byChannel?['cashier'] as Map?;
+    final chXls = byChannel?['xls_registry'] as Map?;
 
     return ReportSectionCard(
       icon: Icons.call_split,
       title: 'Структура поступлений',
       color: Colors.deepPurple,
-      subtitle: 'всего: ${_money(total)}',
-      child: total == 0
-          ? Text('За период платежей не было',
-              style: TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(150)))
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      subtitle: 'всего: ${_money(total)} · ${_sourceLabel(src)}',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (onSourceChanged != null)
+            _sourceSwitcherRow(activeSource: src, onChanged: onSourceChanged!),
+          if (chCashier != null || chXls != null) ...[
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
               children: [
-                // Полоса-пропорция: сразу видно, какая часть денег ушла в
-                // долг, а не в текущие начисления.
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: Row(
-                    children: buckets.map((b) {
-                      final share = (b['share'] as num?)?.toDouble() ?? 0;
-                      if (share <= 0) return const SizedBox.shrink();
-                      return Expanded(
-                        flex: (share * 10).round().clamp(1, 1000),
-                        child: Container(
-                          height: 10,
-                          color: _bucketColor(context, b['key']),
-                        ),
-                      );
-                    }).toList(),
+                if (chCashier != null && ((chCashier['count'] as num?)?.toInt() ?? 0) > 0)
+                  IosStatusPill(
+                    label: 'Касса: ${_money(chCashier['amount'] as num?)} (${chCashier['count']})',
+                    color: AppTheme.green(context),
                   ),
-                ),
-                const SizedBox(height: 12),
-                ...buckets.map((b) {
-                  final color = _bucketColor(context, b['key']);
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 7),
-                    child: Row(
-                      children: [
-                        Container(width: 10, height: 10,
-                            decoration: BoxDecoration(
-                                color: color, shape: BoxShape.circle)),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(b['label']?.toString() ?? '—',
-                              style: const TextStyle(fontSize: 12.5)),
-                        ),
-                        Text('${b['share'] ?? 0}%',
-                            style: TextStyle(
-                                fontSize: 11, color: cs.onSurface.withAlpha(150))),
-                        const SizedBox(width: 10),
-                        Text(_money(b['amount'] as num?),
-                            style: const TextStyle(
-                                fontSize: 12.5, fontWeight: FontWeight.w600)),
-                      ],
-                    ),
-                  );
-                }),
+                if (chXls != null && ((chXls['count'] as num?)?.toInt() ?? 0) > 0)
+                  IosStatusPill(
+                    label: 'XLS/банк: ${_money(chXls['amount'] as num?)} (${chXls['count']})',
+                    color: AppTheme.accent(context),
+                  ),
               ],
             ),
+            const SizedBox(height: 10),
+          ],
+          if (total == 0)
+            Text('За период платежей не было',
+                style: TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(150)))
+          else ...[
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: Row(
+                children: buckets.map((b) {
+                  final share = (b['share'] as num?)?.toDouble() ?? 0;
+                  if (share <= 0) return const SizedBox.shrink();
+                  return Expanded(
+                    flex: (share * 10).round().clamp(1, 1000),
+                    child: Container(
+                      height: 10,
+                      color: _bucketColor(context, b['key']),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            ...buckets.map((b) {
+              final color = _bucketColor(context, b['key']);
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 7),
+                child: Row(
+                  children: [
+                    Container(width: 10, height: 10,
+                        decoration: BoxDecoration(
+                            color: color, shape: BoxShape.circle)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(b['label']?.toString() ?? '—',
+                          style: const TextStyle(fontSize: 12.5)),
+                    ),
+                    Text('${b['share'] ?? 0}%',
+                        style: TextStyle(
+                            fontSize: 11, color: cs.onSurface.withAlpha(150))),
+                    const SizedBox(width: 10),
+                    Text(_money(b['amount'] as num?),
+                        style: const TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.w600)),
+                  ],
+                ),
+              );
+            }),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -485,8 +578,9 @@ class PaymentStructureSection extends StatelessWidget {
 /// Расширенная сводка собираемости (честные метрики без искажения >100%).
 class CollectionSummarySection extends StatelessWidget {
   final Map<String, dynamic> data;
+  final void Function(Map<String, dynamic>)? onPersonTap;
 
-  const CollectionSummarySection({super.key, required this.data});
+  const CollectionSummarySection({super.key, required this.data, this.onPersonTap});
 
   @override
   Widget build(BuildContext context) {
@@ -508,12 +602,24 @@ class CollectionSummarySection extends StatelessWidget {
     final chronicSum = (data['chronic_debt_sum'] as num?)?.toDouble() ?? 0;
     final chronicShare = (data['chronic_debt_share'] as num?)?.toDouble() ?? 0;
     final top10Share = (data['top10_debt_share_pct'] as num?)?.toDouble() ?? 0;
+    final balanceAdjustment = (data['balance_adjustment'] as num?)?.toDouble() ?? 0;
+    final adjCount = (data['accounts_with_adjustment_count'] as num?)?.toInt() ?? 0;
+    final adjAccounts = ((data['adjustment_accounts'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final isOpenPeriod = data['is_open_period'] == true;
+    final overdueDebt = (data['overdue_debt'] as num?)?.toDouble() ?? grossDebt;
+    final currentDue = (data['current_accrual_due'] as num?)?.toDouble() ?? 0;
 
     final paidCur = (data['paid_current'] as num?)?.toDouble() ?? 0;
     final paidDebt = (data['paid_old_debt'] as num?)?.toDouble() ??
         (data['paid_debt'] as num?)?.toDouble() ?? 0;
     final paidAdv = (data['paid_advance'] as num?)?.toDouble() ?? 0;
     final paidSum = paidCur + paidDebt + paidAdv;
+    final channelsRec = data['channels_reconciliation'] is Map
+        ? Map<String, dynamic>.from(data['channels_reconciliation'] as Map)
+        : null;
 
     return ReportSectionCard(
       icon: Icons.account_balance_wallet,
@@ -523,6 +629,16 @@ class CollectionSummarySection extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (isOpenPeriod)
+            IosGlassCard(
+              padding: const EdgeInsets.all(10),
+              margin: const EdgeInsets.only(bottom: 10),
+              tintColor: AppTheme.orange(context).withAlpha(18),
+              child: Text(
+                'Открытый период: просроченный долг ${_money(overdueDebt)} · текущее начисление ${_money(currentDue)}',
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppTheme.orange(context)),
+              ),
+            ),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -613,40 +729,23 @@ class CollectionSummarySection extends StatelessWidget {
           _line(context, 'Текущие начисления', paidCur, color: AppTheme.green(context)),
           _line(context, 'Погашение прошлых долгов', paidDebt, color: AppTheme.accent(context)),
           _line(context, 'Аванс / переплата вперёд', paidAdv, color: Colors.teal),
-          if (((data['balance_adjustment'] as num?)?.toDouble() ?? 0).abs() > 0.01) ...[
-            const SizedBox(height: 6),
-            _line(
-              context,
-              'Корр. стыка сальдо (${data['accounts_with_adjustment_count'] ?? 0} ЛС)',
-              data['balance_adjustment'] as num?,
-              color: Colors.deepPurple,
+          if (balanceAdjustment.abs() > 0.005 || adjCount > 0 || adjAccounts.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            BalanceAdjustmentBlock(
+              adjustment: balanceAdjustment,
+              accountsCount: adjCount > 0 ? adjCount : adjAccounts.length,
+              accounts: adjAccounts,
+              onPersonTap: onPersonTap,
             ),
           ],
-          if (data['channels_reconciliation'] is Map) ...[
-            const SizedBox(height: 12),
-            Text(
-              'Сверка каналов поступлений',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: cs.onSurface.withAlpha(185),
-              ),
-            ),
-            const SizedBox(height: 6),
-            Builder(builder: (_) {
-              final rec = data['channels_reconciliation'] as Map;
-              final diff = (rec['unattributed_diff'] as num?)?.toDouble() ?? 0;
-              return Column(
-                children: [
-                  _line(context, 'Касса (операции кассира)', rec['cashier_total'] as num?, color: AppTheme.green(context)),
-                  _line(context, 'Реестры XLS/банк (${rec['xls_registry_count'] ?? 0} плат.)', rec['xls_registry_total'] as num?, color: AppTheme.accent(context)),
-                  if (diff.abs() > 0.01)
-                    _line(context, 'Нераспределённая разница к ПД', diff, color: AppTheme.orange(context)),
-                ],
-              );
-            }),
+          if (channelsRec != null) ...[
+            const SizedBox(height: 10),
+            ChannelsReconciliationBlock(rec: channelsRec),
           ],
-          if (chronicCount > 0 || top10Share > 0 || ((data['court_ready_count'] as num?)?.toInt() ?? 0) > 0 || ((data['sid_over_36m_count'] as num?)?.toInt() ?? 0) > 0) ...[
+          if (chronicCount > 0 ||
+              top10Share > 0 ||
+              ((data['court_ready_count'] as num?)?.toInt() ?? 0) > 0 ||
+              ((data['sid_over_36m_count'] as num?)?.toInt() ?? 0) > 0) ...[
             const SizedBox(height: 10),
             IosGlassCard(
               padding: const EdgeInsets.all(10),
@@ -767,8 +866,6 @@ class DebtDistributionSection extends StatelessWidget {
       icon: Icons.bar_chart,
       title: 'Распределение долгов',
       color: AppTheme.red(context),
-      // Подпись важна: прежняя версия считала по топ-50, и цифры в
-      // отчёте расходились с оборотной ведомостью.
       subtitle: 'должников $debtors · ${_money(totalDebt)} · '
           '${data['scope'] ?? 'вся база'}',
       child: groups.isEmpty
