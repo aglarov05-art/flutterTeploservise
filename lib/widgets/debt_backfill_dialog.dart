@@ -9,6 +9,31 @@ import '../utils/money_format.dart';
 import 'ios_ui.dart';
 import 'month_year_picker_dialog.dart';
 
+/// Выбирает оптимальный опорный месяц для распределения входящего долга
+/// из списка `/tariffs/billing-periods`.
+///
+/// Распределение всегда раскладывает долг назад от начала учёта в системе
+/// (документы раньше опорного месяца не перезаписываются), поэтому приоритет —
+/// **самый ранний** реальный (не `is_backfill_only`) период с входящим долгом
+/// (`accounts_with_opening_debt > 0`), иначе — самый ранний реальный период.
+DateTime? pickDefaultDebtBackfillAnchor(List<Map<String, dynamic>> periods) {
+  final real = <(DateTime, int)>[];
+  for (final p in periods) {
+    if (p['is_backfill_only'] == true) continue;
+    final parsed = DateTime.tryParse(p['period']?.toString() ?? '');
+    if (parsed == null) continue;
+    final dt = DateTime(parsed.year, parsed.month, 1);
+    final debtAccs = (p['accounts_with_opening_debt'] as num?)?.toInt() ?? 0;
+    real.add((dt, debtAccs));
+  }
+  if (real.isEmpty) return null;
+  real.sort((a, b) => a.$1.compareTo(b.$1));
+  for (final item in real) {
+    if (item.$2 > 0) return item.$1;
+  }
+  return real.first.$1;
+}
+
 /// Открывает диалог предпросмотра и запуска математического распределения
 /// входящей задолженности по прошлым месяцам (`POST /payment-documents/period/backfill-debt`).
 ///
@@ -17,6 +42,7 @@ import 'month_year_picker_dialog.dart';
 Future<Map<String, dynamic>?> showDebtBackfillDialog(
   BuildContext context, {
   required DateTime anchorPeriod,
+  DateTime? suggestedEarliestPeriod,
   int? locationId,
   String? locationName,
   int? accountId,
@@ -28,6 +54,9 @@ Future<Map<String, dynamic>?> showDebtBackfillDialog(
     barrierDismissible: false,
     builder: (ctx) => DebtBackfillDialog(
       anchorPeriod: DateTime(anchorPeriod.year, anchorPeriod.month, 1),
+      suggestedEarliestPeriod: suggestedEarliestPeriod != null
+          ? DateTime(suggestedEarliestPeriod.year, suggestedEarliestPeriod.month, 1)
+          : null,
       locationId: locationId,
       locationName: locationName,
       accountId: accountId,
@@ -39,6 +68,7 @@ Future<Map<String, dynamic>?> showDebtBackfillDialog(
 
 class DebtBackfillDialog extends ConsumerStatefulWidget {
   final DateTime anchorPeriod;
+  final DateTime? suggestedEarliestPeriod;
   final int? locationId;
   final String? locationName;
   final int? accountId;
@@ -48,6 +78,7 @@ class DebtBackfillDialog extends ConsumerStatefulWidget {
   const DebtBackfillDialog({
     super.key,
     required this.anchorPeriod,
+    this.suggestedEarliestPeriod,
     this.locationId,
     this.locationName,
     this.accountId,
@@ -633,6 +664,14 @@ class _DebtBackfillDialogState extends ConsumerState<DebtBackfillDialog> {
         const <Map<String, dynamic>>[];
 
     if (accountsProcessed == 0) {
+      final suggested = widget.suggestedEarliestPeriod;
+      final canJumpEarliest = skipHistory > 0 &&
+          suggested != null &&
+          (suggested.year != _anchorPeriod.year ||
+              suggested.month != _anchorPeriod.month);
+      final suggestedLabel = suggested != null
+          ? '${monthsRu[suggested.month]} ${suggested.year}'
+          : null;
       return Container(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
@@ -658,6 +697,27 @@ class _DebtBackfillDialogState extends ConsumerState<DebtBackfillDialog> {
                   if (skipProtected > 0) 'Защищено (есть оплаты/ГИС): $skipProtected ЛС',
                 ].join(' · '),
                 style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(180)),
+              ),
+            ],
+            if (skipHistory > 0) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Распределять входящий долг нужно от самого раннего месяца учёта (без предшествующих ПД).',
+                style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(185)),
+              ),
+            ],
+            if (canJumpEarliest && suggestedLabel != null) ...[
+              const SizedBox(height: 10),
+              FilledButton.tonalIcon(
+                key: const Key('backfill_jump_earliest_btn'),
+                onPressed: _loadingPreview
+                    ? null
+                    : () {
+                        setState(() => _anchorPeriod = suggested);
+                        _runPreview();
+                      },
+                icon: const Icon(Icons.history_rounded, size: 18),
+                label: Text('Выбрать самый ранний период ($suggestedLabel)'),
               ),
             ],
           ],

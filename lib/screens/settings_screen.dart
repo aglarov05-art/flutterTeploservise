@@ -125,21 +125,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       final dio = ref.read(dioProvider);
       final resp = await dio.get(
         '/tariffs/billing-periods',
-        queryParameters: {'limit': 12, 'include_backfill': false},
+        queryParameters: {'limit': 240, 'include_backfill': false},
       );
       if (resp.statusCode == 200 && resp.data is List && (resp.data as List).isNotEmpty) {
         final periods = (resp.data as List)
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
-        // Приоритет — самый свежий период с входящим долгом, иначе самый свежий период в БД.
-        final withDebt = periods.firstWhere(
-          (p) => ((p['accounts_with_opening_debt'] as num?)?.toInt() ?? 0) > 0,
-          orElse: () => periods.first,
-        );
-        final parsed = DateTime.tryParse(withDebt['period']?.toString() ?? '');
-        if (parsed != null) {
-          anchor = DateTime(parsed.year, parsed.month, 1);
+        final picked = pickDefaultDebtBackfillAnchor(periods);
+        if (picked != null) {
+          anchor = picked;
         }
       }
     } catch (_) {
@@ -150,6 +145,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final res = await showDebtBackfillDialog(
       hostContext,
       anchorPeriod: anchor,
+      suggestedEarliestPeriod: anchor,
       locationName: 'Все дома',
     );
     if (res != null && mounted) {

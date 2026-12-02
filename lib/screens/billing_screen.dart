@@ -725,9 +725,11 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
   /// входящей задолженности по месяцам для выбранного периода.
   Future<void> _openDebtBackfillDialog() async {
     final services = _selectAll ? null : _selectedServices.toList();
+    final earliestAnchor = pickDefaultDebtBackfillAnchor(_recentPeriods);
     final res = await showDebtBackfillDialog(
       context,
       anchorPeriod: _selectedDate,
+      suggestedEarliestPeriod: earliestAnchor,
       locationId: _selectedLocationId,
       locationName: _selectedLocationName,
       services: services,

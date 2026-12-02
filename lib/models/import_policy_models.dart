@@ -1638,6 +1638,134 @@ class PreviewMeta {
   }
 }
 
+final _baosnaPeriodFilenameRe =
+    RegExp(r'baosna[_-]?(\d{2})(\d{2})(?:\D|$)', caseSensitive: false);
+final _bd9MonthFilenameRe =
+    RegExp(r'(?:2?bd9gisto(?:odn)?)_?(\d{2})(?:\D|$)', caseSensitive: false);
+
+String _filenameBasename(String filename) {
+  final parts = filename.split(RegExp(r'[/\\]'));
+  return parts.isEmpty ? filename : parts.last;
+}
+
+/// Распознаёт период расчётного месяца из имени файла вида `baosna0325.XLS` -> `2025-03-01`.
+DateTime? tryParseBaosnaPeriodFromFilename(String? filename) {
+  if (filename == null || filename.trim().isEmpty) return null;
+  final base = _filenameBasename(filename.trim());
+  final match = _baosnaPeriodFilenameRe.firstMatch(base);
+  if (match == null) return null;
+  final mm = int.tryParse(match.group(1) ?? '');
+  final yy = int.tryParse(match.group(2) ?? '');
+  if (mm == null || yy == null || mm < 1 || mm > 12) return null;
+  return DateTime(2000 + yy, mm, 1);
+}
+
+/// Распознаёт номер месяца `1..12` из имени файла оплат `BD9GISTO10.Xls`.
+/// Намеренно игнорирует суффиксы копий браузера через дефис (`BD9GISTO-1.Xls`, `BD9GISTO-3.Xls`).
+int? tryParseBd9MonthFromFilename(String? filename) {
+  if (filename == null || filename.trim().isEmpty) return null;
+  final base = _filenameBasename(filename.trim());
+  final match = _bd9MonthFilenameRe.firstMatch(base);
+  if (match == null) return null;
+  final mm = int.tryParse(match.group(1) ?? '');
+  if (mm == null || mm < 1 || mm > 12) return null;
+  return mm;
+}
+
+/// Один пункт структурированной автодиагностики XLS-импорта (`diagnostics.items`).
+class XlsDiagnosticItem {
+  final String code;
+
+  /// `'critical' | 'warning' | 'info'`.
+  final String severity;
+  final String title;
+  final String message;
+  final Map<String, dynamic> details;
+
+  const XlsDiagnosticItem({
+    required this.code,
+    required this.severity,
+    required this.title,
+    required this.message,
+    this.details = const {},
+  });
+
+  bool get isCritical => severity == 'critical';
+  bool get isWarning => severity == 'warning';
+  bool get isInfo => severity == 'info';
+
+  factory XlsDiagnosticItem.fromJson(Map<String, dynamic> json) {
+    final rawDetails = json['details'];
+    return XlsDiagnosticItem(
+      code: json['code']?.toString() ?? '',
+      severity: json['severity']?.toString() ?? 'info',
+      title: json['title']?.toString() ?? '',
+      message: json['message']?.toString() ?? '',
+      details: rawDetails is Map ? rawDetails.cast<String, dynamic>() : const {},
+    );
+  }
+}
+
+/// Сводка автодиагностики XLS-импорта (`diagnostics` в ответе `/api/v1/import/xls`).
+class XlsDiagnosticsSummary {
+  final bool hasCriticalWarnings;
+  final int criticalCount;
+  final int warningCount;
+  final int infoCount;
+  final List<XlsDiagnosticItem> items;
+  final Map<String, dynamic> periodCheck;
+  final Map<String, dynamic> paymentsCheck;
+  final Map<String, dynamic> balanceContinuity;
+  final Map<String, dynamic> integrityCheck;
+
+  const XlsDiagnosticsSummary({
+    this.hasCriticalWarnings = false,
+    this.criticalCount = 0,
+    this.warningCount = 0,
+    this.infoCount = 0,
+    this.items = const [],
+    this.periodCheck = const {},
+    this.paymentsCheck = const {},
+    this.balanceContinuity = const {},
+    this.integrityCheck = const {},
+  });
+
+  bool get isEmpty => items.isEmpty;
+  bool get isNotEmpty => items.isNotEmpty;
+  List<XlsDiagnosticItem> get criticalItems =>
+      items.where((e) => e.isCritical).toList();
+
+  factory XlsDiagnosticsSummary.fromJson(Map<String, dynamic> json) {
+    final parsedItems = ((json['items'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => XlsDiagnosticItem.fromJson(e.cast<String, dynamic>()))
+        .toList();
+    final critCount = (json['critical_count'] as num?)?.toInt() ??
+        parsedItems.where((e) => e.isCritical).length;
+    final warnCount = (json['warning_count'] as num?)?.toInt() ??
+        parsedItems.where((e) => e.isWarning).length;
+    final infCount = (json['info_count'] as num?)?.toInt() ??
+        parsedItems.where((e) => e.isInfo).length;
+    final hasCrit =
+        (json['has_critical_warnings'] as bool?) ?? (critCount > 0);
+
+    Map<String, dynamic> asMap(dynamic v) =>
+        v is Map ? v.cast<String, dynamic>() : const {};
+
+    return XlsDiagnosticsSummary(
+      hasCriticalWarnings: hasCrit,
+      criticalCount: critCount,
+      warningCount: warnCount,
+      infoCount: infCount,
+      items: parsedItems,
+      periodCheck: asMap(json['period_check']),
+      paymentsCheck: asMap(json['payments_check']),
+      balanceContinuity: asMap(json['balance_continuity']),
+      integrityCheck: asMap(json['integrity_check']),
+    );
+  }
+}
+
 /// Унифицированный итог Dry-Run / Apply для любого из 5 загрузчиков.
 class ImportExecutionResult {
   final bool dryRun;
@@ -1656,6 +1784,7 @@ class ImportExecutionResult {
   final List<KeyCollisionItem> keyCollisions;
   final List<PreviewItem> previewItems;
   final PreviewMeta? previewMeta;
+  final XlsDiagnosticsSummary? xlsDiagnostics;
   final List<String> warnings;
   final int warningsTotal;
   final List<String> errors;
@@ -1679,6 +1808,7 @@ class ImportExecutionResult {
     this.keyCollisions = const [],
     this.previewItems = const [],
     this.previewMeta,
+    this.xlsDiagnostics,
     this.warnings = const [],
     this.warningsTotal = 0,
     this.errors = const [],
@@ -1691,6 +1821,9 @@ class ImportExecutionResult {
 
   bool get hasInteractivePreview =>
       dryRun && !reconcileOnly && (previewItems.isNotEmpty || previewMeta != null);
+
+  bool get hasCriticalDiagnostics =>
+      xlsDiagnostics?.hasCriticalWarnings == true;
 
   Map<String, dynamic> get _statsMap =>
       (raw['statistics'] is Map)
@@ -1792,6 +1925,10 @@ class ImportExecutionResult {
     final parsedPreviewMeta = rawMeta is Map
         ? PreviewMeta.fromJson(rawMeta.cast<String, dynamic>())
         : null;
+    final rawDiag = json['diagnostics'];
+    final parsedXlsDiag = rawDiag is Map
+        ? XlsDiagnosticsSummary.fromJson(rawDiag.cast<String, dynamic>())
+        : null;
 
     return ImportExecutionResult(
       dryRun: (json['dry_run'] as bool?) ?? fallbackDryRun ?? false,
@@ -1822,6 +1959,7 @@ class ImportExecutionResult {
           .toList(),
       previewItems: parsedPreviewItems,
       previewMeta: parsedPreviewMeta,
+      xlsDiagnostics: parsedXlsDiag,
       warnings: warningsList,
       warningsTotal:
           (json['warnings_total'] as num?)?.toInt() ?? warningsList.length,
