@@ -689,7 +689,24 @@ class ReportExporter {
       buf.writeln('Погашение старых долгов;${d['paid_old_debt'] ?? d['paid_debt'] ?? 0}');
       buf.writeln('Авансы вперёд;${d['paid_advance'] ?? 0}');
       buf.writeln('Валовой долг;${d['gross_debt'] ?? d['debt_end'] ?? 0}');
+      if (((d['balance_adjustment'] as num?)?.toDouble() ?? 0).abs() > 0.01) {
+        buf.writeln('Корр. сальдо;${d['balance_adjustment']}');
+      }
       buf.writeln('Хронический долг %;${d['chronic_debt_share'] ?? 0}');
+      if (((d['court_ready_count'] as num?)?.toInt() ?? 0) > 0) {
+        buf.writeln('Готово на суд. приказ (ЛС);${d['court_ready_count']}');
+        buf.writeln('Сумма на суд. приказ;${d['court_ready_sum'] ?? 0}');
+      }
+      if (((d['sid_over_36m_count'] as num?)?.toInt() ?? 0) > 0) {
+        buf.writeln('Риск СИД >36 мес. (ЛС);${d['sid_over_36m_count']}');
+        buf.writeln('Сумма риска СИД >36 мес.;${d['sid_over_36m_sum'] ?? 0}');
+      }
+      final chRec = d['channels_reconciliation'];
+      if (chRec is Map) {
+        buf.writeln('Канал: Касса;${chRec['cashier_total'] ?? 0}');
+        buf.writeln('Канал: Реестры XLS/банк;${chRec['xls_registry_total'] ?? 0}');
+        buf.writeln('Канал: Нераспределено;${chRec['unattributed_diff'] ?? 0}');
+      }
       buf.writeln();
     }
 
@@ -699,12 +716,17 @@ class ReportExporter {
       buf.writeln('#;Дом;ЛС;Начислено;Оплачено;Тек. сбор %;Охват %;Хроники %;Валовой долг');
       for (var i = 0; i < houses.length; i++) {
         final h = houses[i];
-        buf.writeln(
-          '${i + 1};${h['name']};${h['unique_accounts'] ?? h['count']};'
-          '${h['total_charged']};${h['total_paid']};${h['collection_current'] ?? 0};'
-          '${h['payers_share'] ?? 0};${h['chronic_debt_share'] ?? 0};'
-          '${h['gross_debt'] ?? h['total_debt']}',
-        );
+        buf.writeln(_csvRow([
+          i + 1,
+          h['name'],
+          h['unique_accounts'] ?? h['count'],
+          h['total_charged'],
+          h['total_paid'],
+          h['collection_current'] ?? 0,
+          h['payers_share'] ?? 0,
+          h['chronic_debt_share'] ?? 0,
+          h['gross_debt'] ?? h['total_debt'],
+        ]));
       }
       buf.writeln();
     }
@@ -712,14 +734,22 @@ class ReportExporter {
     if (r.containsKey('top_debtors')) {
       final items = (r['top_debtors'] as List?) ?? [];
       buf.writeln('=== ТОП ДОЛЖНИКОВ ===');
-      buf.writeln('#;ФИО;Адрес;ЛС;Давность (мес.);Никогда;Посл. оплата;Глубина (мес.);Долг');
+      buf.writeln('#;ФИО;Адрес;ЛС;Долг с;Давность (мес.);Никогда;Посл. оплата;Риск СИД >36м;Суд. приказ;Долг');
       for (var i = 0; i < items.length; i++) {
         final d = items[i] as Map<String, dynamic>;
-        buf.writeln(
-          '${i + 1};${d['fio']};${d['address']};${d['account_number']};'
-          '${d['unpaid_streak'] ?? 0};${d['never_paid'] == true ? 'ДА' : 'нет'};'
-          '${d['last_paid_label'] ?? ''};${d['debt_in_months'] ?? 0};${d['total_debt_end']}',
-        );
+        buf.writeln(_csvRow([
+          i + 1,
+          d['fio'],
+          d['address'],
+          d['account_number'],
+          d['oldest_unpaid_label'] ?? '—',
+          d['unpaid_streak'] ?? 0,
+          d['never_paid'] == true ? 'ДА' : 'нет',
+          d['last_paid_label'] ?? '',
+          d['sid_over_36m_debt'] ?? 0,
+          d['court_order_ready'] == true ? 'ДА' : 'нет',
+          d['total_debt_end'],
+        ]));
       }
       buf.writeln();
     }
@@ -898,15 +928,37 @@ class ReportExporter {
       final d = (r['payments_register'] as Map?)?.cast<String, dynamic>() ?? {};
       final rows = (d['rows'] as List?)?.cast<Map<String, dynamic>>() ?? [];
       buf.writeln('=== РЕЕСТР ПЛАТЕЖЕЙ ===');
-      buf.writeln('Дата;Время;ЛС;Плательщик;Услуга;За период;Сумма;Кассир');
+      buf.writeln('Дата;Время;Канал;ЛС;Плательщик;Услуга;За период;Сумма;Кассир / Источник');
       for (final x in rows) {
-        buf.writeln('${x['date'] ?? ''};${x['time'] ?? ''};${x['account_number'] ?? ''};${x['fio'] ?? ''};${x['service'] ?? ''};${x['period_from'] ?? ''};${x['amount'] ?? 0};${x['cashier'] ?? ''}');
+        buf.writeln(_csvRow([
+          x['date'] ?? '',
+          x['time'] ?? '',
+          x['channel_label'] ?? 'Касса',
+          x['account_number'] ?? '',
+          x['fio'] ?? '',
+          x['service'] ?? '',
+          x['period_from'] ?? '',
+          x['amount'] ?? 0,
+          x['cashier'] ?? '',
+        ]));
       }
       buf.writeln();
     }
 
-    return Uint8List.fromList(utf8.encode(buf.toString()));
+    // UTF-8 BOM для корректного открытия кириллицы в Excel на Windows/macOS.
+    return Uint8List.fromList(<int>[0xEF, 0xBB, 0xBF, ...utf8.encode(buf.toString())]);
   }
+
+  /// Экранирует строку для CSV с разделителем `;`.
+  static String _csvCell(dynamic v) {
+    final s = (v ?? '').toString();
+    if (s.contains(';') || s.contains('"') || s.contains('\n') || s.contains('\r')) {
+      return '"${s.replaceAll('"', '""')}"';
+    }
+    return s;
+  }
+
+  static String _csvRow(List<dynamic> cells) => cells.map(_csvCell).join(';');
 
   /// Генерирует CSV-файл и возвращает путь к нему.
   static Future<File> exportCsv({

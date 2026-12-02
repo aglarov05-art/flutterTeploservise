@@ -10,6 +10,7 @@ mixin ReportFetchers {
   int? get selectedLocationId;
   int get topN;
   double get debtThreshold;
+  String get paymentSource => 'all';
   Map<String, dynamic> get reportResult;
 
   /// Общие query-параметры для диапазона периодов.
@@ -20,6 +21,11 @@ mixin ReportFetchers {
   };
 
   Future<void> fetchSummary(Dio dio) async {
+    // Если collection_summary уже загружена за тот же диапазон — переиспользуем.
+    if (reportResult['collection_summary'] is Map) {
+      reportResult['summary'] = Map<String, dynamic>.from(reportResult['collection_summary'] as Map);
+      return;
+    }
     final resp = await dio.get(
       '/payment-documents/reports/statistics-range',
       queryParameters: periodRangeParams,
@@ -59,20 +65,16 @@ mixin ReportFetchers {
   }
 
   Future<void> fetchLastPayments(Dio dio) async {
-    final params = <String, dynamic>{
-      'sort_by': 'total_paid',
-      'sort_order': 'desc',
-      'limit': topN * 3,
-      if (periodTo != null) 'period_date': periodTo,
-      if (selectedLocationId != null) 'location_id': selectedLocationId,
-    };
-    final resp = await dio.get('/payment-documents/', queryParameters: params);
+    final resp = await dio.get(
+      '/payment-documents/reports/top-payments',
+      queryParameters: {
+        ...periodRangeParams,
+        'limit': topN,
+      },
+    );
     final data = resp.data;
-    final List items = data is List ? data : (data is Map ? (data['items'] ?? []) : []);
-    reportResult['last_payments'] = items.where((d) {
-      final paid = (d['total_paid'] as num?)?.toDouble() ?? 0;
-      return paid > 0;
-    }).take(topN).toList();
+    final List items = data is List ? data : [];
+    reportResult['last_payments'] = items;
   }
 
   Future<void> fetchMonthlyDynamics(Dio dio) async {
@@ -298,6 +300,7 @@ mixin ReportFetchers {
       queryParameters: {
         ...cashierDateParams,
         'location_id': ?selectedLocationId,
+        'source': paymentSource,
         'limit': 1000,
       },
     );
@@ -321,6 +324,7 @@ mixin ReportFetchers {
       queryParameters: {
         ...cashierDateParams,
         'location_id': ?selectedLocationId,
+        'source': paymentSource,
       },
     );
     reportResult['payment_structure'] = resp.data;

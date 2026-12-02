@@ -32,7 +32,7 @@ final sectionDefinitions = <SectionDef>[
     Icons.person_off,
     Colors.red,
     'Топ должников',
-    'Срок неоплаты, последняя оплата и долг в месяцах начислений',
+    'Давность, долг с, риск СИД >36 мес. и готовность к суд. приказу',
   ),
   SectionDef(
     'last_payments',
@@ -111,7 +111,7 @@ final sectionDefinitions = <SectionDef>[
     Icons.receipt_long,
     Colors.teal,
     'Реестр платежей',
-    'Построчно: ЛС, плательщик, сумма, кассир',
+    'Построчно: канал (Касса / XLS), ЛС, плательщик, сумма, источник',
   ),
   SectionDef(
     'cashier_performance',
@@ -124,8 +124,8 @@ final sectionDefinitions = <SectionDef>[
     'payment_structure',
     Icons.call_split,
     Colors.deepPurple,
-    'Структура поступлений (касса)',
-    'Разбивка чеков кассы: текущее, погашение долга, аванс',
+    'Структура поступлений',
+    'Разбивка оплат (Касса и/или XLS): текущее, погашение долга, аванс',
   ),
 
   // ── Честные итоги по всей базе ──
@@ -180,9 +180,9 @@ const reportPresets = <String, Map<String, List<String>>>{
 /// `debt_aging` теперь серверная (по всей базе), а не производная от топ-N!
 const derivedSections = {'payment_trend', 'recalc_analysis', 'location_comparison'};
 
-/// Дефолтные значения секций.
+/// Дефолтные значения секций (без дублирования summary + collection_summary).
 Map<String, bool> defaultSections() => {
-  'summary': true,
+  'summary': false,
   'top_houses': false,
   'top_debtors': true,
   'last_payments': false,

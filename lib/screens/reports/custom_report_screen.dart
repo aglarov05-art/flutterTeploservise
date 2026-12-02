@@ -1,9 +1,12 @@
+import 'dart:typed_data';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../services/base_api_service.dart';
 import '../../services/file_export_helper.dart';
 import '../../widgets/ios_ui.dart';
 import '../../utils/app_theme.dart';
+import '../cashier_detail/cashier_detail_screen.dart';
 import 'reports.dart';
 import 'report_sections/report_sections.dart';
 
@@ -25,6 +28,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
 
   // Периоды
   List<String> _allPeriods = [];
+  Map<String, Map<String, dynamic>> _periodMeta = {};
   String? _periodFrom;
   String? _periodTo;
   bool _loadingPeriods = true;
@@ -36,6 +40,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
   // Параметры
   int _topN = 10;
   double _debtThreshold = 0;
+  String _paymentSource = 'all'; // all | cashier | xls
 
   // Результат
   bool _showResult = false;
@@ -61,7 +66,14 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
   @override int? get selectedLocationId => _selectedLocationId;
   @override int get topN => _topN;
   @override double get debtThreshold => _debtThreshold;
+  @override String get paymentSource => _paymentSource;
   @override Map<String, dynamic> get reportResult => _reportResult;
+
+  String get _paymentSourceLabel => switch (_paymentSource) {
+    'cashier' => 'Только касса',
+    'xls' => 'Только XLS/банк',
+    _ => 'Все (Касса + XLS)',
+  };
 
   @override
   void initState() {
@@ -83,19 +95,46 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
   Future<void> _loadPeriods() async {
     try {
       final dio = ref.read(dioProvider);
-      final resp = await dio.get('/payment-documents/periods');
-      final data = resp.data;
-      List<String> periods;
-      if (data is List) {
-        periods = data.map((e) => e.toString()).toList();
-      } else {
-        periods = [];
+      List<String> periods = [];
+      final metaMap = <String, Map<String, dynamic>>{};
+      String? smartDefaultTo;
+
+      try {
+        final bpResp = await dio.get(
+          '/tariffs/billing-periods',
+          queryParameters: {'limit': 240, 'include_backfill': false},
+        );
+        final bpData = bpResp.data;
+        final List rawList = bpData is List
+            ? bpData
+            : (bpData is Map && bpData['periods'] is List
+                ? bpData['periods'] as List
+                : (bpData is Map && bpData['items'] is List ? bpData['items'] as List : const []));
+        final bpMaps = rawList.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+        for (final m in bpMaps) {
+          final pd = m['period_date']?.toString();
+          if (pd != null && pd.isNotEmpty) {
+            periods.add(pd);
+            metaMap[pd] = m;
+          }
+        }
+        smartDefaultTo = pickDefaultReportPeriod(bpMaps);
+      } catch (_) {}
+
+      if (periods.isEmpty) {
+        final resp = await dio.get('/payment-documents/periods');
+        final data = resp.data;
+        if (data is List) {
+          periods = data.map((e) => e.toString()).toList();
+        }
       }
+
       setState(() {
         _allPeriods = periods;
+        _periodMeta = metaMap;
         if (periods.isNotEmpty) {
           _periodFrom = periods.last;
-          _periodTo = periods.first;
+          _periodTo = smartDefaultTo ?? periods.first;
         }
       });
     } catch (e) {
@@ -141,6 +180,12 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
               icon: Icons.picture_as_pdf,
               tooltip: 'Экспорт PDF',
               onPressed: _exportPdf,
+            ),
+            const SizedBox(width: 6),
+            IosCircleIconButton(
+              icon: Icons.grid_on_rounded,
+              tooltip: 'Экспорт Excel (.xlsx)',
+              onPressed: _exportXlsx,
             ),
             const SizedBox(width: 6),
             IosCircleIconButton(
@@ -377,8 +422,9 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
               _buildConfigCard(theme, isDark,
                 icon: Icons.tune,
                 title: 'Параметры',
-                subtitle: 'Топ-$_topN • Порог ${_debtThreshold.toStringAsFixed(0)}₽',
+                subtitle: 'Топ-$_topN • Порог ${_debtThreshold.toStringAsFixed(0)}₽ • $_paymentSourceLabel',
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
@@ -421,6 +467,28 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
                           child: Text('${_debtThreshold.toStringAsFixed(0)}₽', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700), textAlign: TextAlign.center),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Источник для реестра и структуры платежей:',
+                      style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurfaceVariant),
+                    ),
+                    const SizedBox(height: 6),
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<String>(
+                        segments: const [
+                          ButtonSegment(value: 'all', label: Text('Касса + XLS', style: TextStyle(fontSize: 11))),
+                          ButtonSegment(value: 'cashier', label: Text('Касса', style: TextStyle(fontSize: 11))),
+                          ButtonSegment(value: 'xls', label: Text('XLS / банк', style: TextStyle(fontSize: 11))),
+                        ],
+                        selected: {_paymentSource},
+                        onSelectionChanged: (v) => setState(() => _paymentSource = v.first),
+                        style: ButtonStyle(
+                          visualDensity: VisualDensity.compact,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -494,6 +562,11 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
         setState(() {
           for (final k in _sections.keys) {
             _sections[k] = keys.contains(k);
+          }
+          if (label == 'Кассиру' || label == 'Контроль кассы') {
+            _paymentSource = 'cashier';
+          } else if (label == 'Бухгалтеру' || label == 'Директору' || label == 'Все') {
+            _paymentSource = 'all';
           }
         });
       },
@@ -635,12 +708,20 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
                 itemBuilder: (_, i) {
                   final p = _allPeriods[i];
                   final isSelected = p == current;
+                  final meta = _periodMeta[p];
+                  final isOpen = meta != null && meta['is_closed'] == false;
                   return ListTile(
                     leading: Icon(
                       isSelected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
                       color: isSelected ? Theme.of(context).colorScheme.primary : null, size: 20,
                     ),
                     title: Text(formatPeriod(p), style: TextStyle(fontWeight: isSelected ? FontWeight.w700 : FontWeight.normal)),
+                    trailing: meta != null
+                        ? IosStatusPill(
+                            label: isOpen ? 'Открыт' : 'Закрыт',
+                            color: isOpen ? AppTheme.orange(ctx) : AppTheme.green(ctx),
+                          )
+                        : null,
                     dense: true,
                     onTap: () { onChanged(p); Navigator.pop(ctx); },
                   );
@@ -952,6 +1033,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
         _filterChipWidget(Icons.calendar_month, '${formatPeriod(_periodFrom)} — ${formatPeriod(_periodTo)}', AppTheme.accent(context)),
         _filterChipWidget(Icons.home, _selectedLocationName, AppTheme.orange(context)),
         _filterChipWidget(Icons.format_list_numbered, 'Топ-$_topN', AppTheme.systemPurple),
+        _filterChipWidget(Icons.payments_outlined, _paymentSourceLabel, Colors.teal),
         if (_debtThreshold > 0)
           _filterChipWidget(Icons.filter_alt, 'Порог: ${_debtThreshold.toStringAsFixed(0)}₽', AppTheme.red(context)),
       ],
@@ -1001,6 +1083,45 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('❌ Ошибка PDF: $e'), backgroundColor: AppTheme.red(context)),
+        );
+      }
+    }
+    setState(() => _isExporting = false);
+  }
+
+  Future<void> _exportXlsx() async {
+    setState(() => _isExporting = true);
+    try {
+      final dio = ref.read(dioProvider);
+      final periodLabel = '${formatPeriod(_periodFrom)} — ${formatPeriod(_periodTo)}';
+      final resp = await dio.post(
+        '/payment-documents/reports/export-custom-xlsx',
+        data: {
+          'period_label': periodLabel,
+          'location_name': _selectedLocationName,
+          'report_result': _reportResult,
+        },
+        options: Options(responseType: ResponseType.bytes),
+      );
+      if (resp.statusCode == 200 && mounted) {
+        final bytes = Uint8List.fromList(resp.data as List<int>);
+        final fileName = 'custom_report_${DateTime.now().millisecondsSinceEpoch}.xlsx';
+        final savedPath = await FileExportHelper.exportBytes(
+          bytes: bytes,
+          fileName: fileName,
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          subject: 'Аналитический отчёт TeploService (Excel)',
+        );
+        if (savedPath != null && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('✅ Excel сохранён: $savedPath'), backgroundColor: AppTheme.green(context)),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('❌ Ошибка Excel: $e'), backgroundColor: AppTheme.red(context)),
         );
       }
     }
@@ -1111,6 +1232,12 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
               ),
             if (debtMonths > 0.1)
               _detailRow(Icons.schedule, 'Глубина долга', '≈ ${debtMonths.toStringAsFixed(1)} мес. начислений'),
+            if ((doc['oldest_unpaid_label'] ?? '').toString().isNotEmpty && doc['oldest_unpaid_label'] != '—')
+              _detailRow(Icons.history, 'Неоплаченный долг с', '${doc['oldest_unpaid_label']} (${doc['oldest_debt_age_months'] ?? 0} мес.)'),
+            if (((doc['sid_over_36m_debt'] as num?)?.toDouble() ?? 0) > 0.01)
+              _detailRow(Icons.gavel, 'Риск СИД (>36 мес.)', fmtRub((doc['sid_over_36m_debt'] as num).toDouble())),
+            if (doc['court_order_ready'] == true)
+              _detailRow(Icons.balance, 'Судебный приказ', 'Готов к подаче'),
             const SizedBox(height: 14), const Divider(), const SizedBox(height: 8),
             Text('Баланс периода', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: theme.colorScheme.primary)),
             const SizedBox(height: 12),
@@ -1160,18 +1287,37 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
                     children: [
                       Expanded(flex: 3, child: Text(serviceLabels[svc] ?? svc,
                           style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
-                      Expanded(flex: 2, child: Text('${ch.toStringAsFixed(0)}₽',
-                          style: TextStyle(fontSize: 11, color: AppTheme.accent(ctx)), textAlign: TextAlign.right)),
-                      Expanded(flex: 2, child: Text('${pd.toStringAsFixed(0)}₽',
-                          style: TextStyle(fontSize: 11, color: AppTheme.green(ctx)), textAlign: TextAlign.right)),
-                      Expanded(flex: 2, child: Text('${de.toStringAsFixed(0)}₽',
-                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600,
+                      Expanded(flex: 2, child: Text(fmtRub(ch),
+                          style: TextStyle(fontSize: 10.5, color: AppTheme.accent(ctx)), textAlign: TextAlign.right)),
+                      Expanded(flex: 2, child: Text(fmtRub(pd),
+                          style: TextStyle(fontSize: 10.5, color: AppTheme.green(ctx)), textAlign: TextAlign.right)),
+                      Expanded(flex: 2, child: Text(fmtRub(de),
+                          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600,
                               color: de > 0 ? AppTheme.red(ctx) : AppTheme.green(ctx)), textAlign: TextAlign.right)),
                     ],
                   ),
                 );
               }),
             ],
+            if ((doc['id'] ?? doc['doc_id']) != null) ...[
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: () {
+                  final rawId = doc['id'] ?? doc['doc_id'];
+                  final docId = rawId is int ? rawId : int.tryParse('$rawId');
+                  Navigator.pop(ctx);
+                  if (docId != null && docId > 0) {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => CashierDetailScreen(docId: docId)),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.open_in_new, size: 18),
+                label: const Text('Открыть карточку ЛС (Касса)'),
+              ),
+            ],
+            const SizedBox(height: 12),
           ],
         ),
       ),
@@ -1203,7 +1349,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('${fmtMoney(value)}₽', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: color)),
+            Text(fmtRub(value), style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: color)),
             Text(label, style: TextStyle(fontSize: 10, color: Theme.of(context).colorScheme.onSurfaceVariant)),
           ],
         ),

@@ -36,13 +36,17 @@ class PaymentsSection extends StatelessWidget {
                 final charged = (d['total_charged'] as num?)?.toDouble() ?? 0;
                 final address = d['address'] as String? ?? '';
                 final locationName = d['location_name'] as String? ?? '';
+                final periodStr = d['period_date']?.toString();
+                final payDateStr = d['payment_date']?.toString();
 
-                // Понятная расшифровка: закрыл текущее, погасил прошлый долг или внёс аванс.
+                // Используем серверное разложение из /reports/top-payments (с учётом recalc), fallback — клиентский расчёт.
                 final cPos = charged > 0 ? charged : 0.0;
-                final paidCur = paid < cPos ? paid : cPos;
+                final paidCur = (d['paid_current'] as num?)?.toDouble() ?? (paid < cPos ? paid : cPos);
                 final excess = paid > paidCur ? paid - paidCur : 0.0;
-                final paidOld = debtStart > 0.01 ? (excess < debtStart ? excess : debtStart) : 0.0;
-                final paidAdv = excess > paidOld ? excess - paidOld : 0.0;
+                final paidOld = (d['paid_old_debt'] as num?)?.toDouble() ??
+                    (debtStart > 0.01 ? (excess < debtStart ? excess : debtStart) : 0.0);
+                final paidAdv = (d['paid_advance'] as num?)?.toDouble() ??
+                    (excess > paidOld ? excess - paidOld : 0.0);
 
                 String purposeLabel = 'текущее начисление';
                 Color purposeColor = AppTheme.green(context);
@@ -50,10 +54,10 @@ class PaymentsSection extends StatelessWidget {
                   purposeLabel = 'долг + аванс';
                   purposeColor = AppTheme.accent(context);
                 } else if (paidOld > 0.01) {
-                  purposeLabel = 'в т.ч. долг ${fmtMoney(paidOld)}₽';
+                  purposeLabel = 'в т.ч. долг ${fmtRub(paidOld)}';
                   purposeColor = AppTheme.accent(context);
                 } else if (paidAdv > 0.01) {
-                  purposeLabel = 'в т.ч. аванс ${fmtMoney(paidAdv)}₽';
+                  purposeLabel = 'в т.ч. аванс ${fmtRub(paidAdv)}';
                   purposeColor = Colors.teal;
                 } else if (charged > 0.01 && paid < charged - 0.01) {
                   purposeLabel = 'частично (${(paid / charged * 100).toStringAsFixed(0)}%)';
@@ -62,8 +66,8 @@ class PaymentsSection extends StatelessWidget {
 
                 final bool isOverpaid = debt < -0.01;
                 final String debtLabel = isOverpaid
-                    ? 'аванс: ${fmtMoney(debt.abs())}₽'
-                    : (debt > 0.01 ? 'остаток: ${fmtMoney(debt)}₽' : 'долг закрыт');
+                    ? 'аванс: ${fmtRub(debt.abs())}'
+                    : (debt > 0.01 ? 'остаток: ${fmtRub(debt)}' : 'долг закрыт');
                 final Color debtColor = isOverpaid
                     ? Colors.teal
                     : (debt > 0.01 ? AppTheme.red(context) : AppTheme.green(context));
@@ -92,9 +96,14 @@ class PaymentsSection extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
-                            if (locationName.isNotEmpty || address.isNotEmpty)
+                            if (locationName.isNotEmpty || address.isNotEmpty || periodStr != null)
                               Text(
-                                [if (locationName.isNotEmpty) locationName, if (address.isNotEmpty) address].join(' · '),
+                                [
+                                  if (locationName.isNotEmpty) locationName,
+                                  if (address.isNotEmpty) address,
+                                  if (periodStr != null) formatPeriod(periodStr),
+                                  if (payDateStr != null && payDateStr.isNotEmpty) 'опл. $payDateStr',
+                                ].join(' · '),
                                 style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
@@ -112,8 +121,8 @@ class PaymentsSection extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
                           Text(
-                            '+${fmtMoney(paid)}₽',
-                            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: AppTheme.green(context)),
+                            '+${fmtRub(paid)}',
+                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: AppTheme.green(context)),
                           ),
                           Text(debtLabel, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: debtColor)),
                         ],

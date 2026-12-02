@@ -52,6 +52,10 @@ class TopDebtorsSection extends StatelessWidget {
                 final neverPaid = d['never_paid'] == true;
                 final bucket = d['aging_bucket']?.toString();
                 final lastPaidLabel = d['last_paid_label']?.toString() ?? '';
+                final oldestLabel = d['oldest_unpaid_label']?.toString();
+                final sidDebt = (d['sid_over_36m_debt'] as num?)?.toDouble() ?? 0;
+                final courtReady = d['court_order_ready'] == true;
+                final tokenPay = d['token_payment'] == true;
 
                 final sevColor = _agingColor(context, bucket, neverPaid, streak);
                 final badgeText = _agingBadge(d);
@@ -92,14 +96,22 @@ class TopDebtorsSection extends StatelessWidget {
                             ),
                             const SizedBox(height: 5),
                             Wrap(
-                              spacing: 6,
+                              spacing: 5,
                               runSpacing: 4,
                               children: [
                                 IosStatusPill(
                                   label: badgeText,
                                   color: sevColor,
                                 ),
-                                if (debtMonths > 0.1)
+                                if (oldestLabel != null && oldestLabel != '—')
+                                  IosStatusPill(label: 'с $oldestLabel', color: Colors.blueGrey),
+                                if (courtReady)
+                                  const IosStatusPill(label: 'Суд. приказ', color: AppTheme.systemIndigo),
+                                if (sidDebt > 0.01)
+                                  IosStatusPill(label: 'СИД ${fmtMoney(sidDebt)}₽', color: AppTheme.red(context)),
+                                if (tokenPay)
+                                  IosStatusPill(label: 'Символ. опл.', color: AppTheme.orange(context)),
+                                if (debtMonths > 0.1 && (oldestLabel == null || oldestLabel == '—'))
                                   Text(
                                     '≈ ${debtMonths.toStringAsFixed(1)} мес. начисл.',
                                     style: TextStyle(
@@ -124,16 +136,16 @@ class TopDebtorsSection extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
                           Text(
-                            '${fmtMoney(debt)}₽',
-                            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: sevColor),
+                            fmtRub(debt),
+                            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: sevColor),
                           ),
                           Text(
-                            'нач. ${fmtMoney(charged)}₽',
+                            'нач. ${fmtRub(charged)}',
                             style: TextStyle(fontSize: 9.5, color: theme.colorScheme.onSurfaceVariant),
                           ),
                           if (paid > 0.01)
                             Text(
-                              'опл. +${fmtMoney(paid)}₽',
+                              'опл. +${fmtRub(paid)}',
                               style: TextStyle(fontSize: 9.5, color: AppTheme.green(context), fontWeight: FontWeight.w600),
                             ),
                         ],

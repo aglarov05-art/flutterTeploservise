@@ -121,6 +121,13 @@ class CashierShiftSection extends StatelessWidget {
                 // Отмены — повод проверить смену, поэтому красным.
                 _Metric(label: 'Отмен', value: '$undone', color: AppTheme.red(context),
                     hint: 'в сумму не входят'),
+              if (((data['xls_registry_total'] as num?)?.toDouble() ?? 0) > 0.01)
+                _Metric(
+                  label: 'Реестры XLS за день',
+                  value: _money(data['xls_registry_total'] as num?),
+                  color: Colors.teal,
+                  hint: '${(data['xls_registry_count'] as num?)?.toInt() ?? 0} плат.',
+                ),
             ],
           ),
           if (services.isNotEmpty) ...[
@@ -206,6 +213,9 @@ class PaymentsRegisterSection extends StatelessWidget {
     final rows = ((data['rows'] as List?) ?? const []).cast<Map<String, dynamic>>();
     final truncated = data['truncated'] == true;
     final count = (data['count'] as num?)?.toInt() ?? rows.length;
+    final byChannel = data['by_channel'] as Map?;
+    final chCashier = byChannel?['cashier'] as Map?;
+    final chXls = byChannel?['xls_registry'] as Map?;
 
     return ReportSectionCard(
       icon: Icons.receipt_long,
@@ -218,6 +228,25 @@ class PaymentsRegisterSection extends StatelessWidget {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (chCashier != null || chXls != null) ...[
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      if (chCashier != null && ((chCashier['count'] as num?)?.toInt() ?? 0) > 0)
+                        IosStatusPill(
+                          label: 'Касса: ${_money(chCashier['amount'] as num?)} (${chCashier['count']})',
+                          color: AppTheme.green(context),
+                        ),
+                      if (chXls != null && ((chXls['count'] as num?)?.toInt() ?? 0) > 0)
+                        IosStatusPill(
+                          label: 'XLS/банк: ${_money(chXls['amount'] as num?)} (${chXls['count']})',
+                          color: AppTheme.accent(context),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 if (truncated)
                   // Честно говорим, что показаны не все строки: итог при
                   // этом посчитан по всему периоду.
@@ -234,7 +263,7 @@ class PaymentsRegisterSection extends StatelessWidget {
                 if (rows.length > 60)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
-                    child: Text('…и ещё ${rows.length - 60} в PDF',
+                    child: Text('…и ещё ${rows.length - 60} в PDF / Excel',
                         style: TextStyle(
                             fontSize: 11, color: cs.onSurface.withAlpha(140))),
                   ),
@@ -246,6 +275,8 @@ class PaymentsRegisterSection extends StatelessWidget {
   Widget _entry(BuildContext context, Map<String, dynamic> r) {
     final cs = Theme.of(context).colorScheme;
     final period = r['period_from'] as String?;
+    final channelLabel = r['channel_label']?.toString();
+    final isXls = r['channel'] == 'xls_registry';
     return Padding(
       padding: const EdgeInsets.only(bottom: 7),
       child: Row(
@@ -255,11 +286,24 @@ class PaymentsRegisterSection extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '${r['account_number'] ?? '—'} · ${r['fio'] ?? 'без имени'}',
-                  style: const TextStyle(fontSize: 12.5),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                Row(
+                  children: [
+                    if (channelLabel != null && channelLabel.isNotEmpty) ...[
+                      IosStatusPill(
+                        label: isXls ? 'XLS' : 'Касса',
+                        color: isXls ? AppTheme.accent(context) : AppTheme.green(context),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    Expanded(
+                      child: Text(
+                        '${r['account_number'] ?? '—'} · ${r['fio'] ?? 'без имени'}',
+                        style: const TextStyle(fontSize: 12.5),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
                 ),
                 Text(
                   [
@@ -569,7 +613,40 @@ class CollectionSummarySection extends StatelessWidget {
           _line(context, 'Текущие начисления', paidCur, color: AppTheme.green(context)),
           _line(context, 'Погашение прошлых долгов', paidDebt, color: AppTheme.accent(context)),
           _line(context, 'Аванс / переплата вперёд', paidAdv, color: Colors.teal),
-          if (chronicCount > 0 || top10Share > 0) ...[
+          if (((data['balance_adjustment'] as num?)?.toDouble() ?? 0).abs() > 0.01) ...[
+            const SizedBox(height: 6),
+            _line(
+              context,
+              'Корр. стыка сальдо (${data['accounts_with_adjustment_count'] ?? 0} ЛС)',
+              data['balance_adjustment'] as num?,
+              color: Colors.deepPurple,
+            ),
+          ],
+          if (data['channels_reconciliation'] is Map) ...[
+            const SizedBox(height: 12),
+            Text(
+              'Сверка каналов поступлений',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: cs.onSurface.withAlpha(185),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Builder(builder: (_) {
+              final rec = data['channels_reconciliation'] as Map;
+              final diff = (rec['unattributed_diff'] as num?)?.toDouble() ?? 0;
+              return Column(
+                children: [
+                  _line(context, 'Касса (операции кассира)', rec['cashier_total'] as num?, color: AppTheme.green(context)),
+                  _line(context, 'Реестры XLS/банк (${rec['xls_registry_count'] ?? 0} плат.)', rec['xls_registry_total'] as num?, color: AppTheme.accent(context)),
+                  if (diff.abs() > 0.01)
+                    _line(context, 'Нераспределённая разница к ПД', diff, color: AppTheme.orange(context)),
+                ],
+              );
+            }),
+          ],
+          if (chronicCount > 0 || top10Share > 0 || ((data['court_ready_count'] as num?)?.toInt() ?? 0) > 0 || ((data['sid_over_36m_count'] as num?)?.toInt() ?? 0) > 0) ...[
             const SizedBox(height: 10),
             IosGlassCard(
               padding: const EdgeInsets.all(10),
@@ -587,6 +664,20 @@ class CollectionSummarySection extends StatelessWidget {
                         color: AppTheme.red(context),
                       ),
                     ),
+                  if (((data['court_ready_count'] as num?)?.toInt() ?? 0) > 0) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      'На судебный приказ: ${data['court_ready_count']} ЛС · ${_money(data['court_ready_sum'] as num?)}',
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppTheme.systemIndigo),
+                    ),
+                  ],
+                  if (((data['sid_over_36m_count'] as num?)?.toInt() ?? 0) > 0) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      'Риск СИД (>36 мес.): ${data['sid_over_36m_count']} ЛС · ${_money(data['sid_over_36m_sum'] as num?)}',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.red(context)),
+                    ),
+                  ],
                   if (top10Share > 0) ...[
                     if (chronicCount > 0) const SizedBox(height: 3),
                     Text(
@@ -730,7 +821,26 @@ class DebtDistributionSection extends StatelessWidget {
                     ),
                   );
                 }),
-                if ((data['no_debt_count'] as num?) != null)
+                if ((data['zero_balance_count'] as num?) != null || (data['overpaid_count'] as num?) != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        IosStatusPill(
+                          label: 'Нулевой баланс: ${(data['zero_balance_count'] as num?)?.toInt() ?? 0} ЛС',
+                          color: AppTheme.green(context),
+                        ),
+                        if (((data['overpaid_count'] as num?)?.toInt() ?? 0) > 0)
+                          IosStatusPill(
+                            label: 'Переплаты: ${(data['overpaid_count'] as num).toInt()} ЛС (${_money(data['overpaid_total'] as num?)})',
+                            color: Colors.teal,
+                          ),
+                      ],
+                    ),
+                  )
+                else if ((data['no_debt_count'] as num?) != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(

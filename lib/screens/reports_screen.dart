@@ -10,8 +10,10 @@ import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
 import '../widgets/ios_ui.dart';
 import '../utils/app_theme.dart';
+import 'cashier_detail/cashier_detail_screen.dart';
 import 'reports/report_sections/debt_aging_section.dart';
 import 'reports/report_sections/executive_summary_section.dart';
+import 'reports/report_utils.dart';
 
 /// Экран отчётов и реестров — 7 аналитических отчётов + экспорт.
 /// Каждый отчёт показывает принципиально разную аналитику,
@@ -25,9 +27,15 @@ class ReportsScreen extends ConsumerStatefulWidget {
 
 class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   String? _selectedPeriod;
+  bool _rangeMode = false;
+  String? _selectedPeriodFrom;
+  String? _selectedPeriodTo;
   int? _selectedLocationId;
   String _selectedLocationName = 'Все дома';
   List<String> _periods = [];
+  Map<String, Map<String, dynamic>> _periodMeta = {};
+  String? _openPeriodHint; // Если последний месяц открыт с 0 ₽ оплат
+  String? _defaultClosedPeriod;
 
   // Текущий отчёт
   Map<String, dynamic>? _reportData;
@@ -37,10 +45,37 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   String? _error;
   String? _periodsError;
 
-  // Фильтры реестра квитанций (храним в State, чтобы не сбрасывались при rebuild)
+  // Фильтры реестра квитанций и должников (храним в State, чтобы не сбрасывались при rebuild)
   final TextEditingController _receiptsSearchController = TextEditingController();
   final TextEditingController _houseSummarySearchController = TextEditingController();
-  String _receiptsStatusFilter = 'all'; // all | paid | partial | unpaid | overpaid
+  String _receiptsStatusFilter = 'all'; // all | paid | paid_with_debt | partial | open_current | unpaid | overpaid
+  bool _debtorsOnlyOverdue = true;
+
+  bool _isPeriodOpen(String? period) {
+    if (period == null) return false;
+    final meta = _periodMeta[period];
+    if (meta == null) return false;
+    return meta['is_closed'] == false;
+  }
+
+  String _activePeriodLabel() {
+    if (_rangeMode && _selectedPeriodFrom != null && _selectedPeriodTo != null) {
+      if (_selectedPeriodFrom == _selectedPeriodTo) {
+        return _formatPeriodString(_selectedPeriodTo!);
+      }
+      return '${_formatPeriodString(_selectedPeriodFrom!)} — ${_formatPeriodString(_selectedPeriodTo!)}';
+    }
+    return _selectedPeriod != null ? _formatPeriodString(_selectedPeriod!) : 'Выберите';
+  }
+
+  void _openAccountCard(dynamic rawDocId) {
+    final docId = rawDocId is int ? rawDocId : int.tryParse('${rawDocId ?? ''}');
+    if (docId == null || docId <= 0) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => CashierDetailScreen(docId: docId)),
+    );
+  }
 
   @override
   void initState() {
@@ -59,17 +94,62 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     setState(() { _loadingPeriods = true; _periodsError = null; });
     try {
       final dio = ref.read(dioProvider);
-      final resp = await dio.get('/payment-documents/periods');
-      final data = resp.data;
-      List<String> periods;
-      if (data is List) {
-        periods = data.map((e) => e.toString()).toList();
-      } else {
-        periods = [];
+      List<String> periods = [];
+      final metaMap = <String, Map<String, dynamic>>{};
+      String? openHint;
+      String? defaultClosed;
+
+      try {
+        final bpResp = await dio.get(
+          '/tariffs/billing-periods',
+          queryParameters: {'limit': 240, 'include_backfill': false},
+        );
+        final bpData = bpResp.data;
+        final List rawList = bpData is List
+            ? bpData
+            : (bpData is Map && bpData['periods'] is List
+                ? bpData['periods'] as List
+                : (bpData is Map && bpData['items'] is List ? bpData['items'] as List : const []));
+        final bpMaps = rawList.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+        for (final m in bpMaps) {
+          final pd = m['period_date']?.toString();
+          if (pd != null && pd.isNotEmpty) {
+            periods.add(pd);
+            metaMap[pd] = m;
+          }
+        }
+        if (bpMaps.isNotEmpty) {
+          final smartDefault = pickDefaultReportPeriod(bpMaps);
+          final newest = bpMaps.first['period_date']?.toString();
+          if (smartDefault != null && newest != null && smartDefault != newest) {
+            openHint = newest;
+            defaultClosed = smartDefault;
+          }
+        }
+      } catch (_) {
+        // Fallback ниже на /payment-documents/periods
       }
+
+      if (periods.isEmpty) {
+        final resp = await dio.get('/payment-documents/periods');
+        final data = resp.data;
+        if (data is List) {
+          periods = data.map((e) => e.toString()).toList();
+        }
+      }
+
       setState(() {
         _periods = periods;
-        if (periods.isNotEmpty && _selectedPeriod == null) _selectedPeriod = periods.first;
+        _periodMeta = metaMap;
+        _openPeriodHint = openHint;
+        _defaultClosedPeriod = defaultClosed;
+        if (periods.isNotEmpty && _selectedPeriod == null) {
+          _selectedPeriod = defaultClosed ?? periods.first;
+        }
+        if (periods.isNotEmpty) {
+          _selectedPeriodTo ??= _selectedPeriod ?? periods.first;
+          _selectedPeriodFrom ??= periods.last;
+        }
       });
     } catch (e) {
       debugPrint('❌ Ошибка загрузки периодов: $e');
@@ -156,48 +236,223 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   }
 
   Widget _buildFilters(ThemeData theme, bool isDark) {
+    final activePeriod = _rangeMode ? _selectedPeriodTo : _selectedPeriod;
+    final viewingOpen = !_rangeMode && _isPeriodOpen(activePeriod);
+    final showOpenSwitchBanner = !_rangeMode &&
+        _openPeriodHint != null &&
+        _selectedPeriod != null &&
+        _selectedPeriod != _openPeriodHint;
+
     return Padding(
-      padding: const EdgeInsets.all(12),
-      child: Row(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Период
-          Expanded(
-            child: InkWell(
+          Row(
+            children: [
+              // Режим: Месяц / Диапазон
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: false, label: Text('Месяц', style: TextStyle(fontSize: 11))),
+                  ButtonSegment(value: true, label: Text('Период', style: TextStyle(fontSize: 11))),
+                ],
+                selected: {_rangeMode},
+                onSelectionChanged: (v) {
+                  final nextRange = v.first;
+                  setState(() {
+                    _rangeMode = nextRange;
+                    if (_rangeMode && _periods.isNotEmpty) {
+                      _selectedPeriodTo ??= _selectedPeriod ?? _periods.first;
+                      _selectedPeriodFrom ??= _periods.last;
+                    }
+                  });
+                  if (_reportData != null) {
+                    final type = _reportData!['type'] as String?;
+                    if (type != null) _loadReport(type);
+                  }
+                },
+                style: ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+              const SizedBox(width: 8),
+              // Дом
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
+                  onTap: _selectLocation,
+                  child: InputDecorator(
+                    decoration: const InputDecoration(
+                      labelText: 'Дом',
+                      isDense: true,
+                      prefixIcon: Icon(Icons.home_outlined, size: 18),
+                    ),
+                    child: Text(
+                      _selectedLocationName,
+                      style: const TextStyle(fontSize: 13),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (!_rangeMode)
+            InkWell(
               borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
-              onTap: _showPeriodPicker,
+              onTap: () => _showPeriodPicker(),
               child: InputDecorator(
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'Период',
                   isDense: true,
-                  prefixIcon: Icon(Icons.calendar_month, size: 20),
+                  prefixIcon: const Icon(Icons.calendar_month, size: 18),
+                  suffixIcon: _selectedPeriod != null && _periodMeta.containsKey(_selectedPeriod)
+                      ? Padding(
+                          padding: const EdgeInsets.only(right: 10),
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            widthFactor: 1,
+                            child: IosStatusPill(
+                              label: _isPeriodOpen(_selectedPeriod) ? 'Открыт' : 'Закрыт',
+                              color: _isPeriodOpen(_selectedPeriod)
+                                  ? AppTheme.orange(context)
+                                  : AppTheme.green(context),
+                            ),
+                          ),
+                        )
+                      : null,
                 ),
                 child: Text(
                   _selectedPeriod != null ? _formatPeriodString(_selectedPeriod!) : 'Выберите',
-                  style: const TextStyle(fontSize: 14),
+                  style: const TextStyle(fontSize: 13.5),
                 ),
               ),
+            )
+          else
+            Row(
+              children: [
+                Expanded(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
+                    onTap: () => _showPeriodPicker(target: 'from'),
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'От',
+                        isDense: true,
+                        prefixIcon: Icon(Icons.calendar_today, size: 16),
+                      ),
+                      child: Text(
+                        _selectedPeriodFrom != null ? _formatPeriodString(_selectedPeriodFrom!) : 'Начало',
+                        style: const TextStyle(fontSize: 13),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
+                    onTap: () => _showPeriodPicker(target: 'to'),
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'До',
+                        isDense: true,
+                        prefixIcon: Icon(Icons.event, size: 16),
+                      ),
+                      child: Text(
+                        _selectedPeriodTo != null ? _formatPeriodString(_selectedPeriodTo!) : 'Конец',
+                        style: const TextStyle(fontSize: 13),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ),
-          const SizedBox(width: 12),
-          // Дом
-          Expanded(
-            child: InkWell(
-              borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
-              onTap: _selectLocation,
-              child: InputDecorator(
-                decoration: const InputDecoration(
-                  labelText: 'Дом',
-                  isDense: true,
-                  prefixIcon: Icon(Icons.home_outlined, size: 20),
-                ),
-                child: Text(
-                  _selectedLocationName,
-                  style: const TextStyle(fontSize: 14),
-                  overflow: TextOverflow.ellipsis,
-                ),
+          if (showOpenSwitchBanner) ...[
+            const SizedBox(height: 6),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppTheme.accent(context).withAlpha(isDark ? 32 : 18),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppTheme.accent(context).withAlpha(65)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.info_outline, size: 16, color: AppTheme.accent(context)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '${_formatPeriodString(_openPeriodHint!)} открыт (оплат 0 ₽) — выбран закрытый ${_formatPeriodString(_selectedPeriod!)}.',
+                      style: TextStyle(fontSize: 11.5, color: theme.colorScheme.onSurface),
+                    ),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () {
+                      setState(() => _selectedPeriod = _openPeriodHint);
+                      if (_reportData != null) {
+                        final type = _reportData!['type'] as String?;
+                        if (type != null) _loadReport(type);
+                      }
+                    },
+                    child: const Text('Открыть', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                  ),
+                ],
               ),
             ),
-          ),
+          ] else if (viewingOpen) ...[
+            const SizedBox(height: 6),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppTheme.orange(context).withAlpha(isDark ? 36 : 20),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppTheme.orange(context).withAlpha(80)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.lock_open_rounded, size: 16, color: AppTheme.orange(context)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Открытый период: текущие начисления отделены от просроченной задолженности.',
+                      style: TextStyle(fontSize: 11.5, color: theme.colorScheme.onSurface),
+                    ),
+                  ),
+                  if (_defaultClosedPeriod != null)
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () {
+                        setState(() => _selectedPeriod = _defaultClosedPeriod);
+                        if (_reportData != null) {
+                          final type = _reportData!['type'] as String?;
+                          if (type != null) _loadReport(type);
+                        }
+                      },
+                      child: Text(
+                        _formatPeriodString(_defaultClosedPeriod!),
+                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -220,14 +475,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
               icon: Icons.table_chart_outlined,
               color: AppTheme.accent(context),
               title: 'Оборотная ведомость',
-              subtitle: 'Детализация по каждой услуге: отопление, ГВС, ТБО, ОДН и др.',
+              subtitle: 'Сальдо, начисления, перерасчёты, оплаты и сверка по активным услугам',
               type: 'turnover',
             ),
             _ReportItem(
               icon: Icons.warning_amber_rounded,
               color: AppTheme.red(context),
               title: 'Список неплательщиков',
-              subtitle: 'Давность неоплаты, последняя оплата, фильтры хроников и Парето',
+              subtitle: 'Давность неоплаты, суд. приказ, риск СИД >36 мес., хроники и Парето',
               type: 'debtors',
             ),
           ],
@@ -395,13 +650,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       return;
     }
 
-    // Оборотная ведомость и неплательщики — загружают документы
+    // Оборотная ведомость и реестр квитанций
     setState(() { _isLoading = true; _error = null; _reportData = null; });
 
     try {
       final dio = ref.read(dioProvider);
+      final targetPeriod = _rangeMode ? (_selectedPeriodTo ?? _selectedPeriod) : _selectedPeriod;
       final params = <String, dynamic>{
-        'period_date': _selectedPeriod,
+        'period_date': ?targetPeriod,
         'sort_by': 'debt_end',
         'sort_order': 'desc',
       };
@@ -409,28 +665,34 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
       // Статистика
       final resp = await dio.get('/payment-documents/statistics', queryParameters: {
-        'period_date': _selectedPeriod,
+        'period_date': ?targetPeriod,
         if (_selectedLocationId != null) 'location_id': _selectedLocationId,
         if (type == 'debtors') 'has_debt': true,
       });
 
-      // Документы
+      // Документы (для реестра квитанций или детализации за месяц)
       final docsResp = await dio.get('/payment-documents/', queryParameters: {
         ...params,
         'limit': 2000,
         if (type == 'debtors') 'has_debt': true,
       });
 
-      // Серверная оборотная ведомость (включая дополнительные услуги и точное сальдо)
+      // Серверная оборотная ведомость (поддерживает и месяц, и диапазон, включает доп. услуги и сверку сальдо)
       Map<String, dynamic>? serverTurnover;
       if (type == 'turnover') {
         try {
+          final tParams = <String, dynamic>{
+            if (_selectedLocationId != null) 'location_id': _selectedLocationId,
+          };
+          if (_rangeMode && _selectedPeriodFrom != null && _selectedPeriodTo != null) {
+            tParams['period_from'] = _selectedPeriodFrom;
+            tParams['period_to'] = _selectedPeriodTo;
+          } else if (targetPeriod != null) {
+            tParams['period_date'] = targetPeriod;
+          }
           final tResp = await dio.get(
             '/payment-documents/reports/turnover',
-            queryParameters: {
-              if (_selectedPeriod != null) 'period_date': _selectedPeriod,
-              if (_selectedLocationId != null) 'location_id': _selectedLocationId,
-            },
+            queryParameters: tParams,
           );
           if (tResp.data is Map) {
             serverTurnover = Map<String, dynamic>.from(tResp.data as Map);
@@ -448,6 +710,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           'stats': resp.data,
           'docs': docsList,
           'turnover': serverTurnover,
+          'is_open_period': _isPeriodOpen(targetPeriod),
           'type': type,
         };
       });
@@ -461,13 +724,20 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     setState(() { _isLoading = true; _error = null; _reportData = null; });
     try {
       final dio = ref.read(dioProvider);
-      final params = <String, dynamic>{};
-      if (_selectedLocationId != null) params['location_id'] = _selectedLocationId;
-      final resp = await dio.get('/benefits/', queryParameters: {...params, 'limit': 500});
-      final data = resp.data;
-      final List items = data is List ? data : (data is Map ? (data['items'] ?? []) : []);
+      final targetPeriod = _rangeMode ? (_selectedPeriodTo ?? _selectedPeriod) : _selectedPeriod;
+      final params = <String, dynamic>{
+        if (_selectedLocationId != null) 'location_id': _selectedLocationId,
+        'period_date': ?targetPeriod,
+      };
+      final resp = await dio.get('/benefits/summary', queryParameters: params);
+      final data = resp.data is Map ? Map<String, dynamic>.from(resp.data as Map) : <String, dynamic>{};
       setState(() {
-        _reportData = {'benefits': items, 'type': 'benefit_stats'};
+        _reportData = {
+          'summary': data,
+          'benefits': (data['items'] as List?) ?? [],
+          'by_category': (data['by_category'] as List?) ?? [],
+          'type': 'benefit_stats',
+        };
       });
     } catch (e) {
       setState(() => _error = '$e');
@@ -480,7 +750,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     setState(() { _isLoading = true; _error = null; _reportData = null; });
     try {
       final dio = ref.read(dioProvider);
-      final params = <String, dynamic>{};
+      final params = <String, dynamic>{'months': 36};
       if (_selectedLocationId != null) params['location_id'] = _selectedLocationId;
       final resp = await dio.get('/payment-documents/reports/monthly-dynamics', queryParameters: params);
       setState(() {
@@ -497,8 +767,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     setState(() { _isLoading = true; _error = null; _reportData = null; });
     try {
       final dio = ref.read(dioProvider);
+      final targetPeriod = _rangeMode ? (_selectedPeriodTo ?? _selectedPeriod) : _selectedPeriod;
       final params = <String, dynamic>{
-        if (_selectedPeriod != null) 'period_date': _selectedPeriod,
+        'period_date': ?targetPeriod,
         if (_selectedLocationId != null) 'location_id': _selectedLocationId,
       };
       final resp = await dio.get('/payment-documents/reports/debt-aging', queryParameters: params);
@@ -518,9 +789,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     setState(() { _isLoading = true; _error = null; _reportData = null; _debtorAgingFilter = 'all'; });
     try {
       final dio = ref.read(dioProvider);
+      final targetPeriod = _rangeMode ? (_selectedPeriodTo ?? _selectedPeriod) : _selectedPeriod;
       final params = <String, dynamic>{
-        if (_selectedPeriod != null) 'period_date': _selectedPeriod,
+        'period_date': ?targetPeriod,
         if (_selectedLocationId != null) 'location_id': _selectedLocationId,
+        'only_overdue': _debtorsOnlyOverdue,
         'limit': 2000,
       };
       final resp = await dio.get('/payment-documents/reports/debtors', queryParameters: params);
@@ -529,6 +802,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         _reportData = {
           'docs': (data['items'] as List?) ?? [],
           'summary': (data['summary'] as Map?)?.cast<String, dynamic>() ?? {},
+          'is_open_period': data['is_open_period'] == true,
+          'only_overdue': data['only_overdue'] != false,
           'type': 'debtors',
         };
       });
@@ -540,14 +815,19 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   }
 
   Future<void> _loadHouseSummary() async {
-    if (_selectedPeriod == null) return;
+    final targetPeriod = _rangeMode ? (_selectedPeriodTo ?? _selectedPeriod) : _selectedPeriod;
+    if (targetPeriod == null) return;
     setState(() { _isLoading = true; _error = null; _reportData = null; });
     try {
       final dio = ref.read(dioProvider);
 
-      final params = <String, dynamic>{
-        'period_date': _selectedPeriod,
-      };
+      final params = <String, dynamic>{};
+      if (_rangeMode && _selectedPeriodFrom != null && _selectedPeriodTo != null) {
+        params['period_from'] = _selectedPeriodFrom;
+        params['period_to'] = _selectedPeriodTo;
+      } else {
+        params['period_date'] = targetPeriod;
+      }
       if (_selectedLocationId != null) params['location_id'] = _selectedLocationId;
 
       final resp = await dio.get('/payment-documents/collection-analytics', queryParameters: params);
@@ -668,15 +948,24 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
     final headerCount = serverTotal?['unique_accounts'] ?? serverTotal?['docs_count'] ?? docs.length;
     final collCurrent = serverTotal?['collection_current'] ?? serverTotal?['collection_rate'];
-    final subtitleText = '${_formatPeriodString(_selectedPeriod ?? '')} • $headerCount Л/С'
+    final subtitleText = '${_activePeriodLabel()} • $headerCount Л/С'
         '${collCurrent != null ? ' • Собираемость: $collCurrent%' : ''}';
 
     final tDebtStart = (serverTotal?['debt_start'] as num?)?.toDouble() ?? 0;
     final tCharged = (serverTotal?['charged'] as num?)?.toDouble() ?? 0;
     final tRecalc = (serverTotal?['recalc'] as num?)?.toDouble() ?? 0;
+    final tBalAdj = (serverTotal?['balance_adjustment'] as num?)?.toDouble() ?? 0;
+    final tAdjCnt = (serverTotal?['accounts_with_adjustment_count'] as num?)?.toInt() ?? 0;
+    final adjAccounts = ((serverTurnover?['adjustment_accounts'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
     final tPaid = (serverTotal?['paid'] as num?)?.toDouble() ?? 0;
     final tDebtEnd = (serverTotal?['debt_end'] as num?)?.toDouble() ?? 0;
     final tGrossDebt = (serverTotal?['gross_debt'] as num?)?.toDouble() ?? (tDebtEnd > 0 ? tDebtEnd : 0);
+    final tOverdue = (serverTotal?['overdue_debt'] as num?)?.toDouble() ?? 0;
+    final tCurrDue = (serverTotal?['current_accrual_due'] as num?)?.toDouble() ?? 0;
+    final tIsOpen = serverTotal?['is_open_period'] == true;
     final tOverpay = (serverTotal?['total_overpayment'] as num?)?.toDouble() ?? 0;
     final tDelta = (serverTotal?['debt_delta'] as num?)?.toDouble() ?? (tDebtEnd - tDebtStart);
     final tPaidAcc = (serverTotal?['paid_accounts'] as num?)?.toInt() ?? 0;
@@ -705,15 +994,17 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                   spacing: 12,
                   runSpacing: 4,
                   children: [
-                    _miniBalance('Начало', '${tDebtStart.toStringAsFixed(0)}₽', theme.colorScheme.onSurfaceVariant),
-                    _miniBalance('Начисл.', '+${tCharged.toStringAsFixed(0)}₽', AppTheme.accent(context)),
+                    _miniBalance('Начало', fmtRub(tDebtStart), theme.colorScheme.onSurfaceVariant),
+                    _miniBalance('Начисл.', '+${fmtRub(tCharged)}', AppTheme.accent(context)),
                     if (tRecalc.abs() > 0.01)
-                      _miniBalance('Перер.', '${tRecalc >= 0 ? "+" : "−"}${tRecalc.abs().toStringAsFixed(0)}₽', AppTheme.orange(context)),
-                    _miniBalance('Оплач.', '−${tPaid.toStringAsFixed(0)}₽', AppTheme.green(context)),
-                    _miniBalance('Конец', '${tDebtEnd.toStringAsFixed(0)}₽', tDebtEnd > 0 ? AppTheme.red(context) : AppTheme.green(context)),
+                      _miniBalance('Перер.', '${tRecalc >= 0 ? "+" : "−"}${fmtRub(tRecalc.abs())}', AppTheme.orange(context)),
+                    if (tBalAdj.abs() > 0.01)
+                      _miniBalance('Корр. сальдо', '${tBalAdj >= 0 ? "+" : "−"}${fmtRub(tBalAdj.abs())}', Colors.deepPurple),
+                    _miniBalance('Оплач.', '−${fmtRub(tPaid)}', AppTheme.green(context)),
+                    _miniBalance('Конец', fmtRub(tDebtEnd), tDebtEnd > 0 ? AppTheme.red(context) : AppTheme.green(context)),
                     _miniBalance(
                       'Δ долга',
-                      '${tDelta >= 0 ? "+" : "−"}${tDelta.abs().toStringAsFixed(0)}₽',
+                      '${tDelta >= 0 ? "+" : "−"}${fmtRub(tDelta.abs())}',
                       tDelta <= 0.01 ? AppTheme.green(context) : AppTheme.red(context),
                     ),
                   ],
@@ -723,6 +1014,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                   spacing: 6,
                   runSpacing: 4,
                   children: [
+                    if (tIsOpen)
+                      _badge('Открыт: просрочка ${fmtRub(tOverdue)} · текущий ${fmtRub(tCurrDue)}', AppTheme.orange(context)),
                     if (collCurrent != null)
                       _badge('Тек. сбор: $collCurrent%', (collCurrent as num) >= 80 ? AppTheme.green(context) : (collCurrent >= 50 ? AppTheme.orange(context) : AppTheme.red(context))),
                     if (tUniqueAcc > 0)
@@ -730,16 +1023,56 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     if (tCashflow > 0)
                       _badge('Поступ./Нач.: ${tCashflow.toStringAsFixed(0)}%', AppTheme.systemIndigo),
                     if (tGrossDebt > 0 && tOverpay > 0.01)
-                      _badge('Долг: ${tGrossDebt.toStringAsFixed(0)}₽ · Аванс: ${tOverpay.toStringAsFixed(0)}₽', Colors.blueGrey),
+                      _badge('Долг: ${fmtRub(tGrossDebt)} · Аванс: ${fmtRub(tOverpay)}', Colors.blueGrey),
                   ],
                 ),
                 if (tPaid > 0.01 && (tPaidCur > 0.01 || tPaidOld > 0.01 || tPaidAdv > 0.01)) ...[
                   const SizedBox(height: 5),
                   Text(
-                    'Деньги: текущие ${tPaidCur.toStringAsFixed(0)}₽'
-                    '${tPaidOld > 0.01 ? ' · прошлые долги ${tPaidOld.toStringAsFixed(0)}₽' : ''}'
-                    '${tPaidAdv > 0.01 ? ' · аванс ${tPaidAdv.toStringAsFixed(0)}₽' : ''}',
+                    'Деньги: текущие ${fmtRub(tPaidCur)}'
+                    '${tPaidOld > 0.01 ? ' · прошлые долги ${fmtRub(tPaidOld)}' : ''}'
+                    '${tPaidAdv > 0.01 ? ' · аванс ${fmtRub(tPaidAdv)}' : ''}',
                     style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
+                  ),
+                ],
+                if (tBalAdj.abs() > 0.01 && adjAccounts.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(top: 4),
+                    dense: true,
+                    visualDensity: VisualDensity.compact,
+                    title: Text(
+                      'Расхождения стыка сальдо ($tAdjCnt Л/С · ${tBalAdj >= 0 ? "+" : "−"}${fmtRub(tBalAdj.abs())})',
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.deepPurple),
+                    ),
+                    children: adjAccounts.take(15).map((a) {
+                      final adj = (a['adjustment'] as num?)?.toDouble() ?? 0;
+                      return InkWell(
+                        onTap: () => _openAccountCard(a['doc_id']),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 3),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '${a['fio'] ?? '—'} (ЛС ${a['account_number'] ?? ''})',
+                                  style: const TextStyle(fontSize: 11),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              Text(
+                                '${adj >= 0 ? "+" : "−"}${fmtRub(adj.abs())}',
+                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.deepPurple),
+                              ),
+                              const SizedBox(width: 4),
+                              const Icon(Icons.open_in_new, size: 13, color: Colors.grey),
+                            ],
+                          ),
+                        ),
+                      );
+                    }).toList(),
                   ),
                 ],
               ],
@@ -749,19 +1082,19 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         ],
         // Сводка по услугам (горизонтально прокручиваемая)
         SizedBox(
-          height: 118,
+          height: 122,
           child: ListView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             children: displayServices.where((svc) {
               final t = serviceTotals[svc]!;
-              return (t['charged']! > 0 || t['debt']! != 0);
+              return (t['charged']! > 0 || t['debt']! != 0 || t['paid']! != 0);
             }).map((svc) {
               final t = serviceTotals[svc]!;
               final svcMap = serverByService?[svc] as Map?;
               final svcColl = (svcMap?['collection_current'] as num?)?.toDouble();
               return Container(
-                width: 142,
+                width: 162,
                 margin: const EdgeInsets.only(right: 8),
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
@@ -794,10 +1127,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                       ],
                     ),
                     const Spacer(),
-                    Text('Нач: ${t['charged']!.toStringAsFixed(0)}₽', style: TextStyle(fontSize: 11, color: AppTheme.accent(context))),
-                    Text('Опл: ${t['paid']!.toStringAsFixed(0)}₽', style: TextStyle(fontSize: 11, color: AppTheme.green(context))),
-                    Text('Долг: ${t['debt']!.toStringAsFixed(0)}₽',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700,
+                    Text('Нач: ${fmtRub(t['charged']!)}', style: TextStyle(fontSize: 10.5, color: AppTheme.accent(context))),
+                    Text('Опл: ${fmtRub(t['paid']!)}', style: TextStyle(fontSize: 10.5, color: AppTheme.green(context))),
+                    Text('Долг: ${fmtRub(t['debt']!)}',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700,
                         color: t['debt']! > 0 ? AppTheme.red(context) : AppTheme.green(context))),
                   ],
                 ),
@@ -806,7 +1139,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           ),
         ),
         const Divider(height: 1),
-        // Таблица абонентов с горизонтальной прокруткой по услугам
+        // Таблица абонентов с раскрытием по услугам и переходом в карточку ЛС
         Expanded(
           child: docs.isEmpty
               ? const Center(child: Text('Нет данных'))
@@ -836,20 +1169,19 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                         title: Text(fio, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                             maxLines: 1, overflow: TextOverflow.ellipsis),
                         subtitle: Text(
-                          'ЛС: $accountNumber • Нач: ${docStart.toStringAsFixed(0)}₽ • +${docCharged.toStringAsFixed(0)}₽ / −${docPaid.toStringAsFixed(0)}₽'
-                          '${docRecalc.abs() > 0.01 ? ' • перер. ${docRecalc >= 0 ? "+" : "−"}${docRecalc.abs().toStringAsFixed(0)}₽' : ''}',
-                          style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant),
+                          'ЛС: $accountNumber • Нач: ${fmtRub(docStart)} • +${fmtRub(docCharged)} / −${fmtRub(docPaid)}'
+                          '${docRecalc.abs() > 0.01 ? ' • перер. ${docRecalc >= 0 ? "+" : "−"}${fmtRub(docRecalc.abs())}' : ''}',
+                          style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
                         ),
                         trailing: Text(
                           docEnd < -0.01
-                              ? 'Аванс ${(-docEnd).toStringAsFixed(0)}₽'
-                              : '${docEnd.toStringAsFixed(0)}₽',
+                              ? 'Аванс ${fmtRub(-docEnd)}'
+                              : fmtRub(docEnd),
                           style: TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.w700,
+                            fontSize: 12.5, fontWeight: FontWeight.w700,
                             color: docEnd > 0.01 ? AppTheme.red(context) : AppTheme.green(context),
                           ),
                         ),
-                        // Раскрывающаяся детализация по услугам (с сальдо на начало)
                         children: [
                           Table(
                             columnWidths: const {
@@ -883,14 +1215,13 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                 final de = (doc['debt_${svc}_end'] as num?)?.toDouble() ?? 0;
                                 return TableRow(children: [
                                   Padding(padding: const EdgeInsets.all(4), child: Text(serviceLabels[svc] ?? svc, style: const TextStyle(fontSize: 10.5))),
-                                  Padding(padding: const EdgeInsets.all(4), child: Text(ds.toStringAsFixed(0), style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant), textAlign: TextAlign.right)),
-                                  Padding(padding: const EdgeInsets.all(4), child: Text(ch.toStringAsFixed(0), style: const TextStyle(fontSize: 10.5), textAlign: TextAlign.right)),
-                                  Padding(padding: const EdgeInsets.all(4), child: Text(pd.toStringAsFixed(0), style: TextStyle(fontSize: 10.5, color: AppTheme.green(context)), textAlign: TextAlign.right)),
-                                  Padding(padding: const EdgeInsets.all(4), child: Text(de.toStringAsFixed(0),
-                                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: de > 0.01 ? AppTheme.red(context) : AppTheme.green(context)), textAlign: TextAlign.right)),
+                                  Padding(padding: const EdgeInsets.all(4), child: Text(fmtMoneyExact(ds), style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant), textAlign: TextAlign.right)),
+                                  Padding(padding: const EdgeInsets.all(4), child: Text(fmtMoneyExact(ch), style: const TextStyle(fontSize: 10), textAlign: TextAlign.right)),
+                                  Padding(padding: const EdgeInsets.all(4), child: Text(fmtMoneyExact(pd), style: TextStyle(fontSize: 10, color: AppTheme.green(context)), textAlign: TextAlign.right)),
+                                  Padding(padding: const EdgeInsets.all(4), child: Text(fmtMoneyExact(de),
+                                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: de > 0.01 ? AppTheme.red(context) : AppTheme.green(context)), textAlign: TextAlign.right)),
                                 ]);
                               }),
-                              // Дополнительные услуги (если есть)
                               ...extraCharges.whereType<Map>().map((ec) {
                                 final name = ec['name']?.toString() ?? ec['service_name']?.toString() ?? 'Доп. услуга';
                                 final ds = (ec['debt_start'] as num?)?.toDouble() ?? 0;
@@ -899,11 +1230,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                 final de = (ec['debt_end'] as num?)?.toDouble() ?? 0;
                                 return TableRow(children: [
                                   Padding(padding: const EdgeInsets.all(4), child: Text(name, style: const TextStyle(fontSize: 10.5))),
-                                  Padding(padding: const EdgeInsets.all(4), child: Text(ds.toStringAsFixed(0), style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant), textAlign: TextAlign.right)),
-                                  Padding(padding: const EdgeInsets.all(4), child: Text(ch.toStringAsFixed(0), style: const TextStyle(fontSize: 10.5), textAlign: TextAlign.right)),
-                                  Padding(padding: const EdgeInsets.all(4), child: Text(pd.toStringAsFixed(0), style: TextStyle(fontSize: 10.5, color: AppTheme.green(context)), textAlign: TextAlign.right)),
-                                  Padding(padding: const EdgeInsets.all(4), child: Text(de.toStringAsFixed(0),
-                                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: de > 0.01 ? AppTheme.red(context) : AppTheme.green(context)), textAlign: TextAlign.right)),
+                                  Padding(padding: const EdgeInsets.all(4), child: Text(fmtMoneyExact(ds), style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant), textAlign: TextAlign.right)),
+                                  Padding(padding: const EdgeInsets.all(4), child: Text(fmtMoneyExact(ch), style: const TextStyle(fontSize: 10), textAlign: TextAlign.right)),
+                                  Padding(padding: const EdgeInsets.all(4), child: Text(fmtMoneyExact(pd), style: TextStyle(fontSize: 10, color: AppTheme.green(context)), textAlign: TextAlign.right)),
+                                  Padding(padding: const EdgeInsets.all(4), child: Text(fmtMoneyExact(de),
+                                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: de > 0.01 ? AppTheme.red(context) : AppTheme.green(context)), textAlign: TextAlign.right)),
                                 ]);
                               }),
                               if (docRecalc.abs() > 0.01)
@@ -914,8 +1245,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                     const SizedBox.shrink(),
                                     Padding(
                                       padding: const EdgeInsets.all(4),
-                                      child: Text('${docRecalc >= 0 ? "+" : "−"}${docRecalc.abs().toStringAsFixed(0)}',
-                                          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: AppTheme.orange(context)),
+                                      child: Text('${docRecalc >= 0 ? "+" : "−"}${fmtMoneyExact(docRecalc.abs())}',
+                                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: AppTheme.orange(context)),
                                           textAlign: TextAlign.right),
                                     ),
                                     const SizedBox.shrink(),
@@ -924,6 +1255,22 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                 ),
                             ],
                           ),
+                          if (doc['id'] != null) ...[
+                            const SizedBox(height: 6),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                onPressed: () => _openAccountCard(doc['id']),
+                                icon: const Icon(Icons.open_in_new, size: 14),
+                                label: const Text('Открыть карточку ЛС', style: TextStyle(fontSize: 11.5)),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     );
@@ -961,17 +1308,29 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   Widget _buildDebtorsResult(ThemeData theme, bool isDark) {
     final summary = (_reportData?['summary'] as Map?)?.cast<String, dynamic>() ?? {};
     final allDocs = (_reportData?['docs'] as List?)?.cast<Map<String, dynamic>>() ?? [];
+    final isOpenPeriod = _reportData?['is_open_period'] == true;
 
-    final debtors = _debtorAgingFilter == 'all'
-        ? allDocs
-        : allDocs.where((d) => d['aging_bucket']?.toString() == _debtorAgingFilter).toList();
+    final courtReadyCount = allDocs.where((d) => d['court_order_ready'] == true).length;
+    final sidRiskCount = allDocs.where((d) => ((d['sid_over_36m_debt'] as num?)?.toDouble() ?? 0) > 0.01).length;
+    final tokenCount = allDocs.where((d) => d['token_payment'] == true).length;
+
+    final debtors = switch (_debtorAgingFilter) {
+      'all' => allDocs,
+      'court_ready' => allDocs.where((d) => d['court_order_ready'] == true).toList(),
+      'sid_risk' => allDocs.where((d) => ((d['sid_over_36m_debt'] as num?)?.toDouble() ?? 0) > 0.01).toList(),
+      'token_payment' => allDocs.where((d) => d['token_payment'] == true).toList(),
+      _ => allDocs.where((d) => d['aging_bucket']?.toString() == _debtorAgingFilter).toList(),
+    };
 
     final grossDebt = (summary['gross_debt'] as num?)?.toDouble() ??
         allDocs.fold<double>(0, (s, d) => s + ((d['total_debt_end'] as num?)?.toDouble() ?? 0));
-    final totalDebtors = (summary['total_debtors'] as num?)?.toInt() ?? allDocs.length;
+    final overdueTotal = (summary['overdue_debt_total'] as num?)?.toDouble() ?? grossDebt;
+    final totalDebtors = allDocs.length;
     final chronicCount = (summary['chronic_debtors_count'] as num?)?.toInt() ?? 0;
     final chronicSum = (summary['chronic_debt_sum'] as num?)?.toDouble() ?? 0;
     final chronicShare = (summary['chronic_debt_share'] as num?)?.toDouble() ?? 0;
+    final sidSum = (summary['sid_over_36m_sum'] as num?)?.toDouble() ?? 0;
+    final courtSum = (summary['court_ready_sum'] as num?)?.toDouble() ?? 0;
     final pareto = (summary['pareto'] as Map?)?.cast<String, dynamic>() ?? {};
     final top10Share = (pareto['top10_share_pct'] as num?)?.toDouble() ?? 0;
 
@@ -979,14 +1338,17 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         .map((e) => Map<String, dynamic>.from(e as Map))
         .toList();
 
+    final targetPeriod = _rangeMode ? (_selectedPeriodTo ?? _selectedPeriod ?? '') : (_selectedPeriod ?? '');
+
     return Column(
       children: [
         _reportHeader(
           'Список неплательщиков',
-          subtitle: '${_formatPeriodString(_selectedPeriod ?? '')} • $totalDebtors должников',
+          subtitle: '${_formatPeriodString(targetPeriod)} • $totalDebtors должников'
+              '${isOpenPeriod ? (_debtorsOnlyOverdue ? ' (только просрочка)' : ' (вкл. текущий)') : ''}',
         ),
         const Divider(height: 1),
-        // Сводка: валовой долг, хроники, Парето
+        // Сводка: просрочка/долг, судебные, риск СИД, хроники
         Container(
           width: double.infinity,
           padding: const EdgeInsets.all(12),
@@ -997,62 +1359,110 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
-                  _statChip('Валовой долг', '${grossDebt.toStringAsFixed(0)} ₽', AppTheme.red(context)),
-                  _statChip('Должников', '$totalDebtors', AppTheme.orange(context)),
-                  _statChip(
-                    'Хроники 6+',
-                    '$chronicCount (${chronicShare.toStringAsFixed(0)}%)',
-                    Colors.deepPurple,
-                  ),
+                  _statChip(isOpenPeriod ? 'Просрочено' : 'Валовой долг', fmtRub(isOpenPeriod ? overdueTotal : grossDebt), AppTheme.red(context)),
+                  _statChip('На суд. приказ', '$courtReadyCount (${fmtMoney(courtSum)}₽)', AppTheme.systemIndigo),
+                  _statChip('Риск СИД >36м', '$sidRiskCount (${fmtMoney(sidSum)}₽)', sidRiskCount > 0 ? AppTheme.red(context) : Colors.grey),
                 ],
               ),
               if (chronicCount > 0 || top10Share > 0) ...[
                 const SizedBox(height: 6),
                 Text(
-                  'Хронический долг (6+ мес. / никогда): ${chronicSum.toStringAsFixed(0)} ₽'
+                  'Хроники (6+ мес. / никогда): $chronicCount ЛС · ${fmtRub(chronicSum)} (${chronicShare.toStringAsFixed(0)}%)'
                   '${top10Share > 0 ? ' • Топ-10% держат ${top10Share.toStringAsFixed(0)}% долга' : ''}',
                   style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant),
+                ),
+              ],
+              if (isOpenPeriod) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Открытый месяц: показывать только просроченный долг',
+                        style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant),
+                      ),
+                    ),
+                    Switch.adaptive(
+                      value: _debtorsOnlyOverdue,
+                      onChanged: (v) {
+                        setState(() => _debtorsOnlyOverdue = v);
+                        _loadDebtorsEnriched();
+                      },
+                    ),
+                  ],
                 ),
               ],
             ],
           ),
         ),
-        // Интерактивные фильтры по давности неоплаты
-        if (agingGroups.isNotEmpty)
-          SizedBox(
-            height: 44,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              children: [
+        // Интерактивные фильтры: юридические + давность неоплаты
+        SizedBox(
+          height: 44,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ChoiceChip(
+                  label: Text('Все ($totalDebtors)', style: const TextStyle(fontSize: 11)),
+                  selected: _debtorAgingFilter == 'all',
+                  onSelected: (_) => setState(() => _debtorAgingFilter = 'all'),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
+              if (courtReadyCount > 0)
                 Padding(
                   padding: const EdgeInsets.only(right: 6),
                   child: ChoiceChip(
-                    label: Text('Все ($totalDebtors)', style: const TextStyle(fontSize: 11)),
-                    selected: _debtorAgingFilter == 'all',
-                    onSelected: (_) => setState(() => _debtorAgingFilter = 'all'),
+                    label: Text('На суд. приказ ($courtReadyCount)', style: const TextStyle(fontSize: 11)),
+                    selected: _debtorAgingFilter == 'court_ready',
+                    selectedColor: AppTheme.systemIndigo.withAlpha(55),
+                    onSelected: (_) => setState(() => _debtorAgingFilter = 'court_ready'),
                     visualDensity: VisualDensity.compact,
                   ),
                 ),
-                ...agingGroups.where((g) => ((g['count'] as num?)?.toInt() ?? 0) > 0).map((g) {
-                  final key = g['key']?.toString() ?? '';
-                  final cnt = (g['count'] as num?)?.toInt() ?? 0;
-                  final lbl = g['label']?.toString() ?? key;
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      label: Text('$lbl ($cnt)', style: const TextStyle(fontSize: 11)),
-                      selected: _debtorAgingFilter == key,
-                      onSelected: (_) => setState(() => _debtorAgingFilter = key),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  );
-                }),
-              ],
-            ),
+              if (sidRiskCount > 0)
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    label: Text('Риск СИД >36м ($sidRiskCount)', style: const TextStyle(fontSize: 11)),
+                    selected: _debtorAgingFilter == 'sid_risk',
+                    selectedColor: AppTheme.red(context).withAlpha(55),
+                    onSelected: (_) => setState(() => _debtorAgingFilter = 'sid_risk'),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ),
+              if (tokenCount > 0)
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    label: Text('Символ. оплата ($tokenCount)', style: const TextStyle(fontSize: 11)),
+                    selected: _debtorAgingFilter == 'token_payment',
+                    selectedColor: AppTheme.orange(context).withAlpha(55),
+                    onSelected: (_) => setState(() => _debtorAgingFilter = 'token_payment'),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ),
+              ...agingGroups.where((g) => ((g['count'] as num?)?.toInt() ?? 0) > 0).map((g) {
+                final key = g['key']?.toString() ?? '';
+                final cnt = (g['count'] as num?)?.toInt() ?? 0;
+                final lbl = g['label']?.toString() ?? key;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    label: Text('$lbl ($cnt)', style: const TextStyle(fontSize: 11)),
+                    selected: _debtorAgingFilter == key,
+                    onSelected: (_) => setState(() => _debtorAgingFilter = key),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                );
+              }),
+            ],
           ),
+        ),
         const Divider(height: 1),
-        // Список должников
+        // Список должников (клик → карточка ЛС)
         Expanded(
           child: debtors.isEmpty
               ? const Center(child: Text('Нет должников по выбранному фильтру 🎉'))
@@ -1062,6 +1472,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                   itemBuilder: (_, i) {
                     final doc = debtors[i];
                     final debt = (doc['total_debt_end'] as num?)?.toDouble() ?? 0;
+                    final overdue = (doc['overdue_debt'] as num?)?.toDouble() ?? debt;
                     final charged = (doc['total_charged'] as num?)?.toDouble() ?? 0;
                     final paid = (doc['total_paid'] as num?)?.toDouble() ?? 0;
                     final fio = doc['fio']?.toString() ?? '';
@@ -1073,6 +1484,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     final partial = doc['is_paying_partially'] == true;
                     final debtMonths = (doc['debt_in_months'] as num?)?.toDouble() ?? 0;
                     final lastPaid = doc['last_paid_label']?.toString() ?? '—';
+                    final oldestLabel = doc['oldest_unpaid_label']?.toString();
+                    final oldestAge = (doc['oldest_debt_age_months'] as num?)?.toInt() ?? 0;
+                    final sidDebt = (doc['sid_over_36m_debt'] as num?)?.toDouble() ?? 0;
+                    final courtReady = doc['court_order_ready'] == true;
+                    final tokenPay = doc['token_payment'] == true;
 
                     final severityColor = _debtorAgingColor(bucket, neverPaid, streak);
                     final ageBadge = neverPaid
@@ -1083,75 +1499,95 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
                     return IosGlassCard(
                       margin: const EdgeInsets.only(bottom: 5),
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          SizedBox(
-                            width: 26,
-                            child: Text(
-                              '${i + 1}',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                                color: theme.colorScheme.onSurfaceVariant,
+                      padding: EdgeInsets.zero,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => _openAccountCard(doc['id']),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              SizedBox(
+                                width: 26,
+                                child: Text(
+                                  '${i + 1}',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
                               ),
-                            ),
-                          ),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  fio,
-                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                Text(
-                                  '$address • ЛС: $accountNumber',
-                                  style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                const SizedBox(height: 5),
-                                Wrap(
-                                  spacing: 6,
-                                  runSpacing: 4,
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    _badge(ageBadge, severityColor),
-                                    if (debtMonths > 0.1)
-                                      _badge('≈ ${debtMonths.toStringAsFixed(1)} мес. начисл.', Colors.blueGrey),
+                                    Text(
+                                      fio,
+                                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    Text(
+                                      '$address • ЛС: $accountNumber',
+                                      style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    const SizedBox(height: 5),
+                                    Wrap(
+                                      spacing: 5,
+                                      runSpacing: 4,
+                                      children: [
+                                        _badge(ageBadge, severityColor),
+                                        if (oldestLabel != null && oldestLabel != '—' && oldestAge > 0)
+                                          _badge('Долг с $oldestLabel ($oldestAge м.)', Colors.blueGrey),
+                                        if (courtReady)
+                                          _badge('Суд. приказ', AppTheme.systemIndigo),
+                                        if (sidDebt > 0.01)
+                                          _badge('СИД >36м: ${fmtRub(sidDebt)}', AppTheme.red(context)),
+                                        if (tokenPay)
+                                          _badge('Символ. оплата', AppTheme.orange(context)),
+                                        if (debtMonths > 0.1 && oldestAge == 0)
+                                          _badge('≈ ${debtMonths.toStringAsFixed(1)} мес. начисл.', Colors.blueGrey),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      'Посл. оплата: $lastPaid',
+                                      style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
+                                    ),
                                   ],
                                 ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  'Посл. оплата: $lastPaid',
-                                  style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Text(
-                                '${debt.toStringAsFixed(0)} ₽',
-                                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: severityColor),
                               ),
-                              Text(
-                                'нач. ${charged.toStringAsFixed(0)}₽',
-                                style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
+                              const SizedBox(width: 8),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    fmtRub(isOpenPeriod ? overdue : debt),
+                                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: severityColor),
+                                  ),
+                                  if (isOpenPeriod && (debt - overdue).abs() > 0.01)
+                                    Text(
+                                      'всего ${fmtRub(debt)}',
+                                      style: TextStyle(fontSize: 9.5, color: theme.colorScheme.onSurfaceVariant),
+                                    ),
+                                  Text(
+                                    'нач. ${fmtRub(charged)}',
+                                    style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
+                                  ),
+                                  if (paid > 0.01)
+                                    Text(
+                                      'опл. +${fmtRub(paid)}',
+                                      style: TextStyle(fontSize: 10, color: AppTheme.green(context), fontWeight: FontWeight.w600),
+                                    ),
+                                ],
                               ),
-                              if (paid > 0.01)
-                                Text(
-                                  'опл. +${paid.toStringAsFixed(0)}₽',
-                                  style: TextStyle(fontSize: 10, color: AppTheme.green(context), fontWeight: FontWeight.w600),
-                                ),
                             ],
                           ),
-                        ],
+                        ),
                       ),
                     );
                   },
@@ -1202,7 +1638,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     return Column(
       children: [
         _reportHeader('Сводка по домам',
-          subtitle: '${_formatPeriodString(_selectedPeriod ?? '')} • ${allHouses.length} домов, $totalAccounts Л/С'),
+          subtitle: '${_activePeriodLabel()} • ${allHouses.length} домов, $totalAccounts Л/С'),
         const Divider(height: 1),
         // Итоги
         Container(
@@ -1273,6 +1709,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     final cashflow = (h['cashflow_ratio'] as num?)?.toDouble() ?? collection;
                     final hChronic = (h['chronic_debtors_count'] as num?)?.toInt() ?? 0;
                     final hChronicShare = (h['chronic_debt_share'] as num?)?.toDouble() ?? 0;
+                    final hCourtCnt = (h['court_ready_count'] as num?)?.toInt() ?? 0;
+                    final hSidSum = (h['sid_over_36m_sum'] as num?)?.toDouble() ?? 0;
                     final locationId = h['location_id'] as int?;
 
                     final Color collectionColor;
@@ -1294,7 +1732,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                             builder: (_) => _HouseDetailView(
                               locationId: locationId,
                               locationName: name,
-                              periodDate: _selectedPeriod,
+                              periodDate: _rangeMode ? _selectedPeriodTo : _selectedPeriod,
                               dioProvider: dioProvider,
                               ref: ref,
                             ),
@@ -1323,6 +1761,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                   if (unpaidAcc > 0) _badge('Без оплаты: $unpaidAcc', AppTheme.red(context)),
                                   if (hChronic > 0)
                                     _badge('Хроники 6+: $hChronic (${hChronicShare.toStringAsFixed(0)}% долга)', Colors.deepPurple),
+                                  if (hCourtCnt > 0)
+                                    _badge('Под суд: $hCourtCnt ЛС', AppTheme.systemIndigo),
+                                  if (hSidSum > 0.01)
+                                    _badge('Риск СИД: ${fmtRub(hSidSum)}', AppTheme.red(context)),
                                   if (cashflow > 100.5)
                                     _badge('Приток: ${cashflow.toStringAsFixed(0)}%', AppTheme.systemIndigo),
                                 ],
@@ -1331,15 +1773,15 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                               Row(
                                 children: [
                                   Expanded(child: Column(children: [
-                                    Text('${charged.toStringAsFixed(0)}₽', style: TextStyle(color: AppTheme.accent(context), fontWeight: FontWeight.bold, fontSize: 13)),
+                                    Text(fmtRub(charged), style: TextStyle(color: AppTheme.accent(context), fontWeight: FontWeight.bold, fontSize: 12.5)),
                                     const Text('Начислено', style: TextStyle(fontSize: 10, color: Colors.grey)),
                                   ])),
                                   Expanded(child: Column(children: [
-                                    Text('${paid.toStringAsFixed(0)}₽', style: TextStyle(color: AppTheme.green(context), fontWeight: FontWeight.bold, fontSize: 13)),
+                                    Text(fmtRub(paid), style: TextStyle(color: AppTheme.green(context), fontWeight: FontWeight.bold, fontSize: 12.5)),
                                     const Text('Поступило', style: TextStyle(fontSize: 10, color: Colors.grey)),
                                   ])),
                                   Expanded(child: Column(children: [
-                                    Text('${debt.toStringAsFixed(0)}₽', style: TextStyle(color: debt > 0 ? AppTheme.red(context) : AppTheme.green(context), fontWeight: FontWeight.bold, fontSize: 13)),
+                                    Text(fmtRub(debt), style: TextStyle(color: debt > 0 ? AppTheme.red(context) : AppTheme.green(context), fontWeight: FontWeight.bold, fontSize: 12.5)),
                                     const Text('Валовой долг', style: TextStyle(fontSize: 10, color: Colors.grey)),
                                   ])),
                                 ],
@@ -1397,18 +1839,27 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       if (pd > maxVal) maxVal = pd;
     }
 
-    // Сводка по всей истории динамики.
+    // Сводка по закрытым периодам (взвешенное среднее, открытый месяц не искажает средние!).
+    final closedPeriods = periods.where((p) => p['is_open_period'] != true).toList();
+    final avgSource = closedPeriods.isNotEmpty ? closedPeriods : periods;
     double avgColl = 0, avgPayers = 0;
     double latestChronicShare = 0;
     double totalDebtChange = 0;
-    if (periods.isNotEmpty) {
-      for (final p in periods) {
-        avgColl += (p['collection_current'] as num?)?.toDouble() ?? 0;
-        avgPayers += (p['payers_share'] as num?)?.toDouble() ?? 0;
+    if (avgSource.isNotEmpty) {
+      double sumPaidCur = 0, sumNetCh = 0, sumPaidAcc = 0, sumAcc = 0;
+      for (final p in avgSource) {
+        final ch = (p['total_charged'] as num?)?.toDouble() ?? 0;
+        final rc = (p['total_recalc'] as num?)?.toDouble() ?? 0;
+        final net = (ch + rc) > 0 ? (ch + rc) : ch;
+        final pc = (p['paid_current'] as num?)?.toDouble() ?? 0;
+        sumPaidCur += pc;
+        sumNetCh += net;
+        sumPaidAcc += (p['paid_accounts'] as num?)?.toDouble() ?? 0;
+        sumAcc += (p['count'] as num?)?.toDouble() ?? 0;
       }
-      avgColl /= periods.length;
-      avgPayers /= periods.length;
-      latestChronicShare = (periods.first['chronic_debt_share'] as num?)?.toDouble() ?? 0;
+      avgColl = sumNetCh > 0.01 ? (sumPaidCur / sumNetCh * 100.0) : 0.0;
+      avgPayers = sumAcc > 0.01 ? (sumPaidAcc / sumAcc * 100.0) : 0.0;
+      latestChronicShare = (avgSource.first['chronic_debt_share'] as num?)?.toDouble() ?? 0;
       final firstStart = (periods.last['total_debt_start'] as num?)?.toDouble() ??
           (periods.last['total_debt'] as num?)?.toDouble() ?? 0;
       final lastEnd = (periods.first['total_debt'] as num?)?.toDouble() ?? 0;
@@ -1417,7 +1868,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
     return Column(
       children: [
-        _reportHeader('Помесячная динамика', subtitle: '${periods.length} периодов · реальная картина оплат'),
+        _reportHeader(
+          'Помесячная динамика',
+          subtitle: '${periods.length} периодов'
+              '${closedPeriods.length < periods.length ? ' (${closedPeriods.length} закрытых)' : ''}'
+              ' · взвешенная собираемость',
+        ),
         const Divider(height: 1),
         if (periods.isNotEmpty) ...[
           Container(
@@ -1473,6 +1929,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     final chronicCount = (p['chronic_debtors_count'] as num?)?.toInt() ?? 0;
                     final chronicSum = (p['chronic_debt_sum'] as num?)?.toDouble() ?? 0;
                     final chronicShare = (p['chronic_debt_share'] as num?)?.toDouble() ?? 0;
+                    final isOpenMonth = p['is_open_period'] == true;
+                    final balAdj = (p['balance_adjustment'] as num?)?.toDouble() ?? 0;
 
                     final collColor = collCurrent >= 80
                         ? AppTheme.green(context)
@@ -1490,24 +1948,39 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                       child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            // Заголовок: период + ЛС + дельта долга
+                            // Заголовок: период + статус + ЛС + дельта долга
                             Row(
                               children: [
-                                const Icon(Icons.calendar_month, size: 16, color: Colors.cyan),
+                                Icon(
+                                  isOpenMonth ? Icons.lock_open_rounded : Icons.calendar_month,
+                                  size: 16,
+                                  color: isOpenMonth ? AppTheme.orange(context) : Colors.cyan,
+                                ),
                                 const SizedBox(width: 6),
                                 Text(
                                   p['period_label'] ?? _formatPeriodString(p['period']?.toString() ?? ''),
                                   style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                                 ),
-                                const SizedBox(width: 8),
+                                if (isOpenMonth) ...[
+                                  const SizedBox(width: 6),
+                                  _badge('Открыт', AppTheme.orange(context)),
+                                ],
+                                const SizedBox(width: 6),
                                 Text('$count Л/С', style: const TextStyle(fontSize: 11, color: Colors.grey)),
                                 const Spacer(),
                                 _badge(
-                                  'Долг ${debtDelta >= 0 ? "+" : "−"}${debtDelta.abs().toStringAsFixed(0)}₽',
+                                  'Долг ${debtDelta >= 0 ? "+" : "−"}${fmtRub(debtDelta.abs())}',
                                   deltaGood ? AppTheme.green(context) : AppTheme.red(context),
                                 ),
                               ],
                             ),
+                            if (balAdj.abs() > 0.01) ...[
+                              const SizedBox(height: 3),
+                              Text(
+                                'Корр. сальдо: ${balAdj >= 0 ? "+" : "−"}${fmtRub(balAdj.abs())}',
+                                style: const TextStyle(fontSize: 10, color: Colors.deepPurple),
+                              ),
+                            ],
                             const SizedBox(height: 10),
                             // Полосы Начислено / Оплачено
                             Row(
@@ -1683,13 +2156,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   // ═══════════════════════════════════════════════════════════════════
 
   String _receiptStatus(Map<String, dynamic> d) {
-    final charged = (d['total_charged'] as num?)?.toDouble() ?? 0;
-    final paid = (d['total_paid'] as num?)?.toDouble() ?? 0;
-    final debtEnd = (d['total_debt_end'] as num?)?.toDouble() ?? 0;
-    if (debtEnd < -0.01) return 'overpaid';
-    if (paid <= 0.01) return 'unpaid';
-    if (debtEnd <= 0.01 || (charged > 0 && paid + 0.01 >= charged)) return 'paid';
-    return 'partial';
+    final isOpen = _reportData?['is_open_period'] == true;
+    return classifyReceiptStatus(d, isOpenPeriod: isOpen);
   }
 
   Widget _buildReceiptsResult(ThemeData theme, bool isDark) {
@@ -1697,14 +2165,20 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     final count = docs.length;
 
     // Счётчики по статусам оплаты
-    int paidCnt = 0, partialCnt = 0, unpaidCnt = 0, overpaidCnt = 0;
+    int paidCnt = 0, paidWithDebtCnt = 0, partialCnt = 0, unpaidCnt = 0, overpaidCnt = 0, openCurrentCnt = 0;
     for (final d in docs) {
       switch (_receiptStatus(d)) {
         case 'paid':
           paidCnt++;
           break;
+        case 'paid_with_debt':
+          paidWithDebtCnt++;
+          break;
         case 'partial':
           partialCnt++;
+          break;
+        case 'open_current':
+          openCurrentCnt++;
           break;
         case 'unpaid':
           unpaidCnt++;
@@ -1738,17 +2212,21 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
     final chips = <(String, String, Color)>[
       ('all', 'Все ($count)', theme.colorScheme.primary),
-      ('paid', 'Оплатили ($paidCnt)', AppTheme.green(context)),
-      ('partial', 'Частично ($partialCnt)', AppTheme.orange(context)),
+      ('paid', 'Оплачено ($paidCnt)', AppTheme.green(context)),
+      if (paidWithDebtCnt > 0) ('paid_with_debt', 'Тек. опл.+долг ($paidWithDebtCnt)', AppTheme.accent(context)),
+      if (partialCnt > 0) ('partial', 'Частично ($partialCnt)', AppTheme.orange(context)),
+      if (openCurrentCnt > 0) ('open_current', 'Тек. счёт ($openCurrentCnt)', Colors.blueGrey),
       ('unpaid', 'Без оплаты ($unpaidCnt)', AppTheme.red(context)),
       if (overpaidCnt > 0) ('overpaid', 'Аванс ($overpaidCnt)', Colors.teal),
     ];
+
+    final targetPeriod = _rangeMode ? (_selectedPeriodTo ?? _selectedPeriod ?? '') : (_selectedPeriod ?? '');
 
     return Column(
       children: [
         _reportHeader(
           'Реестр квитанций',
-          subtitle: '${_formatPeriodString(_selectedPeriod ?? '')} • $count документов'
+          subtitle: '${_formatPeriodString(targetPeriod)} • $count документов'
               '${filtered.length != count ? ' (показано ${filtered.length})' : ''}',
         ),
         const Divider(height: 1),
@@ -1783,7 +2261,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           ),
         ),
         const SizedBox(height: 4),
-        // Итоговая строка (пересчитывается по отфильтрованному списку)
+        // Итоговая строка (пересчитывается по отфильтрованному списку, с копейками)
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           color: theme.colorScheme.surfaceContainerHighest.withAlpha(80),
@@ -1791,15 +2269,15 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
             children: [
               Text(
                 filtered.length == count ? 'ИТОГО:' : 'ПО ФИЛЬТРУ (${filtered.length}):',
-                style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700),
+                style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700),
               ),
               const Spacer(),
               _miniStat('Начало', totalStart, theme.colorScheme.onSurfaceVariant),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               _miniStat('Начисл.', totalCharged, AppTheme.accent(context)),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               _miniStat('Оплач.', totalPaid, AppTheme.green(context)),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               _miniStat('Конец', totalDebt, totalDebt > 0.01 ? AppTheme.red(context) : AppTheme.green(context)),
             ],
           ),
@@ -1813,13 +2291,13 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
             children: [
               SizedBox(width: 28, child: Text('#', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700))),
               Expanded(flex: 3, child: Text('Абонент', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700))),
-              SizedBox(width: 68, child: Text('Начисл.', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700), textAlign: TextAlign.right)),
-              SizedBox(width: 68, child: Text('Оплач.', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700), textAlign: TextAlign.right)),
-              SizedBox(width: 72, child: Text('Конец', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700), textAlign: TextAlign.right)),
+              SizedBox(width: 72, child: Text('Начисл.', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700), textAlign: TextAlign.right)),
+              SizedBox(width: 72, child: Text('Оплач.', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700), textAlign: TextAlign.right)),
+              SizedBox(width: 78, child: Text('Конец', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700), textAlign: TextAlign.right)),
             ],
           ),
         ),
-        // Список документов
+        // Список документов (клик → карточка ЛС)
         Expanded(
           child: filtered.isEmpty
               ? Center(child: Text(searchQuery.isEmpty && _receiptsStatusFilter == 'all' ? 'Нет данных' : 'Ничего не найдено'))
@@ -1836,65 +2314,69 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     final docCharged = (doc['total_charged'] as num?)?.toDouble() ?? 0;
                     final docPaid = (doc['total_paid'] as num?)?.toDouble() ?? 0;
                     final status = _receiptStatus(doc);
-                    final statusColor = status == 'paid'
-                        ? AppTheme.green(context)
-                        : status == 'overpaid'
-                            ? Colors.teal
-                            : status == 'partial'
-                                ? AppTheme.orange(context)
-                                : AppTheme.red(context);
+                    final statusColor = switch (status) {
+                      'paid' => AppTheme.green(context),
+                      'paid_with_debt' => AppTheme.accent(context),
+                      'overpaid' => Colors.teal,
+                      'partial' => AppTheme.orange(context),
+                      'open_current' => Colors.blueGrey,
+                      _ => AppTheme.red(context),
+                    };
 
-                    return Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      decoration: BoxDecoration(
-                        border: Border(bottom: BorderSide(color: theme.dividerColor.withAlpha(30))),
-                        color: i.isEven ? theme.colorScheme.surfaceContainerHighest.withAlpha(20) : null,
-                      ),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 28,
-                            child: Row(
-                              children: [
-                                Container(
-                                  width: 6,
-                                  height: 6,
-                                  margin: const EdgeInsets.only(right: 4),
-                                  decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle),
-                                ),
-                                Expanded(
-                                  child: Text('${i + 1}', style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant)),
-                                ),
-                              ],
+                    return InkWell(
+                      onTap: () => _openAccountCard(doc['id']),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                        decoration: BoxDecoration(
+                          border: Border(bottom: BorderSide(color: theme.dividerColor.withAlpha(30))),
+                          color: i.isEven ? theme.colorScheme.surfaceContainerHighest.withAlpha(20) : null,
+                        ),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 28,
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 6,
+                                    height: 6,
+                                    margin: const EdgeInsets.only(right: 4),
+                                    decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle),
+                                  ),
+                                  Expanded(
+                                    child: Text('${i + 1}', style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant)),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                          Expanded(
-                            flex: 3,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(fio, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                                    maxLines: 1, overflow: TextOverflow.ellipsis),
-                                Text(
-                                  '$address • $accountNumber'
-                                  '${docStart.abs() > 0.01 ? ' • нач. ${docStart.toStringAsFixed(0)}₽' : ''}'
-                                  '${docRecalc.abs() > 0.01 ? ' • перер. ${docRecalc >= 0 ? "+" : "−"}${docRecalc.abs().toStringAsFixed(0)}₽' : ''}',
-                                  style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
-                                  maxLines: 1, overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
+                            Expanded(
+                              flex: 3,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(fio, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                                  Text(
+                                    '$address • $accountNumber'
+                                    '${docStart.abs() > 0.01 ? ' • нач. ${fmtRub(docStart)}' : ''}'
+                                    '${docRecalc.abs() > 0.01 ? ' • перер. ${docRecalc >= 0 ? "+" : "−"}${fmtRub(docRecalc.abs())}' : ''}',
+                                    style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
+                                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                          SizedBox(width: 68, child: Text(docCharged.toStringAsFixed(0),
-                              style: const TextStyle(fontSize: 11), textAlign: TextAlign.right)),
-                          SizedBox(width: 68, child: Text(docPaid.toStringAsFixed(0),
-                              style: TextStyle(fontSize: 11, color: AppTheme.green(context)), textAlign: TextAlign.right)),
-                          SizedBox(width: 72, child: Text(
-                              docDebt < -0.01 ? '−${(-docDebt).toStringAsFixed(0)}' : docDebt.toStringAsFixed(0),
-                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
-                                color: docDebt > 0.01 ? AppTheme.red(context) : AppTheme.green(context)),
-                              textAlign: TextAlign.right)),
-                        ],
+                            SizedBox(width: 72, child: Text(fmtMoneyExact(docCharged),
+                                style: const TextStyle(fontSize: 10.5), textAlign: TextAlign.right)),
+                            SizedBox(width: 72, child: Text(fmtMoneyExact(docPaid),
+                                style: TextStyle(fontSize: 10.5, color: AppTheme.green(context)), textAlign: TextAlign.right)),
+                            SizedBox(width: 78, child: Text(
+                                docDebt < -0.01 ? '−${fmtMoneyExact(-docDebt)}' : fmtMoneyExact(docDebt),
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700,
+                                  color: docDebt > 0.01 ? AppTheme.red(context) : AppTheme.green(context)),
+                                textAlign: TextAlign.right)),
+                          ],
+                        ),
                       ),
                     );
                   },
@@ -1908,7 +2390,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
-        Text('${value.toStringAsFixed(0)}₽', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color)),
+        Text(fmtRub(value), style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: color)),
         Text(label, style: TextStyle(fontSize: 9, color: color.withAlpha(180))),
       ],
     );
@@ -1946,42 +2428,75 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   }
 
   Widget _buildBenefitStatsResult(ThemeData theme, bool isDark) {
+    final summary = (_reportData?['summary'] as Map?)?.cast<String, dynamic>() ?? {};
     final rawBenefits = _reportData?['benefits'];
-    final List benefitsList = rawBenefits is List ? rawBenefits : [];
-    final items = benefitsList.cast<Map<String, dynamic>>();
-    final byCategory = <String, List<Map<String, dynamic>>>{};
-    for (final b in items) {
-      final cat = b['category'] as String? ?? 'other';
-      byCategory.putIfAbsent(cat, () => []).add(b);
-    }
+    final items = (rawBenefits is List ? rawBenefits : const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final rawCats = _reportData?['by_category'];
+    final cats = (rawCats is List ? rawCats : const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
 
-    final totalPeople = items.length;
-    final avgDiscount = totalPeople > 0
-        ? items.fold<double>(0, (sum, b) => sum + ((b['discount_percent'] as num?)?.toDouble() ?? 0)) / totalPeople
-        : 0.0;
+    final totalPeople = (summary['total_people'] as num?)?.toInt() ?? items.length;
+    final avgDiscount = (summary['avg_discount_percent'] as num?)?.toDouble() ??
+        (totalPeople > 0
+            ? items.fold<double>(0, (sum, b) => sum + ((b['discount_percent'] as num?)?.toDouble() ?? 0)) / totalPeople
+            : 0.0);
+    final totalDiscountRub = (summary['total_estimated_discount_rub'] as num?)?.toDouble() ?? 0.0;
 
     return Column(
       children: [
-        _reportHeader('Статистика льгот',
-          subtitle: 'Всего: $totalPeople льготников • Средняя скидка: ${avgDiscount.toStringAsFixed(1)}%'),
+        _reportHeader(
+          'Статистика льгот',
+          subtitle: 'Всего: $totalPeople льготников • Ср. скидка: ${avgDiscount.toStringAsFixed(1)}%'
+              '${totalDiscountRub > 0.01 ? ' • Оценка: ${fmtRub(totalDiscountRub)}/мес' : ''}',
+        ),
         const Divider(height: 1),
+        if (totalPeople > 0) ...[
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            color: theme.colorScheme.surfaceContainerHighest.withAlpha(isDark ? 45 : 75),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              children: [
+                _statChip('Льготников', '$totalPeople', AppTheme.systemPurple),
+                _statChip('Ср. скидка', '${avgDiscount.toStringAsFixed(1)}%', AppTheme.accent(context)),
+                _statChip('Скидка / мес.', fmtRub(totalDiscountRub), AppTheme.green(context)),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+        ],
         Expanded(
-          child: byCategory.isEmpty
-              ? const Center(child: Text('Нет данных о льготниках'))
+          child: cats.isEmpty && items.isEmpty
+              ? const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: IosEmptyState(
+                      icon: Icons.card_giftcard_outlined,
+                      title: 'Льготники не заведены',
+                      subtitle: 'Для выбранного дома нет активных льгот. Добавить льготу можно в карточке лицевого счёта.',
+                    ),
+                  ),
+                )
               : ListView(
                   padding: const EdgeInsets.all(12),
-                  children: byCategory.entries.map((e) {
-                    final catLabel = e.value.isNotEmpty
-                        ? _resolveBenefitLabel(e.value.first, e.key)
-                        : (_benefitCategoryLabels[e.key] ?? e.key);
-                    final totalDiscount = e.value.fold<double>(0, (sum, b) => sum + ((b['discount_percent'] as num?)?.toDouble() ?? 0));
-                    final avgCatDiscount = e.value.isNotEmpty ? totalDiscount / e.value.length : 0;
-                    final percent = totalPeople > 0 ? (e.value.length / totalPeople * 100) : 0;
-
-                    return IosGlassCard(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
+                  children: [
+                    ...cats.map((c) {
+                      final catKey = c['category']?.toString() ?? 'other';
+                      final catLabel = _resolveBenefitLabel(c, catKey);
+                      final cnt = (c['count'] as num?)?.toInt() ?? 0;
+                      final share = (c['share_pct'] as num?)?.toDouble() ?? 0.0;
+                      final avgCat = (c['avg_discount_percent'] as num?)?.toDouble() ?? 0.0;
+                      final rub = (c['estimated_discount_rub'] as num?)?.toDouble() ?? 0.0;
+                      return IosGlassCard(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Row(
@@ -1990,7 +2505,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                                 const SizedBox(width: 8),
                                 Expanded(child: Text(catLabel, style: const TextStyle(fontWeight: FontWeight.bold))),
                                 IosStatusPill(
-                                  label: '${e.value.length} чел. (${percent.toStringAsFixed(0)}%)',
+                                  label: '$cnt чел. (${share.toStringAsFixed(0)}%)',
                                   color: AppTheme.systemPurple,
                                 ),
                               ],
@@ -1999,19 +2514,58 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                             ClipRRect(
                               borderRadius: BorderRadius.circular(3),
                               child: LinearProgressIndicator(
-                                value: totalPeople > 0 ? e.value.length / totalPeople : 0,
+                                value: totalPeople > 0 ? cnt / totalPeople : 0,
                                 backgroundColor: Colors.grey.withAlpha(35),
                                 color: AppTheme.systemPurple,
                                 minHeight: 4,
                               ),
                             ),
-                            const SizedBox(height: 4),
-                            Text('Средний % скидки: ${avgCatDiscount.toStringAsFixed(1)}%',
-                                style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                            const SizedBox(height: 6),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text('Средняя скидка: ${avgCat.toStringAsFixed(1)}%',
+                                    style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                                Text('≈ ${fmtRub(rub)} / мес.',
+                                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppTheme.green(context))),
+                              ],
+                            ),
                           ],
                         ),
-                    );
-                  }).toList(),
+                      );
+                    }),
+                    if (items.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text('Льготники (${items.length})',
+                          style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 6),
+                      ...items.map((b) {
+                        final catKey = b['category']?.toString() ?? 'other';
+                        final estRub = (b['estimated_discount_rub'] as num?)?.toDouble() ?? 0;
+                        return IosGlassCard(
+                          margin: const EdgeInsets.only(bottom: 4),
+                          padding: EdgeInsets.zero,
+                          child: ListTile(
+                            dense: true,
+                            onTap: b['doc_id'] != null ? () => _openAccountCard(b['doc_id']) : null,
+                            title: Text(b['fio']?.toString() ?? '—', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                            subtitle: Text('${b['address'] ?? ''} • ЛС ${b['account_number'] ?? ''} • ${_resolveBenefitLabel(b, catKey)}',
+                                style: const TextStyle(fontSize: 11)),
+                            trailing: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Text('${(b['discount_percent'] as num?)?.toStringAsFixed(0) ?? 0}%',
+                                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12, color: AppTheme.systemPurple)),
+                                Text('≈ ${fmtRub(estRub)}',
+                                    style: TextStyle(fontSize: 10.5, color: AppTheme.green(context), fontWeight: FontWeight.w600)),
+                              ],
+                            ),
+                          ),
+                        );
+                      }),
+                    ],
+                  ],
                 ),
         ),
       ],
@@ -2171,16 +2725,19 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     return _paginatedTable(
       ttf: ttf,
       title: title,
-      subtitle: '${_formatPeriodString(_selectedPeriod ?? '')} • $_selectedLocationName • ${debtors.length} должников',
-      headers: ['#', 'ФИО', 'Адрес', 'Л/С', 'Давность', 'Посл. опл.', 'Долг'],
+      subtitle: '${_activePeriodLabel()} • $_selectedLocationName • ${debtors.length} должников',
+      headers: ['#', 'ФИО', 'Адрес', 'Л/С', 'Долг с', 'Давность', 'Посл. опл.', 'СИД >36м', 'Суд', 'Долг'],
       columnWidths: {
-        0: const pw.FixedColumnWidth(22),
-        1: const pw.FlexColumnWidth(2.3),
-        2: const pw.FlexColumnWidth(2.2),
-        3: const pw.FlexColumnWidth(1.1),
-        4: const pw.FlexColumnWidth(1.1),
-        5: const pw.FlexColumnWidth(1.1),
-        6: const pw.FlexColumnWidth(1.1),
+        0: const pw.FixedColumnWidth(20),
+        1: const pw.FlexColumnWidth(2.1),
+        2: const pw.FlexColumnWidth(2.0),
+        3: const pw.FlexColumnWidth(1.0),
+        4: const pw.FlexColumnWidth(0.95),
+        5: const pw.FlexColumnWidth(0.9),
+        6: const pw.FlexColumnWidth(0.95),
+        7: const pw.FlexColumnWidth(0.95),
+        8: const pw.FixedColumnWidth(28),
+        9: const pw.FlexColumnWidth(1.05),
       },
       rows: debtors.asMap().entries.map((e) {
         final i = e.key;
@@ -2192,20 +2749,29 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
             : (doc['is_paying_partially'] == true
                 ? 'Частично'
                 : (streak > 0 ? '$streak мес.' : '—'));
+        final sid = _n(doc['sid_over_36m_debt']);
         return <String>[
           '${i + 1}',
           doc['fio'] ?? '',
           doc['address'] ?? '',
           doc['account_number'] ?? '',
+          doc['oldest_unpaid_label']?.toString() ?? '—',
           ageStr,
           doc['last_paid_label']?.toString() ?? '—',
+          sid > 0.01 ? _f(sid) : '—',
+          doc['court_order_ready'] == true ? 'ДА' : '—',
           _f(doc['total_debt_end']),
         ];
       }).toList(),
       totals: () {
-        double td = 0;
-        for (final d in debtors) { td += _n(d['total_debt_end']); }
-        return <String>['', 'ИТОГО', '', '${debtors.length}', '', '', _f(td)];
+        double td = 0, tsid = 0;
+        int courtCnt = 0;
+        for (final d in debtors) {
+          td += _n(d['total_debt_end']);
+          tsid += _n(d['sid_over_36m_debt']);
+          if (d['court_order_ready'] == true) courtCnt++;
+        }
+        return <String>['', 'ИТОГО', '', '${debtors.length}', '', '', '', _f(tsid), '$courtCnt', _f(td)];
       }(),
     );
   }
@@ -2393,13 +2959,23 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   // ─── PDF: Льготы ───
   List<pw.Page> _buildBenefitsPdf(String title, pw.Font ttf) {
     final items = (_reportData?['benefits'] as List?)?.cast<Map<String, dynamic>>() ?? [];
+    double totalRub = 0;
+    for (final b in items) {
+      totalRub += _n(b['estimated_discount_rub']);
+    }
     return _paginatedTable(
       ttf: ttf,
       title: title,
-      subtitle: '$_selectedLocationName • ${items.length} льготников',
-      headers: ['#', 'ФИО', 'Категория', 'Скидка %'],
-      columnWidths: {0: const pw.FixedColumnWidth(25), 1: const pw.FlexColumnWidth(3),
-        2: const pw.FlexColumnWidth(2), 3: const pw.FixedColumnWidth(55)},
+      subtitle: '$_selectedLocationName • ${items.length} льготников • Скидка ≈ ${_f(totalRub)} ₽/мес',
+      headers: ['#', 'ФИО', 'Л/С', 'Категория', 'Скидка %', 'Оценка ₽/мес'],
+      columnWidths: {
+        0: const pw.FixedColumnWidth(24),
+        1: const pw.FlexColumnWidth(2.6),
+        2: const pw.FlexColumnWidth(1.2),
+        3: const pw.FlexColumnWidth(2.0),
+        4: const pw.FixedColumnWidth(50),
+        5: const pw.FlexColumnWidth(1.1),
+      },
       rows: items.asMap().entries.map((e) {
         final i = e.key;
         final b = e.value;
@@ -2407,10 +2983,13 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         return <String>[
           '${i + 1}',
           b['resident_name'] ?? b['fio'] ?? '',
+          b['account_number']?.toString() ?? '',
           _resolveBenefitLabel(b, catKey),
           '${(b['discount_percent'] as num?)?.toStringAsFixed(1) ?? '—'}%',
+          _f(b['estimated_discount_rub']),
         ];
       }).toList(),
+      totals: <String>['', 'ИТОГО', '${items.length}', '', '', _f(totalRub)],
     );
   }
 
@@ -2507,7 +3086,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   }
 
   double _n(dynamic v) => (v as num?)?.toDouble() ?? 0;
-  String _f(dynamic v) => _n(v).toStringAsFixed(0);
+  String _f(dynamic v) => fmtMoneyExact(_n(v));
 
   bool _reportDataHasRows(String type) {
     if (_reportData == null) return false;
@@ -2536,15 +3115,20 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   }
 
   Future<void> _exportXlsx() async {
-    if (_selectedPeriod == null) return;
+    final targetPeriod = _rangeMode ? (_selectedPeriodTo ?? _selectedPeriod) : _selectedPeriod;
+    if (targetPeriod == null) return;
 
     setState(() => _isExporting = true);
 
     try {
       final dio = ref.read(dioProvider);
-      final params = <String, dynamic>{
-        'period_date': _selectedPeriod,
-      };
+      final params = <String, dynamic>{};
+      if (_rangeMode && _selectedPeriodFrom != null && _selectedPeriodTo != null) {
+        params['period_from'] = _selectedPeriodFrom;
+        params['period_to'] = _selectedPeriodTo;
+      } else {
+        params['period_date'] = targetPeriod;
+      }
       if (_selectedLocationId != null) params['location_id'] = _selectedLocationId;
 
       final resp = await dio.get(
@@ -2554,7 +3138,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       );
 
       if (resp.statusCode == 200) {
-        final filename = 'report_${_selectedPeriod ?? 'all'}.xlsx';
+        final suffix = _rangeMode && _selectedPeriodFrom != null && _selectedPeriodTo != null
+            ? '${_selectedPeriodFrom}_to_$_selectedPeriodTo'
+            : targetPeriod;
+        final filename = 'report_$suffix.xlsx';
         final bytes = Uint8List.fromList(resp.data as List<int>);
 
         if (mounted) {
@@ -2562,7 +3149,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
             bytes: bytes,
             fileName: filename,
             mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            subject: 'Отчёт ЖКУ $_selectedPeriod',
+            subject: 'Отчёт ЖКУ ${_activePeriodLabel()}',
           );
           if (savedPath != null && mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
@@ -2581,32 +3168,67 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     setState(() => _isExporting = false);
   }
 
-  void _showPeriodPicker() {
+  void _showPeriodPicker({String target = 'single'}) {
     if (_periods.isEmpty) return;
-    final oldPeriod = _selectedPeriod;
+    final oldSingle = _selectedPeriod;
+    final oldFrom = _selectedPeriodFrom;
+    final oldTo = _selectedPeriodTo;
+    final currentVal = target == 'from'
+        ? _selectedPeriodFrom
+        : (target == 'to' ? _selectedPeriodTo : _selectedPeriod);
+    final dialogTitle = target == 'from'
+        ? 'Начало диапазона'
+        : (target == 'to' ? 'Конец диапазона' : 'Выбор периода');
+
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Выбор периода'),
+        title: Text(dialogTitle),
         content: SizedBox(
-          width: 300,
-          height: 400,
+          width: 320,
+          height: 420,
           child: ListView(
-            children: _periods.map((p) => ListTile(
-              leading: const Icon(Icons.calendar_today, size: 20),
-              title: Text(_formatPeriodString(p)),
-              selected: p == _selectedPeriod,
-              onTap: () {
-                setState(() => _selectedPeriod = p);
-                Navigator.pop(ctx);
-              },
-            )).toList(),
+            children: _periods.map((p) {
+              final hasMeta = _periodMeta.containsKey(p);
+              final isOpen = _isPeriodOpen(p);
+              return ListTile(
+                leading: const Icon(Icons.calendar_today, size: 18),
+                title: Text(_formatPeriodString(p)),
+                trailing: hasMeta
+                    ? IosStatusPill(
+                        label: isOpen ? 'Открыт' : 'Закрыт',
+                        color: isOpen ? AppTheme.orange(ctx) : AppTheme.green(ctx),
+                      )
+                    : null,
+                selected: p == currentVal,
+                onTap: () {
+                  setState(() {
+                    if (target == 'from') {
+                      _selectedPeriodFrom = p;
+                      if (_selectedPeriodTo != null && p.compareTo(_selectedPeriodTo!) > 0) {
+                        _selectedPeriodTo = p;
+                      }
+                    } else if (target == 'to') {
+                      _selectedPeriodTo = p;
+                      if (_selectedPeriodFrom != null && p.compareTo(_selectedPeriodFrom!) < 0) {
+                        _selectedPeriodFrom = p;
+                      }
+                    } else {
+                      _selectedPeriod = p;
+                    }
+                  });
+                  Navigator.pop(ctx);
+                },
+              );
+            }).toList(),
           ),
         ),
       ),
     ).then((_) {
-      // Перезагрузить отчёт если период изменился и отчёт уже открыт
-      if (_selectedPeriod != oldPeriod && _reportData != null) {
+      final changed = _selectedPeriod != oldSingle ||
+          _selectedPeriodFrom != oldFrom ||
+          _selectedPeriodTo != oldTo;
+      if (changed && _reportData != null) {
         final type = _reportData!['type'] as String?;
         if (type != null) {
           _loadReport(type);
@@ -2974,56 +3596,85 @@ class _HouseDetailViewState extends ConsumerState<_HouseDetailView> {
               statusColor = AppTheme.orange(context);
             }
 
+            final oldestLabel = a['oldest_unpaid_label']?.toString();
+            final sidDebt = (a['sid_over_36m_debt'] as num?)?.toDouble() ?? 0;
+            final courtReady = a['court_order_ready'] == true;
+            final rawDocId = a['last_doc_id'] ?? a['doc_id'];
+            final docId = rawDocId is int ? rawDocId : int.tryParse('${rawDocId ?? ''}');
+
             return IosGlassCard(
               margin: const EdgeInsets.only(bottom: 4),
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+              padding: EdgeInsets.zero,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: docId != null && docId > 0
+                    ? () => Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => CashierDetailScreen(docId: docId)),
+                        )
+                    : null,
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(
-                        isPaid && debt <= 0.01
-                            ? Icons.check_circle
-                            : (isPaid || partial ? Icons.timelapse : Icons.cancel),
-                        size: 16,
-                        color: statusColor,
+                      Row(
+                        children: [
+                          Icon(
+                            isPaid && debt <= 0.01
+                                ? Icons.check_circle
+                                : (isPaid || partial ? Icons.timelapse : Icons.cancel),
+                            size: 16,
+                            color: statusColor,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(a['fio'] ?? '—', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                                maxLines: 1, overflow: TextOverflow.ellipsis),
+                          ),
+                          if (a['account_number'] != null)
+                            Text(a['account_number'], style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant)),
+                          if (docId != null && docId > 0)
+                            const Padding(
+                              padding: EdgeInsets.only(left: 4),
+                              child: Icon(Icons.chevron_right, size: 16, color: Colors.grey),
+                            ),
+                        ],
                       ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(a['fio'] ?? '—', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                      if (a['address'] != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2, left: 22),
+                          child: Text(a['address'], style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant)),
+                        ),
+                      const SizedBox(height: 6),
+                      Padding(
+                        padding: const EdgeInsets.only(left: 22),
+                        child: Wrap(
+                          spacing: 10,
+                          runSpacing: 4,
+                          children: [
+                            Text('Нач: ${fmtRub(charged)}', style: TextStyle(fontSize: 11, color: AppTheme.accent(context))),
+                            Text('Опл: ${fmtRub(paid)}', style: TextStyle(fontSize: 11, color: AppTheme.green(context))),
+                            Text('Долг: ${fmtRub(debt)}',
+                                style: TextStyle(fontSize: 11, color: debt > 0 ? AppTheme.red(context) : AppTheme.green(context), fontWeight: FontWeight.w600)),
+                            if (neverPaid)
+                              Text('Никогда не платил', style: TextStyle(fontSize: 10, color: AppTheme.red(context), fontWeight: FontWeight.w700))
+                            else if (unpaidMonths > 0)
+                              Text('Не платит $unpaidMonths мес.', style: TextStyle(fontSize: 10, color: AppTheme.red(context), fontWeight: FontWeight.w600)),
+                            if (oldestLabel != null && oldestLabel != '—')
+                              Text('с $oldestLabel', style: const TextStyle(fontSize: 10, color: Colors.blueGrey)),
+                            if (courtReady)
+                              const Text('Суд. приказ', style: TextStyle(fontSize: 10, color: AppTheme.systemIndigo, fontWeight: FontWeight.w700)),
+                            if (sidDebt > 0.01)
+                              Text('СИД: ${fmtRub(sidDebt)}', style: TextStyle(fontSize: 10, color: AppTheme.red(context), fontWeight: FontWeight.w700)),
+                            if (debtMonths > 0.1 && (oldestLabel == null || oldestLabel == '—'))
+                              Text('≈${debtMonths.toStringAsFixed(1)} мес.', style: const TextStyle(fontSize: 10, color: Colors.blueGrey)),
+                          ],
+                        ),
                       ),
-                      if (a['account_number'] != null)
-                        Text(a['account_number'], style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant)),
                     ],
                   ),
-                  if (a['address'] != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2, left: 22),
-                      child: Text(a['address'], style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant)),
-                    ),
-                  const SizedBox(height: 6),
-                  Padding(
-                    padding: const EdgeInsets.only(left: 22),
-                    child: Wrap(
-                      spacing: 10,
-                      runSpacing: 4,
-                      children: [
-                        Text('Нач: ${charged.toStringAsFixed(0)}₽', style: TextStyle(fontSize: 11, color: AppTheme.accent(context))),
-                        Text('Опл: ${paid.toStringAsFixed(0)}₽', style: TextStyle(fontSize: 11, color: AppTheme.green(context))),
-                        Text('Долг: ${debt.toStringAsFixed(0)}₽',
-                            style: TextStyle(fontSize: 11, color: debt > 0 ? AppTheme.red(context) : AppTheme.green(context), fontWeight: FontWeight.w600)),
-                        if (neverPaid)
-                          Text('Никогда не платил', style: TextStyle(fontSize: 10, color: AppTheme.red(context), fontWeight: FontWeight.w700))
-                        else if (unpaidMonths > 0)
-                          Text('Не платит $unpaidMonths мес.', style: TextStyle(fontSize: 10, color: AppTheme.red(context), fontWeight: FontWeight.w600)),
-                        if (debtMonths > 0.1)
-                          Text('≈${debtMonths.toStringAsFixed(1)} мес.', style: const TextStyle(fontSize: 10, color: Colors.blueGrey)),
-                      ],
-                    ),
-                  ),
-                ],
+                ),
               ),
             );
           }),

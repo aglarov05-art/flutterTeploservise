@@ -63,6 +63,13 @@ class DebtAgingSection extends StatelessWidget {
     final chronicCount = (map['chronic_debtors_count'] as num?)?.toInt() ?? 0;
     final chronicSum = (map['chronic_debt_sum'] as num?)?.toDouble() ?? 0;
     final chronicShare = (map['chronic_debt_share'] as num?)?.toDouble() ?? 0;
+    final courtCount = (map['court_ready_count'] as num?)?.toInt() ?? 0;
+    final courtSum = (map['court_ready_sum'] as num?)?.toDouble() ?? 0;
+    final sidCount = (map['sid_over_36m_count'] as num?)?.toInt() ?? 0;
+    final sidSum = (map['sid_over_36m_sum'] as num?)?.toDouble() ?? 0;
+    final isOpenPeriod = map['is_open_period'] == true;
+    final overdueTotal = (map['overdue_debt_total'] as num?)?.toDouble() ?? grossDebt;
+    final currentDueTotal = (map['current_accrual_due_total'] as num?)?.toDouble() ?? 0;
     final top10Count = (pareto['top10_count'] as num?)?.toInt() ?? 0;
     final top10Share = (pareto['top10_share_pct'] as num?)?.toDouble() ?? 0;
     final top10Debt = (pareto['top10_debt'] as num?)?.toDouble() ?? 0;
@@ -75,14 +82,24 @@ class DebtAgingSection extends StatelessWidget {
       icon: Icons.hourglass_bottom,
       title: 'Старение долгов и дисциплина',
       color: Colors.brown,
-      subtitle: '$totalDebtors должников · ${fmtMoney(grossDebt)}₽ · вся база',
+      subtitle: '$totalDebtors должников · ${fmtRub(grossDebt)} · вся база',
       child: groups.isEmpty && segments.isEmpty
           ? const Center(child: Text('Нет данных', style: TextStyle(fontSize: 13)))
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // 1. Ключевые инсайты (Парето + Хроники)
-                if (top10Count > 0 || chronicCount > 0) ...[
+                if (isOpenPeriod)
+                  IosGlassCard(
+                    padding: const EdgeInsets.all(10),
+                    margin: const EdgeInsets.only(bottom: 10),
+                    tintColor: AppTheme.orange(context).withAlpha(18),
+                    child: Text(
+                      'Открытый период: просроченный долг ${fmtRub(overdueTotal)} · текущее начисление ${fmtRub(currentDueTotal)}',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppTheme.orange(context)),
+                    ),
+                  ),
+                // 1. Ключевые инсайты (Парето + Хроники + Судебная готовность + Риск СИД)
+                if (top10Count > 0 || chronicCount > 0 || courtCount > 0 || sidCount > 0) ...[
                   IosGlassCard(
                     padding: const EdgeInsets.all(10),
                     margin: const EdgeInsets.only(bottom: 12),
@@ -93,7 +110,7 @@ class DebtAgingSection extends StatelessWidget {
                         if (top10Count > 0)
                           Text(
                             'Концентрация (Парето): топ-10% должников ($top10Count ЛС) '
-                            'держат ${top10Share.toStringAsFixed(1)}% долга (${fmtMoney(top10Debt)}₽)',
+                            'держат ${top10Share.toStringAsFixed(1)}% долга (${fmtRub(top10Debt)})',
                             style: TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w700,
@@ -104,10 +121,32 @@ class DebtAgingSection extends StatelessWidget {
                           if (top10Count > 0) const SizedBox(height: 4),
                           Text(
                             'Хроники (6+ мес. / никогда): $chronicCount ЛС — '
-                            '${fmtMoney(chronicSum)}₽ (${chronicShare.toStringAsFixed(1)}% всего долга)',
+                            '${fmtRub(chronicSum)} (${chronicShare.toStringAsFixed(1)}% всего долга)',
                             style: TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,
+                              color: AppTheme.red(context),
+                            ),
+                          ),
+                        ],
+                        if (courtCount > 0) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            'Готово на судебный приказ: $courtCount ЛС — ${fmtRub(courtSum)}',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppTheme.systemIndigo,
+                            ),
+                          ),
+                        ],
+                        if (sidCount > 0) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            'Риск сгорания по СИД (>36 мес.): $sidCount ЛС — ${fmtRub(sidSum)}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
                               color: AppTheme.red(context),
                             ),
                           ),

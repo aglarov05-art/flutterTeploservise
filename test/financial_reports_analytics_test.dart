@@ -1,6 +1,10 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/screens/reports/report_export.dart';
+import 'package:teploservice_flutter/screens/reports/report_models.dart';
 import 'package:teploservice_flutter/screens/reports/report_sections/report_sections.dart';
+import 'package:teploservice_flutter/screens/reports/report_utils.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 
 void main() {
@@ -338,5 +342,193 @@ void main() {
     expect(find.text('Анализ перерасчётов'), findsOneWidget);
     expect(find.textContaining('Снято/скидки'), findsOneWidget);
     expect(find.textContaining('Выше 10% от начислений'), findsOneWidget);
+  });
+
+  test('pickDefaultReportPeriod пропускает открытый месяц с 0 ₽ оплат и выбирает последний закрытый', () {
+    final periods = [
+      {'period_date': '2026-12-01', 'is_closed': false, 'total_paid': 0.0},
+      {'period_date': '2026-11-01', 'is_closed': true, 'total_paid': 150000.0},
+      {'period_date': '2026-10-01', 'is_closed': true, 'total_paid': 140000.0},
+    ];
+    expect(pickDefaultReportPeriod(periods), '2026-11-01');
+
+    // Если в открытом месяце уже пошли реальные оплаты — оставляем его!
+    final activeOpen = [
+      {'period_date': '2026-12-01', 'is_closed': false, 'total_paid': 5000.0},
+      {'period_date': '2026-11-01', 'is_closed': true, 'total_paid': 150000.0},
+    ];
+    expect(pickDefaultReportPeriod(activeOpen), '2026-12-01');
+  });
+
+  test('classifyReceiptStatus корректно различает аванс, оплату с прошлым долгом и открытый счёт', () {
+    // Отрицательное сальдо -> overpaid
+    expect(classifyReceiptStatus({'total_debt_end': -150.0, 'total_paid': 0.0}), 'overpaid');
+    // Закрыто за счёт аванса (paid == 0, debt_end == 0) -> paid (не unpaid!)
+    expect(classifyReceiptStatus({'total_debt_end': 0.0, 'total_paid': 0.0, 'total_charged': 500.0}), 'paid');
+    // Оплатил текущий месяц полностью, но остался старый долг -> paid_with_debt
+    expect(
+      classifyReceiptStatus({
+        'total_debt_start': 3000.0,
+        'total_charged': 1000.0,
+        'total_paid': 1000.0,
+        'total_debt_end': 3000.0,
+      }),
+      'paid_with_debt',
+    );
+    // Открытый месяц, без просрочки (debt_start == 0, paid == 0) -> open_current
+    expect(
+      classifyReceiptStatus(
+        {'total_debt_start': 0.0, 'total_charged': 800.0, 'total_paid': 0.0, 'total_debt_end': 800.0},
+        isOpenPeriod: true,
+      ),
+      'open_current',
+    );
+    // Обычная просрочка -> unpaid
+    expect(
+      classifyReceiptStatus(
+        {'total_debt_start': 2000.0, 'total_charged': 800.0, 'total_paid': 0.0, 'total_debt_end': 2800.0},
+        isOpenPeriod: true,
+      ),
+      'unpaid',
+    );
+  });
+
+  test('defaultSections не дублирует summary вместе с collection_summary', () {
+    final defs = defaultSections();
+    expect(defs['summary'], isFalse);
+    expect(defs['collection_summary'], isTrue);
+    expect(defs['debt_aging'], isTrue);
+    expect(defs['top_debtors'], isTrue);
+  });
+
+  test('ReportExporter.exportCsvBytes добавляет UTF-8 BOM, экранирует ; и включает каналы + СИД', () async {
+    final bytes = await ReportExporter.exportCsvBytes(
+      periodLabel: 'Март 2025 — Ноябрь 2026',
+      locationName: 'Все дома',
+      reportResult: {
+        'collection_summary': {
+          'unique_accounts': 218,
+          'charged': 4049408.40,
+          'paid': 2526212.55,
+          'balance_adjustment': 50233.47,
+          'court_ready_count': 42,
+          'court_ready_sum': 1800000.0,
+          'sid_over_36m_count': 15,
+          'sid_over_36m_sum': 250000.0,
+          'channels_reconciliation': {
+            'cashier_total': 4248.0,
+            'xls_registry_total': 2521964.55,
+            'unattributed_diff': 0.0,
+          },
+        },
+        'top_debtors': [
+          {
+            'fio': 'Иванов; "Семья"',
+            'address': 'д. 35, кв. 1',
+            'account_number': '00103500100',
+            'oldest_unpaid_label': 'фев 2020',
+            'unpaid_streak': 21,
+            'never_paid': true,
+            'last_paid_label': 'Нет оплат',
+            'sid_over_36m_debt': 12500.50,
+            'court_order_ready': true,
+            'total_debt_end': 55000.0,
+          },
+        ],
+        'payments_register': {
+          'rows': [
+            {
+              'date': '2026-11-26',
+              'time': '12:00',
+              'channel_label': 'Реестр XLS/банк',
+              'account_number': '00103500100',
+              'fio': 'Петров П.П.',
+              'service': 'Техобслуживание',
+              'period_from': '2026-11-01',
+              'amount': 4248.0,
+              'cashier': 'Реестр (BD9GISTO11.Xls)',
+            },
+          ],
+        },
+      },
+    );
+
+    // Проверяем UTF-8 BOM
+    expect(bytes.length, greaterThan(3));
+    expect(bytes[0], 0xEF);
+    expect(bytes[1], 0xBB);
+    expect(bytes[2], 0xBF);
+
+    final csvText = utf8.decode(bytes.sublist(3));
+    expect(csvText, contains('Корр. сальдо;50233.47'));
+    expect(csvText, contains('Канал: Реестры XLS/банк;2521964.55'));
+    expect(csvText, contains('"Иванов; ""Семья"""'));
+    expect(csvText, contains('фев 2020'));
+    expect(csvText, contains('Реестр XLS/банк'));
+  });
+
+  testWidgets('CollectionSummarySection и DebtAgingSection отображают сверку каналов, суд. приказ и СИД',
+      (tester) async {
+    await tester.pumpWidget(
+      wrap(
+        const Column(
+          children: [
+            CollectionSummarySection(
+              data: {
+                'unique_accounts': 218,
+                'charged': 4049408.40,
+                'paid': 2526212.55,
+                'gross_debt': 3027352.47,
+                'balance_adjustment': 50233.47,
+                'accounts_with_adjustment_count': 12,
+                'court_ready_count': 42,
+                'court_ready_sum': 1800000.0,
+                'sid_over_36m_count': 15,
+                'sid_over_36m_sum': 250000.0,
+                'channels_reconciliation': {
+                  'pd_total_paid': 2526212.55,
+                  'cashier_total': 4248.0,
+                  'xls_registry_total': 2521964.55,
+                  'xls_registry_count': 563,
+                  'unattributed_diff': 0.0,
+                },
+              },
+            ),
+            DebtAgingSection(
+              data: {
+                'total_accounts': 218,
+                'total_debtors': 110,
+                'gross_debt': 3027352.47,
+                'is_open_period': true,
+                'overdue_debt_total': 2825404.47,
+                'current_accrual_due_total': 201948.00,
+                'court_ready_count': 42,
+                'court_ready_sum': 1800000.0,
+                'sid_over_36m_count': 15,
+                'sid_over_36m_sum': 250000.0,
+                'aging_groups': [
+                  {
+                    'key': '12_plus',
+                    'label': '12+ месяцев',
+                    'hint': 'Кандидаты в суд',
+                    'count': 42,
+                    'total': 1800000.0,
+                    'share_of_debt': 60.0,
+                  },
+                ],
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Сверка каналов поступлений'), findsOneWidget);
+    expect(find.textContaining('Реестры XLS/банк (563 плат.)'), findsOneWidget);
+    expect(find.textContaining('Корр. стыка сальдо (12 ЛС)'), findsOneWidget);
+    expect(find.textContaining('Готово на судебный приказ: 42 ЛС'), findsOneWidget);
+    expect(find.textContaining('Риск сгорания по СИД (>36 мес.): 15 ЛС'), findsOneWidget);
+    expect(find.textContaining('Открытый период: просроченный долг'), findsOneWidget);
   });
 }
