@@ -4,8 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/announcement_models.dart';
 import '../services/announcement_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/live_conflict_guard.dart';
 
 /// Редактор срочного таргетированного объявления жильцам с живым превью телефона.
 class AnnouncementEditorScreen extends ConsumerStatefulWidget {
@@ -51,6 +53,8 @@ class _AnnouncementEditorScreenState
   bool _showOnEveryLaunch = true;
   bool _forceFullscreen = true;
   bool _saving = false;
+  LiveConflictController? _conflictCtrl;
+  bool _suppressDirty = false;
 
   bool get _isEditing => widget.existing != null;
 
@@ -86,6 +90,69 @@ class _AnnouncementEditorScreenState
       _selectedPresetHours = null;
       _showOnEveryLaunch = e.showOnEveryLaunch;
       _forceFullscreen = e.forceFullscreen;
+      _conflictCtrl = LiveConflictController(
+        entityType: 'resident_announcement',
+        entityId: e.id,
+        initialVersion: e.createdAt.toUtc().toIso8601String(),
+        readCurrentValues: () => {
+          'title': _titleCtrl.text.trim(),
+          'body': _bodyCtrl.text.trim(),
+          'priority': _priority,
+          'target_type': _targetType,
+          'show_on_every_launch': _showOnEveryLaunch,
+          'force_fullscreen': _forceFullscreen,
+        },
+        onSilentPatchCleanField: (field, val) {
+          if (!mounted) return;
+          _suppressDirty = true;
+          try {
+            switch (field) {
+              case 'title':
+                _titleCtrl.text = (val ?? '').toString();
+                break;
+              case 'body':
+                _bodyCtrl.text = (val ?? '').toString();
+                break;
+              case 'priority':
+                if (val != null) setState(() => _priority = val.toString());
+                break;
+              case 'show_on_every_launch':
+                if (val is bool) setState(() => _showOnEveryLaunch = val);
+                break;
+              case 'force_fullscreen':
+                if (val is bool) setState(() => _forceFullscreen = val);
+                break;
+            }
+          } finally {
+            _suppressDirty = false;
+          }
+        },
+        onAcceptServerData: (data) {
+          if (!mounted) return;
+          _suppressDirty = true;
+          try {
+            if (data.containsKey('title')) {
+              _titleCtrl.text = (data['title'] ?? '').toString();
+            }
+            if (data.containsKey('body')) {
+              _bodyCtrl.text = (data['body'] ?? '').toString();
+            }
+            setState(() {
+              if (data['priority'] != null) {
+                _priority = data['priority'].toString();
+              }
+              if (data['show_on_every_launch'] is bool) {
+                _showOnEveryLaunch = data['show_on_every_launch'] as bool;
+              }
+              if (data['force_fullscreen'] is bool) {
+                _forceFullscreen = data['force_fullscreen'] as bool;
+              }
+            });
+          } finally {
+            _suppressDirty = false;
+          }
+        },
+      )..attach(ref.read(realtimeEventBusProvider));
     } else {
       _targetType = widget.initialTargetType ?? 'all';
       if (widget.initialLocationId != null) {
@@ -101,12 +168,19 @@ class _AnnouncementEditorScreenState
             widget.initialAccountLabel ?? 'ЛС #${widget.initialAccountId}';
       }
     }
-    _titleCtrl.addListener(() => setState(() {}));
-    _bodyCtrl.addListener(() => setState(() {}));
+    _titleCtrl.addListener(() {
+      if (!_suppressDirty) _conflictCtrl?.markDirty('title');
+      if (mounted) setState(() {});
+    });
+    _bodyCtrl.addListener(() {
+      if (!_suppressDirty) _conflictCtrl?.markDirty('body');
+      if (mounted) setState(() {});
+    });
   }
 
   @override
   void dispose() {
+    _conflictCtrl?.dispose();
     _titleCtrl.dispose();
     _bodyCtrl.dispose();
     super.dispose();
@@ -367,6 +441,7 @@ class _AnnouncementEditorScreenState
   }
 
   Future<void> _submit() async {
+    if (_conflictCtrl != null && !_conflictCtrl!.canSave) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
     if (_targetType == 'location' && _selectedLocationIds.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -409,7 +484,11 @@ class _AnnouncementEditorScreenState
       };
       final svc = ref.read(announcementServiceProvider);
       if (_isEditing) {
-        await svc.updateAnnouncement(widget.existing!.id, payload);
+        await svc.updateAnnouncement(
+          widget.existing!.id,
+          payload,
+          ifUnmodifiedSince: _conflictCtrl?.baseVersion,
+        );
       } else {
         await svc.createAnnouncement(payload);
       }
@@ -422,6 +501,9 @@ class _AnnouncementEditorScreenState
       ));
       Navigator.pop(context, true);
     } catch (e) {
+      if (_conflictCtrl?.handleHttpConflict(e) == true) {
+        return;
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(_errMsg(e)),
@@ -506,6 +588,12 @@ class _AnnouncementEditorScreenState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (_conflictCtrl != null)
+          LiveConflictBanner(
+            controller: _conflictCtrl!,
+            entityLabel: 'Объявление',
+            onCloseDeleted: () => Navigator.of(context).pop(),
+          ),
         const IosSectionHeader('Аудитория'),
         IosGlassCard(
           padding: const EdgeInsets.all(14),

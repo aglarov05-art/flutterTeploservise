@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
 
 class ManagementCompanySelectionDialog extends ConsumerStatefulWidget {
@@ -13,7 +14,8 @@ class ManagementCompanySelectionDialog extends ConsumerStatefulWidget {
 }
 
 class _ManagementCompanySelectionDialogState
-    extends ConsumerState<ManagementCompanySelectionDialog> {
+    extends ConsumerState<ManagementCompanySelectionDialog>
+    with RealtimeScreenMixin<ManagementCompanySelectionDialog> {
   final TextEditingController _searchController = TextEditingController();
   List<dynamic> _companies = [];
   bool _isLoading = false;
@@ -24,6 +26,10 @@ class _ManagementCompanySelectionDialogState
   void initState() {
     super.initState();
     _loadCompanies();
+    subscribeRealtime(
+      {'management_company'},
+      onEvents: (_) => _loadCompanies(silent: true),
+    );
   }
 
   @override
@@ -32,11 +38,13 @@ class _ManagementCompanySelectionDialogState
     super.dispose();
   }
 
-  Future<void> _loadCompanies() async {
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+  Future<void> _loadCompanies({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
     try {
       final dio = ref.read(dioProvider);
       final response = await dio.get('/management-companies/');
@@ -44,13 +52,16 @@ class _ManagementCompanySelectionDialogState
       setState(() {
         _companies = response.data is List ? response.data as List : const [];
         _isLoading = false;
+        _errorMessage = null;
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _isLoading = false;
-        _errorMessage = 'Не удалось загрузить список управляющих компаний.';
-      });
+      if (!silent || _companies.isEmpty) {
+        setState(() {
+          _isLoading = false;
+          _errorMessage = 'Не удалось загрузить список управляющих компаний.';
+        });
+      }
     }
   }
 

@@ -6,6 +6,7 @@ import '../../services/base_api_service.dart';
 import '../../services/file_export_helper.dart';
 import '../../widgets/ios_ui.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/realtime_screen_mixin.dart';
 import '../cashier_detail/cashier_detail_screen.dart';
 import 'reports.dart';
 import 'report_sections/report_sections.dart';
@@ -22,7 +23,7 @@ class CustomReportScreen extends ConsumerStatefulWidget {
 }
 
 class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
-    with TickerProviderStateMixin, ReportFetchers {
+    with TickerProviderStateMixin, ReportFetchers, RealtimeScreenMixin<CustomReportScreen> {
   // ── Конфигурация ──
   final Map<String, bool> _sections = defaultSections();
 
@@ -97,6 +98,27 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
     _fadeAnimation = CurvedAnimation(parent: _fadeController, curve: Curves.easeOut);
     _pulseController = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200))..repeat(reverse: true);
     _loadPeriods();
+    subscribeRealtime(
+      const {
+        'payment_document',
+        'cashier_operation',
+        'cashier_shift',
+        'tariff',
+        'benefit',
+        'subsidy',
+        'extra_service',
+        'debt_notice',
+        'account',
+        'saved_location',
+      },
+      window: const Duration(milliseconds: 500),
+      onEvents: (_) {
+        _loadPeriods();
+        if (_showResult && !_isGenerating) {
+          _generateReport();
+        }
+      },
+    );
   }
 
   @override

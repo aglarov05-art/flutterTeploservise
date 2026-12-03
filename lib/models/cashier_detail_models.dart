@@ -446,6 +446,7 @@ class CashierDocumentDetails {
   final int id;
   final int? accountId;
   final String? accountNumber;
+  final String? updatedAt;
   final String? fio;
   final String? address;
   final String? locationName;
@@ -477,6 +478,7 @@ class CashierDocumentDetails {
     required this.id,
     this.accountId,
     this.accountNumber,
+    this.updatedAt,
     this.fio,
     this.address,
     this.locationName,
@@ -523,6 +525,7 @@ class CashierDocumentDetails {
       id: _toInt(j['id']),
       accountId: j['account_id'] != null ? _toInt(j['account_id']) : null,
       accountNumber: j['account_number']?.toString(),
+      updatedAt: j['updated_at']?.toString(),
       fio: j['fio']?.toString(),
       address: j['address']?.toString(),
       locationName: j['location_name']?.toString(),
@@ -782,6 +785,7 @@ class CashierDocumentDetails {
       id: id,
       accountId: accountId,
       accountNumber: accountNumber,
+      updatedAt: updatedAt,
       fio: fio,
       address: address,
       locationName: locationName,
@@ -1359,6 +1363,7 @@ class PaymentPeriodDisplay {
     String? overpayText;
     if (advance != null) {
       final remVal = _round2(advance.remainder);
+      final hasCharge = advance.monthlyCharge >= 0.005;
       if (remVal >= 0.01) {
         overpayAmt = remVal;
         overpayDate = advance.remainderPeriodDate ?? advance.targetPeriodDate;
@@ -1372,20 +1377,34 @@ class PaymentPeriodDisplay {
             overpayLabel = advance.targetPeriodLabel;
           }
         }
-        overpayText = (advance.remainderText != null && advance.remainderText!.isNotEmpty)
-            ? advance.remainderText
-            : ((overpayLabel != null && overpayLabel.isNotEmpty)
-                ? 'Переплата за $overpayLabel: ${formatRub(remVal)}'
-                : 'Переплата (аванс): ${formatRub(remVal)}');
+        final overpayDt = parseIso(overpayDate);
+        final conflictsWithFull =
+            overpayDt != null && fullDates.isNotEmpty && !overpayDt.isAfter(fullDates.last);
+        final genLabel = formatPeriodGenitiveRu(overpayDt, fallbackLabel: overpayLabel);
+        if (conflictsWithFull || genLabel == null || genLabel.isEmpty) {
+          overpayText = 'Аванс на счёте: ${formatRub(remVal)} (в счёт будущих начислений)';
+        } else {
+          final partSfx = hasCharge ? ' (частично)' : '';
+          overpayText = (advance.remainderText != null && advance.remainderText!.isNotEmpty)
+              ? advance.remainderText
+              : 'Аванс в счёт $genLabel$partSfx: ${formatRub(remVal)}';
+        }
       } else if (advance.fullMonthsCount == 0 && advance.amount >= 0.01) {
         overpayAmt = advance.amount;
         overpayDate = advance.targetPeriodDate;
         overpayLabel = advance.targetPeriodLabel;
-        overpayText = (advance.remainderText != null && advance.remainderText!.isNotEmpty)
-            ? advance.remainderText
-            : ((overpayLabel != null && overpayLabel.isNotEmpty)
-                ? 'Переплата за $overpayLabel: ${formatRub(overpayAmt)}'
-                : advance.text);
+        final overpayDt = parseIso(overpayDate);
+        final conflictsWithFull =
+            overpayDt != null && fullDates.isNotEmpty && !overpayDt.isAfter(fullDates.last);
+        final genLabel = formatPeriodGenitiveRu(overpayDt, fallbackLabel: overpayLabel);
+        if (conflictsWithFull || genLabel == null || genLabel.isEmpty) {
+          overpayText = 'Аванс на счёте: ${formatRub(overpayAmt)} (в счёт будущих начислений)';
+        } else {
+          final partSfx = hasCharge ? ' (частично)' : '';
+          overpayText = (advance.remainderText != null && advance.remainderText!.isNotEmpty)
+              ? advance.remainderText
+              : 'Аванс в счёт $genLabel$partSfx: ${formatRub(overpayAmt)}';
+        }
       }
     }
 
@@ -1486,21 +1505,22 @@ AdvanceBreakdown _buildLocalAdvanceBreakdown(
 
     String monthsLabel;
     String text;
+    final nxtGen = formatPeriodGenitiveRu(nxt, fallbackLabel: nxtLabel);
     if (fullCount >= 1 && remainder < 0.01) {
       monthsLabel = fullCount > fullDates.length
           ? 'с $nxtLabel ($fullCount мес.)'
           : _formatAdvanceMonthsLabelRu(fullDates);
-      text = 'Переплата за $monthsLabel: ${formatRub(amt)}';
+      text = 'Аванс за $monthsLabel: ${formatRub(amt)}';
     } else if (fullCount >= 1 && partialDate != null) {
       final fullLbl = fullCount > fullDates.length
           ? 'с $nxtLabel ($fullCount мес.)'
           : _formatAdvanceMonthsLabelRu(fullDates);
       final partLbl = '${monthsRu[partialDate.month]} ${partialDate.year}';
       monthsLabel = '$fullLbl и частично $partLbl';
-      text = 'Переплата за $monthsLabel: ${formatRub(amt)}';
+      text = 'Аванс за $monthsLabel: ${formatRub(amt)}';
     } else {
       monthsLabel = '$nxtLabel (частично)';
-      text = 'Переплата в счёт $nxtLabel (частично): ${formatRub(amt)}';
+      text = 'Аванс в счёт ${nxtGen ?? nxtLabel} (частично): ${formatRub(amt)}';
     }
 
     final remIso = partialDate != null
@@ -1509,8 +1529,9 @@ AdvanceBreakdown _buildLocalAdvanceBreakdown(
     final remLabel = partialDate != null
         ? '${monthsRu[partialDate.month]} ${partialDate.year}'
         : null;
-    final remText = (remainder >= 0.01 && remLabel != null)
-        ? 'Переплата за $remLabel: ${formatRub(remainder)}'
+    final remGen = formatPeriodGenitiveRu(partialDate, fallbackLabel: remLabel);
+    final remText = (remainder >= 0.01 && remGen != null)
+        ? 'Аванс в счёт $remGen (частично): ${formatRub(remainder)}'
         : null;
 
     return AdvanceBreakdown(
@@ -1529,6 +1550,7 @@ AdvanceBreakdown _buildLocalAdvanceBreakdown(
     );
   }
 
+  final nxtGen = formatPeriodGenitiveRu(nxt, fallbackLabel: nxtLabel);
   return AdvanceBreakdown(
     amount: amt,
     monthlyCharge: charge,
@@ -1536,16 +1558,16 @@ AdvanceBreakdown _buildLocalAdvanceBreakdown(
     remainder: amt,
     remainderPeriodDate: nxtIso.isNotEmpty ? nxtIso : null,
     remainderPeriodLabel: nxtLabel,
-    remainderText: nxtLabel != null
-        ? 'Переплата за $nxtLabel: ${formatRub(amt)}'
-        : 'Переплата (аванс): ${formatRub(amt)}',
+    remainderText: nxtGen != null
+        ? 'Аванс на счёте: ${formatRub(amt)} (в счёт $nxtGen)'
+        : 'Аванс на счёте: ${formatRub(amt)} (в счёт будущих начислений)',
     targetPeriodDate: nxtIso,
     targetPeriodLabel: nxtLabel ?? 'будущие периоды',
     monthsLabel: nxtLabel,
     coveredMonths: const [],
-    text: nxtLabel != null
-        ? 'Переплата в счёт $nxtLabel: ${formatRub(amt)}'
-        : 'Переплата (аванс): ${formatRub(amt)}',
+    text: nxtGen != null
+        ? 'Аванс в счёт $nxtGen: ${formatRub(amt)}'
+        : 'Аванс на счёте: ${formatRub(amt)} (в счёт будущих начислений)',
   );
 }
 

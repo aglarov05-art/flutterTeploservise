@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -15,8 +16,10 @@ import '../../models/permission_key.dart';
 import '../../services/base_api_service.dart';
 import '../../services/file_export_helper.dart';
 import '../../services/permission_service.dart';
+import '../../services/realtime_event_bus.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/platform_info.dart';
+import '../../utils/realtime_list_patcher.dart';
 import '../../utils/safe_filename.dart';
 import '../ios_ui.dart';
 
@@ -50,11 +53,44 @@ class _IncidentAttachmentsCardState
   /// id вложения, которое сейчас скачивается — показываем спиннер в его
   /// строке и блокируем повторный тап.
   int? _openingId;
+  StreamSubscription<RealtimeDomainEvent>? _rtSub;
+
+  void _subscribeRealtime() {
+    _rtSub?.cancel();
+    _rtSub = ref
+        .read(realtimeEventBusProvider)
+        .onEntity('incident_attachment', parentId: widget.incidentId)
+        .listen((event) {
+      if (!mounted) return;
+      final patched = RealtimeListPatcher.applyMaps(_items, event);
+      if (patched != null) {
+        setState(() => _items = patched);
+      } else {
+        _load();
+      }
+    });
+  }
 
   @override
   void initState() {
     super.initState();
     _load();
+    _subscribeRealtime();
+  }
+
+  @override
+  void didUpdateWidget(covariant IncidentAttachmentsCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.incidentId != widget.incidentId) {
+      _load();
+      _subscribeRealtime();
+    }
+  }
+
+  @override
+  void dispose() {
+    _rtSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {

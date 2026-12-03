@@ -5,10 +5,14 @@ import 'package:intl/intl.dart';
 import '../models/action_log_models.dart';
 import '../providers/action_log_providers.dart';
 import '../services/action_log_service.dart';
+import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 
-/// Экран аудита операций с лицевыми счетами и платёжными документами.
+/// Экран аудита операций с лицевыми счетами, платёжными документами, кассой,
+/// тарифами, льготами, субсидиями, доп. услугами и сведениями ГИС ПД.
 /// Доступен из Настройки → Платёжные документы → Аудит операций.
 class AuditFinanceScreen extends ConsumerStatefulWidget {
   final int? initialUserId;
@@ -19,16 +23,26 @@ class AuditFinanceScreen extends ConsumerStatefulWidget {
   ConsumerState<AuditFinanceScreen> createState() => _AuditFinanceScreenState();
 }
 
-class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
+class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
+    with RealtimeScreenMixin<AuditFinanceScreen> {
+  static const String _allFinanceEntityTypes =
+      'account,payment_document,cashier_operation,tariff,benefit,subsidy,'
+      'extra_service,extra_service_subscriber,gis_pd_penalty,gis_pd_debt,'
+      'gis_pd_energy,gis_pd_requisite,debt_notice,meter_reading';
+
   int? _selectedUserId;
-  String? _selectedCategory; // null = все, 'account', 'payment_document'
+  String? _selectedCategory; // null = все финансовые сущности
   String? _selectedActionType;
-  int _offset = 0;
+  String _selectedPeriod = 'all'; // all | today | 7d | 30d
   final int _pageSize = 50;
   List<ActionLogEntry> _allLogs = [];
+  bool _isInitialLoading = true;
+  String? _loadError;
   bool _hasMore = true;
   bool _isLoadingMore = false;
   bool _flushing = false;
+  int _loadRequestId = 0;
+  ProviderSubscription<int?>? _orgSub;
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
   Timer? _searchDebounce;
@@ -36,20 +50,43 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
 
   static const List<_FilterOption> _categoryOptions = [
     _FilterOption('Все', null),
-    _FilterOption('Лицевые счета', 'account'),
     _FilterOption('Платёжные документы', 'payment_document'),
+    _FilterOption('Кассовые операции', 'cashier_operation'),
+    _FilterOption('Лицевые счета', 'account'),
+    _FilterOption('Тарифы', 'tariff'),
+    _FilterOption('Льготы', 'benefit'),
+    _FilterOption('Субсидии', 'subsidy'),
+    _FilterOption('Доп. услуги', 'extra_service,extra_service_subscriber'),
+    _FilterOption(
+      'ГИС (пени и долги)',
+      'gis_pd_penalty,gis_pd_debt,gis_pd_energy,gis_pd_requisite',
+    ),
+    _FilterOption('Уведомления и счётчики', 'debt_notice,meter_reading'),
+  ];
+
+  static const List<_FilterOption> _periodOptions = [
+    _FilterOption('За всё время', 'all'),
+    _FilterOption('Сегодня', 'today'),
+    _FilterOption('7 дней', '7d'),
+    _FilterOption('30 дней', '30d'),
   ];
 
   static const List<_FilterOption> _actionOptions = [
     _FilterOption('Все', null),
-    _FilterOption('Создание', 'create'),
-    _FilterOption('Обновление', 'update'),
-    _FilterOption('Удаление', 'delete'),
     _FilterOption('Оплата', 'payment'),
     _FilterOption('Отмена', 'undo'),
+    _FilterOption('Восстановление', 'redo'),
     _FilterOption('Перерасчёт', 'recalc'),
     _FilterOption('Начисление', 'charge'),
     _FilterOption('Корректировка', 'correction'),
+    _FilterOption('Создание', 'create'),
+    _FilterOption('Обновление', 'update'),
+    _FilterOption('Удаление', 'delete'),
+    _FilterOption('Закрытие периода', 'period_close'),
+    _FilterOption('Отмена закрытия', 'period_close_undo'),
+    _FilterOption('Удаление периодов', 'period_delete'),
+    _FilterOption('Разбивка долга', 'debt_backfill'),
+    _FilterOption('Массовое удаление', 'delete_all'),
   ];
 
   @override
@@ -57,11 +94,46 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
     super.initState();
     _selectedUserId = widget.initialUserId;
     _scrollController.addListener(_onScroll);
+    _loadLogs();
     WidgetsBinding.instance.addPostFrameCallback((_) => _requestFlush());
+    _orgSub = ref.listenManual<int?>(
+      currentOrganizationProvider,
+      (prev, next) {
+        if (prev != next && mounted) {
+          ref.invalidate(actionLogUsersProvider);
+          _resetAndLoad();
+        }
+      },
+    );
+    subscribeRealtime(
+      const {
+        'cashier_operation',
+        'payment_document',
+        'tariff',
+        'benefit',
+        'subsidy',
+        'extra_service',
+        'extra_service_subscriber',
+        'gis_pd_penalty',
+        'gis_pd_debt',
+        'gis_pd_energy',
+        'gis_pd_requisite',
+        'debt_notice',
+        'meter_reading',
+        'account',
+        'system',
+      },
+      window: const Duration(milliseconds: 180),
+      onEvents: (_) {
+        ref.invalidate(actionLogUsersProvider);
+        _loadLogs(silent: true);
+      },
+    );
   }
 
   @override
   void dispose() {
+    _orgSub?.close();
     _scrollController.dispose();
     _searchController.dispose();
     _searchDebounce?.cancel();
@@ -77,6 +149,18 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
     }
   }
 
+  DateTime? _resolveDateFrom() {
+    final now = DateTime.now();
+    return switch (_selectedPeriod) {
+      'today' => DateTime(now.year, now.month, now.day),
+      '7d' => now.subtract(const Duration(days: 7)),
+      '30d' => now.subtract(const Duration(days: 30)),
+      _ => null,
+    };
+  }
+
+  String get _effectiveEntityType => _selectedCategory ?? _allFinanceEntityTypes;
+
   Future<void> _requestFlush() async {
     setState(() => _flushing = true);
     try {
@@ -88,49 +172,96 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
 
   void _resetAndLoad() {
     setState(() {
-      _offset = 0;
       _allLogs = [];
       _hasMore = true;
+      _loadError = null;
     });
-    ref.invalidate(actionLogListProvider(_currentFilter));
+    _loadLogs();
   }
 
-  ActionLogFilter get _currentFilter => ActionLogFilter(
-        limit: _pageSize,
-        offset: _offset,
+  Future<void> _loadLogs({bool silent = false}) async {
+    final reqId = ++_loadRequestId;
+    final savedScroll =
+        (silent && _scrollController.hasClients) ? _scrollController.offset : null;
+    final fetchLimit = silent
+        ? (_allLogs.length > _pageSize ? _allLogs.length : _pageSize)
+            .clamp(_pageSize, 500)
+        : _pageSize;
+
+    if (!silent) {
+      setState(() {
+        _isInitialLoading = true;
+        _loadError = null;
+      });
+    }
+
+    try {
+      final service = ref.read(actionLogServiceProvider);
+      final logs = await service.getActionLogs(
+        limit: fetchLimit,
+        offset: 0,
         userId: _selectedUserId,
-        entityType: _selectedCategory ?? 'account,payment_document',
+        entityType: _effectiveEntityType,
         actionType: _selectedActionType,
         search: _searchQuery.isEmpty ? null : _searchQuery,
+        dateFrom: _resolveDateFrom(),
       );
+      if (!mounted || reqId != _loadRequestId) return;
+      setState(() {
+        _allLogs = logs;
+        _hasMore = logs.length >= fetchLimit;
+        _isInitialLoading = false;
+        _loadError = null;
+      });
+      if (savedScroll != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_scrollController.hasClients) {
+            final maxExt = _scrollController.position.maxScrollExtent;
+            _scrollController.jumpTo(savedScroll.clamp(0.0, maxExt));
+          }
+        });
+      }
+    } catch (e) {
+      if (!mounted || reqId != _loadRequestId) return;
+      if (silent && _allLogs.isNotEmpty) return;
+      setState(() {
+        _loadError = ErrorMessageMapper.map(e);
+        _isInitialLoading = false;
+      });
+    }
+  }
 
   Future<void> _loadMore() async {
     if (_isLoadingMore || !_hasMore) return;
+    final reqId = _loadRequestId;
     setState(() => _isLoadingMore = true);
     try {
       final service = ref.read(actionLogServiceProvider);
+      final nextOffset = _allLogs.length;
       final newLogs = await service.getActionLogs(
         limit: _pageSize,
-        offset: _offset + _pageSize,
+        offset: nextOffset,
         userId: _selectedUserId,
-        entityType: _selectedCategory ?? 'account,payment_document',
+        entityType: _effectiveEntityType,
         actionType: _selectedActionType,
         search: _searchQuery.isEmpty ? null : _searchQuery,
+        dateFrom: _resolveDateFrom(),
       );
+      if (!mounted || reqId != _loadRequestId) return;
+      final existingIds = _allLogs.map((l) => l.id).toSet();
+      final deduped = newLogs.where((l) => !existingIds.contains(l.id)).toList();
       setState(() {
-        _offset += _pageSize;
-        _allLogs.addAll(newLogs);
+        _allLogs.addAll(deduped);
         _hasMore = newLogs.length >= _pageSize;
         _isLoadingMore = false;
       });
     } catch (_) {
-      setState(() => _isLoadingMore = false);
+      if (mounted) setState(() => _isLoadingMore = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final logsAsync = ref.watch(actionLogListProvider(_currentFilter));
     final usersAsync = ref.watch(actionLogUsersProvider);
 
     return Scaffold(
@@ -195,29 +326,21 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
               ),
               _buildFilterBar(usersAsync),
               Expanded(
-                child: logsAsync.when(
-                  skipLoadingOnReload: true,
-                  data: (firstPage) {
-                    if (_offset == 0 && _allLogs.isEmpty) {
-                      _allLogs = List.from(firstPage);
-                      _hasMore = firstPage.length >= _pageSize;
-                    }
-                    return _buildLogList();
-                  },
-                  loading: () =>
-                      const Center(child: CircularProgressIndicator()),
-                  error: (err, _) => IosEmptyState(
-                    icon: Icons.error_outline_rounded,
-                    iconColor: AppTheme.red(context),
-                    title: 'Ошибка загрузки',
-                    subtitle: '$err',
-                    action: FilledButton.icon(
-                      onPressed: _resetAndLoad,
-                      icon: const Icon(Icons.refresh_rounded, size: 18),
-                      label: const Text('Повторить'),
-                    ),
-                  ),
-                ),
+                child: _isInitialLoading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _loadError != null && _allLogs.isEmpty
+                        ? IosEmptyState(
+                            icon: Icons.error_outline_rounded,
+                            iconColor: AppTheme.red(context),
+                            title: 'Ошибка загрузки',
+                            subtitle: _loadError!,
+                            action: FilledButton.icon(
+                              onPressed: _resetAndLoad,
+                              icon: const Icon(Icons.refresh_rounded, size: 18),
+                              label: const Text('Повторить'),
+                            ),
+                          )
+                        : _buildLogList(),
               ),
             ],
           ),
@@ -232,6 +355,21 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Row(
         children: [
+          _buildDropdown<String>(
+            value: _selectedPeriod,
+            items: _periodOptions.map((o) {
+              return DropdownMenuItem<String>(
+                value: o.value ?? 'all',
+                child: Text(o.label, style: const TextStyle(fontSize: 13)),
+              );
+            }).toList(),
+            onChanged: (v) {
+              _selectedPeriod = v ?? 'all';
+              _resetAndLoad();
+            },
+            hint: 'Период',
+          ),
+          const SizedBox(width: 8),
           _buildDropdown<String?>(
             value: _selectedCategory,
             items: _categoryOptions.map((o) {
@@ -361,14 +499,30 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
     );
   }
 
+  (String, Color) _categoryBadge(String entityType) {
+    return switch (entityType) {
+      'payment_document' => ('Платёжный документ', AppTheme.systemPurple),
+      'cashier_operation' => ('Кассовая операция', AppTheme.green(context)),
+      'account' => ('Лицевой счёт', AppTheme.systemMint),
+      'tariff' => ('Тариф', AppTheme.systemIndigo),
+      'benefit' => ('Льгота', Colors.teal),
+      'subsidy' => ('Субсидия', AppTheme.orange(context)),
+      'extra_service' || 'extra_service_subscriber' => ('Доп. услуга', AppTheme.accent(context)),
+      'gis_pd_penalty' || 'gis_pd_debt' || 'gis_pd_energy' || 'gis_pd_requisite' =>
+        ('ГИС ПД', Colors.deepOrange),
+      'debt_notice' => ('Уведомление о долге', AppTheme.red(context)),
+      'meter_reading' => ('Счётчик', Colors.cyan),
+      _ => (entityType, Colors.blueGrey),
+    };
+  }
+
   Widget _buildLogTile(ActionLogEntry log) {
     final cs = Theme.of(context).colorScheme;
     final dateStr =
         DateFormat('dd.MM.yy HH:mm').format(log.timestamp.toLocal());
     final icon = _iconForAction(log.actionType);
     final iconColor = _colorForAction(log.actionType);
-    final isPd = log.entityType == 'payment_document';
-    final categoryColor = isPd ? AppTheme.systemPurple : AppTheme.systemMint;
+    final (categoryLabel, categoryColor) = _categoryBadge(log.entityType);
 
     final accountNumber = log.changes?['account_number']?.toString() ?? '';
     final periodDate = log.changes?['period_date']?.toString() ?? '';
@@ -395,7 +549,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen> {
                 Row(
                   children: [
                     IosStatusPill(
-                      label: isPd ? 'Платёжный документ' : 'Лицевой счёт',
+                      label: categoryLabel,
                       color: categoryColor,
                     ),
                     const Spacer(),

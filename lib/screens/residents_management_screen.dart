@@ -5,6 +5,7 @@ import '../models/permission_key.dart';
 import '../services/base_api_service.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/create_user_sheet.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/resident_form_sheet.dart';
@@ -19,7 +20,8 @@ class ResidentsManagementScreen extends ConsumerStatefulWidget {
 }
 
 class _ResidentsManagementScreenState
-    extends ConsumerState<ResidentsManagementScreen> {
+    extends ConsumerState<ResidentsManagementScreen>
+    with RealtimeScreenMixin<ResidentsManagementScreen> {
   List<Map<String, dynamic>> _residents = [];
   bool _isLoading = true;
   String? _error;
@@ -31,6 +33,10 @@ class _ResidentsManagementScreenState
   void initState() {
     super.initState();
     _load();
+    subscribeRealtime(
+      {'resident', 'resident_profile', 'payment_promise', 'account'},
+      onEvents: (_) => _load(silent: true),
+    );
   }
 
   @override
@@ -40,11 +46,13 @@ class _ResidentsManagementScreenState
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
     try {
       final dio = ref.read(dioProvider);
       final params = <String, dynamic>{'limit': 500};
@@ -54,14 +62,23 @@ class _ResidentsManagementScreenState
       if (_statusFilter != 'all') params['status'] = _statusFilter;
 
       final resp = await dio.get('/residents', queryParameters: params);
+      if (!mounted) return;
       if (resp.statusCode == 200) {
-        setState(() => _residents =
-            (resp.data as List).cast<Map<String, dynamic>>());
+        setState(() {
+          _residents = (resp.data as List).cast<Map<String, dynamic>>();
+          _error = null;
+          _isLoading = false;
+        });
       }
     } catch (e) {
-      setState(() => _error = formatRegisterError(e));
+      if (!mounted) return;
+      if (!silent || _residents.isEmpty) {
+        setState(() {
+          _error = formatRegisterError(e);
+          _isLoading = false;
+        });
+      }
     }
-    if (mounted) setState(() => _isLoading = false);
   }
 
   void _onSearchChanged() {

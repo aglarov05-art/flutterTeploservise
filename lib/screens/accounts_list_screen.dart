@@ -20,6 +20,8 @@ import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/network_errors.dart';
+import '../utils/realtime_list_patcher.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/bulk_fields_sheet.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/offline_guard.dart';
@@ -43,7 +45,8 @@ class AccountsListScreen extends ConsumerStatefulWidget {
   ConsumerState<AccountsListScreen> createState() => _AccountsListScreenState();
 }
 
-class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
+class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
+    with RealtimeScreenMixin<AccountsListScreen> {
   List<Map<String, dynamic>> _accounts = [];
   List<Map<String, dynamic>> _filteredAccounts = [];
   bool _isLoading = true;
@@ -97,8 +100,53 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
       (prev, next) {
         final act = next.value;
         if (act != null && !act.isSyncing && act.lastSentCount > 0 && mounted) {
-          _loadAccounts();
+          _loadAccounts(silent: true);
         }
+      },
+    );
+
+    subscribeRealtime(
+      const {'account', 'saved_location', 'gis_entrance', 'resident_profile'},
+      window: const Duration(milliseconds: 120),
+      onEvents: (events) {
+        if (events.any((e) => e.entityType == 'gis_entrance')) {
+          _loadEntrances();
+        }
+        // Патчим ВСЕ коалесированные account-события in-place без сброса скролла,
+        // поиска и выделенных чекбоксов (_selected).
+        final allPatchableAccounts = events.isNotEmpty &&
+            events.every((e) => e.entityType == 'account' && !e.isBulkReload);
+        if (allPatchableAccounts) {
+          var current = _accounts;
+          var allApplied = true;
+          for (final ev in events) {
+            final patched = RealtimeListPatcher.applyMaps(
+              current,
+              ev,
+              matchesFilter: widget.locationId == null
+                  ? null
+                  : (m) => m['location_id'] == widget.locationId,
+            );
+            if (patched == null) {
+              allApplied = false;
+              break;
+            }
+            current = patched;
+          }
+          if (allApplied) {
+            setState(() {
+              _accounts = current;
+              RealtimeListPatcher.pruneSelection<int, Map<String, dynamic>>(
+                _selected,
+                _accounts,
+                (a) => a['id'] as int?,
+              );
+            });
+            _filterAccounts();
+            return;
+          }
+        }
+        _loadAccounts(silent: true);
       },
     );
   }
@@ -130,8 +178,10 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen> {
     }
   }
 
-  Future<void> _loadAccounts() async {
-    setState(() { _isLoading = true; _error = null; });
+  Future<void> _loadAccounts({bool silent = false}) async {
+    if (!silent) {
+      setState(() { _isLoading = true; _error = null; });
+    }
     try {
       final dio = ref.read(dioProvider);
       final queryParams = <String, dynamic>{

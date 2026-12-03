@@ -20,6 +20,8 @@ class _FakeActionLogService extends Fake implements ActionLogService {
     String? entityType,
     String? actionType,
     String? search,
+    DateTime? dateFrom,
+    DateTime? dateTo,
   }) async {
     return [
       ActionLogEntry(

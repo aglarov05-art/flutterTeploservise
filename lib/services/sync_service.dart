@@ -32,7 +32,9 @@ class SyncService {
   final RealtimeService _realtimeService;
 
   bool _isSyncing = false;
-  static const String _cursorKey = 'global_sync_cursor';
+  /// Единый ключ курсора для WS и HTTP incremental sync (устраняет split-brain).
+  static const String cursorKey = 'global_sync_cursor';
+  static const String _cursorKey = cursorKey;
   
   StreamSubscription<bool>? _connectionSub;
   DateTime? _lastSyncTriggeredAt;
@@ -111,6 +113,7 @@ class SyncService {
         if (newCursor != null && newCursor > 0) {
           cursor = newCursor;
           await _syncRepo.updateSyncCursor(_cursorKey, newCursor);
+          _dataSyncService.syncCursorFromHttp(newCursor);
         }
       }
 
@@ -130,16 +133,18 @@ class SyncService {
   }
 
   /// Check if there's a gap between what WS reported and our local cursor.
-  /// If yes, trigger an incremental sync to fill the gap.
-  Future<void> checkAndFillGap(int? lastWSActionLogId) async {
-    if (lastWSActionLogId == null) return;
+  /// If yes, trigger an incremental sync to fill the gap and return `true`.
+  Future<bool> checkAndFillGap(int? lastWSActionLogId) async {
+    if (lastWSActionLogId == null) return false;
 
     final localCursor = await _syncRepo.getSyncCursor(_cursorKey);
     if (localCursor == null || lastWSActionLogId > localCursor) {
       final gap = (localCursor ?? 0) > 0 ? lastWSActionLogId - localCursor! : lastWSActionLogId;
       dev.log('⚠️ [SyncService] Gap detected! Local cursor=$localCursor, WS last=$lastWSActionLogId (gap=$gap actions)', name: 'SYNC');
       await incrementalSync();
+      return true;
     }
+    return false;
   }
 
   int? _parseInt(dynamic value) {

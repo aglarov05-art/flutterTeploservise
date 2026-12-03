@@ -81,6 +81,12 @@ class ActionLogEntry {
       case 'charge': return 'Начисление';
       case 'correction': return 'Корректировка';
       case 'period_close': return 'Закрытие периода';
+      case 'period_close_undo': return 'Отмена закрытия периода';
+      case 'period_delete': return 'Удаление периодов';
+      case 'debt_backfill': return 'Разбивка входящего долга';
+      case 'debt_backfill_undo': return 'Отмена разбивки долга';
+      case 'fix_declared_periods': return 'Пересчёт периодов оплаты';
+      case 'reload': return 'Массовое обновление';
       case 'delete_all': return 'Массовое удаление';
       default: return actionType;
     }
@@ -95,6 +101,18 @@ class ActionLogEntry {
       case 'user': return 'пользователя';
       case 'management_company': return 'управляющей компании';
       case 'payment_document': return 'платёжного документа';
+      case 'cashier_operation': return 'кассовой операции';
+      case 'tariff': return 'тарифа';
+      case 'benefit': return 'льготы';
+      case 'subsidy': return 'субсидии';
+      case 'extra_service': return 'доп. услуги';
+      case 'extra_service_subscriber': return 'подписки на доп. услугу';
+      case 'gis_pd_penalty': return 'пени / неустойки ГИС';
+      case 'gis_pd_debt': return 'долга ДПД ГИС';
+      case 'gis_pd_energy': return 'составляющей стоимости ГИС';
+      case 'gis_pd_requisite': return 'реквизита ПД ГИС';
+      case 'debt_notice': return 'уведомления о долге';
+      case 'meter_reading': return 'показания счётчика';
       case 'incident_photo': return 'фото инцидента';
       case 'saved_location_photo': return 'фото дома';
       case 'boiler_house_photo': return 'фото котельной';

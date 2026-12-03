@@ -4,8 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/gis_details_models.dart';
 import '../services/gis_details_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/live_conflict_guard.dart';
 import '../widgets/select_with_custom_input.dart';
 
 /// Расширенные сведения ГИС ЖКХ для одного объекта.
@@ -27,7 +30,8 @@ class GisParamsScreen extends ConsumerStatefulWidget {
   ConsumerState<GisParamsScreen> createState() => _GisParamsScreenState();
 }
 
-class _GisParamsScreenState extends ConsumerState<GisParamsScreen> {
+class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
+    with RealtimeScreenMixin<GisParamsScreen> {
   final Map<String, String> _values = {};
   Map<String, String> _initial = {};
 
@@ -39,6 +43,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen> {
   final Set<String> _expanded = {};
   final _scroll = ScrollController();
   final _searchCtrl = TextEditingController();
+  late final LiveConflictController _conflictCtrl;
 
   bool get _dirty {
     if (_values.length != _initial.length) return true;
@@ -51,21 +56,57 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen> {
   @override
   void initState() {
     super.initState();
+    _conflictCtrl = LiveConflictController(
+      entityType: 'gis_parameter',
+      entityId: widget.ownerId,
+      readCurrentValues: () => Map<String, dynamic>.from(_values),
+      onAcceptServerData: (_) => _load(silent: false),
+    );
     _load();
+    subscribeRealtime(
+      {'gis_parameter'},
+      onEvents: (events) {
+        final latest = events.last;
+        if (!_dirty) {
+          _load(silent: true);
+        } else {
+          _conflictCtrl.markDirty('params');
+          _conflictCtrl.handleRemoteEvent(
+            RealtimeDomainEvent(
+              entityType: 'gis_parameter',
+              action: RealtimeAction.update,
+              rawAction: 'update',
+              entityId: '${widget.ownerId}',
+              updatedAt: latest.updatedAt,
+              actorName: latest.actorName,
+              entityData: {'params': latest.updatedAt ?? DateTime.now().toIso8601String()},
+              receivedAt: latest.receivedAt,
+            ),
+          );
+        }
+      },
+      where: (e) =>
+          e.action == RealtimeAction.reload ||
+          e.parentId == widget.ownerId ||
+          e.locationId == widget.ownerId,
+    );
   }
 
   @override
   void dispose() {
+    _conflictCtrl.dispose();
     _scroll.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final service = ref.read(gisDetailsServiceProvider);
       final saved = await service.getParams(
@@ -81,6 +122,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen> {
         ..clear()
         ..addAll(loaded);
       _initial = Map.of(loaded);
+      _conflictCtrl.resetDirty(newBaseVersion: DateTime.now().toUtc().toIso8601String());
     } on DioException catch (e) {
       _error = _message(e);
     } catch (e) {
@@ -99,6 +141,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen> {
   }
 
   Future<void> _save() async {
+    if (!_conflictCtrl.canSave) return;
     setState(() => _saving = true);
     try {
       final result = await ref.read(gisDetailsServiceProvider).saveParams(
@@ -108,12 +151,14 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen> {
             params: _values.entries
                 .map((e) => GisParamValue(paramName: e.key, value: e.value))
                 .toList(),
+            ifUnmodifiedSince: _conflictCtrl.baseVersion,
           );
       if (!mounted) return;
       final applied = <String, String>{
         for (final e in result.params)
           if ((e.value ?? '').isNotEmpty) e.paramName: e.value!,
       };
+      _conflictCtrl.resetDirty(newBaseVersion: DateTime.now().toUtc().toIso8601String());
       setState(() {
         _values
           ..clear()
@@ -123,6 +168,10 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen> {
       });
       _showSaved(result.warnings);
     } on DioException catch (e) {
+      if (_conflictCtrl.handleHttpConflict(e)) {
+        if (mounted) setState(() => _saving = false);
+        return;
+      }
       if (mounted) {
         setState(() => _saving = false);
         _showError(_message(e));
@@ -278,7 +327,18 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen> {
                   return const Center(child: CircularProgressIndicator());
                 }
                 if (_error != null) return _buildError(_error!);
-                return _buildForm(group);
+                return Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                      child: LiveConflictBanner(
+                        controller: _conflictCtrl,
+                        entityLabel: 'Параметры ГИС',
+                      ),
+                    ),
+                    Expanded(child: _buildForm(group)),
+                  ],
+                );
               },
             ),
           ),

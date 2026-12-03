@@ -4,12 +4,26 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/organization_models.dart';
 import '../services/backup_service.dart';
+import '../services/data_sync_service.dart';
 import '../services/full_dump_service.dart';
+import '../services/realtime_event_bus.dart';
+import '../services/sync_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 
 final backupsProvider =
     FutureProvider.family<BackupList, int>((ref, orgId) async {
+  final bus = ref.read(realtimeEventBusProvider);
+  final sub = bus
+      .onEntitiesCoalesced({'backup'}, window: const Duration(milliseconds: 150))
+      .listen((events) {
+    final relevant = events.any((e) =>
+        e.action == RealtimeAction.reload ||
+        e.organizationId == null ||
+        e.organizationId == orgId);
+    if (relevant) ref.invalidateSelf();
+  });
+  ref.onDispose(sub.cancel);
   return ref.watch(backupServiceProvider).list(orgId);
 });
 
@@ -212,6 +226,10 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
     try {
       final result =
           await ref.read(backupServiceProvider).restore(_orgId, backup.backupId);
+      await ref
+          .read(dataSyncServiceProvider)
+          .performSystemReload(organizationId: _orgId);
+      ref.read(syncServiceProvider).incrementalSync();
       ref.invalidate(backupsProvider(_orgId));
       setState(() => _lastSafetyId = result.safetyBackupId);
       if (mounted) {
@@ -242,6 +260,10 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
     try {
       final result =
           await ref.read(backupServiceProvider).restore(_orgId, safetyId);
+      await ref
+          .read(dataSyncServiceProvider)
+          .performSystemReload(organizationId: _orgId);
+      ref.read(syncServiceProvider).incrementalSync();
       ref.invalidate(backupsProvider(_orgId));
       setState(() => _lastSafetyId = result.safetyBackupId);
       _toastSuccess('Возвращено состояние до откката: '

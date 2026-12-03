@@ -275,7 +275,8 @@ class OfflineResolver {
       if (!await _hasOrWarmed(store, OfflineCollections.extraService, 'tariffs')) {
         return null;
       }
-      return store.getRecords(OfflineCollections.extraService);
+      final rows = await store.getRecords(OfflineCollections.extraService);
+      return {'items': rows, 'total': rows.length};
     }
     if (path == '/payment-documents/reports/cashier-shift') {
       final dateKey = (query['shift_date'] ?? '').isNotEmpty
@@ -585,8 +586,13 @@ class OfflineResolver {
       await store.putRecords(OfflineCollections.orgRequisites, idRecords(data));
     } else if (path == '/tariffs' && data is List) {
       await store.replaceRecords(OfflineCollections.tariff, idRecords(data));
-    } else if (path == '/extra-services' && data is List) {
-      await store.replaceRecords(OfflineCollections.extraService, idRecords(data));
+    } else if (path == '/extra-services') {
+      final List<dynamic>? items = data is List
+          ? data
+          : (data is Map && data['items'] is List ? data['items'] as List : null);
+      if (items != null) {
+        await store.replaceRecords(OfflineCollections.extraService, idRecords(items));
+      }
     } else if (path == '/payment-documents' &&
         (query['period_date'] ?? '').isEmpty &&
         data is Map &&

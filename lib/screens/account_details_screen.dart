@@ -6,7 +6,9 @@ import '../models/gis_details_models.dart';
 import '../models/permission_key.dart';
 import '../services/gis_details_service.dart';
 import '../services/permission_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import 'announcement_editor_screen.dart';
 import 'gis_params_screen.dart';
@@ -53,11 +55,13 @@ const _socialTypes = <String, String>{
   'STATE_MUNICIPAL_FUND': 'Государственный/муниципальный фонд',
 };
 
-class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen> {
+class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
+    with RealtimeScreenMixin<AccountDetailsScreen> {
   List<GisRoom> _rooms = [];
   List<AccountBasis> _bases = [];
   bool _loading = true;
   String? _error;
+  bool _closedOnDelete = false;
 
   bool get _isNonLiving => widget.premisesType == 'Нежилое помещение';
 
@@ -65,13 +69,35 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen> {
   void initState() {
     super.initState();
     _load();
+    subscribeRealtime(
+      const {'gis_room', 'gis_account_basis', 'gis_parameter', 'account', 'resident_profile'},
+      where: (e) => e.isBulkReload || e.affectsId(widget.accountId) || e.parentId == widget.accountId,
+      onEvents: (events) {
+        final deleted = events.any(
+          (e) =>
+              e.entityType == 'account' &&
+              e.action == RealtimeAction.delete &&
+              e.affectsId(widget.accountId),
+        );
+        if (deleted) {
+          if (_closedOnDelete || !mounted) return;
+          _closedOnDelete = true;
+          _toast('Лицевой счёт удалён на другом устройстве', error: true);
+          if (Navigator.of(context).canPop()) Navigator.of(context).pop();
+          return;
+        }
+        _load(silent: true);
+      },
+    );
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final service = ref.read(gisDetailsServiceProvider);
       final results = await Future.wait([

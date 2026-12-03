@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'secure_storage_service.dart';
-import 'event_service.dart';
+import 'realtime_event_bus.dart';
 import 'device_id_service.dart';
 import 'server_manager.dart';
 import 'server_reachability_service.dart';
@@ -34,7 +34,7 @@ final dioProvider = Provider<Dio>((ref) {
   );
 
   final storageService = ref.watch(secureStorageServiceProvider);
-  final eventService = ref.watch(eventServiceProvider);
+  final eventBus = ref.watch(realtimeEventBusProvider);
   final deviceIdService = ref.watch(deviceIdServiceProvider);
   // read, а не watch: Dio не должен пересоздаваться при каждой смене
   // доступности сервера — нужен только канал для отчёта.
@@ -49,7 +49,7 @@ final dioProvider = Provider<Dio>((ref) {
   dio.interceptors.add(
     AuthInterceptor(
       storageService,
-      eventService,
+      eventBus,
       deviceIdService,
       onTokensRefreshed: (access, refresh) => offlineVault.updateTokens(
         accessToken: access,
@@ -129,7 +129,7 @@ enum _RefreshResult {
 
 class AuthInterceptor extends Interceptor {
   final SecureStorageService _storageService;
-  final EventService _eventService;
+  final RealtimeEventBus _eventBus;
   final DeviceIdService _deviceIdService;
   final Dio? _refreshDio;
   final Dio? _retryDio;
@@ -141,7 +141,7 @@ class AuthInterceptor extends Interceptor {
 
   AuthInterceptor(
     this._storageService,
-    this._eventService,
+    this._eventBus,
     this._deviceIdService, {
     Dio? refreshDio,
     Dio? retryDio,
@@ -191,7 +191,7 @@ class AuthInterceptor extends Interceptor {
         logDebug(
           '🔐 [AuthInterceptor] 403 ${detail['detail']} — refreshing permissions',
         );
-        _eventService.fire(AppEvent.permissionsStale);
+        _eventBus.fireAppEvent(AppEvent.permissionsStale);
       }
       return handler.next(err);
     }
@@ -206,7 +206,7 @@ class AuthInterceptor extends Interceptor {
       // Don't refresh for the refresh endpoint itself (avoid infinite loop)
       if (err.requestOptions.path == AppConstants.refresh) {
         await _storageService.clearAuthData();
-        _eventService.fire(AppEvent.logout);
+        _eventBus.fireAppEvent(AppEvent.logout);
         return handler.next(err);
       }
 
@@ -274,7 +274,7 @@ class AuthInterceptor extends Interceptor {
       } else {
         // Подтверждённый 401 от сервера на refresh — сессия действительно отозвана.
         await _storageService.clearAuthData();
-        _eventService.fire(AppEvent.logout);
+        _eventBus.fireAppEvent(AppEvent.logout);
         return handler.next(err);
       }
     }

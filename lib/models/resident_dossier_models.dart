@@ -144,6 +144,7 @@ class ResidentDossierProfile {
   final String reviewStatus;
   final String? adminComment;
   final String? reviewedAt;
+  final String? updatedAt;
   final String? updatedByResidentAt;
   final String? updatedByStaffAt;
 
@@ -182,6 +183,7 @@ class ResidentDossierProfile {
     this.reviewStatus = 'draft',
     this.adminComment,
     this.reviewedAt,
+    this.updatedAt,
     this.updatedByResidentAt,
     this.updatedByStaffAt,
   });
@@ -222,6 +224,9 @@ class ResidentDossierProfile {
         reviewStatus: '${j['review_status'] ?? 'draft'}',
         adminComment: j['admin_comment'] as String?,
         reviewedAt: j['reviewed_at'] as String?,
+        updatedAt: j['updated_at'] as String? ??
+            j['updated_by_staff_at'] as String? ??
+            j['updated_by_resident_at'] as String?,
         updatedByResidentAt: j['updated_by_resident_at'] as String?,
         updatedByStaffAt: j['updated_by_staff_at'] as String?,
       );

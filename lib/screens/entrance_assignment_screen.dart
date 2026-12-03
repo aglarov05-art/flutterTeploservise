@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/gis_details_models.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 
 /// Распределение помещений дома по подъездам.
@@ -56,7 +57,8 @@ class _Row {
 }
 
 class _EntranceAssignmentScreenState
-    extends ConsumerState<EntranceAssignmentScreen> {
+    extends ConsumerState<EntranceAssignmentScreen>
+    with RealtimeScreenMixin<EntranceAssignmentScreen> {
   late List<_Row> _rows;
 
   /// Квартир в доме — для кнопки «Разбить поровну».
@@ -92,6 +94,11 @@ class _EntranceAssignmentScreenState
         .map((n) => _Row(n))
         .toList();
     _loadPlaced();
+    subscribeRealtime(
+      const {'account', 'gis_entrance'},
+      where: (e) => e.isBulkReload || e.locationId == widget.locationId,
+      onEvents: (_) => _loadPlaced(),
+    );
   }
 
   /// Количество размещённых помещений — с сервера.

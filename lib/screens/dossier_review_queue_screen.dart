@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/resident_dossier_models.dart';
 import '../services/resident_dossier_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import 'resident_dossier_screen.dart';
 
@@ -17,7 +18,8 @@ class DossierReviewQueueScreen extends ConsumerStatefulWidget {
 }
 
 class _DossierReviewQueueScreenState
-    extends ConsumerState<DossierReviewQueueScreen> {
+    extends ConsumerState<DossierReviewQueueScreen>
+    with RealtimeScreenMixin<DossierReviewQueueScreen> {
   String _status = 'pending';
   final _searchCtrl = TextEditingController();
   DossierQueuePage? _page;
@@ -28,6 +30,10 @@ class _DossierReviewQueueScreenState
   void initState() {
     super.initState();
     _load();
+    subscribeRealtime(
+      {'resident_profile', 'resident_document', 'resident', 'account'},
+      onEvents: (_) => _load(silent: true),
+    );
   }
 
   @override
@@ -36,11 +42,13 @@ class _DossierReviewQueueScreenState
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final page = await ref.read(residentDossierServiceProvider).getQueue(
             status: _status,
@@ -49,14 +57,17 @@ class _DossierReviewQueueScreenState
       if (!mounted) return;
       setState(() {
         _page = page;
+        _error = null;
         _loading = false;
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _error = '$e';
-        _loading = false;
-      });
+      if (!silent || _page == null) {
+        setState(() {
+          _error = '$e';
+          _loading = false;
+        });
+      }
     }
   }
 

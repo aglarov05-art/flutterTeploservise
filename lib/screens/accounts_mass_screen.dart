@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -11,6 +13,8 @@ import '../services/file_export_helper.dart';
 import '../services/permission_service.dart';
 import '../utils/address_search_helper.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_list_patcher.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/upload_file.dart';
 import '../widgets/copyable_reasons.dart';
@@ -51,7 +55,8 @@ class AccountsMassScreen extends ConsumerStatefulWidget {
       _AccountsMassScreenState();
 }
 
-class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
+class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
+    with RealtimeScreenMixin<AccountsMassScreen> {
   final _numberTemplate = TextEditingController(text: '{house}-{apt}');
   // Заполнен по умолчанию: без идентификатора ЖКУ счёт не попадёт
   // в выгрузку ГИС — портал сопоставляет записи именно по нему.
@@ -98,40 +103,106 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
   /// они занимают. Отсюда «номер уже занят» при пустых домах котельных.
   int _orphanAccounts = 0;
   bool _clearOrphans = false;
+  final Set<int> _recentlyChangedHouseIds = <int>{};
+  Timer? _highlightClearTimer;
 
   @override
   void initState() {
     super.initState();
     _load();
+    subscribeRealtime(
+      const {'account', 'saved_location', 'boiler_house'},
+      window: const Duration(milliseconds: 250),
+      onEvents: (events) {
+        if (_busy) return;
+        final hintedIds = <int>{};
+        for (final e in events) {
+          if (e.locationId != null) hintedIds.add(e.locationId!);
+          final eid = e.entityId is int
+              ? e.entityId as int
+              : int.tryParse('${e.entityId}');
+          if (e.entityType == 'saved_location' && eid != null) {
+            hintedIds.add(eid);
+          }
+          if (e.parentId != null && e.entityType == 'account') {
+            hintedIds.add(e.parentId!);
+          }
+        }
+        _load(silent: true, changedHintIds: hintedIds);
+      },
+    );
   }
 
   @override
   void dispose() {
+    _highlightClearTimer?.cancel();
     for (final c in [_numberTemplate, _jkuTemplate, _search]) {
       c.dispose();
     }
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _loadError = null;
-    });
+  Future<void> _load({
+    bool silent = false,
+    Set<int> changedHintIds = const {},
+  }) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _loadError = null;
+      });
+    }
+    final prevById = {for (final h in _houses) h.id: h};
     try {
       final info = await ref.read(accountsBulkServiceProvider).houses();
+      if (!mounted) return;
       final houses = info.houses;
+      final changed = <int>{};
+      if (silent && prevById.isNotEmpty) {
+        for (final h in houses) {
+          final old = prevById[h.id];
+          if (old == null ||
+              old.accountsCount != h.accountsCount ||
+              old.apartments != h.apartments ||
+              old.name != h.name ||
+              changedHintIds.contains(h.id)) {
+            changed.add(h.id);
+          }
+        }
+      }
       setState(() {
         _houses = houses;
         _orphanAccounts = info.orphanAccounts;
-        // По умолчанию отмечается то, что нужно создавать: дом без
-        // счетов и с заполненным числом квартир. Это и есть просьба
-        // «снять галочку с домов, где счета уже созданы». В режиме
-        // очистки не отмечается ничего — см. _applyDefaultSelection.
-        _applyDefaultSelection();
+        if (!silent) {
+          // По умолчанию отмечается то, что нужно создавать: дом без
+          // счетов и с заполненным числом квартир. В режиме очистки не
+          // отмечается ничего — см. _applyDefaultSelection.
+          _applyDefaultSelection();
+        } else {
+          // Тихое WS-обновление: сохраняем пользовательские галочки,
+          // убираем только удалённые или ставшие недоступными дома.
+          RealtimeListPatcher.pruneSelection<int, BulkHouse>(
+            _selected,
+            _houses.where(_selectable).toList(),
+            (h) => h.id,
+          );
+          if (changed.isNotEmpty) {
+            _recentlyChangedHouseIds.addAll(changed);
+          }
+        }
         _loading = false;
       });
+      if (changed.isNotEmpty) {
+        _highlightClearTimer?.cancel();
+        _highlightClearTimer = Timer(const Duration(seconds: 6), () {
+          if (mounted && _recentlyChangedHouseIds.isNotEmpty) {
+            setState(() => _recentlyChangedHouseIds.clear());
+          }
+        });
+      }
     } catch (e) {
+      if (!mounted) return;
+      if (silent && _houses.isNotEmpty) return;
       setState(() {
         _loadError = _errorText(e);
         _loading = false;
@@ -1112,43 +1183,79 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen> {
             if (house.hasAccounts) 'счетов ${house.accountsCount}',
           ].join(' • ');
 
-    return SwitchListTile.adaptive(
-      dense: true,
-      controlAffinity: ListTileControlAffinity.leading,
-      value: _selected.contains(house.id),
-      // Отметить нельзя то, с чем в этом режиме делать нечего: дом без
-      // количества квартир при создании, дом без счетов при очистке.
-      onChanged: ok ? (value) => _toggleHouse(house, value) : null,
-      title: Text(house.name, style: const TextStyle(fontSize: 13)),
-      subtitle: Text(
-        subtitle,
-        style: TextStyle(
-          fontSize: 11,
-          color: ok
-              ? (clearing ? AppTheme.red(context) : cs.onSurface.withAlpha(140))
-              : cs.onSurface.withAlpha(90),
-        ),
-      ),
-      secondary: clearing
-          ? (house.hasAccounts
-              ? Chip(
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  backgroundColor: AppTheme.red(context).withAlpha(28),
-                  label: Text('−${house.accountsCount}',
-                      style: const TextStyle(fontSize: 11)),
-                )
-              : null)
-          : house.plannedCount > 0
-          ? Chip(
-              visualDensity: VisualDensity.compact,
-              padding: EdgeInsets.zero,
-              label: Text('+${house.plannedCount}',
-                  style: const TextStyle(fontSize: 11)),
+    final isRemoteChanged = _recentlyChangedHouseIds.contains(house.id);
+    final highlightColor = AppTheme.orange(context);
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 300),
+      decoration: isRemoteChanged
+          ? BoxDecoration(
+              color: highlightColor.withAlpha(28),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: highlightColor.withAlpha(110), width: 1),
             )
-          : (house.hasAccounts
-              ? Icon(Icons.check_circle, size: 18, color: AppTheme.green(context))
-              : null),
+          : null,
+      child: SwitchListTile.adaptive(
+        dense: true,
+        controlAffinity: ListTileControlAffinity.leading,
+        value: _selected.contains(house.id),
+        // Отметить нельзя то, с чем в этом режиме делать нечего: дом без
+        // количества квартир при создании, дом без счетов при очистке.
+        onChanged: ok ? (value) => _toggleHouse(house, value) : null,
+        title: Row(
+          children: [
+            Expanded(
+              child: Text(house.name, style: const TextStyle(fontSize: 13)),
+            ),
+            if (isRemoteChanged)
+              Container(
+                margin: const EdgeInsets.only(left: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: highlightColor.withAlpha(38),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  'Изменён',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: highlightColor,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        subtitle: Text(
+          subtitle,
+          style: TextStyle(
+            fontSize: 11,
+            color: ok
+                ? (clearing ? AppTheme.red(context) : cs.onSurface.withAlpha(140))
+                : cs.onSurface.withAlpha(90),
+          ),
+        ),
+        secondary: clearing
+            ? (house.hasAccounts
+                ? Chip(
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    backgroundColor: AppTheme.red(context).withAlpha(28),
+                    label: Text('−${house.accountsCount}',
+                        style: const TextStyle(fontSize: 11)),
+                  )
+                : null)
+            : house.plannedCount > 0
+            ? Chip(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                label: Text('+${house.plannedCount}',
+                    style: const TextStyle(fontSize: 11)),
+              )
+            : (house.hasAccounts
+                ? Icon(Icons.check_circle, size: 18, color: AppTheme.green(context))
+                : null),
+      ),
     );
   }
 

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/accounts_bulk_service.dart';
 import 'package:teploservice_flutter/services/boiler_house_service.dart';
@@ -14,6 +15,9 @@ import 'package:teploservice_flutter/services/incident_report_service.dart';
 import 'package:teploservice_flutter/utils/upload_file.dart';
 
 class _FakeSyncRepository implements SyncRepository {
+  @override
+  Future<void> upsertBoilerPhotos(int boilerHouseId, List<PhotoInfo> photos) async {}
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

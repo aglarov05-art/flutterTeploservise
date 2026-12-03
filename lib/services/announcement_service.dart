@@ -40,9 +40,16 @@ class AnnouncementService {
 
   Future<StaffAnnouncementItem> updateAnnouncement(
     int id,
-    Map<String, dynamic> payload,
-  ) async {
-    final resp = await _dio.put('/announcements/$id', data: payload);
+    Map<String, dynamic> payload, {
+    String? ifUnmodifiedSince,
+  }) async {
+    final resp = await _dio.put(
+      '/announcements/$id',
+      data: payload,
+      options: (ifUnmodifiedSince != null && ifUnmodifiedSince.isNotEmpty)
+          ? Options(headers: {'If-Unmodified-Since': ifUnmodifiedSince})
+          : null,
+    );
     return StaffAnnouncementItem.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
     );

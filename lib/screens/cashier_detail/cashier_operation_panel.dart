@@ -33,7 +33,9 @@ class CashierOperationPanel extends ConsumerStatefulWidget {
   final bool canCreate;
   final bool canUpdate;
   final bool inBottomSheet;
+  final bool isDocumentDeleted;
   final VoidCallback onOperationSuccess;
+  final VoidCallback? onConflictReload;
   final void Function({String? txGroupId, int? operationId})? onOpenReceipt;
 
   const CashierOperationPanel({
@@ -45,7 +47,9 @@ class CashierOperationPanel extends ConsumerStatefulWidget {
     required this.canCreate,
     required this.canUpdate,
     this.inBottomSheet = false,
+    this.isDocumentDeleted = false,
     required this.onOperationSuccess,
+    this.onConflictReload,
     this.onOpenReceipt,
   });
 
@@ -104,8 +108,10 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   @override
   void didUpdateWidget(covariant CashierOperationPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.details.services.length != oldWidget.details.services.length ||
-        widget.details.id != oldWidget.details.id) {
+    final docSwitched = widget.details.id != oldWidget.details.id;
+    final servicesChanged =
+        widget.details.services.length != oldWidget.details.services.length;
+    if (servicesChanged || docSwitched) {
       _syncManualControllers();
       if (!widget.details.services.any((s) => s.key == _selectedService)) {
         _selectedService = _resolveInitialService(widget.selectedServiceKey);
@@ -120,6 +126,27 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       }
       _syncCorrectFieldValue();
       _schedulePreview(immediate: true);
+      return;
+    }
+
+    // Бесшовный пересчёт превью «Было → Стало» при изменении баланса на соседней кассе.
+    final balanceOrVersionChanged = docSwitched ||
+        servicesChanged ||
+        widget.details.updatedAt != oldWidget.details.updatedAt ||
+        (widget.details.totals.debtEnd - oldWidget.details.totals.debtEnd).abs() > 0.004 ||
+        (widget.details.totals.paid - oldWidget.details.totals.paid).abs() > 0.004 ||
+        (widget.details.totals.charged - oldWidget.details.totals.charged).abs() > 0.004 ||
+        (widget.details.totals.recalc - oldWidget.details.totals.recalc).abs() > 0.004 ||
+        widget.details.undoAvailable != oldWidget.details.undoAvailable ||
+        widget.details.redoAvailable != oldWidget.details.redoAvailable;
+
+    if (balanceOrVersionChanged && !widget.isDocumentDeleted) {
+      if (_mode != CashierPanelMode.correct) {
+        _syncCorrectFieldValue();
+      }
+      if (_buildPreviewBody() != null) {
+        _schedulePreview(immediate: true);
+      }
     }
   }
 
@@ -370,6 +397,14 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       }
     }
 
+    if (widget.isDocumentDeleted) {
+      setState(() {
+        _validationError = 'Документ удалён на другом устройстве — кассовые операции заблокированы';
+      });
+      return;
+    }
+
+    final ifUnmodifiedSince = widget.details.updatedAt;
     setState(() {
       _busy = true;
       _busyUndoRedoAction = _mode == CashierPanelMode.undoRedo
@@ -423,7 +458,11 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             title: 'Оплата · ${formatLegacyCompactRub(amt)} · л/с ${widget.details.accountNumber ?? docId}',
             amount: amt,
             payload: payload,
-            onlineCall: () => svc.payAuto(docId, payload),
+            onlineCall: () => svc.payAuto(
+              docId,
+              payload,
+              ifUnmodifiedSince: ifUnmodifiedSince,
+            ),
           );
           receiptTxGroupId = res?['tx_group_id']?.toString();
           successMsg = res == null
@@ -456,7 +495,11 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             title: 'Оплата ($svcLabel) · ${formatLegacyCompactRub(amt)} · л/с ${widget.details.accountNumber ?? docId}',
             amount: amt,
             payload: payload,
-            onlineCall: () => svc.pay(docId, payload),
+            onlineCall: () => svc.pay(
+              docId,
+              payload,
+              ifUnmodifiedSince: ifUnmodifiedSince,
+            ),
           );
           receiptTxGroupId = res?['tx_group_id']?.toString();
           successMsg = res == null
@@ -500,7 +543,11 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             title: 'Оплата (вручную) · ${formatLegacyCompactRub(total)} · л/с ${widget.details.accountNumber ?? docId}',
             amount: total,
             payload: payload,
-            onlineCall: () => svc.pay(docId, payload),
+            onlineCall: () => svc.pay(
+              docId,
+              payload,
+              ifUnmodifiedSince: ifUnmodifiedSince,
+            ),
           );
           receiptTxGroupId = res?['tx_group_id']?.toString();
           successMsg = res == null
@@ -536,7 +583,11 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           title: 'Перерасчёт ($svcLabel) · ${formatRub(signed, showSign: true)}',
           amount: signed,
           payload: payload,
-          onlineCall: () => svc.recalc(docId, payload),
+          onlineCall: () => svc.recalc(
+            docId,
+            payload,
+            ifUnmodifiedSince: ifUnmodifiedSince,
+          ),
         );
         successMsg = res == null
             ? 'Перерасчёт сохранён в офлайн-очередь'
@@ -567,7 +618,11 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           title: 'Начисление ($svcLabel) · +${formatRub(amt)}',
           amount: amt,
           payload: payload,
-          onlineCall: () => svc.charge(docId, payload),
+          onlineCall: () => svc.charge(
+            docId,
+            payload,
+            ifUnmodifiedSince: ifUnmodifiedSince,
+          ),
         );
         successMsg = res == null
             ? 'Начисление сохранено в офлайн-очередь'
@@ -591,7 +646,11 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           title: 'Корректировка ($svcLabel) · ${formatRub(val)}',
           amount: val,
           payload: payload,
-          onlineCall: () => svc.correct(docId, payload),
+          onlineCall: () => svc.correct(
+            docId,
+            payload,
+            ifUnmodifiedSince: ifUnmodifiedSince,
+          ),
         );
         successMsg = res == null
             ? 'Корректировка сохранена в офлайн-очередь'
@@ -600,10 +659,10 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         final action = overrideUndoRedo ??
             (widget.details.undoAvailable ? 'undo' : 'redo');
         if (action == 'undo') {
-          await svc.undo(docId);
+          await svc.undo(docId, ifUnmodifiedSince: ifUnmodifiedSince);
           successMsg = 'Последняя операция отменена';
         } else {
-          await svc.redo(docId);
+          await svc.redo(docId, ifUnmodifiedSince: ifUnmodifiedSince);
           successMsg = 'Отменённая операция восстановлена';
         }
       }
@@ -634,6 +693,20 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
               : null,
         ),
       );
+    } on DioException catch (e) {
+      if (!mounted) return;
+      if (e.response?.statusCode == 409) {
+        setState(() {
+          _preview = null;
+          _previewError = null;
+          _validationError =
+              'Документ только что изменил другой кассир — балансы обновлены. '
+              'Проверьте предпросмотр «Было → Стало» и подтвердите операцию повторно.';
+        });
+        (widget.onConflictReload ?? widget.onOperationSuccess)();
+      } else {
+        setState(() => _validationError = ErrorMessageMapper.map(e));
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() => _validationError = ErrorMessageMapper.map(e));
@@ -726,6 +799,34 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (widget.isDocumentDeleted) ...[
+            Container(
+              key: const Key('cashier_doc_deleted_banner'),
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: red.withAlpha(26),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: red.withAlpha(140)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.delete_forever_rounded, size: 18, color: red),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Документ удалён на другом устройстве — кассовые операции заблокированы.',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: red,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           Row(
             children: [
               IosSquircleIcon(
@@ -743,7 +844,9 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
               if (widget.onOpenReceipt != null)
                 TextButton.icon(
                   key: const Key('cashier_panel_receipt_btn'),
-                  onPressed: _busy ? null : () => widget.onOpenReceipt!(),
+                  onPressed: (_busy || widget.isDocumentDeleted)
+                      ? null
+                      : () => widget.onOpenReceipt!(),
                   icon: const Icon(Icons.receipt_rounded, size: 17),
                   label: const Text('Чек'),
                 ),
@@ -764,7 +867,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                       selected: _mode == m,
                       avatar: Icon(ic, size: 15),
                       label: Text(lbl, style: const TextStyle(fontSize: 12)),
-                      onSelected: _busy
+                      onSelected: (_busy || widget.isDocumentDeleted)
                           ? null
                           : (_) {
                               setState(() {
@@ -868,7 +971,9 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             const SizedBox(height: 12),
             FilledButton.icon(
               key: const Key('cashier_sheet_submit_btn'),
-              onPressed: (_busy || (_preview != null && !_preview!.canApply))
+              onPressed: (_busy ||
+                      widget.isDocumentDeleted ||
+                      (_preview != null && !_preview!.canApply))
                   ? null
                   : () => _submit(),
               style: FilledButton.styleFrom(
@@ -1259,8 +1364,8 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     Color accent,
     bool isOffline,
   ) {
-    final canUndo = widget.details.undoAvailable && !isOffline;
-    final canRedo = widget.details.redoAvailable && !isOffline;
+    final canUndo = widget.details.undoAvailable && !isOffline && !widget.isDocumentDeleted;
+    final canRedo = widget.details.redoAvailable && !isOffline && !widget.isDocumentDeleted;
     final activeTarget =
         (_undoRedoTarget == 'redo' && widget.details.redoAvailable) ||
                 !widget.details.undoAvailable && widget.details.redoAvailable

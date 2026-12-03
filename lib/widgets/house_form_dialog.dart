@@ -10,11 +10,13 @@ import '../models/location_models.dart';
 import '../models/user_role.dart';
 import '../services/gis_details_service.dart';
 import '../services/location_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../services/user_service.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_validators.dart';
 import '../utils/gis_dictionaries.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../providers/offline_edit_permission.dart';
 import '../screens/gis_params_screen.dart';
 import '../screens/house_structure_screen.dart';
@@ -25,6 +27,7 @@ import 'house_works_screen.dart';
 import 'house_work_plans_screen.dart';
 import 'house_work_reports_screen.dart';
 import 'ios_ui.dart';
+import 'live_conflict_guard.dart';
 import '../repositories/sync_repository.dart';
 import '../providers/connectivity_provider.dart';
 import '../utils/offline_write.dart';
@@ -45,8 +48,11 @@ class HouseFormDialog extends ConsumerStatefulWidget {
   ConsumerState<HouseFormDialog> createState() => _HouseFormDialogState();
 }
 
-class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
+class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
+    with RealtimeScreenMixin<HouseFormDialog> {
   final _formKey = GlobalKey<FormState>();
+  LiveConflictController? _conflictCtrl;
+  Map<String, dynamic> _baselineValues = const {};
   /// Снимок полей на момент открытия — см. `_snapshot`.
   String _initialSnapshot = '';
   /// Реактивный флаг наличия несохранённых правок — обновляет шапку без
@@ -195,6 +201,15 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
     _initialSnapshot = _snapshot();
     _lastHasGisIssues = _computeHasGisIssues();
     if (initial != null) {
+      _baselineValues = _readCurrentValuesRaw();
+      _conflictCtrl = LiveConflictController(
+        entityType: 'saved_location',
+        entityId: initial.id,
+        initialVersion: initial.updatedAt,
+        readCurrentValues: _readCurrentAndSyncDirty,
+        onSilentPatchCleanField: _applySilentPatchField,
+        onAcceptServerData: _applyFullServerData,
+      )..attach(ref.read(realtimeEventBusProvider));
       _loadDocuments(initial.id);
       _loadComputed(initial.id);
       // ref.read в initState допустим: провайдер здесь только читается.
@@ -203,7 +218,199 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           .getHouseSummary(initial.id)
           .then<GisHouseSummary?>((value) => value)
           .catchError((_) => null);
+      subscribeRealtime(
+        {'house_document'},
+        onEvents: (_) => _loadDocuments(initial.id),
+        where: (e) =>
+            e.action == RealtimeAction.reload ||
+            e.locationId == initial.id ||
+            e.parentId == initial.id,
+      );
+      subscribeRealtime(
+        {'gis_entrance', 'gis_lift', 'gis_parameter'},
+        onEvents: (_) {
+          _reloadGisSummary();
+          _loadComputed(initial.id);
+        },
+        where: (e) =>
+            e.action == RealtimeAction.reload ||
+            e.locationId == initial.id ||
+            e.parentId == initial.id,
+      );
     }
+  }
+
+  Map<String, dynamic> _readCurrentValuesRaw() => {
+        'name': _nameController.text,
+        'floors': int.tryParse(_floorsController.text),
+        'residents_count': int.tryParse(_residentsController.text),
+        'total_area': parseGisDecimal(_areaController.text),
+        'year_built': int.tryParse(_yearController.text),
+        'rooms': int.tryParse(_roomsController.text),
+        'latitude': double.tryParse(_latController.text),
+        'longitude': double.tryParse(_lngController.text),
+        'fias_house_guid': _textOrNull(_fiasHouseController),
+        'fias_ao_guid': _textOrNull(_fiasAOController),
+        'cadastral_number': _textOrNull(_cadastralController),
+        'commissioning_date': _textOrNull(_commissioningDateController),
+        'entrances_count': int.tryParse(_entrancesController.text),
+        'nonliving_count': int.tryParse(_nonlivingCountController.text),
+        'nonliving_area': double.tryParse(_nonlivingAreaController.text.replaceAll(',', '.')),
+        'gis_oktmo': _textOrNull(_gisOktmoController),
+        'gis_state': _textOrNull(_gisStateController),
+        'gis_lifecycle_stage': _textOrNull(_gisLifecycleController),
+        'underground_floors': int.tryParse(_gisUndergroundController.text),
+        'gis_timezone': _textOrNull(_gisTimezoneController),
+        'gis_hostel_type': _textOrNull(_gisHostelTypeController),
+        'gis_cultural_heritage': _gisCulturalHeritage,
+        'gis_federal_property': _gisFederalProperty,
+        'gis_municipal_property': _gisMunicipalProperty,
+        'gis_status': _gisStatus,
+        'stove_type': _stoveType,
+        'housing_type': _housingType,
+        'provides_heating': _providesHeating,
+        'provides_hot_water': _providesHotWater,
+        'management_company_id': _selectedManagementCompanyId,
+      };
+
+  static bool _valsEq(dynamic a, dynamic b) {
+    if (a == b) return true;
+    if (a == null || b == null) return false;
+    return a.toString().trim() == b.toString().trim();
+  }
+
+  Map<String, dynamic> _readCurrentAndSyncDirty() {
+    final current = _readCurrentValuesRaw();
+    final ctrl = _conflictCtrl;
+    if (ctrl != null) {
+      for (final entry in current.entries) {
+        if (!_valsEq(entry.value, _baselineValues[entry.key])) {
+          ctrl.markDirty(entry.key);
+        }
+      }
+    }
+    return current;
+  }
+
+  void _applySilentPatchField(String key, dynamic val) {
+    if (!mounted) return;
+    final wasCleanForm = !_isDirty;
+    void setText(TextEditingController c, dynamic v) {
+      c.text = v == null ? '' : v.toString();
+    }
+    setState(() {
+      switch (key) {
+        case 'name':
+          setText(_nameController, val);
+          break;
+        case 'floors':
+          setText(_floorsController, val);
+          break;
+        case 'residents_count':
+          setText(_residentsController, val);
+          break;
+        case 'total_area':
+          setText(_areaController, val);
+          break;
+        case 'year_built':
+          setText(_yearController, val);
+          break;
+        case 'rooms':
+          setText(_roomsController, val);
+          break;
+        case 'latitude':
+          final d = val is num ? val.toDouble() : double.tryParse('${val ?? ''}');
+          if (d != null) _latController.text = d.toStringAsFixed(12);
+          break;
+        case 'longitude':
+          final d = val is num ? val.toDouble() : double.tryParse('${val ?? ''}');
+          if (d != null) _lngController.text = d.toStringAsFixed(12);
+          break;
+        case 'fias_house_guid':
+          setText(_fiasHouseController, val);
+          break;
+        case 'fias_ao_guid':
+          setText(_fiasAOController, val);
+          break;
+        case 'cadastral_number':
+          setText(_cadastralController, val);
+          break;
+        case 'commissioning_date':
+          setText(_commissioningDateController, val);
+          break;
+        case 'entrances_count':
+          setText(_entrancesController, val);
+          break;
+        case 'nonliving_count':
+          setText(_nonlivingCountController, val);
+          break;
+        case 'nonliving_area':
+          setText(_nonlivingAreaController, val);
+          break;
+        case 'gis_oktmo':
+          setText(_gisOktmoController, val);
+          break;
+        case 'gis_state':
+          setText(_gisStateController, val);
+          break;
+        case 'gis_lifecycle_stage':
+          setText(_gisLifecycleController, val);
+          break;
+        case 'underground_floors':
+          setText(_gisUndergroundController, val);
+          break;
+        case 'gis_timezone':
+          setText(_gisTimezoneController, val);
+          break;
+        case 'gis_hostel_type':
+          setText(_gisHostelTypeController, val);
+          break;
+        case 'gis_cultural_heritage':
+          _gisCulturalHeritage = val is bool ? val : null;
+          break;
+        case 'gis_federal_property':
+          _gisFederalProperty = val is bool ? val : null;
+          break;
+        case 'gis_municipal_property':
+          _gisMunicipalProperty = val is bool ? val : null;
+          break;
+        case 'gis_status':
+          _gisStatus = val?.toString();
+          break;
+        case 'stove_type':
+          _stoveType = val?.toString();
+          break;
+        case 'housing_type':
+          _housingType = val?.toString();
+          break;
+        case 'provides_heating':
+          if (val is bool) _providesHeating = val;
+          break;
+        case 'provides_hot_water':
+          if (val is bool) _providesHotWater = val;
+          break;
+        case 'management_company_id':
+          _selectedManagementCompanyId = val?.toString();
+          break;
+        case 'management_company_name':
+          _selectedManagementCompanyName = val?.toString();
+          break;
+      }
+      _baselineValues[key] = _readCurrentValuesRaw()[key];
+      if (wasCleanForm) {
+        _initialSnapshot = _snapshot();
+        _syncDirtyState();
+      }
+    });
+  }
+
+  void _applyFullServerData(Map<String, dynamic> data) {
+    for (final entry in data.entries) {
+      _applySilentPatchField(entry.key, entry.value);
+    }
+    _baselineValues = _readCurrentValuesRaw();
+    _initialSnapshot = _snapshot();
+    _syncDirtyState();
   }
 
   Future<void> _pickCommissioningDate() async {
@@ -488,6 +695,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
 
   @override
   void dispose() {
+    _conflictCtrl?.dispose();
     for (final controller in [_gisOktmoController, _gisUndergroundController]) {
       controller.removeListener(_onGisFieldChanged);
     }
@@ -687,7 +895,11 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
           canEditOffline: ref.read(canEditOfflineProvider),
           online: () async => result = await ref
               .read(locationServiceProvider)
-              .updateSavedLocation(widget.initialLocation!.id, update),
+              .updateSavedLocation(
+                widget.initialLocation!.id,
+                update,
+                ifUnmodifiedSince: _conflictCtrl?.baseVersion,
+              ),
           offline: () async => result = await _saveEditOffline(update),
         );
         if (outcome == WriteOutcome.queued && mounted) {
@@ -778,6 +990,9 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
         Navigator.of(context).pop(result);
       }
     } catch (e) {
+      if (_conflictCtrl?.handleHttpConflict(e) == true) {
+        return;
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -1057,6 +1272,15 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
             ),
           ),
           Divider(height: 0.75, thickness: 0.75, color: AppTheme.glassBorder(context)),
+          if (_conflictCtrl != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+              child: LiveConflictBanner(
+                controller: _conflictCtrl!,
+                entityLabel: 'Карточка дома',
+                onCloseDeleted: () => Navigator.of(context).pop(),
+              ),
+            ),
           Expanded(
             child: Form(
               key: _formKey,
@@ -1675,21 +1899,40 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog> {
                     ),
                   ),
                 )
-              : FilledButton(
-                  onPressed: _save,
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(96, 36),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 8),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                  ),
-                  child: const Text(
-                    'Сохранить',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                ),
+              : (_conflictCtrl == null
+                  ? FilledButton(
+                      onPressed: _save,
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(96, 36),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 8),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                      ),
+                      child: const Text(
+                        'Сохранить',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    )
+                  : ListenableBuilder(
+                      listenable: _conflictCtrl!,
+                      builder: (context, _) => FilledButton(
+                        onPressed: _conflictCtrl!.canSave ? _save : null,
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(96, 36),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 8),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(18),
+                          ),
+                        ),
+                        child: const Text(
+                          'Сохранить',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    )),
         ],
       ),
     );

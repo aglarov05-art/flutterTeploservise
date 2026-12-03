@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
@@ -6,7 +7,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/api_models.dart';
 import '../providers/user_presence_provider.dart';
+import '../repositories/sync_repository.dart';
 import '../services/base_api_service.dart';
+import '../services/realtime_event_bus.dart';
+import '../services/realtime_service.dart';
+import '../services/sync_service.dart';
 import '../utils/app_theme.dart';
 import 'ios_ui.dart';
 import 'user_avatar_widget.dart';
@@ -170,10 +175,14 @@ class WebSocketDiagnosticsSheet extends ConsumerStatefulWidget {
   /// Опциональный список пользователей для legacy fallback в тестах.
   final List<APIUserResponse>? fallbackUsers;
 
+  /// Опциональный загрузчик `global_sync_cursor` для unit/widget-тестов.
+  final Future<int?> Function()? cursorLoader;
+
   const WebSocketDiagnosticsSheet({
     super.key,
     this.statsLoader,
     this.fallbackUsers,
+    this.cursorLoader,
   });
 
   @override
@@ -185,11 +194,63 @@ class _WebSocketDiagnosticsSheetState
     extends ConsumerState<WebSocketDiagnosticsSheet> {
   late Future<Map<String, dynamic>> _future;
   bool _isRefreshing = false;
+  int? _syncCursor;
+  StreamSubscription<bool>? _wsConnSub;
+  StreamSubscription<void>? _wsDiagSub;
+  StreamSubscription<List<RealtimeDomainEvent>>? _rtPresenceSub;
 
   @override
   void initState() {
     super.initState();
     _future = _fetchStats();
+    _loadLocalCursor();
+
+    final ws = ref.read(realtimeServiceProvider);
+    _wsConnSub = ws.connectionState.listen((_) {
+      if (mounted) {
+        setState(() {});
+        _loadLocalCursor();
+      }
+    });
+    _wsDiagSub = ws.onDiagnosticsChanged.listen((_) {
+      if (mounted) {
+        setState(() {});
+        _loadLocalCursor();
+      }
+    });
+    _rtPresenceSub = ref
+        .read(realtimeEventBusProvider)
+        .onEntitiesCoalesced(
+          const {'presence', 'user'},
+          window: const Duration(milliseconds: 500),
+        )
+        .listen((_) {
+      if (!mounted || widget.statsLoader != null) return;
+      _refresh();
+    });
+  }
+
+  @override
+  void dispose() {
+    _wsConnSub?.cancel();
+    _wsDiagSub?.cancel();
+    _rtPresenceSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadLocalCursor() async {
+    try {
+      final cursor = widget.cursorLoader != null
+          ? await widget.cursorLoader!()
+          : await ref
+              .read(syncRepositoryProvider)
+              .getSyncCursor(SyncService.cursorKey);
+      if (mounted && cursor != _syncCursor) {
+        setState(() => _syncCursor = cursor);
+      }
+    } catch (_) {
+      // В изолированных widget-тестах SQLite может быть не инициализирован.
+    }
   }
 
   Future<Map<String, dynamic>> _fetchStats() async {
@@ -205,6 +266,7 @@ class _WebSocketDiagnosticsSheetState
 
   Future<void> _refresh() async {
     if (_isRefreshing) return;
+    _loadLocalCursor();
     setState(() {
       _isRefreshing = true;
       _future = _fetchStats();
@@ -396,6 +458,78 @@ class _WebSocketDiagnosticsSheetState
     );
   }
 
+  Widget _buildLocalClientCard(
+    BuildContext context, {
+    required Color cardBg,
+    required Color borderColor,
+    required Color subtleText,
+  }) {
+    final ws = ref.read(realtimeServiceProvider);
+    final connected = ws.isConnected;
+    final statusColor =
+        connected ? AppTheme.green(context) : AppTheme.orange(context);
+    final cursorText = _syncCursor != null ? '#$_syncCursor' : '—';
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: borderColor, width: 0.75),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: statusColor,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Локальный клиент WebSocket',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                ),
+              ),
+              IosStatusPill(
+                label: connected ? 'Подключён' : 'Отключён',
+                color: statusColor,
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 16,
+            runSpacing: 8,
+            children: [
+              _LocalMetricItem(
+                label: 'Входящих событий',
+                value: '${ws.incomingEventsCount}',
+                subtleText: subtleText,
+              ),
+              _LocalMetricItem(
+                label: 'Подтверждено ACK',
+                value: '${ws.ackedMessagesCount}',
+                subtleText: subtleText,
+              ),
+              _LocalMetricItem(
+                label: 'Курсор синхронизации',
+                value: cursorText,
+                subtleText: subtleText,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildBody(
     BuildContext context, {
     required AsyncSnapshot<Map<String, dynamic>> snap,
@@ -528,7 +662,16 @@ class _WebSocketDiagnosticsSheetState
                   ),
                 ),
 
-              // ── Раздел 3: Последние отключения ──
+              // ── Раздел 3: Локальная диагностика клиента (живые счётчики и курсор) ──
+              const SizedBox(height: 20),
+              _buildLocalClientCard(
+                context,
+                cardBg: cardBg,
+                borderColor: borderColor,
+                subtleText: subtleText,
+              ),
+
+              // ── Раздел 4: Последние отключения ──
               if (parsed.recentDisconnects.isNotEmpty) ...[
                 const SizedBox(height: 20),
                 _SectionTitle(
@@ -1388,6 +1531,34 @@ class _DisconnectEventCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _LocalMetricItem extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color subtleText;
+
+  const _LocalMetricItem({
+    required this.label,
+    required this.value,
+    required this.subtleText,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label, style: TextStyle(fontSize: 11, color: subtleText)),
+        const SizedBox(height: 2),
+        Text(
+          value,
+          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+        ),
+      ],
     );
   }
 }

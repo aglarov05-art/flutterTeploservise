@@ -14,6 +14,7 @@ import '../services/print_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/money_format.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/print_preview_pane.dart';
 import '../widgets/printer_selector_bar.dart';
@@ -37,7 +38,8 @@ class ReceiptGenerationScreen extends ConsumerStatefulWidget {
 }
 
 class _ReceiptGenerationScreenState
-    extends ConsumerState<ReceiptGenerationScreen> {
+    extends ConsumerState<ReceiptGenerationScreen>
+    with RealtimeScreenMixin<ReceiptGenerationScreen> {
   List<Map<String, dynamic>> _allLocations = [];
   Map<String, dynamic>? _selectedLocation;
   String? _selectedPeriod;
@@ -78,6 +80,34 @@ class _ReceiptGenerationScreenState
   void initState() {
     super.initState();
     _initScreen();
+    subscribeRealtime(
+      const {
+        'payment_document',
+        'cashier_operation',
+        'org_requisites',
+        'saved_location',
+        'account',
+        'tariff',
+        'extra_service',
+        'subsidy',
+      },
+      window: const Duration(milliseconds: 300),
+      onEvents: (events) {
+        if (events.any((e) => e.entityType == 'org_requisites')) {
+          _loadOrgs();
+        }
+        if (events.any((e) => e.entityType == 'saved_location' || e.isBulkReload)) {
+          _loadLocations();
+          _loadPeriods();
+        }
+        if (_selectedPeriod != null) {
+          _loadStats();
+          if (_batchItems.isNotEmpty) {
+            _loadBatchPreview();
+          }
+        }
+      },
+    );
   }
 
   @override

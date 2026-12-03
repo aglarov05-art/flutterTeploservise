@@ -8,8 +8,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/base_api_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
+import 'live_conflict_guard.dart';
 
 /// Данные одной работы плана.
 class _PlanItem {
@@ -89,7 +92,8 @@ class HouseWorkPlansScreen extends ConsumerStatefulWidget {
       _HouseWorkPlansScreenState();
 }
 
-class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
+class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
+    with RealtimeScreenMixin<HouseWorkPlansScreen> {
   List<_PlanItem> _items = [];
   List<_CatalogNode> _catalogRoots = [];
   Map<String, _CatalogNode> _catalogFlat = {};
@@ -99,19 +103,86 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
   bool _autoFilling = false;
   String? _error;
   late int _year;
+  late final LiveConflictController _conflictCtrl;
 
   @override
   void initState() {
     super.initState();
     _year = DateTime.now().year;
+    _conflictCtrl = LiveConflictController(
+      entityType: 'work_plan',
+      entityId: widget.locationId,
+      onAcceptServerData: (data) {
+        final rawItems = data['items'];
+        final dataYear = data['year'];
+        if (rawItems is List &&
+            (dataYear == null || dataYear == _year) &&
+            mounted) {
+          setState(() {
+            _items = rawItems
+                .map((e) => _PlanItem.fromJson(Map<String, dynamic>.from(e as Map)))
+                .toList();
+            _dirty = false;
+          });
+        } else {
+          setState(() => _dirty = false);
+          _load(silent: true);
+        }
+      },
+    );
+    _conflictCtrl.addListener(_onConflictChanged);
     _load();
+    subscribeRealtime(
+      {'work_plan'},
+      onEvents: (events) {
+        if (!_dirty) {
+          _load(silent: true);
+        } else {
+          _conflictCtrl.markDirty('items');
+          for (final ev in events) {
+            _conflictCtrl.handleRemoteEvent(ev);
+          }
+        }
+      },
+      where: (e) =>
+          e.action == RealtimeAction.reload ||
+          e.locationId == widget.locationId ||
+          e.parentId == widget.locationId,
+    );
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  void _onConflictChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _conflictCtrl.removeListener(_onConflictChanged);
+    _conflictCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<bool> _confirmLeave() async {
+    if (!_dirty) return true;
+    return showIosConfirmDialog(
+      context,
+      title: 'Выйти без сохранения?',
+      message: 'Несохранённые изменения плана работ будут потеряны.',
+      cancelLabel: 'Продолжить',
+      confirmLabel: 'Выйти',
+      isDestructive: true,
+      barrierDismissible: false,
+      icon: Icons.warning_amber_rounded,
+    );
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final dio = ref.read(dioProvider);
       final responses = await Future.wait([
@@ -132,8 +203,12 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
       _buildTree(catalogItems);
 
       if (!mounted) return;
+      _conflictCtrl.resetDirty(
+        newBaseVersion: plansData['updated_at']?.toString(),
+      );
       setState(() {
         _items = items;
+        _dirty = false;
         _loading = false;
       });
     } catch (e) {
@@ -196,6 +271,7 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
   }
 
   Future<void> _save() async {
+    if (!_conflictCtrl.canSave) return;
     setState(() => _saving = true);
     try {
       final dio = ref.read(dioProvider);
@@ -203,12 +279,19 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
         'year': _year,
         'items': _items.map((w) => w.toJson()).toList(),
       };
-      final resp =
-          await dio.put('/work-plans/${widget.locationId}', data: body);
+      final headers = _conflictCtrl.buildConcurrencyHeaders();
+      final resp = await dio.put(
+        '/work-plans/${widget.locationId}',
+        data: body,
+        options: headers.isNotEmpty ? Options(headers: headers) : null,
+      );
       final saved = (resp.data['items'] as List)
           .map((e) => _PlanItem.fromJson(e as Map<String, dynamic>))
           .toList();
       if (!mounted) return;
+      _conflictCtrl.resetDirty(
+        newBaseVersion: resp.data is Map ? resp.data['updated_at']?.toString() : null,
+      );
       setState(() {
         _items = saved;
         _saving = false;
@@ -216,6 +299,11 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
       });
       _toast('План сохранён', AppTheme.green(context));
     } catch (e) {
+      if (_dirty) _conflictCtrl.markDirty('items');
+      if (_conflictCtrl.handleHttpConflict(e)) {
+        if (mounted) setState(() => _saving = false);
+        return;
+      }
       if (!mounted) return;
       setState(() => _saving = false);
       _toast(_errorText(e), AppTheme.red(context));
@@ -299,7 +387,16 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
     final cs = Theme.of(context).colorScheme;
     final filledCount = _items.where((w) => w.hasData).length;
 
-    return Scaffold(
+    return PopScope(
+      canPop: !_dirty,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop || _saving) return;
+        final navigator = Navigator.of(context);
+        if (await _confirmLeave()) {
+          navigator.pop();
+        }
+      },
+      child: Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         title: Column(
@@ -366,6 +463,13 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
       body: Column(
         children: [
           _yearSelector(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+            child: LiveConflictBanner(
+              controller: _conflictCtrl,
+              entityLabel: 'План работ',
+            ),
+          ),
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
@@ -442,7 +546,8 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
                                 ),
                               )
                             : FilledButton.icon(
-                                onPressed: _dirty ? _save : null,
+                                onPressed:
+                                    (_dirty && _conflictCtrl.canSave) ? _save : null,
                                 icon: const Icon(Icons.save_rounded, size: 18),
                                 label: const Text('Сохранить'),
                               ),
@@ -453,6 +558,7 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen> {
               ),
             )
           : null,
+      ),
     );
   }
 

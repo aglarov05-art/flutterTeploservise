@@ -7,15 +7,19 @@ import '../models/boiler_house_models.dart';
 import '../models/incident_models.dart';
 import '../models/user_role.dart';
 import '../providers/connectivity_provider.dart';
+import '../providers/map_providers.dart';
 import '../providers/offline_edit_permission.dart';
 import '../repositories/sync_repository.dart';
 import '../services/boiler_house_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/media_permission_helper.dart';
 import '../utils/network_errors.dart';
+import '../utils/realtime_screen_mixin.dart';
 import 'fullscreen_image_viewer.dart';
 import 'ios_ui.dart';
+import 'live_conflict_guard.dart';
 
 class BoilerHouseFormDialog extends ConsumerStatefulWidget {
   final LatLng position;
@@ -27,7 +31,8 @@ class BoilerHouseFormDialog extends ConsumerStatefulWidget {
   ConsumerState<BoilerHouseFormDialog> createState() => _BoilerHouseFormDialogState();
 }
 
-class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
+class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
+    with RealtimeScreenMixin<BoilerHouseFormDialog> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _addressController;
   late final TextEditingController _latController;
@@ -40,6 +45,8 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
   /// Снимок полей на момент открытия — см. `_snapshot`.
   String _initialSnapshot = '';
   int _totalBoilersCount = 1;
+  LiveConflictController? _conflictCtrl;
+  Map<String, dynamic> _baselineValues = const {};
 
   List<PhotoInfo> _photos = [];
   bool _loadingPhotos = false;
@@ -59,8 +66,114 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
     _totalBoilersCount = initial?.totalBoilersCount ?? 1;
     _initialSnapshot = _snapshot();
     if (initial != null) {
+      _baselineValues = _readCurrentValuesRaw();
+      _conflictCtrl = LiveConflictController(
+        entityType: 'boiler_house',
+        entityId: initial.id,
+        initialVersion: initial.updatedAt,
+        readCurrentValues: _readCurrentAndSyncDirty,
+        onSilentPatchCleanField: _applySilentPatchField,
+        onAcceptServerData: _applyFullServerData,
+      )..attach(ref.read(realtimeEventBusProvider));
       _loadPhotos();
+      // Фотографии котельной реактивно приходят из Drift (`boilerPhotosProvider` / `watchBoilerPhotos`);
+      // на `system.reload` тихо синхронизируем их с сервером.
+      subscribeRealtime(
+        {'boiler_house_photo'},
+        onEvents: (_) => _loadPhotos(),
+        where: (e) => e.isBulkReload,
+      );
     }
+  }
+
+  Map<String, dynamic> _readCurrentValuesRaw() => {
+        'name': _addressController.text,
+        'address': _addressController.text,
+        'latitude': double.tryParse(_latController.text),
+        'longitude': double.tryParse(_lngController.text),
+        'site_number': _siteNumberController.text.isEmpty ? null : _siteNumberController.text,
+        'site_manager': _selectedSiteManager,
+        'site_manager_id': _selectedSiteManagerId,
+        'total_boilers_count': _totalBoilersCount,
+      };
+
+  static bool _valsEq(dynamic a, dynamic b) {
+    if (a == b) return true;
+    if (a == null || b == null) return false;
+    return a.toString().trim() == b.toString().trim();
+  }
+
+  Map<String, dynamic> _readCurrentAndSyncDirty() {
+    final current = _readCurrentValuesRaw();
+    final ctrl = _conflictCtrl;
+    if (ctrl != null) {
+      for (final entry in current.entries) {
+        if (!_valsEq(entry.value, _baselineValues[entry.key])) {
+          ctrl.markDirty(entry.key);
+        }
+      }
+    }
+    return current;
+  }
+
+  void _applySilentPatchField(String key, dynamic val) {
+    if (!mounted) return;
+    final wasCleanForm = _snapshot() == _initialSnapshot;
+    setState(() {
+      switch (key) {
+        case 'name':
+        case 'address':
+          if (val != null) {
+            _addressController.text = val.toString();
+            _baselineValues['name'] = _addressController.text;
+            _baselineValues['address'] = _addressController.text;
+          }
+          break;
+        case 'latitude':
+          final v = val is num ? val.toDouble() : double.tryParse('$val');
+          if (v != null) {
+            _latController.text = v.toStringAsFixed(6);
+            _baselineValues['latitude'] = v;
+          }
+          break;
+        case 'longitude':
+          final v = val is num ? val.toDouble() : double.tryParse('$val');
+          if (v != null) {
+            _lngController.text = v.toStringAsFixed(6);
+            _baselineValues['longitude'] = v;
+          }
+          break;
+        case 'site_number':
+          _siteNumberController.text = val?.toString() ?? '';
+          _baselineValues['site_number'] =
+              _siteNumberController.text.isEmpty ? null : _siteNumberController.text;
+          break;
+        case 'site_manager':
+          _selectedSiteManager = val?.toString();
+          _baselineValues['site_manager'] = _selectedSiteManager;
+          break;
+        case 'site_manager_id':
+          _selectedSiteManagerId = val is int ? val : int.tryParse('${val ?? ''}');
+          _baselineValues['site_manager_id'] = _selectedSiteManagerId;
+          break;
+        case 'total_boilers_count':
+          final c = val is int ? val : int.tryParse('${val ?? ''}');
+          if (c != null && c >= 1) {
+            _totalBoilersCount = c;
+            _baselineValues['total_boilers_count'] = c;
+          }
+          break;
+      }
+      if (wasCleanForm) _initialSnapshot = _snapshot();
+    });
+  }
+
+  void _applyFullServerData(Map<String, dynamic> data) {
+    for (final entry in data.entries) {
+      _applySilentPatchField(entry.key, entry.value);
+    }
+    _baselineValues = _readCurrentValuesRaw();
+    _initialSnapshot = _snapshot();
   }
 
   Future<void> _loadPhotos() async {
@@ -222,12 +335,12 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
     }
   }
 
-  void _openFullscreenPhoto(int index) {
+  void _openFullscreenPhoto(List<PhotoInfo> photos, int index) {
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => FullscreenImageViewer(
-          photos: _photos,
+          photos: photos,
           initialIndex: index,
           title: 'Фото котельной',
         ),
@@ -266,6 +379,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
 
   @override
   void dispose() {
+    _conflictCtrl?.dispose();
     _addressController.dispose();
     _latController.dispose();
     _lngController.dispose();
@@ -312,7 +426,11 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
               siteManagerId: _selectedSiteManagerId,
               totalBoilersCount: _totalBoilersCount,
             );
-            result = await ref.read(boilerHouseServiceProvider).updateBoilerHouse(widget.initialBoilerHouse!.id, update);
+            result = await ref.read(boilerHouseServiceProvider).updateBoilerHouse(
+              widget.initialBoilerHouse!.id,
+              update,
+              ifUnmodifiedSince: _conflictCtrl?.baseVersion,
+            );
           } else {
             final boilerHouse = BoilerHouseCreate(
               address: _addressController.text,
@@ -388,6 +506,9 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
         }
       }
     } catch (e) {
+      if (_conflictCtrl?.handleHttpConflict(e) == true) {
+        return;
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Ошибка сохранения: $e')),
@@ -429,6 +550,12 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (_conflictCtrl != null)
+                    LiveConflictBanner(
+                      controller: _conflictCtrl!,
+                      entityLabel: 'Котельная',
+                      onCloseDeleted: () => Navigator.of(context).pop(),
+                    ),
                   Form(
                     key: _formKey,
                     child: IosGlassCard(
@@ -488,15 +615,28 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
           ),
           _isSaving 
             ? const SizedBox(width: 80, height: 36, child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
-            : FilledButton(
-                onPressed: _save,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(80, 36),
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                ),
-                child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
-              ),
+            : (_conflictCtrl == null
+                ? FilledButton(
+                    onPressed: _save,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(80, 36),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                    ),
+                    child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
+                  )
+                : ListenableBuilder(
+                    listenable: _conflictCtrl!,
+                    builder: (context, _) => FilledButton(
+                      onPressed: _conflictCtrl!.canSave ? _save : null,
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(80, 36),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                      ),
+                      child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
+                    ),
+                  )),
         ],
       ),
     );
@@ -691,6 +831,11 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
 
   Widget _buildPhotosSection() {
     final cs = Theme.of(context).colorScheme;
+    final bhId = widget.initialBoilerHouse?.id;
+    final driftPhotos = bhId != null
+        ? ref.watch(boilerPhotosProvider(bhId)).asData?.value
+        : null;
+    final photos = driftPhotos ?? _photos;
     return IosGlassCard(
       padding: const EdgeInsets.all(14),
       child: Column(
@@ -702,7 +847,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Фотографии котельной (${_photos.length})',
+                  'Фотографии котельной (${photos.length})',
                   style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: cs.onSurface),
                 ),
               ),
@@ -725,12 +870,12 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
             ],
           ),
           const SizedBox(height: 8),
-          if (_loadingPhotos)
+          if (_loadingPhotos && photos.isEmpty)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 16),
               child: Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))),
             )
-          else if (_photos.isEmpty)
+          else if (photos.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: Text(
@@ -743,10 +888,10 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
               height: 88,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
-                itemCount: _photos.length,
+                itemCount: photos.length,
                 separatorBuilder: (_, _) => const SizedBox(width: 8),
                 itemBuilder: (_, idx) {
-                  final photo = _photos[idx];
+                  final photo = photos[idx];
                   final isDeleting = _deletingPhotoIds.contains(photo.id);
                   final imgUrl = (photo.thumbnailUrl != null && photo.thumbnailUrl!.isNotEmpty)
                       ? photo.thumbnailUrl!
@@ -754,7 +899,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog> {
                   return Stack(
                     children: [
                       InkWell(
-                        onTap: () => _openFullscreenPhoto(idx),
+                        onTap: () => _openFullscreenPhoto(photos, idx),
                         borderRadius: BorderRadius.circular(10),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(10),

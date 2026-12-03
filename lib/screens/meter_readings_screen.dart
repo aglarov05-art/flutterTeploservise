@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_list_patcher.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/month_year_picker_dialog.dart';
 
@@ -15,7 +17,8 @@ class MeterReadingsScreen extends ConsumerStatefulWidget {
       _MeterReadingsScreenState();
 }
 
-class _MeterReadingsScreenState extends ConsumerState<MeterReadingsScreen> {
+class _MeterReadingsScreenState extends ConsumerState<MeterReadingsScreen>
+    with RealtimeScreenMixin<MeterReadingsScreen> {
   List<Map<String, dynamic>> _readings = [];
   bool _isLoading = true;
   String? _error;
@@ -48,26 +51,60 @@ class _MeterReadingsScreenState extends ConsumerState<MeterReadingsScreen> {
   void initState() {
     super.initState();
     _load();
+    subscribeRealtime(
+      const {'meter_reading', 'account'},
+      onEvents: (events) {
+        final onlyMeters = events.isNotEmpty &&
+            events.every((e) => e.entityType == 'meter_reading' && !e.isBulkReload);
+        if (onlyMeters) {
+          var current = _readings;
+          var ok = true;
+          for (final ev in events) {
+            final patched = RealtimeListPatcher.applyMaps(
+              current,
+              ev,
+              matchesFilter: _filterType == null
+                  ? null
+                  : (m) => m['meter_type'] == _filterType,
+            );
+            if (patched == null) {
+              ok = false;
+              break;
+            }
+            current = patched;
+          }
+          if (ok) {
+            setState(() => _readings = current);
+            return;
+          }
+        }
+        _load(silent: true);
+      },
+    );
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
     try {
       final dio = ref.read(dioProvider);
       final params = <String, dynamic>{'limit': 500};
       if (_filterType != null) params['meter_type'] = _filterType;
       final resp = await dio.get('/meter-readings/', queryParameters: params);
+      if (!mounted) return;
       if (resp.statusCode == 200) {
         setState(
             () => _readings = (resp.data as List).cast<Map<String, dynamic>>());
       }
     } catch (e) {
-      setState(() => _error = '$e');
+      if (!mounted) return;
+      if (!silent || _readings.isEmpty) setState(() => _error = '$e');
     }
-    setState(() => _isLoading = false);
+    if (mounted) setState(() => _isLoading = false);
   }
 
   @override

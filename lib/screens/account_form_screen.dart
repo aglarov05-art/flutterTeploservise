@@ -12,9 +12,12 @@ import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
 import '../utils/offline_write.dart';
 import '../services/permission_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/live_conflict_guard.dart';
 import 'account_details_screen.dart';
 import 'account_gis_screen.dart';
 import 'announcement_editor_screen.dart';
@@ -45,7 +48,8 @@ class AccountFormScreen extends ConsumerStatefulWidget {
   ConsumerState<AccountFormScreen> createState() => _AccountFormScreenState();
 }
 
-class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
+class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
+    with RealtimeScreenMixin<AccountFormScreen> {
   final _formKey = GlobalKey<FormState>();
 
   late final TextEditingController _number;
@@ -83,6 +87,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
   /// Дополнительные услуги счёта (автостоянка, видеонаблюдение).
   List<Map<String, dynamic>> _extraServices = [];
   bool _extraLoading = false;
+  LiveConflictController? _conflictCtrl;
+  bool _suppressDirty = false;
 
   bool get _isEditing => widget.account != null;
 
@@ -118,6 +124,62 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
         ? a!.gisPremisesType
         : null;
     _docType = gisDocumentTypes.contains(a?.gisDocType) ? a!.gisDocType : null;
+    if (a != null) {
+      final ctrlMap = <String, TextEditingController>{
+        'account_number': _number,
+        'fio': _fio,
+        'address': _address,
+        'phone': _phone,
+        'email': _email,
+        'area': _area,
+        'living_area': _livingArea,
+        'heated_area': _heatedArea,
+        'residents_count': _residents,
+        'rooms_count': _rooms,
+        'jku_identifier': _jku,
+        'gis_els': _els,
+        'cadastral_number': _cadastral,
+        'service_type': _serviceType,
+        'gis_premises_number': _premisesNumber,
+        'gis_entrance_number': _entranceNumber,
+      };
+      _conflictCtrl = LiveConflictController(
+        entityType: 'account',
+        entityId: a.id,
+        initialVersion: a.updatedAt,
+        readCurrentValues: () => {
+          for (final e in ctrlMap.entries) e.key: e.value.text.trim(),
+        },
+        onSilentPatchCleanField: (field, val) {
+          final ctrl = ctrlMap[field];
+          if (ctrl != null) {
+            _suppressDirty = true;
+            ctrl.text = (val ?? '').toString();
+            _suppressDirty = false;
+          }
+        },
+        onAcceptServerData: (data) {
+          _suppressDirty = true;
+          for (final e in ctrlMap.entries) {
+            if (data.containsKey(e.key)) {
+              e.value.text = (data[e.key] ?? '').toString();
+            }
+          }
+          _suppressDirty = false;
+          if (mounted) setState(() {});
+        },
+      )..attach(ref.read(realtimeEventBusProvider));
+
+      for (final e in ctrlMap.entries) {
+        e.value.addListener(() {
+          if (!_suppressDirty) _conflictCtrl?.markDirty(e.key);
+        });
+      }
+      subscribeRealtime(
+        const {'gis_entrance', 'extra_service', 'account_extra_service'},
+        onEvents: (_) => _loadEntrances(),
+      );
+    }
     if (a != null) _loadExtraServices();
   }
 
@@ -148,6 +210,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
 
   @override
   void dispose() {
+    _conflictCtrl?.dispose();
     for (final c in [
       _number, _fio, _address, _phone, _email, _area, _livingArea,
       _heatedArea, _residents, _rooms, _jku, _els, _cadastral, _serviceType,
@@ -209,7 +272,11 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
         outcome = await offlineAwareWrite(
           isOffline: ref.read(isOfflineProvider),
           canEditOffline: ref.read(canEditOfflineProvider),
-          online: () => service.updateAccount(widget.account!.id, update),
+          online: () => service.updateAccount(
+            widget.account!.id,
+            update,
+            ifUnmodifiedSince: _conflictCtrl?.baseVersion,
+          ),
           offline: () => offlineAccounts.update(widget.account!.id, update),
         );
       } else {
@@ -257,6 +324,9 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
         ));
       }
     } catch (e) {
+      if (_conflictCtrl?.handleHttpConflict(e) == true) {
+        return;
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(_errorText(e)),
@@ -373,6 +443,13 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen> {
                 ),
               ),
             ],
+
+            if (_conflictCtrl != null)
+              LiveConflictBanner(
+                controller: _conflictCtrl!,
+                entityLabel: 'Лицевой счёт',
+                onCloseDeleted: () => Navigator.of(context).pop(false),
+              ),
 
             // ─── Основное ───
             _header('Основное'),

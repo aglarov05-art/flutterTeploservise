@@ -291,7 +291,9 @@ class LocationService {
     );
     final photo = PhotoInfo.fromJson(response.data);
     
-    // Refresh the location in local DB to include new photo
+    // Немедленно записываем фото в Drift HousePhotos для мгновенного watchHousePhotos
+    await _syncRepository.upsertLocationPhotos(locationId, [photo]);
+    // Дополнительно синхронизируем карточку дома
     await getSavedLocation(locationId);
     invalidateAllLocationsCache();
     
@@ -352,8 +354,20 @@ class LocationService {
     return AccountResponse.fromJson(response.data);
   }
 
-  Future<AccountResponse> updateAccount(int id, AccountUpdate update) async {
-    final response = await _dio.put('/accounts/$id', data: update.toJson());
+  Future<AccountResponse> updateAccount(
+    int id,
+    AccountUpdate update, {
+    String? ifUnmodifiedSince,
+    String? idempotencyKey,
+  }) async {
+    final response = await _dio.put(
+      '/accounts/$id',
+      data: update.toJson(),
+      options: offlineWriteOptions(
+        idempotencyKey: idempotencyKey,
+        ifUnmodifiedSince: ifUnmodifiedSince,
+      ),
+    );
     return AccountResponse.fromJson(response.data);
   }
 

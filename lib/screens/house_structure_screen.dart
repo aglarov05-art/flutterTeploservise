@@ -7,7 +7,9 @@ import '../models/gis_details_models.dart';
 import '../models/permission_key.dart';
 import '../services/gis_details_service.dart';
 import '../services/permission_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/select_with_custom_input.dart';
 import 'announcement_editor_screen.dart';
@@ -51,7 +53,8 @@ class HouseStructureScreen extends ConsumerStatefulWidget {
       _HouseStructureScreenState();
 }
 
-class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
+class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
+    with RealtimeScreenMixin<HouseStructureScreen> {
   List<Entrance> _entrances = [];
   List<Lift> _lifts = [];
   bool _loading = true;
@@ -62,13 +65,24 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
   void initState() {
     super.initState();
     _load();
+    subscribeRealtime(
+      {'gis_entrance', 'gis_lift', 'saved_location'},
+      onEvents: (_) => _load(silent: true),
+      where: (e) =>
+          e.action == RealtimeAction.reload ||
+          e.locationId == widget.locationId ||
+          e.parentId == widget.locationId ||
+          e.affectsId(widget.locationId),
+    );
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final service = ref.read(gisDetailsServiceProvider);
       final results = await Future.wait([
@@ -77,8 +91,11 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen> {
       ]);
       _entrances = results[0] as List<Entrance>;
       _lifts = results[1] as List<Lift>;
+      _error = null;
     } catch (e) {
-      _error = _message(e);
+      if (!silent || (_entrances.isEmpty && _lifts.isEmpty)) {
+        _error = _message(e);
+      }
     }
     if (mounted) setState(() => _loading = false);
   }

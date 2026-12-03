@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -12,10 +13,12 @@ import '../../services/cashier_service.dart';
 import '../../services/file_export_helper.dart';
 import '../../services/outbox_sync_service.dart';
 import '../../services/permission_service.dart';
+import '../../services/realtime_event_bus.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/error_message_mapper.dart';
 import '../../utils/money_format.dart';
 import '../../utils/network_errors.dart';
+import '../../utils/realtime_screen_mixin.dart';
 import '../../widgets/debt_backfill_dialog.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/isolated_scroll_area.dart';
@@ -46,7 +49,8 @@ class CashierDetailScreen extends ConsumerStatefulWidget {
   ConsumerState<CashierDetailScreen> createState() => _CashierDetailScreenState();
 }
 
-class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
+class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
+    with RealtimeScreenMixin<CashierDetailScreen> {
   CashierDocumentDetails? _details;
   List<Map<String, dynamic>> _xlsDetails = const [];
   CashierOperationsPage? _operationsPage;
@@ -71,6 +75,31 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
   final ScrollController _rightPanelScrollCtrl = ScrollController();
 
   ProviderSubscription<AsyncValue<OutboxSyncActivity>>? _outboxSyncSub;
+  String? _remoteUpdateBanner;
+  Timer? _remoteBannerTimer;
+  bool _deletedRemotely = false;
+  bool _closedOnDelete = false;
+
+  void _handleRemoteDocumentDeleted() {
+    if (!mounted) return;
+    setState(() {
+      _deletedRemotely = true;
+      _remoteUpdateBanner = 'Документ удалён на другом устройстве';
+    });
+    if (_closedOnDelete) return;
+    _closedOnDelete = true;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Платёжный документ удалён на другом устройстве'),
+        backgroundColor: Colors.red,
+      ),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final nav = Navigator.of(context);
+      if (nav.canPop()) nav.pop();
+    });
+  }
 
   @override
   void initState() {
@@ -85,10 +114,77 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
         }
       },
     );
+
+    // CashierRealtimeGuard: мгновенный тихий пересчёт баланса и «Было → Стало»
+    // без сброса скролла, плюс блокировка панели и закрытие при удалении документа.
+    subscribeRealtime(
+      const {
+        'payment_document',
+        'cashier_operation',
+        'gis_pd_penalty',
+        'gis_pd_debt',
+        'gis_pd_energy',
+        'gis_pd_requisite',
+        'gis_pd_service_status',
+        'gis_pd_payment_notice',
+        'subsidy',
+        'benefit',
+        'extra_service',
+        'account_extra_service',
+        'extra_service_subscriber',
+        'account',
+      },
+      window: const Duration(milliseconds: 120),
+      where: (e) {
+        if (e.isBulkReload) return true;
+        if (e.affectsId(widget.docId) || e.parentId == widget.docId) return true;
+        final docIdFromData = e.entityData?['payment_document_id'] ?? e.entityData?['document_id'];
+        if (docIdFromData == widget.docId || docIdFromData?.toString() == '${widget.docId}') {
+          return true;
+        }
+        final accId = _details?.accountId;
+        if (accId != null && (e.affectsId(accId) || e.parentId == accId)) return true;
+        return e.entityType == 'extra_service';
+      },
+      onEvents: (events) {
+        final deleted = events.any(
+          (e) =>
+              e.entityType == 'payment_document' &&
+              e.action == RealtimeAction.delete &&
+              e.affectsId(widget.docId),
+        );
+        if (deleted) {
+          _handleRemoteDocumentDeleted();
+          return;
+        }
+        _loadDetails(silent: true);
+        if (_operationsPage != null ||
+            events.any((e) => e.entityType == 'cashier_operation')) {
+          _loadOperations(
+            limit: _operationsPage?.limit ?? 200,
+            silent: true,
+          );
+        }
+        final actor = events
+            .map((e) => e.actorName)
+            .whereType<String>()
+            .firstWhere((s) => s.trim().isNotEmpty, orElse: () => '');
+        _remoteBannerTimer?.cancel();
+        setState(() {
+          _remoteUpdateBanner = actor.isNotEmpty
+              ? 'Обновлено ($actor) — балансы и предпросмотр «Было → Стало» актуальны'
+              : 'Данные документа обновлены в реальном времени';
+        });
+        _remoteBannerTimer = Timer(const Duration(seconds: 5), () {
+          if (mounted) setState(() => _remoteUpdateBanner = null);
+        });
+      },
+    );
   }
 
   @override
   void dispose() {
+    _remoteBannerTimer?.cancel();
     _outboxSyncSub?.close();
     _leftOuterScrollCtrl.dispose();
     _rightPanelScrollCtrl.dispose();
@@ -117,10 +213,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       });
       _loadXlsDetails();
       if (_operationsPage != null) {
-        _loadOperations();
+        _loadOperations(limit: _operationsPage!.limit, silent: true);
       }
     } catch (e) {
       if (!mounted) return;
+      if (e is DioException && e.response?.statusCode == 404 && _details != null) {
+        _handleRemoteDocumentDeleted();
+        return;
+      }
       if (silent && _details != null) return;
       setState(() {
         _error = ErrorMessageMapper.map(e);
@@ -141,12 +241,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
     }
   }
 
-  Future<void> _loadOperations({int limit = 200}) async {
-    if (_operationsLoading) return;
-    setState(() {
-      _operationsLoading = true;
-      _operationsError = null;
-    });
+  Future<void> _loadOperations({int limit = 200, bool silent = false}) async {
+    if (_operationsLoading && !silent) return;
+    if (!silent) {
+      setState(() {
+        _operationsLoading = true;
+        _operationsError = null;
+      });
+    }
     try {
       final page = await ref
           .read(cashierServiceProvider)
@@ -154,10 +256,12 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
       if (!mounted) return;
       setState(() {
         _operationsPage = page;
+        _operationsError = null;
         _operationsLoading = false;
       });
     } catch (e) {
       if (!mounted) return;
+      if (silent && _operationsPage != null) return;
       setState(() {
         _operationsError = ErrorMessageMapper.map(e);
         _operationsLoading = false;
@@ -417,9 +521,20 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                         canCreate: canCreate,
                         canUpdate: canUpdate,
                         inBottomSheet: true,
+                        isDocumentDeleted: _deletedRemotely,
                         onOperationSuccess: () {
                           _loadDetails(silent: true);
-                          _loadOperations();
+                          _loadOperations(
+                            limit: _operationsPage?.limit ?? 200,
+                            silent: true,
+                          );
+                        },
+                        onConflictReload: () {
+                          _loadDetails(silent: true);
+                          _loadOperations(
+                            limit: _operationsPage?.limit ?? 200,
+                            silent: true,
+                          );
                         },
                         onOpenReceipt: _openReceiptDialog,
                       ),
@@ -582,6 +697,35 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
               ),
             ],
             const SizedBox(width: 6),
+            if (_remoteUpdateBanner != null)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: Tooltip(
+                  message: _remoteUpdateBanner!,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: AppTheme.accent(context).withAlpha(28),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.bolt_rounded, size: 15, color: AppTheme.accent(context)),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Обновлено',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: AppTheme.accent(context),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             IosCircleIconButton(
               icon: Icons.refresh_rounded,
               tooltip: 'Обновить',
@@ -889,9 +1033,20 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen> {
                   selectedServiceKey: _selectedServiceKey,
                   canCreate: canCreate,
                   canUpdate: canUpdate,
+                  isDocumentDeleted: _deletedRemotely,
                   onOperationSuccess: () {
                     _loadDetails(silent: true);
-                    _loadOperations();
+                    _loadOperations(
+                      limit: _operationsPage?.limit ?? 200,
+                      silent: true,
+                    );
+                  },
+                  onConflictReload: () {
+                    _loadDetails(silent: true);
+                    _loadOperations(
+                      limit: _operationsPage?.limit ?? 200,
+                      silent: true,
+                    );
                   },
                   onOpenReceipt: _openReceiptDialog,
                 ),

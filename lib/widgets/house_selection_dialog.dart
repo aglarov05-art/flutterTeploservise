@@ -7,6 +7,7 @@ import '../services/location_service.dart';
 import '../database/database.dart';
 import '../utils/address_search_helper.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
 
 class HouseSelectionDialog extends ConsumerStatefulWidget {
@@ -18,7 +19,8 @@ class HouseSelectionDialog extends ConsumerStatefulWidget {
   ConsumerState<HouseSelectionDialog> createState() => _HouseSelectionDialogState();
 }
 
-class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
+class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
+    with RealtimeScreenMixin<HouseSelectionDialog> {
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
@@ -38,6 +40,10 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
     super.initState();
     _loadHouses();
     _scrollController.addListener(_onScroll);
+    subscribeRealtime(
+      {'saved_location'},
+      onEvents: (_) => _loadHouses(isInitial: true, silent: true),
+    );
   }
 
   @override
@@ -56,27 +62,34 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
     }
   }
 
-  Future<void> _loadHouses({bool isInitial = true}) async {
+  Future<void> _loadHouses({bool isInitial = true, bool silent = false}) async {
+    final targetLimit = isInitial
+        ? (_query.isNotEmpty
+            ? 500
+            : (silent && _houses.length > _limit ? _houses.length : _limit))
+        : (_query.isNotEmpty ? 500 : _limit);
+    final requestSkip = isInitial ? 0 : _skip;
+
     if (isInitial) {
-      setState(() {
-        _isLoading = true;
-        _skip = 0;
-        _hasMore = true;
-        _houses = [];
-        _isOfflineMode = false;
-        _errorMessage = null;
-      });
+      if (!silent) {
+        setState(() {
+          _isLoading = true;
+          _skip = 0;
+          _hasMore = true;
+          _houses = [];
+          _isOfflineMode = false;
+          _errorMessage = null;
+        });
+      }
     } else {
       setState(() => _isMoreLoading = true);
     }
 
-    final effectiveLimit = _query.isNotEmpty ? 500 : _limit;
-
     try {
       final service = ref.read(locationServiceProvider);
       final results = await service.searchHouses(
-        skip: _skip,
-        limit: effectiveLimit,
+        skip: requestSkip,
+        limit: targetLimit,
         q: _query,
         unassignedOnly: widget.unassignedOnly,
       );
@@ -85,13 +98,14 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
       setState(() {
         if (isInitial) {
           _houses = results;
+          _skip = results.length;
           _isLoading = false;
         } else {
           _houses.addAll(results);
+          _skip += results.length;
           _isMoreLoading = false;
         }
-        _hasMore = results.length >= effectiveLimit;
-        _skip += results.length;
+        _hasMore = results.length >= targetLimit;
         _isOfflineMode = false;
         _errorMessage = null;
       });
@@ -104,7 +118,7 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
         setState(() {
           _isLoading = false;
           _isMoreLoading = false;
-          if (isInitial) {
+          if (isInitial && (!silent || _houses.isEmpty)) {
             _errorMessage = 'Не удалось загрузить список домов. Проверьте подключение и попробуйте снова.';
           }
         });
@@ -121,7 +135,12 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
   Future<void> _loadFromLocalDb() async {
     try {
       final db = ref.read(databaseProvider);
-      final allLocal = await db.select(db.savedLocations).get();
+      final rawLocal = await db.select(db.savedLocations).get();
+      final allLocal = rawLocal.where((loc) {
+        if (loc.isStub) return false;
+        if (widget.unassignedOnly && loc.boilerHouseId != null) return false;
+        return true;
+      }).toList();
 
       List<SavedLocationDb> filtered;
       if (_query.isNotEmpty) {
@@ -145,9 +164,8 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog> {
         filtered = allLocal;
       }
 
-      // Конвертируем Drift модели в API модели для совместимости с UI
+      // Конвертируем все подходящие Drift-модели в API-модели без жёсткого лимита 100
       final asApiModels = filtered
-          .take(100)
           .map(
             (loc) => SavedLocationResponse(
               id: loc.backendId ?? loc.id,

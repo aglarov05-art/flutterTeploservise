@@ -3,17 +3,26 @@ import 'dart:convert';
 import 'dart:developer' as dev;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../repositories/sync_repository.dart';
+import '../models/api_models.dart';
 import '../models/incident_models.dart';
 import '../models/boiler_house_models.dart';
 import '../models/location_models.dart';
+import 'avatar_cache_service.dart';
+import 'boiler_house_service.dart';
+import 'incident_service.dart';
+import 'offline_auth_vault_service.dart';
+import 'realtime_event_bus.dart';
 import 'realtime_service.dart';
 import 'device_id_service.dart';
+import 'sync_service.dart';
+import 'tenant_service.dart';
+import 'user_cache_service.dart';
 
-import '../providers/incident_providers.dart';
 import '../services/user_service.dart';
 import 'chat_read_service.dart';
 import 'location_service.dart';
 import '../utils/app_logger.dart';
+import '../utils/constants.dart';
 import 'offline_cache_store.dart';
 
 final dataSyncServiceProvider = Provider<DataSyncService>((ref) {
@@ -22,10 +31,18 @@ final dataSyncServiceProvider = Provider<DataSyncService>((ref) {
   final realtimeService = ref.watch(realtimeServiceProvider);
   final deviceService = ref.watch(deviceIdServiceProvider);
   final service = DataSyncService(ref, syncRepo, realtimeService, deviceService);
-  
+
   // Auto-start listening
   service.start();
-  
+
+  // При переключении организации (суперадмин / вход) уведомляем WS-сервер
+  // без пересоздания сокета.
+  ref.listen<int?>(currentOrganizationProvider, (prev, next) {
+    if (prev != next && realtimeService.isConnected) {
+      realtimeService.sendSwitchOrganization(next);
+    }
+  });
+
   ref.onDispose(() => service.dispose());
   return service;
 });
@@ -37,8 +54,7 @@ class _EntityCacheEntry {
 }
 
 /// Processes incoming WebSocket `action_sync` messages and applies them to the
-/// local Drift database. This is the "incoming mail" handler described in the
-/// documentation (DataSyncService / SyncCoordinator).
+/// local Drift database, OfflineCacheStore, and typed [RealtimeEventBus].
 class DataSyncService {
   final Ref _ref;
   final SyncRepository _syncRepo;
@@ -46,10 +62,11 @@ class DataSyncService {
   final DeviceIdService _deviceService;
 
   StreamSubscription? _messageSubscription;
+  StreamSubscription? _permissionSubscription;
   String? _myDeviceId;
 
   /// Tracks the highest action_log ID received via WebSocket.
-  /// Used for gap detection on reconnect.
+  /// Unified with [SyncService.cursorKey] (`global_sync_cursor`).
   final Set<String> _processedActionHashes = {};
   int _lastWSActionLogId = 0;
   int get lastWSActionLogId => _lastWSActionLogId;
@@ -57,62 +74,101 @@ class DataSyncService {
   /// Tracks recently processed msg_id to prevent redelivery storms
   final Set<String> _processedMsgIds = {};
 
-  // ADDED: Deduplication cache for identical updates
+  // Deduplication cache for identical updates
   final Map<String, _EntityCacheEntry> _recentUpdatesData = {};
 
-  // SERIAL QUEUE for processing incoming events
-  // This ensures that if we get 5 fast WebSocket events, they are processed 
-  // strictly in order, preventing database race conditions.
+  // SERIAL QUEUE for processing incoming events strictly in order
   Future<void> _processingQueue = Future.value();
 
-  // BATCH MODE: suppress per-action globalRefreshEvent during bulk sync
+  // BATCH MODE: suppress per-action batch completion notifications during bulk sync
   bool _batchMode = false;
+  int _batchAppliedCount = 0;
+  final _batchAppliedController = StreamController<int>.broadcast();
 
-  /// Enter batch mode — suppresses individual UI refresh events.
-  /// Call exitBatchMode() when done to fire a single refresh.
-  void enterBatchMode() => _batchMode = true;
+  /// Поток завершения пакетной синхронизации (эмитит `appliedCount` строго при `appliedCount > 0`).
+  Stream<int> get onBatchApplied => _batchAppliedController.stream;
 
-  /// Exit batch mode — fires one globalRefreshEvent for all accumulated changes.
-  void exitBatchMode() {
-    _batchMode = false;
-    _ref.read(globalRefreshEventControllerProvider).add(null);
+  /// Enter batch mode — suppresses individual batch notifications.
+  /// Call exitBatchMode() when done to fire a single event only when applied > 0.
+  void enterBatchMode() {
+    _batchMode = true;
+    _batchAppliedCount = 0;
   }
 
-  DataSyncService(this._ref, this._syncRepo, this._realtimeService, this._deviceService);
+  /// Exit batch mode — fires one batch-applied event ONLY when actions were applied (`applied > 0`).
+  void exitBatchMode() {
+    final applied = _batchAppliedCount;
+    _batchMode = false;
+    _batchAppliedCount = 0;
+    if (applied > 0 && !_batchAppliedController.isClosed) {
+      _batchAppliedController.add(applied);
+    }
+  }
+
+  DataSyncService(
+    this._ref,
+    this._syncRepo,
+    this._realtimeService,
+    this._deviceService,
+  );
+
+  /// Синхронизирует локальный монотонный курсор после HTTP `/sync/incremental`.
+  void syncCursorFromHttp(int cursor) {
+    if (cursor > _lastWSActionLogId) {
+      _lastWSActionLogId = cursor;
+    }
+  }
 
   Future<void> start() async {
     if (_messageSubscription != null) return; // Already started
 
     _myDeviceId = await _deviceService.getDeviceId();
-    
-    // Load last sync cursor from DB
-    _lastWSActionLogId = await _syncRepo.getSyncCursor('ws_sync_cursor') ?? 0;
-    dev.log('[DataSync] Starting listener, deviceId=$_myDeviceId, lastCursor=$_lastWSActionLogId', name: 'SYNC');
+
+    _lastWSActionLogId = await _syncRepo.getSyncCursor(SyncService.cursorKey) ?? 0;
+    dev.log(
+      '[DataSync] Starting listener, deviceId=$_myDeviceId, lastCursor=$_lastWSActionLogId',
+      name: 'SYNC',
+    );
 
     _messageSubscription = _realtimeService.messages.listen(
       (message) => _handleMessage(message),
       onError: (e) => dev.log('[DataSync] Stream error: $e', name: 'SYNC'),
       onDone: () => dev.log('[DataSync] Stream closed', name: 'SYNC'),
     );
+
+    _permissionSubscription = _realtimeService.onPermissionUpdate.listen((payload) {
+      _publishBusEvent(RealtimeDomainEvent(
+        entityType: 'user_permission',
+        action: RealtimeAction.update,
+        rawAction: 'update',
+        entityId: payload['user_id']?.toString(),
+        entityIdInt: _parseInt(payload['user_id']),
+        entityData: payload,
+        receivedAt: DateTime.now(),
+      ));
+    });
   }
 
   void stop() {
     _messageSubscription?.cancel();
     _messageSubscription = null;
+    _permissionSubscription?.cancel();
+    _permissionSubscription = null;
   }
 
   /// Process a single action (from WS or from incremental sync).
   /// Returns true if the action was applied successfully.
   Future<bool> processAction(Map<String, dynamic> actionData) async {
-    // Generate a quick hash of the action data to prevent duplicate processing 
-    // when WebSocket and REST fetch the same action concurrently
     final hashStr = actionData.toString();
     if (_processedActionHashes.contains(hashStr)) {
       final actionId = actionData['id'];
-      dev.log('📥 [DataSync] IGNORING DUPLICATE ACTION (already processed): id=$actionId, type=${actionData['entity_type']}', name: 'SYNC');
-      return true; // Already processed
+      dev.log(
+        '📥 [DataSync] IGNORING DUPLICATE ACTION (already processed): id=$actionId, type=${actionData['entity_type']}',
+        name: 'SYNC',
+      );
+      return true;
     }
-    
+
     if (_processedActionHashes.length >= 1000) {
       _processedActionHashes.remove(_processedActionHashes.first);
     }
@@ -123,64 +179,94 @@ class DataSyncService {
     final entityIdRaw = actionData['entity_id'];
     final actionId = actionData['id'];
     final deviceId = actionData['device_id'] as String?;
-    final entityData = actionData['entity_data'] as Map<String, dynamic>?;
+    final entityData = actionData['entity_data'] is Map
+        ? Map<String, dynamic>.from(actionData['entity_data'] as Map)
+        : null;
 
     if (actionType == null || entityType == null) {
       dev.log('[DataSync] Skipping malformed action: missing type fields', name: 'SYNC');
       return false;
     }
 
-    // Echo suppression: skip actions originating from this device UNLESS it contains full entity data.
-    // We want to apply the server's committed state even if it was our action,
-    // as it might contain server-side generated fields (like photo IDs, URLs, etc) 
-    // that we haven't integrated locally yet.
-    if (deviceId != null && deviceId == _myDeviceId && entityData == null) {
-      dev.log('[DataSync] Echo suppressed: action from own device (no data)', name: 'SYNC');
-      // Still track the actionId for cursor
+    final domainEvent = RealtimeDomainEvent.fromActionMap(actionData);
+
+    // Echo suppression: skip DB write for own device without payload,
+    // EXCEPT delete/reload events and always publish to EventBus so sibling screens update.
+    if (deviceId != null &&
+        deviceId == _myDeviceId &&
+        entityData == null &&
+        actionType != 'delete' &&
+        actionType != 'reload') {
+      dev.log('[DataSync] Echo suppressed (no data): $entityType.$actionType', name: 'SYNC');
+      _publishBusEvent(domainEvent);
       await _trackActionId(actionId);
       return true;
     }
 
-    // ADDED: Hard deduplication for identical updates within 5s
-    // НЕ дедуплицируем photo-related entities: они редкие и критически важны для sync.
-    // Без этого исключения фото, добавленное на одном устройстве, может не появиться
-    // на другом, если entity_data инцидента (включая photos[]) хешируется одинаково.
-    final photoEntityTypes = const {'incident_photo', 'saved_location_photo', 'boiler_house_photo'};
-    if (actionType == 'update' && entityData != null && !photoEntityTypes.contains(entityType)) {
+    // Hard deduplication for identical updates within 5s (excluding photos & cashier)
+    const nonDedupEntities = {
+      'incident_photo',
+      'saved_location_photo',
+      'boiler_house_photo',
+      'cashier_operation',
+      'payment_document',
+      'address_matcher_session',
+    };
+    if (actionType == 'update' &&
+        entityData != null &&
+        !nonDedupEntities.contains(entityType)) {
       final cacheKey = '${entityType}_$entityIdRaw';
       final dataHash = jsonEncode(entityData);
       final now = DateTime.now();
-      
+
       final existing = _recentUpdatesData[cacheKey];
-      if (existing != null && existing.dataHash == dataHash && now.difference(existing.timestamp).inSeconds < 5) {
-        dev.log('📥 [DataSync] HARD DEDUPLICATION: Identical update for $cacheKey within 5s, skipping DB write.', name: 'SYNC');
-        await _trackActionId(actionId); // still track cursor!
+      if (existing != null &&
+          existing.dataHash == dataHash &&
+          now.difference(existing.timestamp).inSeconds < 5) {
+        dev.log(
+          '📥 [DataSync] HARD DEDUPLICATION: Identical update for $cacheKey within 5s, skipping DB write.',
+          name: 'SYNC',
+        );
+        await _trackActionId(actionId);
         return true;
       }
-      
+
       _recentUpdatesData[cacheKey] = _EntityCacheEntry(dataHash, now);
-      
-      // Cleanup old entries (keep memory small)
+
       if (_recentUpdatesData.length > 100) {
-        _recentUpdatesData.removeWhere((key, value) => now.difference(value.timestamp).inSeconds > 60);
+        _recentUpdatesData.removeWhere(
+          (key, value) => now.difference(value.timestamp).inSeconds > 60,
+        );
       }
     }
 
-    // Массовый импорт (шаблоны ГИС ЖКХ) присылает одно событие
-    // «reload» вместо события на каждую из тысяч строк: сервер уже
-    // обновил записи, клиенту нужно просто перечитать раздел.
-    // Отдельной ветвью, потому что entity_id здесь 0, а entity_data
-    // несёт только счётчики — обычные обработчики такое событие
-    // молча проглатывали, и загруженный шаблон не появлялся на
-    // экранах до перезахода.
-    if (actionType == 'reload') {
-      await _handleBulkReload(entityType);
+    // System full reload (backup restore, admin clear-data, full dump import)
+    if (entityType == 'system' && actionType == 'reload') {
+      await _handleSystemReload(domainEvent);
+      await _trackActionId(actionId);
+      return true;
+    }
+
+    // Mass reload for any entity type (GIS imports, bulk operations, period close, etc.)
+    if (actionType == 'reload' ||
+        actionType == 'delete_all' ||
+        actionType == 'clear_data' ||
+        actionType == 'close_period' ||
+        actionType == 'period_close' ||
+        actionType == 'undo_close_period' ||
+        actionType == 'period_close_undo' ||
+        actionType == 'delete_selected_periods' ||
+        actionType == 'period_delete' ||
+        actionType == 'debt_backfill' ||
+        actionType == 'debt_backfill_undo' ||
+        actionType == 'fix_declared_periods') {
+      await _handleBulkReload(entityType, domainEvent);
       await _trackActionId(actionId);
       return true;
     }
 
     try {
-      logDebug('💾 [DataSyncService] Начинаю запись в БД для: $actionType $entityType (id: $entityIdRaw)');
+      logDebug('💾 [DataSyncService] Обработка: $actionType $entityType (id: $entityIdRaw)');
       switch (entityType) {
         case 'incident':
           await _handleIncident(actionType, entityIdRaw, entityData);
@@ -200,40 +286,283 @@ class DataSyncService {
         case 'comment':
           await _handleComment(actionType, entityIdRaw, entityData);
           break;
+        case 'incident_attachment':
+          await _invalidateHttp('/incidents');
+          break;
         case 'management_company':
-          // OFFLINE: держим в актуальном состоянии предзагруженные УК.
           await _applyToOfflineRecords(
-              OfflineCollections.managementCompany, actionType, entityIdRaw, entityData);
+            OfflineCollections.managementCompany,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/management-companies');
           break;
         case 'account':
-          // Лицевые счета экран читает прямо из API — сигнал «перечитай»,
-          // чтобы открытый список обновился сам. OFFLINE: и правим
-          // предзагруженную копию, чтобы без сети не показалось старое.
           await _applyToOfflineRecords(
-              OfflineCollections.account, actionType, entityIdRaw, entityData);
+            OfflineCollections.account,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/accounts');
+          await _invalidateHttp('/action-logs');
           _notifyReload('account', entityIdRaw);
           break;
+        case 'payment_document':
+          await _applyToOfflineRecords(
+            OfflineCollections.paymentDocument,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/payment-documents');
+          await _invalidateHttp('/billing');
+          await _invalidateHttp('/reports');
+          await _invalidateHttp('/action-logs');
+          await _invalidateHttp('/archives');
+          await _invalidateHttp('/receipts');
+          break;
+        case 'cashier_operation':
+          await _invalidateHttp('/payment-documents');
+          await _invalidateHttp('/billing');
+          await _invalidateHttp('/reports');
+          await _invalidateHttp('/action-logs');
+          await _invalidateHttp('/receipts');
+          break;
+        case 'cashier_shift':
+          await _applyToOfflineRecords(
+            OfflineCollections.cashierShift,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/payment-documents/reports/cashier-shift');
+          await _invalidateHttp('/reports');
+          await _invalidateHttp('/action-logs');
+          break;
+        case 'tariff':
+          await _applyToOfflineRecords(
+            OfflineCollections.tariff,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/tariffs');
+          await _invalidateHttp('/action-logs');
+          await _invalidateHttp('/archives');
+          await _invalidateHttp('/receipts');
+          break;
+        case 'extra_service':
+        case 'account_extra_service':
+        case 'extra_service_subscriber':
+          if (entityType == 'extra_service') {
+            await _applyToOfflineRecords(
+              OfflineCollections.extraService,
+              actionType,
+              entityIdRaw,
+              entityData,
+            );
+          }
+          await _invalidateHttp('/extra-services');
+          await _invalidateHttp('/payment-documents');
+          await _invalidateHttp('/action-logs');
+          await _invalidateHttp('/receipts');
+          break;
+        case 'benefit':
+          await _applyToOfflineRecords(
+            OfflineCollections.benefit,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/benefits');
+          await _invalidateHttp('/action-logs');
+          break;
+        case 'subsidy':
+          await _applyToOfflineRecords(
+            OfflineCollections.subsidy,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/subsidies');
+          await _invalidateHttp('/action-logs');
+          await _invalidateHttp('/receipts');
+          break;
+        case 'debt_notice':
+          await _applyToOfflineRecords(
+            OfflineCollections.debtNotice,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/debt-notices');
+          await _invalidateHttp('/action-logs');
+          break;
+        case 'payment_promise':
+          await _applyToOfflineRecords(
+            OfflineCollections.paymentPromise,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/activity-monitor');
+          await _invalidateHttp('/action-logs');
+          break;
+        case 'meter_reading':
+          await _applyToOfflineRecords(
+            OfflineCollections.meterReading,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/meter-readings');
+          await _invalidateHttp('/action-logs');
+          break;
+        case 'house_document':
+          await _applyToOfflineRecords(
+            OfflineCollections.houseDocument,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/house-documents');
+          break;
+        case 'gis_entrance':
+        case 'gis_lift':
+        case 'gis_room':
+        case 'gis_account_basis':
+        case 'gis_pd_penalty':
+        case 'gis_pd_service_status':
+        case 'gis_pd_payment_notice':
+        case 'gis_pd_debt':
+        case 'gis_pd_energy':
+        case 'gis_pd_requisite':
+        case 'gis_parameter':
+          await _invalidateHttp('/gis-details');
+          await _invalidateHttp('/gis');
+          await _invalidateHttp('/action-logs');
+          if (entityType.startsWith('gis_pd_')) {
+            await _invalidateHttp('/payment-documents');
+          }
+          break;
+        case 'gis_executor':
+          await _applyToOfflineRecords(
+            OfflineCollections.gisExecutor,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/gis/executors');
+          break;
+        case 'house_work':
+          await _invalidateHttp('/house-works');
+          break;
+        case 'work_plan':
+          await _invalidateHttp('/work-plans');
+          break;
+        case 'work_report':
+          await _invalidateHttp('/work-reports');
+          break;
         case 'resident':
-          // Жильцы тоже читаются из API: сигнализируем экрану.
+          await _applyToOfflineRecords(
+            OfflineCollections.resident,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/residents');
           _notifyReload('resident', entityIdRaw);
           break;
+        case 'resident_profile':
+        case 'resident_document':
+          await _invalidateHttp('/resident-dossiers');
+          break;
+        case 'resident_announcement':
+          await _applyToOfflineRecords(
+            OfflineCollections.residentAnnouncement,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/announcements');
+          break;
+        case 'org_requisites':
+          await _applyToOfflineRecords(
+            OfflineCollections.orgRequisites,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/org-requisites');
+          break;
+        case 'organization':
+          await _invalidateHttp('/organizations');
+          break;
+        case 'backup':
+          await _invalidateHttp('/backups');
+          break;
+        case 'session_event':
+          await _invalidateHttp('/users');
+          await _invalidateHttp('/activity-monitor');
+          break;
+        case 'user_location':
+          await _invalidateHttp('/users');
+          break;
         case 'user':
-          // OFFLINE: если администратор изменил МЕНЯ (в т.ч. включил или
-          // выключил «offline-доступ»), перечитываем свой профиль — он же
-          // обновит кэш UserCacheService. Без этого флаг canEditOffline
-          // оставался прежним до перезапуска приложения.
           final myId = _ref.read(currentUserIdProvider);
-          if (myId != null && _parseInt(entityIdRaw) == myId) {
+          final targetUserId = _parseInt(entityIdRaw);
+          final avatarUrl = entityData?['avatar_url'] as String?;
+          if (avatarUrl != null && avatarUrl.isNotEmpty) {
+            _ref.read(avatarCacheServiceProvider).invalidateAvatar(avatarUrl).ignore();
+          }
+          if (myId != null && targetUserId == myId) {
+            if (entityData != null) {
+              try {
+                final prevCached = await UserCacheService.getCachedUser();
+                final updatedMe = APIUserResponse.fromJson(entityData);
+                if (prevCached?.avatarUrl != null &&
+                    prevCached!.avatarUrl!.isNotEmpty &&
+                    prevCached.avatarUrl != updatedMe.avatarUrl) {
+                  _ref
+                      .read(avatarCacheServiceProvider)
+                      .invalidateAvatar(prevCached.avatarUrl!)
+                      .ignore();
+                }
+                await UserCacheService.saveUser(updatedMe);
+                await _ref.read(offlineAuthVaultProvider).updateUserProfile(
+                      serverBaseUrl: AppConstants.baseUrl,
+                      user: updatedMe,
+                    );
+              } catch (e) {
+                dev.log('⚠️ [DataSync] Failed to update UserCacheService for current user: $e', name: 'SYNC');
+              }
+            }
             _ref.invalidate(currentUserProvider);
           }
           await _applyToOfflineRecords(
-              OfflineCollections.user, actionType, entityIdRaw, entityData);
+            OfflineCollections.user,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/users');
           _notifyReload('user', entityIdRaw);
           break;
+        case 'user_permission':
+          await _invalidateHttp('/permissions');
+          break;
+        case 'address_matcher_session':
+        case 'address_matcher_rule':
+          // Доставляется напрямую через RealtimeEventBus
+          break;
         default:
-          dev.log('[DataSync] Unknown entity type: $entityType', name: 'SYNC');
+          dev.log('[DataSync] Forwarding unhandled entity type to bus: $entityType', name: 'SYNC');
       }
 
+      if (_batchMode) _batchAppliedCount++;
+      _publishBusEvent(domainEvent);
       await _trackActionId(actionId);
       dev.log('✅ [DataSync] Processed $actionType $entityType id=$entityIdRaw', name: 'SYNC');
       return true;
@@ -241,6 +570,20 @@ class DataSyncService {
       dev.log('❌ [DataSync] Failed to process $actionType $entityType: $e', name: 'SYNC');
       return false;
     }
+  }
+
+  void _publishBusEvent(RealtimeDomainEvent event) {
+    try {
+      _ref.read(realtimeEventBusProvider).publish(event);
+    } catch (e) {
+      dev.log('⚠️ [DataSync] Failed to publish to RealtimeEventBus: $e', name: 'SYNC');
+    }
+  }
+
+  Future<void> _invalidateHttp(String pathPrefix) async {
+    try {
+      await _ref.read(offlineCacheStoreProvider).invalidateHttpByPathPrefix(pathPrefix);
+    } catch (_) {}
   }
 
   /// OFFLINE: событие сервера → запись офлайн-кэша (если коллекция
@@ -252,28 +595,48 @@ class DataSyncService {
     dynamic entityIdRaw,
     dynamic entityData,
   ) async {
-    final id = _parseInt(entityIdRaw);
-    if (id == null || id <= 0) return;
+    final idStr = entityIdRaw?.toString() ?? '';
+    if (idStr.isEmpty || idStr == '0') return;
     try {
       final store = _ref.read(offlineCacheStoreProvider);
       if (actionType == 'delete') {
-        await store.deleteRecord(collection, '$id');
+        await store.deleteRecord(collection, idStr);
         return;
       }
       if (entityData is! Map) return;
       final changes = Map<String, dynamic>.from(entityData);
-      final merged = await store.mergeRecord(collection, '$id', changes);
-      if (merged == null && actionType == 'create' && await store.hasCollection(collection)) {
+      final merged = await store.mergeRecord(collection, idStr, changes);
+      if (merged == null &&
+          (actionType == 'create' || actionType == 'update') &&
+          await store.hasCollection(collection)) {
+        final parentId = _resolveOfflineParentId(collection, changes);
         await store.putRecords(collection, [
-          OfflineRecord('$id', {...changes, 'id': id},
-              parentId: collection == OfflineCollections.account
-                  ? _parseInt(changes['location_id'])
-                  : null),
+          OfflineRecord(
+            idStr,
+            {...changes, 'id': _parseInt(idStr) ?? idStr},
+            parentId: parentId,
+          ),
         ]);
       }
     } catch (e) {
       dev.log('⚠️ [DataSync] offline record update failed: $e', name: 'SYNC');
     }
+  }
+
+  int? _resolveOfflineParentId(String collection, Map<String, dynamic> data) {
+    if (collection == OfflineCollections.account ||
+        collection == OfflineCollections.houseDocument) {
+      return _parseInt(data['location_id']);
+    }
+    if (collection == OfflineCollections.paymentDocument ||
+        collection == OfflineCollections.benefit ||
+        collection == OfflineCollections.subsidy ||
+        collection == OfflineCollections.debtNotice ||
+        collection == OfflineCollections.paymentPromise ||
+        collection == OfflineCollections.meterReading) {
+      return _parseInt(data['account_id']);
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------------------
@@ -282,29 +645,26 @@ class DataSyncService {
 
   void _handleMessage(Map<String, dynamic> message) {
     final msgId = message['msg_id'] as String?;
-    
-    // HARD DROP BEFORE QUEUEING
-    if (msgId != null) {
+
+    // HARD DROP BEFORE QUEUEING (but still ACK so server stops redelivery)
+    if (msgId != null && msgId.isNotEmpty) {
       if (_processedMsgIds.contains(msgId)) {
         dev.log('📥 [DataSync] HARD DROP: Duplicate or redelivery msg_id=$msgId', name: 'SYNC');
-        return; // Return immediately, DO NOT ENTER QUEUE
+        _realtimeService.ackMessage(msgId);
+        return;
       }
-      // Prevent memory leak
       if (_processedMsgIds.length >= 500) {
         _processedMsgIds.remove(_processedMsgIds.first);
       }
       _processedMsgIds.add(msgId);
     }
 
-    // MODIFIED: Push every WebSocket message into a serial queue.
     _processingQueue = _processingQueue.then((_) async {
       try {
         final type = message['type'];
         final timestamp = DateTime.now().toIso8601String();
 
-
         if (type == 'action_sync') {
-          // The server sends: {"type": "action_sync", "data": {...action fields...}, "timestamp": "..."}
           final actionData = message['data'] as Map<String, dynamic>?;
           if (actionData != null) {
             final actionId = actionData['id'];
@@ -314,72 +674,222 @@ class DataSyncService {
             dev.log('[DataSync] action_sync message has no valid data field', name: 'SYNC');
           }
         } else if (message.containsKey('action_type')) {
-          // Direct action format (no wrapper)
           dev.log('📥 [DataSync] QUEUED PROCESSING: Direct Action ($timestamp)', name: 'SYNC');
           await processAction(message);
-        } else if (type == 'ping' || type == 'pong' || type == 'connection_established' || type == 'presence' || type == 'presence_snapshot' || type == 'force_logout') {
-          // Heartbeat / connection confirmation / presence - ignore in DataSync
+        } else if (type == 'user_location') {
+          final locData = message['data'] as Map<String, dynamic>? ?? message;
+          _publishBusEvent(RealtimeDomainEvent(
+            entityType: 'user_location',
+            action: RealtimeAction.update,
+            rawAction: 'update',
+            entityId: locData['user_id']?.toString(),
+            entityIdInt: _parseInt(locData['user_id']),
+            entityData: locData,
+            receivedAt: DateTime.now(),
+          ));
+        } else if (type == 'ping' ||
+            type == 'pong' ||
+            type == 'connection_established' ||
+            type == 'presence' ||
+            type == 'presence_snapshot' ||
+            type == 'force_logout' ||
+            type == 'organization_switched') {
+          // Handled by RealtimeService / UserPresenceProvider
         } else {
           dev.log('[DataSync] Unhandled WS message type: $type', name: 'SYNC');
         }
       } catch (e, stack) {
-        dev.log('❌ [DataSync] Error in serial queue processing: $e', name: 'SYNC', error: e, stackTrace: stack);
+        dev.log(
+          '❌ [DataSync] Error in serial queue processing: $e',
+          name: 'SYNC',
+          error: e,
+          stackTrace: stack,
+        );
       }
     });
+
+    // Подтверждаем доставку строго ПОСЛЕ постановки сообщения в _processingQueue
+    // (батч-ACK 100 мс в RealtimeService).
+    if (msgId != null && msgId.isNotEmpty) {
+      _realtimeService.ackMessage(msgId);
+    }
   }
 
   // ---------------------------------------------------------------------------
   // Entity handlers
   // ---------------------------------------------------------------------------
 
-  /// Сообщает открытым экранам, что сущность изменилась.
+  /// Полная или скоупированная очистка локального Drift + OfflineCacheStore
+  /// и перезагрузка актуального состояния с сервера.
   ///
-  /// Лицевые счета, жильцы и пользователи не лежат в локальном кэше
-  /// целиком — их экраны читают данные из API. Поэтому вместо записи в
-  /// БД поднимаем общий сигнал обновления: открытый список перечитает
-  /// себя сам, без выхода и повторного входа.
+  /// Используется при `system.reload` из WebSocket И вызывается напрямую после
+  /// локальных операций (`BackupsScreen._restore`, `SettingsScreen._confirmDeleteAllDocs`,
+  /// `ImportCenterScreen._run`), гарантируя сохранение `pending_changes` и `offline_outbox`.
+  Future<void> performSystemReload({
+    List<String> scopes = const [],
+    int? organizationId,
+    bool publishEvent = true,
+  }) async {
+    final normalized = scopes.map((s) => s.toLowerCase()).toSet();
+    final isFull = normalized.isEmpty || normalized.contains('all');
+    dev.log(
+      '🔄 [DataSync] performSystemReload (scopes=${isFull ? 'ALL' : normalized.join(',')})',
+      name: 'SYNC',
+    );
+
+    try {
+      await _syncRepo.clearAllDomainCacheTables(scopes: scopes);
+      final cacheStore = _ref.read(offlineCacheStoreProvider);
+      if (isFull) {
+        await cacheStore.clearAll();
+      } else {
+        if (normalized.contains('payment_document') ||
+            normalized.contains('cashier_operation')) {
+          await cacheStore.replaceRecords(OfflineCollections.paymentDocument, const []);
+          await cacheStore.replaceRecords(OfflineCollections.cashierShift, const []);
+          await cacheStore.invalidateHttpByPathPrefix('/payment-documents');
+          await cacheStore.invalidateHttpByPathPrefix('/billing');
+          await cacheStore.invalidateHttpByPathPrefix('/reports');
+          await cacheStore.invalidateHttpByPathPrefix('/activity-monitor');
+        }
+        if (normalized.contains('account')) {
+          await cacheStore.replaceRecords(OfflineCollections.account, const []);
+          await cacheStore.invalidateHttpByPathPrefix('/accounts');
+        }
+        if (normalized.contains('tariff')) {
+          await cacheStore.replaceRecords(OfflineCollections.tariff, const []);
+          await cacheStore.invalidateHttpByPathPrefix('/tariffs');
+        }
+        if (normalized.contains('saved_location')) {
+          await cacheStore.invalidateHttpByPathPrefix('/locations');
+        }
+        if (normalized.contains('boiler_house')) {
+          await cacheStore.invalidateHttpByPathPrefix('/boiler-houses');
+        }
+        if (normalized.contains('incident')) {
+          await cacheStore.invalidateHttpByPathPrefix('/incidents');
+        }
+      }
+
+      if (isFull || normalized.contains('boiler_house')) {
+        try {
+          await _ref.read(boilerHouseServiceProvider).getAllBoilerHouses();
+        } catch (e) {
+          dev.log('⚠️ [DataSync] Reload boiler houses failed: $e', name: 'SYNC');
+        }
+      }
+      if (isFull || normalized.contains('saved_location')) {
+        try {
+          await _ref.read(locationServiceProvider).getAllSavedLocations(forceRefresh: true);
+        } catch (e) {
+          dev.log('⚠️ [DataSync] Reload saved locations failed: $e', name: 'SYNC');
+        }
+      }
+      if (isFull || normalized.contains('incident')) {
+        try {
+          await _ref.read(incidentServiceProvider).getAllIncidents();
+        } catch (e) {
+          dev.log('⚠️ [DataSync] Reload incidents failed: $e', name: 'SYNC');
+        }
+      }
+    } catch (e) {
+      dev.log('⚠️ [DataSync] performSystemReload partial error: $e', name: 'SYNC');
+    }
+
+    if (publishEvent) {
+      _publishBusEvent(RealtimeDomainEvent(
+        entityType: 'system',
+        action: RealtimeAction.reload,
+        rawAction: 'reload',
+        affectedScopes: scopes,
+        organizationId: organizationId,
+        receivedAt: DateTime.now(),
+      ));
+    }
+    if (_batchMode) {
+      _batchAppliedCount++;
+    } else {
+      _fireRefreshIfNotBatch();
+    }
+  }
+
+  Future<void> _handleSystemReload(RealtimeDomainEvent event) async {
+    await performSystemReload(
+      scopes: event.affectedScopes,
+      organizationId: event.organizationId,
+      publishEvent: false,
+    );
+    _publishBusEvent(event);
+  }
 
   /// Перечитать раздел после массовой операции на сервере.
-  ///
-  /// Дома хранятся в локальной БД, поэтому их надо перекачать с
-  /// сервера; лицевые счета и платёжные документы экраны читают из
-  /// API — им достаточно сигнала обновления.
-  Future<void> _handleBulkReload(String entityType) async {
-    dev.log('[DataSync] Массовое обновление «$entityType» — перечитываю',
-        name: 'SYNC');
+  Future<void> _handleBulkReload(String entityType, RealtimeDomainEvent event) async {
+    dev.log('[DataSync] Массовое обновление «$entityType» — перечитываю', name: 'SYNC');
     try {
-      if (entityType == 'saved_location') {
+      final scopes = <String>{entityType, ...event.affectedScopes};
+      if (scopes.contains('saved_location')) {
         await _ref
             .read(locationServiceProvider)
             .getAllSavedLocations(forceRefresh: true);
       }
+      if (scopes.contains('boiler_house')) {
+        await _ref.read(boilerHouseServiceProvider).getAllBoilerHouses();
+      }
+      if (scopes.contains('incident')) {
+        await _ref.read(incidentServiceProvider).getAllIncidents();
+      }
+      if (scopes.contains('payment_document') ||
+          scopes.contains('cashier_operation')) {
+        if (event.rawAction == 'delete_all') {
+          await _syncRepo.clearAllDomainCacheTables(
+            scopes: const ['payment_document', 'cashier_operation'],
+          );
+          await _ref
+              .read(offlineCacheStoreProvider)
+              .replaceRecords(OfflineCollections.paymentDocument, const []);
+          await _ref
+              .read(offlineCacheStoreProvider)
+              .replaceRecords(OfflineCollections.cashierShift, const []);
+        }
+        await _invalidateHttp('/payment-documents');
+        await _invalidateHttp('/billing');
+        await _invalidateHttp('/reports');
+        await _invalidateHttp('/activity-monitor');
+      }
+      if (scopes.contains('account')) {
+        await _invalidateHttp('/accounts');
+      }
+      if (scopes.contains('tariff')) {
+        await _invalidateHttp('/tariffs');
+      }
+      if (scopes.contains('subsidy')) {
+        await _invalidateHttp('/subsidies');
+      }
+      if (scopes.contains('debt_notice')) {
+        await _invalidateHttp('/debt-notices');
+      }
     } catch (e) {
       dev.log('[DataSync] Не удалось перечитать $entityType: $e', name: 'SYNC');
     }
-    // Сигнал экранам в любом случае: даже если перекачка не удалась,
-    // открытые списки должны попробовать обновиться сами.
+    if (_batchMode) _batchAppliedCount++;
+    _publishBusEvent(event);
     _notifyReload(entityType, 0);
     _fireRefreshIfNotBatch();
   }
 
   void _notifyReload(String entityType, dynamic entityId) {
-    dev.log('[DataSync] $entityType изменился (id=$entityId) — сигнал обновления',
-        name: 'SYNC');
-    try {
-      _ref.read(globalRefreshEventControllerProvider).add(null);
-    } catch (e) {
-      // Контроллер мог быть закрыт при выходе — это не ошибка.
-      dev.log('[DataSync] Не удалось подать сигнал обновления: $e', name: 'SYNC');
-    }
+    dev.log('[DataSync] $entityType изменился (id=$entityId)', name: 'SYNC');
   }
 
-  Future<void> _handleIncident(String actionType, dynamic entityId, Map<String, dynamic>? entityData) async {
+  Future<void> _handleIncident(
+    String actionType,
+    dynamic entityId,
+    Map<String, dynamic>? entityData,
+  ) async {
     if (actionType == 'delete') {
       final id = _parseInt(entityId);
       if (id != null) {
         await _syncRepo.deleteIncident(id);
-        // Force the UI list to invalidate because pure Drift row-deletions 
-        // sometimes don't propagate flawlessly through the Riverpod debouncer cascade.
         _fireRefreshIfNotBatch();
       }
       return;
@@ -387,26 +897,14 @@ class DataSyncService {
 
     if (entityData != null) {
       try {
-        // CRITICAL FIX: To prevent UI overload and DB cascade storms, if this is an 'update'
-        // action specifically for an incident, ONLY save the incident itself, but 
-        // DO NOT save the nested boilerplate boiler_house or saved_locations.
-        // We do this by stripping them out from the raw JSON before parsing.
-        
         final cleanData = Map<String, dynamic>.from(entityData);
         cleanData.remove('boiler_house');
         cleanData.remove('affected_house_details');
-        // КРИТИЧНО: НЕ трогаем фото через incident update — фото обрабатываются
-        // отдельными WS-событиями incident_photo (create/delete).
-        // Если оставить photos в данных, upsertIncidents удалит ВСЕ фото
-        // и перевставит из WS entity_data, вызывая мерцание миниатюр в UI.
+        // Фото обрабатываются отдельными WS-событиями incident_photo (create/delete)
         cleanData.remove('photos');
-        
+
         final incident = IncidentResponse.fromJson(cleanData);
         await _syncRepo.upsertIncidents([incident]);
-        // КРИТИЧНО: Принудительный UI refresh после upsert инцидента.
-        // Без этого вызова Drift stream может не переэмитить данные из таблицы
-        // affectedHouses, и locationIdsWithIncidents в MapData не обновится —
-        // дом не окрасится красным до перезапуска приложения.
         _fireRefreshIfNotBatch();
       } catch (e) {
         dev.log('[DataSync] Failed to parse incident entity_data: $e', name: 'SYNC');
@@ -414,7 +912,11 @@ class DataSyncService {
     }
   }
 
-  Future<void> _handleBoilerHouse(String actionType, dynamic entityId, Map<String, dynamic>? entityData) async {
+  Future<void> _handleBoilerHouse(
+    String actionType,
+    dynamic entityId,
+    Map<String, dynamic>? entityData,
+  ) async {
     if (actionType == 'delete') {
       final id = _parseInt(entityId);
       if (id != null) {
@@ -437,7 +939,11 @@ class DataSyncService {
     }
   }
 
-  Future<void> _handleSavedLocation(String actionType, dynamic entityId, Map<String, dynamic>? entityData) async {
+  Future<void> _handleSavedLocation(
+    String actionType,
+    dynamic entityId,
+    Map<String, dynamic>? entityData,
+  ) async {
     if (actionType == 'delete') {
       final id = _parseInt(entityId);
       if (id != null) {
@@ -460,11 +966,20 @@ class DataSyncService {
     }
   }
 
-  Future<void> _handleComment(String actionType, dynamic entityId, Map<String, dynamic>? entityData) async {
+  Future<void> _handleComment(
+    String actionType,
+    dynamic entityId,
+    Map<String, dynamic>? entityData,
+  ) async {
     if (actionType == 'delete') {
       final id = _parseInt(entityId) ?? _parseInt(entityData?['id']);
       if (id != null && id > 0) {
-        await _syncRepo.deleteComment(id);
+        final affectedIncidentId = await _syncRepo.deleteComment(id);
+        final incId = affectedIncidentId ?? _parseInt(entityData?['incident_id']);
+        if (incId != null && (_ref.read(unreadCountsProvider)[incId] ?? 0) > 0) {
+          _ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
+        }
+        _fireRefreshIfNotBatch();
       }
       return;
     }
@@ -473,9 +988,8 @@ class DataSyncService {
       try {
         final comment = IncidentComment.fromJson(entityData);
         await _syncRepo.upsertComments(comment.incidentId, [comment]);
-        
-        // Обновляем счётчик непрочитанных (для сообщений других сотрудников и жильцов;
-        // системные и собственные сообщения не учитываются).
+        _fireRefreshIfNotBatch();
+
         if (actionType == 'create' && !comment.isSystemMessage) {
           final myId = _ref.read(currentUserIdProvider);
           final isFromResident = comment.residentId != null;
@@ -493,60 +1007,59 @@ class DataSyncService {
     }
   }
 
-  Future<void> _handlePhoto(String actionType, String entityType, dynamic entityId, Map<String, dynamic>? entityData) async {
-    dev.log('📸 [DataSync] _handlePhoto called: actionType=$actionType, entityType=$entityType, entityId=$entityId (${entityId.runtimeType}), hasData=${entityData != null}', name: 'SYNC');
+  Future<void> _handlePhoto(
+    String actionType,
+    String entityType,
+    dynamic entityId,
+    Map<String, dynamic>? entityData,
+  ) async {
+    dev.log(
+      '📸 [DataSync] _handlePhoto: actionType=$actionType, entityType=$entityType, entityId=$entityId',
+      name: 'SYNC',
+    );
     if (actionType == 'delete') {
       final id = _parseInt(entityId);
-      dev.log('📸 [DataSync] Photo delete: parsed id=$id from raw=$entityId', name: 'SYNC');
       if (id != null) {
         switch (entityType) {
           case 'incident_photo':
-            dev.log('📸 [DataSync] Deleting incident_photo backendId=$id', name: 'SYNC');
             await _syncRepo.deleteIncidentPhoto(id);
-            // Force UI refresh so the photo disappears immediately
             _fireRefreshIfNotBatch();
-            dev.log('📸 [DataSync] globalRefreshEvent fired after photo delete', name: 'SYNC');
             break;
           case 'saved_location_photo':
-            dev.log('[DataSync] Deleting saved_location_photo id=$id', name: 'SYNC');
             await _syncRepo.deleteLocationPhoto(id);
             break;
           case 'boiler_house_photo':
-            dev.log('[DataSync] Deleting boiler_house_photo id=$id', name: 'SYNC');
             await _syncRepo.deleteBoilerPhoto(id);
             break;
-          default:
-            dev.log('[DataSync] Unknown photo entity_type for delete: $entityType', name: 'SYNC');
         }
-      } else {
-        dev.log('⚠️ [DataSync] Could not parse photo entityId: $entityId', name: 'SYNC');
       }
     } else if (entityData != null) {
-      // Handle create/update for photos
       try {
         final photoId = _parseInt(entityData['id']) ?? _parseInt(entityId) ?? 0;
-        final parentId = _parseInt(entityData['entity_id']) ?? 0;
-        final url = entityData['url'] as String? ?? '';
+        final parentId = _parseInt(entityData['entity_id']) ??
+            _parseInt(entityData['location_id']) ??
+            _parseInt(entityData['boiler_house_id']) ??
+            _parseInt(entityData['incident_id']) ??
+            0;
+        final url = (entityData['url'] ?? entityData['file_url']) as String? ?? '';
         final thumbnailUrl = entityData['thumbnail_url'] as String?;
         final createdAt = entityData['created_at'] as String?;
+        if (parentId <= 0) return;
 
-        if (entityType == 'incident_photo' && parentId > 0) {
-          final photo = PhotoInfo(
-            id: photoId,
-            url: url,
-            thumbnailUrl: thumbnailUrl,
-            createdAt: createdAt,
-          );
+        final photo = PhotoInfo(
+          id: photoId,
+          url: url,
+          thumbnailUrl: thumbnailUrl,
+          createdAt: createdAt,
+        );
+
+        if (entityType == 'incident_photo') {
           await _syncRepo.upsertIncidentPhotos(parentId, [photo]);
-          dev.log('[DataSync] Upserted incident_photo id=$photoId for incident=$parentId', name: 'SYNC');
-          // КРИТИЧНО: Принудительный UI refresh чтобы фото немедленно появилось у других пользователей.
-          // Drift stream на incidentPhotos таблице должен срабатывать автоматически,
-          // но explicit refresh гарантирует что дебаунсер не задержит обновление.
           _fireRefreshIfNotBatch();
         } else if (entityType == 'saved_location_photo') {
-          dev.log('[DataSync] saved_location_photo create/update - handled via location sync', name: 'SYNC');
+          await _syncRepo.upsertLocationPhotos(parentId, [photo]);
         } else if (entityType == 'boiler_house_photo') {
-          dev.log('[DataSync] boiler_house_photo create/update - handled via boiler_house sync', name: 'SYNC');
+          await _syncRepo.upsertBoilerPhotos(parentId, [photo]);
         }
       } catch (e) {
         dev.log('[DataSync] Failed to upsert photo: $e', name: 'SYNC');
@@ -558,22 +1071,15 @@ class DataSyncService {
   // Helpers
   // ---------------------------------------------------------------------------
 
-  /// Only fires globalRefreshEvent if we're NOT in batch mode.
-  /// In batch mode, exitBatchMode() fires it once at the end.
   void _fireRefreshIfNotBatch() {
-    if (!_batchMode) {
-      _ref.read(globalRefreshEventControllerProvider).add(null);
-    }
+    // UI обновляется реактивно через Drift-потоки и RealtimeEventBus.
   }
 
   Future<void> _trackActionId(dynamic actionId) async {
     final id = _parseInt(actionId);
-    if (id != null) {
-      if (id > _lastWSActionLogId) {
-        _lastWSActionLogId = id;
-        // Persist to DB
-        await _syncRepo.updateSyncCursor('ws_sync_cursor', id);
-      }
+    if (id != null && id > _lastWSActionLogId) {
+      _lastWSActionLogId = id;
+      await _syncRepo.updateSyncCursor(SyncService.cursorKey, id);
     }
   }
 
@@ -583,13 +1089,9 @@ class DataSyncService {
     return null;
   }
 
-  /// Normalizes backend JSON keys to match what json_serializable expects.
-  /// Backend sends: boiler_house_uuid, location_uuid, fias_ao_guid
-  /// Flutter expects: boiler_house_u_u_i_d, location_u_u_i_d, fias_a_o_guid
   Map<String, dynamic> _normalizeEntityKeys(Map<String, dynamic> data) {
     final result = Map<String, dynamic>.from(data);
 
-    // Remap UUID/GUID keys
     const keyMap = {
       'boiler_house_uuid': 'boiler_house_u_u_i_d',
       'location_uuid': 'location_u_u_i_d',
@@ -601,13 +1103,14 @@ class DataSyncService {
       }
     }
 
-    // Ensure created_at is never null (required field in Flutter models)
     result['created_at'] ??= DateTime.now().toIso8601String();
-
     return result;
   }
 
   void dispose() {
     stop();
+    if (!_batchAppliedController.isClosed) {
+      _batchAppliedController.close();
+    }
   }
 }

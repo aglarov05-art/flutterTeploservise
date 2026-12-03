@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_list_patcher.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 
 /// Экран управления льготами — аналог blgot, blgotn из FoxPro.
@@ -13,7 +15,8 @@ class BenefitsScreen extends ConsumerStatefulWidget {
   ConsumerState<BenefitsScreen> createState() => _BenefitsScreenState();
 }
 
-class _BenefitsScreenState extends ConsumerState<BenefitsScreen> {
+class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
+    with RealtimeScreenMixin<BenefitsScreen> {
   List<Map<String, dynamic>> _benefits = [];
   List<Map<String, dynamic>> _categories = [];
   bool _isLoading = true;
@@ -41,37 +44,71 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen> {
     super.initState();
     _loadCategories();
     _load();
+    subscribeRealtime(
+      const {'benefit', 'account'},
+      onEvents: (events) {
+        final onlyBenefits = events.isNotEmpty &&
+            events.every((e) => e.entityType == 'benefit' && !e.isBulkReload);
+        if (onlyBenefits) {
+          var current = _benefits;
+          var ok = true;
+          for (final ev in events) {
+            final patched = RealtimeListPatcher.applyMaps(
+              current,
+              ev,
+              matchesFilter: _filterCategory == null
+                  ? null
+                  : (m) => m['category'] == _filterCategory,
+            );
+            if (patched == null) {
+              ok = false;
+              break;
+            }
+            current = patched;
+          }
+          if (ok) {
+            setState(() => _benefits = current);
+            return;
+          }
+        }
+        _load(silent: true);
+      },
+    );
   }
 
   Future<void> _loadCategories() async {
     try {
       final dio = ref.read(dioProvider);
       final resp = await dio.get('/benefits/categories');
-      if (resp.statusCode == 200) {
+      if (resp.statusCode == 200 && mounted) {
         setState(() =>
             _categories = (resp.data as List).cast<Map<String, dynamic>>());
       }
     } catch (_) {}
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
     try {
       final dio = ref.read(dioProvider);
       final params = <String, dynamic>{'limit': 500};
       if (_filterCategory != null) params['category'] = _filterCategory;
       final resp = await dio.get('/benefits/', queryParameters: params);
+      if (!mounted) return;
       if (resp.statusCode == 200) {
         setState(
             () => _benefits = (resp.data as List).cast<Map<String, dynamic>>());
       }
     } catch (e) {
-      setState(() => _error = '$e');
+      if (!mounted) return;
+      if (!silent || _benefits.isEmpty) setState(() => _error = '$e');
     }
-    setState(() => _isLoading = false);
+    if (mounted) setState(() => _isLoading = false);
   }
 
   @override

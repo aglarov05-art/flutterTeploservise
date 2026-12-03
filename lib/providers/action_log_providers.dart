@@ -17,6 +17,8 @@ final actionLogListProvider = FutureProvider.autoDispose
     entityType: filter.entityType,
     actionType: filter.actionType,
     search: filter.search,
+    dateFrom: filter.dateFrom,
+    dateTo: filter.dateTo,
   );
 });
 
@@ -36,6 +38,8 @@ class ActionLogFilter {
   final String? entityType;
   final String? actionType;
   final String? search;
+  final DateTime? dateFrom;
+  final DateTime? dateTo;
 
   const ActionLogFilter({
     this.limit = 50,
@@ -44,6 +48,8 @@ class ActionLogFilter {
     this.entityType,
     this.actionType,
     this.search,
+    this.dateFrom,
+    this.dateTo,
   });
 
   @override
@@ -56,7 +62,9 @@ class ActionLogFilter {
           userId == other.userId &&
           entityType == other.entityType &&
           actionType == other.actionType &&
-          search == other.search;
+          search == other.search &&
+          dateFrom == other.dateFrom &&
+          dateTo == other.dateTo;
 
   @override
   int get hashCode =>
@@ -65,5 +73,7 @@ class ActionLogFilter {
       userId.hashCode ^
       entityType.hashCode ^
       actionType.hashCode ^
-      search.hashCode;
+      search.hashCode ^
+      dateFrom.hashCode ^
+      dateTo.hashCode;
 }

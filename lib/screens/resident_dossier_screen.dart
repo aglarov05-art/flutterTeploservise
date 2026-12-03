@@ -8,10 +8,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/permission_key.dart';
 import '../models/resident_dossier_models.dart';
 import '../services/permission_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../services/resident_dossier_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/dossier_validators.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/live_conflict_guard.dart';
 import '../widgets/private_document_viewer.dart';
 import 'announcement_editor_screen.dart';
 
@@ -31,8 +34,11 @@ class ResidentDossierScreen extends ConsumerStatefulWidget {
       _ResidentDossierScreenState();
 }
 
-class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen> {
+class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
+    with RealtimeScreenMixin<ResidentDossierScreen> {
   final _formKey = GlobalKey<FormState>();
+  late final LiveConflictController _conflictCtrl;
+  Map<String, dynamic> _baselineValues = const {};
 
   ResidentDossierBundle? _bundle;
   bool _loading = true;
@@ -71,11 +77,199 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen> {
   @override
   void initState() {
     super.initState();
+    _conflictCtrl = LiveConflictController(
+      entityType: 'resident_profile',
+      entityId: widget.accountId,
+      readCurrentValues: _readCurrentAndSyncDirty,
+      onSilentPatchCleanField: _applySilentPatchField,
+      onAcceptServerData: _applyFullServerData,
+    )..attach(ref.read(realtimeEventBusProvider));
     _load();
+    subscribeRealtime(
+      {'resident_document', 'resident_profile'},
+      onEvents: (_) => _refreshRemoteBundle(),
+      where: (e) =>
+          e.action == RealtimeAction.reload ||
+          e.affectsId(widget.accountId) ||
+          e.parentId == widget.accountId ||
+          e.entityData?['account_id'] == widget.accountId,
+    );
+  }
+
+  Map<String, dynamic> _readCurrentValuesRaw() {
+    String? opt(TextEditingController c) {
+      final s = c.text.trim();
+      return s.isEmpty ? null : s;
+    }
+
+    return {
+      'last_name': opt(_lastName),
+      'first_name': opt(_firstName),
+      'middle_name': opt(_middleName),
+      'birth_date': opt(_birthDate),
+      'birth_place': opt(_birthPlace),
+      'registration_address': opt(_regAddress),
+      'actual_address': opt(_actualAddress),
+      'actual_same_as_registration': _actualSameAsReg,
+      'passport_series': opt(_passportSeries),
+      'passport_number': opt(_passportNumber),
+      'passport_issued_by': opt(_passportIssuedBy),
+      'passport_issue_date': opt(_passportIssueDate),
+      'passport_department_code': opt(_passportDeptCode),
+      'snils': opt(_snils),
+      'inn': opt(_inn),
+      'phone': opt(_phone),
+      'email': opt(_email),
+      'ownership_type': _ownershipType,
+      'ownership_share_text': opt(_ownershipShare),
+      'ownership_start_date': opt(_ownershipStartDate),
+      'egrn_number': opt(_egrnNumber),
+      'cadastral_number': opt(_cadastralNumber),
+      'registered_count': int.tryParse(_registeredCount.text.trim()),
+      'residing_count': int.tryParse(_residingCount.text.trim()),
+    };
+  }
+
+  static bool _valsEq(dynamic a, dynamic b) {
+    if (a == b) return true;
+    if (a == null || b == null) return false;
+    return a.toString().trim() == b.toString().trim();
+  }
+
+  bool get _hasLocalProfileEdits {
+    if (_baselineValues.isEmpty) return false;
+    final current = _readCurrentValuesRaw();
+    for (final entry in current.entries) {
+      if (!_valsEq(entry.value, _baselineValues[entry.key])) return true;
+    }
+    return false;
+  }
+
+  Map<String, dynamic> _readCurrentAndSyncDirty() {
+    final current = _readCurrentValuesRaw();
+    for (final entry in current.entries) {
+      if (!_valsEq(entry.value, _baselineValues[entry.key])) {
+        _conflictCtrl.markDirty(entry.key);
+      }
+    }
+    return current;
+  }
+
+  void _applySilentPatchField(String key, dynamic val) {
+    if (!mounted) return;
+    void setText(TextEditingController c, dynamic v) {
+      c.text = v == null ? '' : v.toString();
+    }
+
+    setState(() {
+      switch (key) {
+        case 'last_name':
+          setText(_lastName, val);
+          break;
+        case 'first_name':
+          setText(_firstName, val);
+          break;
+        case 'middle_name':
+          setText(_middleName, val);
+          break;
+        case 'birth_date':
+          setText(_birthDate, val);
+          break;
+        case 'birth_place':
+          setText(_birthPlace, val);
+          break;
+        case 'registration_address':
+          setText(_regAddress, val);
+          break;
+        case 'actual_address':
+          setText(_actualAddress, val);
+          break;
+        case 'actual_same_as_registration':
+          if (val is bool) _actualSameAsReg = val;
+          break;
+        case 'passport_series':
+          setText(_passportSeries, val);
+          break;
+        case 'passport_number':
+          setText(_passportNumber, val);
+          break;
+        case 'passport_issued_by':
+          setText(_passportIssuedBy, val);
+          break;
+        case 'passport_issue_date':
+          setText(_passportIssueDate, val);
+          break;
+        case 'passport_department_code':
+          setText(_passportDeptCode, val);
+          break;
+        case 'snils':
+          setText(_snils, val);
+          break;
+        case 'inn':
+          setText(_inn, val);
+          break;
+        case 'phone':
+          setText(_phone, val);
+          break;
+        case 'email':
+          setText(_email, val);
+          break;
+        case 'ownership_type':
+          _ownershipType = val?.toString();
+          break;
+        case 'ownership_share_text':
+          setText(_ownershipShare, val);
+          break;
+        case 'ownership_start_date':
+          setText(_ownershipStartDate, val);
+          break;
+        case 'egrn_number':
+          setText(_egrnNumber, val);
+          break;
+        case 'cadastral_number':
+          setText(_cadastralNumber, val);
+          break;
+        case 'registered_count':
+          setText(_registeredCount, val);
+          break;
+        case 'residing_count':
+          setText(_residingCount, val);
+          break;
+      }
+      _baselineValues[key] = _readCurrentValuesRaw()[key];
+    });
+  }
+
+  void _applyFullServerData(Map<String, dynamic> data) {
+    for (final entry in data.entries) {
+      _applySilentPatchField(entry.key, entry.value);
+    }
+    _baselineValues = _readCurrentValuesRaw();
+  }
+
+  /// Тихо обновляет документы, статус и неизменённые поля досье без сброса ввода.
+  Future<void> _refreshRemoteBundle() async {
+    try {
+      final b = await ref
+          .read(residentDossierServiceProvider)
+          .getDossier(widget.accountId);
+      if (!mounted) return;
+      final isClean = !_hasLocalProfileEdits;
+      if (isClean) {
+        _applyProfileToControllers(b.profile);
+        _baselineValues = _readCurrentValuesRaw();
+        _conflictCtrl.resetDirty(newBaseVersion: b.profile.updatedAt);
+      }
+      setState(() {
+        _bundle = b;
+        _error = null;
+      });
+    } catch (_) {}
   }
 
   @override
   void dispose() {
+    _conflictCtrl.dispose();
     for (final c in [
       _lastName,
       _firstName,
@@ -160,6 +354,8 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen> {
           .getDossier(widget.accountId);
       if (!mounted) return;
       _applyProfileToControllers(b.profile);
+      _baselineValues = _readCurrentValuesRaw();
+      _conflictCtrl.resetDirty(newBaseVersion: b.profile.updatedAt);
       setState(() {
         _bundle = b;
         _loading = false;
@@ -224,14 +420,19 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen> {
         'residing_count': int.tryParse(_residingCount.text.trim()),
         if (markVerified) 'mark_verified': true,
       };
-      await ref
-          .read(residentDossierServiceProvider)
-          .saveDossier(widget.accountId, payload);
+      await ref.read(residentDossierServiceProvider).saveDossier(
+            widget.accountId,
+            payload,
+            ifUnmodifiedSince: _conflictCtrl.baseVersion,
+          );
       _toast(markVerified
           ? 'Досье сохранено, подтверждено и синхронизировано с ЛС'
           : 'Досье сохранено и синхронизировано с ЛС');
       await _load();
     } catch (e) {
+      if (_conflictCtrl.handleHttpConflict(e)) {
+        return;
+      }
       _toast(_errMsg(e), error: true);
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -597,6 +798,11 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen> {
                         child: ListView(
                           padding: const EdgeInsets.fromLTRB(16, 12, 16, 48),
                           children: [
+                            LiveConflictBanner(
+                              controller: _conflictCtrl,
+                              entityLabel: 'Досье жильца',
+                              onCloseDeleted: () => Navigator.of(context).pop(),
+                            ),
                             _buildStatusAndCompletenessCard(
                               b!,
                               canUpdate: canUpdate,

@@ -18,6 +18,15 @@ class OfflineCollections {
   static const tariff = 'tariff';
   static const extraService = 'extra_service';
   static const cashierShift = 'cashier_shift';
+  static const benefit = 'benefit';
+  static const subsidy = 'subsidy';
+  static const debtNotice = 'debt_notice';
+  static const paymentPromise = 'payment_promise';
+  static const meterReading = 'meter_reading';
+  static const resident = 'resident';
+  static const residentAnnouncement = 'resident_announcement';
+  static const gisExecutor = 'gis_executor';
+  static const houseDocument = 'house_document';
 }
 
 /// Запись для [OfflineCacheStore.putRecords].
@@ -81,6 +90,33 @@ class OfflineCacheStore {
       logDebug('⚠️ [OfflineCache] HTTP read failed: $e');
       return null;
     }
+  }
+
+  /// Удаляет HTTP-кэш по префиксу пути (например `/tariffs`, `/payment-documents`).
+  /// Вызывается при получении WS-события, чтобы кэш GET-ответов не отдавал устаревшие данные.
+  Future<void> invalidateHttpByPathPrefix(String pathPrefix) async {
+    try {
+      await (_db.delete(_db.httpCacheEntries)
+            ..where((t) => t.path.like('$pathPrefix%')))
+          .go();
+    } catch (e) {
+      logDebug('⚠️ [OfflineCache] HTTP invalidate failed for $pathPrefix: $e');
+    }
+  }
+
+  /// Реактивный поток записей коллекции из Drift (`CachedRecords`).
+  Stream<List<Map<String, dynamic>>> watchRecords(
+    String collection, {
+    int? parentId,
+  }) {
+    final q = _db.select(_db.cachedRecords)
+      ..where((t) => t.collection.equals(collection));
+    if (parentId != null) {
+      q.where((t) => t.parentId.equals(parentId));
+    }
+    return q.watch().map((rows) => [
+          for (final r in rows) ?_decode(r.body),
+        ]);
   }
 
   /// Удаляет устаревшие ответы и держит кэш в пределах [maxHttpEntries].

@@ -98,7 +98,6 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         } catch (_) {}
         await ref.read(unreadCountsProvider.notifier).fetchAll();
       }
-      ref.invalidate(allIncidentsProvider);
     } finally {
       if (mounted) setState(() => _isRefreshing = false);
     }
@@ -107,10 +106,6 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
   @override
   Widget build(BuildContext context) {
     ref.watch(incidentScheduleManagerProvider);
-
-    ref.listen(globalRefreshEventProvider, (_, _) {
-      ref.invalidate(allIncidentsProvider);
-    });
 
     final rawViewModelsAsync = ref.watch(incidentViewModelsProvider);
     final hasScope = _scopeLocationId != null || _scopeBoilerHouseId != null;
@@ -926,7 +921,6 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               ),
             ),
       );
-      ref.invalidate(allIncidentsProvider);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(outcome == WriteOutcome.queued
@@ -977,7 +971,6 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               resume: true,
             ),
       );
-      ref.invalidate(allIncidentsProvider);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(outcome == WriteOutcome.queued
@@ -1038,7 +1031,6 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                 online: () => service.deleteIncident(id),
                 offline: () => syncRepo.deleteIncidentOffline(id),
               );
-        ref.invalidate(allIncidentsProvider);
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(outcome == WriteOutcome.queued
@@ -1086,7 +1078,6 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         builder: (context) => IncidentFormScreen(presetTitle: type),
       ),
     );
-    if (mounted) ref.invalidate(allIncidentsProvider);
   }
 
   void _editIncident(IncidentResponse incident) {
@@ -1106,6 +1097,6 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       MaterialPageRoute(
         builder: (context) => IncidentFormScreen(initialIncident: incident),
       ),
-    ).then((_) => ref.invalidate(allIncidentsProvider));
+    );
   }
 }

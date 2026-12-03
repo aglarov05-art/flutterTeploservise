@@ -2,10 +2,13 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../services/realtime_event_bus.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/network_errors.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/live_conflict_guard.dart';
 
 /// Экран управления реквизитами организаций в стиле iOS 27.2.1 Liquid Glass.
 class OrgRequisitesScreen extends ConsumerStatefulWidget {
@@ -16,7 +19,8 @@ class OrgRequisitesScreen extends ConsumerStatefulWidget {
       _OrgRequisitesScreenState();
 }
 
-class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen> {
+class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
+    with RealtimeScreenMixin<OrgRequisitesScreen> {
   List<Map<String, dynamic>> _items = [];
   bool _isLoading = true;
   String? _error;
@@ -25,15 +29,21 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen> {
   void initState() {
     super.initState();
     _load();
+    subscribeRealtime(
+      {'org_requisites'},
+      onEvents: (_) => _load(silent: true),
+    );
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _isLoading = true;
-      if (_items.isEmpty) {
-        _error = null;
-      }
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        if (_items.isEmpty) {
+          _error = null;
+        }
+      });
+    }
     try {
       final dio = ref.read(dioProvider);
       final resp = await dio.get('/org-requisites/');
@@ -720,7 +730,11 @@ class _OrgRequisitesFormDialogState
   late final TextEditingController _addressCtrl;
 
   late final List<TextEditingController> _allControllers;
-  late final String _initialSnapshot;
+  late String _initialSnapshot;
+
+  LiveConflictController? _conflictCtrl;
+  bool _suppressDirty = false;
+  late final Map<String, TextEditingController> _fieldControllers;
 
   bool _isDirty = false;
   bool _isSaving = false;
@@ -754,33 +768,92 @@ class _OrgRequisitesFormDialogState
     _phoneCtrl = TextEditingController(text: _str(e?['phone']));
     _addressCtrl = TextEditingController(text: _str(e?['address']));
 
-    _allControllers = [
-      _orgNameCtrl,
-      _innCtrl,
-      _kppCtrl,
-      _ogrnCtrl,
-      _bankNameCtrl,
-      _bikCtrl,
-      _accountNumberCtrl,
-      _corrAccountCtrl,
-      _directorTitleCtrl,
-      _directorNameCtrl,
-      _cashierNameCtrl,
-      _cityCtrl,
-      _phoneCtrl,
-      _addressCtrl,
-    ];
+    _fieldControllers = {
+      'org_name': _orgNameCtrl,
+      'inn': _innCtrl,
+      'kpp': _kppCtrl,
+      'ogrn': _ogrnCtrl,
+      'bank_name': _bankNameCtrl,
+      'bik': _bikCtrl,
+      'account_number': _accountNumberCtrl,
+      'corr_account': _corrAccountCtrl,
+      'director_title': _directorTitleCtrl,
+      'director_name': _directorNameCtrl,
+      'cashier_name': _cashierNameCtrl,
+      'city': _cityCtrl,
+      'phone': _phoneCtrl,
+      'address': _addressCtrl,
+    };
+
+    _allControllers = _fieldControllers.values.toList();
 
     _initialSnapshot = _snapshot();
-    for (final ctrl in _allControllers) {
-      ctrl.addListener(_handleFieldChange);
+    for (final entry in _fieldControllers.entries) {
+      entry.value.addListener(() {
+        if (!_suppressDirty) {
+          _conflictCtrl?.markDirty(entry.key);
+          _handleFieldChange();
+        }
+      });
+    }
+
+    if (!_isNew && e?['id'] != null) {
+      _conflictCtrl = LiveConflictController(
+        entityType: 'org_requisites',
+        entityId: e!['id'],
+        initialVersion: e['updated_at']?.toString(),
+        onSilentPatchCleanField: _applyCleanField,
+        onAcceptServerData: _applyServerData,
+        readCurrentValues: () => {
+          for (final entry in _fieldControllers.entries)
+            entry.key: entry.value.text,
+        },
+      )..attach(ref.read(realtimeEventBusProvider));
+      _conflictCtrl!.addListener(_onConflictChanged);
+    }
+  }
+
+  void _onConflictChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _applyCleanField(String field, dynamic value) {
+    final ctrl = _fieldControllers[field];
+    if (ctrl == null || !mounted) return;
+    _suppressDirty = true;
+    try {
+      ctrl.text = _str(value);
+      _initialSnapshot = _snapshot();
+    } finally {
+      _suppressDirty = false;
+    }
+  }
+
+  void _applyServerData(Map<String, dynamic> data) {
+    if (!mounted) return;
+    _suppressDirty = true;
+    try {
+      for (final entry in data.entries) {
+        final ctrl = _fieldControllers[entry.key];
+        if (ctrl != null) {
+          ctrl.text = _str(entry.value);
+        }
+      }
+      _initialSnapshot = _snapshot();
+      setState(() {
+        _isDirty = false;
+        _submitError = null;
+      });
+    } finally {
+      _suppressDirty = false;
     }
   }
 
   @override
   void dispose() {
+    _conflictCtrl?.removeListener(_onConflictChanged);
+    _conflictCtrl?.dispose();
     for (final ctrl in _allControllers) {
-      ctrl.removeListener(_handleFieldChange);
       ctrl.dispose();
     }
     super.dispose();
@@ -813,6 +886,7 @@ class _OrgRequisitesFormDialogState
 
   Future<void> _submit() async {
     if (_isSaving) return;
+    if (_conflictCtrl != null && !_conflictCtrl!.canSave) return;
     final valid = _formKey.currentState?.validate() ?? false;
     if (!valid) return;
 
@@ -843,11 +917,27 @@ class _OrgRequisitesFormDialogState
       if (_isNew) {
         await dio.post('/org-requisites/', data: body);
       } else {
-        await dio.put('/org-requisites/${widget.existing!['id']}', data: body);
+        final headers = _conflictCtrl?.buildConcurrencyHeaders();
+        await dio.put(
+          '/org-requisites/${widget.existing!['id']}',
+          data: body,
+          options: headers != null && headers.isNotEmpty
+              ? Options(headers: headers)
+              : null,
+        );
       }
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } catch (e) {
+      if (_conflictCtrl != null && _conflictCtrl!.handleHttpConflict(e)) {
+        if (mounted) {
+          setState(() {
+            _isSaving = false;
+            _submitError = null;
+          });
+        }
+        return;
+      }
       if (!mounted) return;
       setState(() {
         _isSaving = false;
@@ -950,7 +1040,10 @@ class _OrgRequisitesFormDialogState
                   ),
                   const SizedBox(width: 12),
                   FilledButton(
-                    onPressed: _isSaving ? null : _submit,
+                    onPressed: (_isSaving ||
+                            (_conflictCtrl != null && !_conflictCtrl!.canSave))
+                        ? null
+                        : _submit,
                     style: FilledButton.styleFrom(
                       minimumSize: const Size(96, 36),
                       padding: const EdgeInsets.symmetric(
@@ -995,6 +1088,11 @@ class _OrgRequisitesFormDialogState
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          if (_conflictCtrl != null)
+                            LiveConflictBanner(
+                              controller: _conflictCtrl!,
+                              entityLabel: 'Реквизиты организации',
+                            ),
                           if (_submitError != null)
                             IosGlassCard(
                               tintColor: red,

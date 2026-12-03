@@ -75,6 +75,7 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
               label: const Text('Организация'),
             ),
       body: organizations.when(
+        skipLoadingOnReload: true,
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => IosEmptyState(
           icon: Icons.error_outline_rounded,

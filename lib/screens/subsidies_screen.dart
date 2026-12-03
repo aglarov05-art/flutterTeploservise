@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_list_patcher.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/month_year_picker_dialog.dart';
 
@@ -14,7 +16,8 @@ class SubsidiesScreen extends ConsumerStatefulWidget {
   ConsumerState<SubsidiesScreen> createState() => _SubsidiesScreenState();
 }
 
-class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen> {
+class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
+    with RealtimeScreenMixin<SubsidiesScreen> {
   List<Map<String, dynamic>> _items = [];
   Map<String, dynamic> _stats = {};
   Map<String, String> _sources = const {
@@ -43,6 +46,47 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen> {
     super.initState();
     _loadDictionaries();
     _load();
+    subscribeRealtime(
+      const {'subsidy', 'account'},
+      onEvents: (events) {
+        final onlySubsidies = events.isNotEmpty &&
+            _searchQuery.isEmpty &&
+            events.every((e) => e.entityType == 'subsidy' && !e.isBulkReload);
+        if (onlySubsidies) {
+          var current = _items;
+          var ok = true;
+          for (final ev in events) {
+            final patched = RealtimeListPatcher.applyMaps(
+              current,
+              ev,
+              matchesFilter: _statusFilter == null
+                  ? null
+                  : (m) => m['status'] == _statusFilter,
+            );
+            if (patched == null) {
+              ok = false;
+              break;
+            }
+            current = patched;
+          }
+          if (ok) {
+            setState(() => _items = current);
+            _loadStatsOnly();
+            return;
+          }
+        }
+        _load(silent: true);
+      },
+    );
+  }
+
+  Future<void> _loadStatsOnly() async {
+    try {
+      final resp = await ref.read(dioProvider).get('/subsidies/stats');
+      if (mounted && resp.data is Map) {
+        setState(() => _stats = Map<String, dynamic>.from(resp.data as Map));
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadDictionaries() async {
@@ -86,11 +130,13 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen> {
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
     try {
       final dio = ref.read(dioProvider);
       final params = <String, dynamic>{'limit': 100};

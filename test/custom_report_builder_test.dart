@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/screens/reports/report_export.dart';
 import 'package:teploservice_flutter/screens/reports/report_fetchers.dart';
@@ -915,15 +916,17 @@ void main() {
 
       int? openedDocId;
       await tester.pumpWidget(
-        MaterialApp(
-          theme: AppTheme.darkTheme,
-          home: Scaffold(
-            body: AgingBucketPaymentsSheet(
-              dio: dio,
-              title: 'Гасят частями',
-              agingBucket: 'paying_partial',
-              periodDate: '2026-11-01',
-              onOpenAccountDoc: (id) => openedDocId = id,
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: AgingBucketPaymentsSheet(
+                dio: dio,
+                title: 'Гасят частями',
+                agingBucket: 'paying_partial',
+                periodDate: '2026-11-01',
+                onOpenAccountDoc: (id) => openedDocId = id,
+              ),
             ),
           ),
         ),

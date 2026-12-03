@@ -14,7 +14,7 @@ import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart
 import 'package:teploservice_flutter/screens/cashier_detail_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
-import 'package:teploservice_flutter/services/event_service.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
@@ -233,9 +233,9 @@ void main() {
         accessToken: 'expired-access',
         refreshToken: 'valid-refresh',
       );
-      final events = EventService();
+      final events = RealtimeEventBus();
       final fired = <AppEvent>[];
-      final sub = events.events.listen(fired.add);
+      final sub = events.appEvents.listen(fired.add);
       addTearDown(() async {
         await sub.cancel();
         events.dispose();
@@ -276,9 +276,9 @@ void main() {
         accessToken: 'expired-access',
         refreshToken: 'revoked-refresh',
       );
-      final events = EventService();
+      final events = RealtimeEventBus();
       final fired = <AppEvent>[];
-      final sub = events.events.listen(fired.add);
+      final sub = events.appEvents.listen(fired.add);
       addTearDown(() async {
         await sub.cancel();
         events.dispose();
@@ -314,7 +314,7 @@ void main() {
         accessToken: 'old-access',
         refreshToken: 'good-refresh',
       );
-      final events = EventService();
+      final events = RealtimeEventBus();
       addTearDown(events.dispose);
 
       final mainAdapter = _SequenceAdapter([

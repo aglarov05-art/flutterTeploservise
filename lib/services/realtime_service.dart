@@ -70,6 +70,30 @@ class RealtimeService {
   final _permissionUpdateController = StreamController<Map<String, dynamic>>.broadcast();
   Stream<Map<String, dynamic>> get onPermissionUpdate => _permissionUpdateController.stream;
 
+  /// Stream that emits when server sends chat_read (cross-device unread badge sync).
+  final _chatReadController = StreamController<Map<String, dynamic>>.broadcast();
+  Stream<Map<String, dynamic>> get onChatRead => _chatReadController.stream;
+
+  /// Stream that emits live staff GPS updates (`type == 'user_location'`).
+  final _userLocationController = StreamController<Map<String, dynamic>>.broadcast();
+  Stream<Map<String, dynamic>> get onUserLocation => _userLocationController.stream;
+
+  /// 100ms batch ACK buffer — reduces per-message ACK traffic during bulk ops.
+  final Set<String> _pendingAckIds = {};
+  Timer? _ackFlushTimer;
+
+  /// Live diagnostic counters for [WebSocketDiagnosticsSheet].
+  int _incomingEventsCount = 0;
+  int _ackedMessagesCount = 0;
+  int _ackBatchesCount = 0;
+  DateTime? _lastEventAt;
+  final _diagnosticsController = StreamController<void>.broadcast();
+  int get incomingEventsCount => _incomingEventsCount;
+  int get ackedMessagesCount => _ackedMessagesCount;
+  int get ackBatchesCount => _ackBatchesCount;
+  DateTime? get lastEventAt => _lastEventAt;
+  Stream<void> get onDiagnosticsChanged => _diagnosticsController.stream;
+
   /// Connection state (true = connected)
   final _connectionStateController = StreamController<bool>.broadcast();
   Stream<bool> get connectionState => _connectionStateController.stream;
@@ -91,7 +115,6 @@ class RealtimeService {
   Timer? _watchdogTimer;
   Timer? _heartbeatTimer; // ADDED: Client-side active heartbeat
   DateTime? _lastPongReceived;
-  DateTime? _lastConnectedAt; // ADDED: track reconnect time to drop instant redeliveries
 
   // GPS: Защита от параллельных запросов разрешений
   Future<Position?>? _pendingGpsRequest;
@@ -421,7 +444,6 @@ class RealtimeService {
       // MODIFIED: Do NOT reset _retryCount = 0 instantly.
       // Schedule a deferred reset after 5 seconds of stable connection.
       _isConnected = true;
-      _lastConnectedAt = DateTime.now();
       _emitConnectionState(true);
 
       // КРИТИЧНО: Отправляем device info СРАЗУ при подключении.
@@ -453,24 +475,68 @@ class RealtimeService {
     }
   }
 
+  /// Подтверждает доставку сообщения (вызывается из DataSyncService после
+  /// постановки в очередь обработки). Отправляется батчем `{"type": "ack", "msg_ids": [...]}` каждые 100 мс.
+  void ackMessage(String? msgId) => _enqueueAck(msgId);
+
+  void _enqueueAck(String? msgId) {
+    if (msgId == null || msgId.isEmpty || _disposed) return;
+    _pendingAckIds.add(msgId);
+    _ackFlushTimer ??= Timer(const Duration(milliseconds: 100), _flushAcks);
+  }
+
+  void _flushAcks() {
+    _ackFlushTimer?.cancel();
+    _ackFlushTimer = null;
+    if (_pendingAckIds.isEmpty || _channel == null || !_isConnected) {
+      _pendingAckIds.clear();
+      return;
+    }
+    final batch = _pendingAckIds.toList(growable: false);
+    _pendingAckIds.clear();
+    try {
+      _channel?.sink.add(jsonEncode({'type': 'ack', 'msg_ids': batch}));
+      _ackedMessagesCount += batch.length;
+      _ackBatchesCount++;
+      _emit(_diagnosticsController, null);
+    } catch (e) {
+      dev.log('RealtimeService: ACK send failed: $e', name: 'WS');
+    }
+  }
+
+  /// Сообщает серверу о переключении активной организации суперадмином
+  /// без разрыва WebSocket-соединения.
+  void sendSwitchOrganization(int? organizationId) {
+    if (_channel == null || !_isConnected || _disposed) return;
+    try {
+      _channel?.sink.add(jsonEncode({
+        'type': 'switch_organization',
+        'organization_id': organizationId,
+      }));
+    } catch (e) {
+      dev.log('RealtimeService: switch_organization send failed: $e', name: 'WS');
+    }
+  }
+
   void _handleMessage(dynamic data) {
     try {
-      // ADDED: Fast-drop redelivery storms immediately upon reconnect
-      final strData = data.toString();
-      if (strData.contains('"is_redelivery": true') || strData.contains('"is_redelivery":true')) {
-        if (_lastConnectedAt != null && DateTime.now().difference(_lastConnectedAt!).inSeconds < 2) {
-          dev.log('RealtimeService: 🛑 Fast-dropped redelivery immediately after reconnect', name: 'WS');
-          return;
-        }
-      }
-
       final decoded = jsonDecode(data as String);
       
       if (decoded is Map<String, dynamic>) {
         logDebug('🚀 [WS] MESSAGE RECEIVED: $decoded');
-        
+
+        final msgType = decoded['type'];
+        if (msgType != 'ping' && msgType != 'pong') {
+          _incomingEventsCount++;
+          _lastEventAt = DateTime.now();
+          _emit(_diagnosticsController, null);
+        }
+
+        final msgId = decoded['msg_id'] as String?;
+
         // КРИТИЧНО: Обработка принудительного выхода (деактивация/блокировка)
         if (decoded['type'] == 'force_logout') {
+          _enqueueAck(msgId);
           final reason = (decoded['data'] as Map<String, dynamic>?)?['reason'] ?? 'unknown';
           dev.log('RealtimeService: ⛔ FORCE_LOGOUT received: reason=$reason', name: 'WS');
           _forceLoggedOut = true;
@@ -500,9 +566,33 @@ class RealtimeService {
         }
         // ADDED: Handle permission_update from admin
         if (decoded['type'] == 'permission_update') {
+          _enqueueAck(msgId);
           dev.log('RealtimeService: 🔐 permission_update received', name: 'WS');
           final payload = decoded['payload'] as Map<String, dynamic>? ?? decoded['data'] as Map<String, dynamic>? ?? {};
           _emit(_permissionUpdateController, payload);
+          return;
+        }
+        // Синхронизация статуса прочтения чата между устройствами одного пользователя
+        if (decoded['type'] == 'chat_read' ||
+            decoded['type'] == 'incident_chat_read') {
+          _enqueueAck(msgId);
+          final payload = decoded['data'] as Map<String, dynamic>? ?? decoded;
+          _emit(_chatReadController, payload);
+          return;
+        }
+        // Live GPS-координаты сотрудников организации
+        if (decoded['type'] == 'user_location') {
+          final payload = decoded['data'] as Map<String, dynamic>? ?? decoded;
+          final eventOrg = decoded['organization_id'] ?? payload['organization_id'];
+          if (!TenantService.belongsToCurrentOrg(eventOrg)) {
+            _enqueueAck(msgId);
+            return;
+          }
+          _emit(_userLocationController, payload);
+          if (!_messageController.hasListener) {
+            _enqueueAck(msgId);
+          }
+          _emit(_messageController, decoded);
           return;
         }
         // MULTI-TENANCY: отбрасываем события чужой организации.
@@ -512,13 +602,25 @@ class RealtimeService {
         // другой компанией на том же устройстве), а сообщение прийти уже
         // после переключения. Данные попали бы в кэш нового тенанта.
         final payload = decoded['data'] as Map<String, dynamic>?;
-        final eventOrg = decoded['organization_id'] ??
-            payload?['organization_id'] ??
-            (payload?['entity_data'] as Map<String, dynamic>?)?['organization_id'];
-        if (!TenantService.belongsToCurrentOrg(eventOrg)) {
-          return;
+        final entityType = (payload?['entity_type'] as String?)?.toLowerCase();
+        // Суперадминские сущности (organization, backup) не привязаны к текущему тенанту.
+        final isSuperadminGlobal = entityType == 'organization' || entityType == 'backup';
+        if (!isSuperadminGlobal) {
+          final eventOrg = decoded['organization_id'] ??
+              payload?['organization_id'] ??
+              (payload?['entity_data'] as Map<String, dynamic>?)?['organization_id'];
+          if (!TenantService.belongsToCurrentOrg(eventOrg)) {
+            _enqueueAck(msgId);
+            return;
+          }
         }
 
+        // Для сообщений с msg_id, передаваемых в DataSyncService, ACK отправляется
+        // из DataSyncService после постановки в serial queue (_processingQueue).
+        // Если подписчика ещё нет (например, ранние служебные фреймы), подтверждаем здесь.
+        if (!_messageController.hasListener) {
+          _enqueueAck(msgId);
+        }
         _emit(_messageController, decoded);
       }
     } catch (e) {
@@ -769,11 +871,16 @@ class RealtimeService {
     // Флаг ДО disconnect(): сам disconnect эмитит connectionState, а
     // контроллеры мы сейчас закроем.
     _disposed = true;
+    _ackFlushTimer?.cancel();
+    _pendingAckIds.clear();
     disconnect();
     _messageController.close();
     _reconnectController.close();
     _forceLogoutController.close();
     _permissionUpdateController.close();
+    _chatReadController.close();
+    _userLocationController.close();
     _connectionStateController.close();
+    _diagnosticsController.close();
   }
 }

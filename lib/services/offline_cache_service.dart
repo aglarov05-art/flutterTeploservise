@@ -473,10 +473,14 @@ class OfflineCacheService {
     } catch (_) {}
     try {
       final resp = await _dio.get('/extra-services/', options: _noStore);
-      if (resp.data is List) {
+      final raw = resp.data;
+      final List<dynamic>? items = raw is List
+          ? raw
+          : (raw is Map && raw['items'] is List ? raw['items'] as List : null);
+      if (items != null) {
         await _store.replaceRecords(
           OfflineCollections.extraService,
-          OfflineResolver.idRecords(resp.data as List),
+          OfflineResolver.idRecords(items),
         );
       }
     } catch (_) {}

@@ -12,11 +12,14 @@ import '../services/gis_details_service.dart';
 import '../services/location_service.dart';
 import 'account_details_screen.dart';
 import '../services/permission_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/gis_validators.dart';
 import '../utils/offline_write.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/live_conflict_guard.dart';
 
 /// Правка полей ГИС ЖКХ у лицевого счёта.
 ///
@@ -32,8 +35,11 @@ class AccountGisScreen extends ConsumerStatefulWidget {
   ConsumerState<AccountGisScreen> createState() => _AccountGisScreenState();
 }
 
-class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
+class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
+    with RealtimeScreenMixin<AccountGisScreen> {
   final _formKey = GlobalKey<FormState>();
+  late final LiveConflictController _conflictCtrl;
+  Map<String, dynamic> _baselineValues = const {};
 
   late final TextEditingController _jku;
   late final TextEditingController _els;
@@ -130,7 +136,184 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
         TextEditingController(text: _asDisplayDate(a.gisEgrpRegistrationDate));
     _isTenant = a.gisIsTenant;
     _isSplit = a.gisIsSplit;
+    _baselineValues = _readCurrentValuesRaw();
+    _conflictCtrl = LiveConflictController(
+      entityType: 'account',
+      entityId: a.id,
+      initialVersion: a.updatedAt,
+      readCurrentValues: _readCurrentAndSyncDirty,
+      onSilentPatchCleanField: _applySilentPatchField,
+      onAcceptServerData: _applyFullServerData,
+    )..attach(ref.read(realtimeEventBusProvider));
     _loadEntrances();
+    if (a.locationId != null) {
+      subscribeRealtime(
+        {'gis_entrance'},
+        onEvents: (_) => _loadEntrances(),
+        where: (e) =>
+            e.action == RealtimeAction.reload ||
+            e.locationId == a.locationId ||
+            e.parentId == a.locationId,
+      );
+    }
+  }
+
+  Map<String, dynamic> _readCurrentValuesRaw() => {
+        'jku_identifier': _t(_jku),
+        'gis_els': _t(_els),
+        'gis_account_type': _t(_accountType),
+        'gis_is_tenant': _isTenant,
+        'gis_is_split': _isSplit,
+        'gis_last_name': _t(_lastName),
+        'gis_first_name': _t(_firstName),
+        'gis_middle_name': _t(_middleName),
+        'gis_snils': _t(_snils),
+        'gis_doc_type': _docType,
+        'gis_doc_number': _t(_docNumber),
+        'gis_doc_series': _t(_docSeries),
+        'gis_ogrn': _t(_ogrn),
+        'gis_nza': _t(_nza),
+        'gis_kpp': _t(_kpp),
+        'area': _d(_area),
+        'living_area': _d(_livingArea),
+        'heated_area': _d(_heatedArea),
+        'residents_count': int.tryParse(_residents.text.trim()),
+        'gis_premises_type': _t(_premisesType),
+        'gis_premises_number': _t(_premisesNumber),
+        'gis_room_number': _t(_roomNumber),
+        'gis_payment_share': _d(_paymentShare),
+        'gis_premises_characteristic': _premisesCharacteristic,
+        'gis_entrance_number': _t(_entranceNumber),
+        'gis_common_property': _commonProperty,
+        'gis_confirmed': _confirmed,
+        'gis_egrp_conditional_number': _t(_egrpConditional),
+        'gis_egrp_registration_number': _t(_egrpRegNumber),
+      };
+
+  static bool _valsEq(dynamic a, dynamic b) {
+    if (a == b) return true;
+    if (a == null || b == null) return false;
+    return a.toString().trim() == b.toString().trim();
+  }
+
+  Map<String, dynamic> _readCurrentAndSyncDirty() {
+    final current = _readCurrentValuesRaw();
+    for (final entry in current.entries) {
+      if (!_valsEq(entry.value, _baselineValues[entry.key])) {
+        _conflictCtrl.markDirty(entry.key);
+      }
+    }
+    return current;
+  }
+
+  void _applySilentPatchField(String key, dynamic val) {
+    if (!mounted) return;
+    void setText(TextEditingController c, dynamic v) {
+      c.text = v == null ? '' : v.toString();
+    }
+
+    setState(() {
+      switch (key) {
+        case 'jku_identifier':
+          setText(_jku, val);
+          break;
+        case 'gis_els':
+          setText(_els, val);
+          break;
+        case 'gis_account_type':
+          setText(_accountType, val);
+          break;
+        case 'gis_is_tenant':
+          _isTenant = val is bool ? val : null;
+          break;
+        case 'gis_is_split':
+          _isSplit = val is bool ? val : null;
+          break;
+        case 'gis_last_name':
+          setText(_lastName, val);
+          break;
+        case 'gis_first_name':
+          setText(_firstName, val);
+          break;
+        case 'gis_middle_name':
+          setText(_middleName, val);
+          break;
+        case 'gis_snils':
+          setText(_snils, val);
+          break;
+        case 'gis_doc_type':
+          final s = val?.toString();
+          _docType = (s != null && gisDocumentTypes.contains(s)) ? s : null;
+          break;
+        case 'gis_doc_number':
+          setText(_docNumber, val);
+          break;
+        case 'gis_doc_series':
+          setText(_docSeries, val);
+          break;
+        case 'gis_ogrn':
+          setText(_ogrn, val);
+          break;
+        case 'gis_nza':
+          setText(_nza, val);
+          break;
+        case 'gis_kpp':
+          setText(_kpp, val);
+          break;
+        case 'area':
+          setText(_area, val);
+          break;
+        case 'living_area':
+          setText(_livingArea, val);
+          break;
+        case 'heated_area':
+          setText(_heatedArea, val);
+          break;
+        case 'residents_count':
+          setText(_residents, val);
+          break;
+        case 'gis_premises_type':
+          setText(_premisesType, val);
+          break;
+        case 'gis_premises_number':
+          setText(_premisesNumber, val);
+          break;
+        case 'gis_room_number':
+          setText(_roomNumber, val);
+          break;
+        case 'gis_payment_share':
+          setText(_paymentShare, val);
+          break;
+        case 'gis_premises_characteristic':
+          final s = val?.toString();
+          _premisesCharacteristic =
+              (s != null && gisPremisesCharacteristics.contains(s)) ? s : null;
+          break;
+        case 'gis_entrance_number':
+          setText(_entranceNumber, val);
+          break;
+        case 'gis_common_property':
+          _commonProperty = val is bool ? val : null;
+          break;
+        case 'gis_confirmed':
+          _confirmed = val is bool ? val : null;
+          break;
+        case 'gis_egrp_conditional_number':
+          setText(_egrpConditional, val);
+          break;
+        case 'gis_egrp_registration_number':
+          setText(_egrpRegNumber, val);
+          break;
+      }
+      _baselineValues[key] = _readCurrentValuesRaw()[key];
+    });
+  }
+
+  void _applyFullServerData(Map<String, dynamic> data) {
+    for (final entry in data.entries) {
+      _applySilentPatchField(entry.key, entry.value);
+    }
+    _baselineValues = _readCurrentValuesRaw();
   }
 
   /// Ошибку глушим: без списка поле остаётся обычным вводом.
@@ -152,6 +335,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
 
   @override
   void dispose() {
+    _conflictCtrl.dispose();
     for (final c in [
       _jku, _els, _accountType, _lastName, _firstName, _middleName, _snils,
       _docNumber, _docSeries, _docDate, _ogrn, _nza, _kpp,
@@ -326,7 +510,11 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
       final outcome = await offlineAwareWrite(
         isOffline: ref.read(isOfflineProvider),
         canEditOffline: ref.read(canEditOfflineProvider),
-        online: () => ref.read(locationServiceProvider).updateAccount(widget.account.id, update),
+        online: () => ref.read(locationServiceProvider).updateAccount(
+              widget.account.id,
+              update,
+              ifUnmodifiedSince: _conflictCtrl.baseVersion,
+            ),
         offline: () => ref.read(offlineAccountsProvider).update(widget.account.id, update),
       );
 
@@ -346,6 +534,9 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
         );
       }
     } catch (e) {
+      if (_conflictCtrl.handleHttpConflict(e)) {
+        return;
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(_errorText(e)), backgroundColor: AppTheme.errorRed),
@@ -388,7 +579,13 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
               ),
             )
           else if (canEdit)
-            TextButton(onPressed: _save, child: const Text('Сохранить')),
+            ListenableBuilder(
+              listenable: _conflictCtrl,
+              builder: (context, _) => TextButton(
+                onPressed: _conflictCtrl.canSave ? _save : null,
+                child: const Text('Сохранить'),
+              ),
+            ),
         ],
       ),
       body: Form(
@@ -398,6 +595,11 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen> {
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
+                LiveConflictBanner(
+                  controller: _conflictCtrl,
+                  entityLabel: 'Лицевой счёт',
+                  onCloseDeleted: () => Navigator.of(context).pop(),
+                ),
                 IosGlassCard(
                   tintColor: AppTheme.accent(context),
                   padding: const EdgeInsets.all(14),

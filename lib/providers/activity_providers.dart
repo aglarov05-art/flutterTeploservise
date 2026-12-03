@@ -21,9 +21,22 @@ class IncidentActivityFeed extends _$IncidentActivityFeed {
     final subscription = realtimeService.messages.listen((message) {
       _handleRealtimeMessage(message);
     });
+    final reconnectSub = realtimeService.onReconnect.listen((_) async {
+      try {
+        final fresh = await activityService.getActivities(incidentId);
+        if (!ref.mounted) return;
+        fresh.sort((a, b) {
+          final aDate = DateTime.tryParse(a.timestamp) ?? DateTime.now();
+          final bDate = DateTime.tryParse(b.timestamp) ?? DateTime.now();
+          return bDate.compareTo(aDate);
+        });
+        state = AsyncData(fresh);
+      } catch (_) {}
+    });
 
     ref.onDispose(() {
       subscription.cancel();
+      reconnectSub.cancel();
     });
 
     // Sort by timestamp descending (newest first)
@@ -42,24 +55,47 @@ class IncidentActivityFeed extends _$IncidentActivityFeed {
       data = message['data'] as Map<String, dynamic>;
     }
 
-    final entityType = data['entity_type'];
-    
-    // Check if this action log belongs to our incident
-    bool isRelevantLog = false;
-    if (entityType == 'incident') {
-      isRelevantLog = true;
-    } else if (data['entity_id'] == incidentId || data['entity_id'] == incidentId.toString()) {
-      isRelevantLog = true;
+    final entityType = (data['entity_type'] as String? ?? '').toLowerCase();
+    final entityIdStr = data['entity_id']?.toString();
+    final targetIdStr = incidentId.toString();
+    final parentIdStr = data['parent_id']?.toString();
+    final entityData = data['entity_data'] is Map ? data['entity_data'] as Map : null;
+    final changes = data['changes'] is Map ? data['changes'] as Map : null;
+    final nestedIncidentId = (entityData?['incident_id'] ??
+            entityData?['entity_id'] ??
+            changes?['incident_id'])
+        ?.toString();
+
+    final actionType = (data['action_type'] as String? ?? '').toLowerCase();
+    if (entityType == 'system' && actionType == 'reload') {
+      Future.microtask(() async {
+        try {
+          final fresh = await ref.read(activityServiceProvider).getActivities(incidentId);
+          if (!ref.mounted) return;
+          fresh.sort((a, b) {
+            final aDate = DateTime.tryParse(a.timestamp) ?? DateTime.now();
+            final bDate = DateTime.tryParse(b.timestamp) ?? DateTime.now();
+            return bDate.compareTo(aDate);
+          });
+          state = AsyncData(fresh);
+        } catch (_) {}
+      });
+      return;
     }
+
+    // Строгая проверка принадлежности именно этому инциденту (убираем утечку чужих инцидентов)
+    final isRelevantLog = (entityType == 'incident' && entityIdStr == targetIdStr) ||
+        ((entityType == 'incident_photo' ||
+                entityType == 'incident_comment' ||
+                entityType == 'comment' ||
+                entityType == 'incident_attachment') &&
+            (parentIdStr == targetIdStr || nestedIncidentId == targetIdStr));
 
     if (isRelevantLog) {
       try {
         final activity = IncidentActivity.fromJson(data);
-        if (activity.entityId == incidentId || activity.entityId == incidentId.toString() || activity.entityType == 'incident') {
-           _addActivity(activity);
-        }
+        _addActivity(activity);
       } catch (e) {
-        // If it's partial data or not matching ActionLogResponse perfectly
         dev.log('ActivityProvider: Failed to parse activity from WS: $e', name: 'WS');
       }
     }

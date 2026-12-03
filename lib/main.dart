@@ -191,7 +191,6 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         }(),
       ]);
       if (!mounted || !gate.isGenerationCurrent(gen)) return;
-      ref.invalidate(allIncidentsProvider);
       ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
       // force: true — гарантированно забираем изменения других пользователей в счетах и ПД.
       _warmOfflineCache(force: true);
@@ -347,8 +346,22 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       final offlineNow = ref.read(isOfflineProvider);
 
       // На macOS/Web простое переключение фокуса окна (без сна, < 5s) при живом
-      // WS и онлайне не должно рвать сокет, дёргать /auth/refresh и мигать баннером.
+      // WS и онлайне не должно рвать сокет, дёргать /auth/refresh и мигать баннером,
+      // но обязано тихо догнать возможный gap через checkAndFillGap / incrementalSync.
       if (!offlineNow && realtime.isConnected && away < const Duration(seconds: 5)) {
+        Future.microtask(() async {
+          if (!mounted || !_syncInitialized) return;
+          try {
+            final dataSync = ref.read(dataSyncServiceProvider);
+            final syncService = ref.read(syncServiceProvider);
+            final filledGap = await syncService.checkAndFillGap(dataSync.lastWSActionLogId);
+            if (!filledGap && mounted && _syncInitialized) {
+              await syncService.incrementalSync();
+            }
+          } catch (e) {
+            debugPrint('⚠️ [Main] Lightweight resume gap-fill failed: $e');
+          }
+        });
         return;
       }
 
@@ -389,9 +402,13 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           // (администратор мог изменить права, пока приложение было свёрнуто)
           ref.read(permissionStateProvider.notifier).loadFromServer();
 
-          // Догоняем пропущенные данные через HTTP
+          // Догоняем пропущенные данные через HTTP (checkAndFillGap + incrementalSync)
+          final dataSync = ref.read(dataSyncServiceProvider);
           final syncService = ref.read(syncServiceProvider);
-          await syncService.incrementalSync();
+          final filledGap = await syncService.checkAndFillGap(dataSync.lastWSActionLogId);
+          if (!filledGap) {
+            await syncService.incrementalSync();
+          }
           if (!mounted || !gate.isGenerationCurrent(gen)) return;
 
           // Полный reconcile инцидентов
@@ -404,7 +421,6 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           }
 
           if (!mounted || !gate.isGenerationCurrent(gen)) return;
-          ref.invalidate(allIncidentsProvider);
           ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
         } catch (e) {
           debugPrint('⚠️ [Main] Post-resume reconnect failed: $e');
@@ -601,7 +617,6 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           logDebug('⚠️ [Main] Incident reconcile on reconnect failed: $e');
         }
         
-        ref.invalidate(allIncidentsProvider);
         ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
       });
 

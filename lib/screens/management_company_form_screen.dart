@@ -5,9 +5,11 @@ import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
 import '../repositories/sync_repository.dart';
 import '../services/management_company_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/network_errors.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/live_conflict_guard.dart';
 
 class ManagementCompanyFormScreen extends ConsumerStatefulWidget {
   /// If null — create mode; otherwise — edit mode.
@@ -31,6 +33,8 @@ class _ManagementCompanyFormScreenState
   late final TextEditingController _notesController;
 
   bool _isSaving = false;
+  LiveConflictController? _conflictCtrl;
+  bool _suppressDirty = false;
 
   bool get _isEditing => widget.company != null;
 
@@ -44,10 +48,52 @@ class _ManagementCompanyFormScreenState
     _addressController = TextEditingController(text: c?.address ?? '');
     _directorController = TextEditingController(text: c?.director ?? '');
     _notesController = TextEditingController(text: c?.notes ?? '');
+
+    if (c != null) {
+      final ctrlMap = <String, TextEditingController>{
+        'name': _nameController,
+        'phone': _phoneController,
+        'email': _emailController,
+        'address': _addressController,
+        'director': _directorController,
+        'notes': _notesController,
+      };
+      _conflictCtrl = LiveConflictController(
+        entityType: 'management_company',
+        entityId: c.id,
+        initialVersion: c.updatedAt,
+        readCurrentValues: () => {
+          for (final e in ctrlMap.entries) e.key: e.value.text.trim(),
+        },
+        onSilentPatchCleanField: (field, val) {
+          final ctrl = ctrlMap[field];
+          if (ctrl == null) return;
+          _suppressDirty = true;
+          ctrl.text = (val ?? '').toString();
+          _suppressDirty = false;
+        },
+        onAcceptServerData: (data) {
+          _suppressDirty = true;
+          for (final e in ctrlMap.entries) {
+            if (data.containsKey(e.key)) {
+              e.value.text = (data[e.key] ?? '').toString();
+            }
+          }
+          _suppressDirty = false;
+        },
+      )..attach(ref.read(realtimeEventBusProvider));
+
+      for (final e in ctrlMap.entries) {
+        e.value.addListener(() {
+          if (!_suppressDirty) _conflictCtrl?.markDirty(e.key);
+        });
+      }
+    }
   }
 
   @override
   void dispose() {
+    _conflictCtrl?.dispose();
     _nameController.dispose();
     _phoneController.dispose();
     _emailController.dispose();
@@ -58,6 +104,7 @@ class _ManagementCompanyFormScreenState
   }
 
   Future<void> _save() async {
+    if (_conflictCtrl != null && !_conflictCtrl!.canSave) return;
     if (!_formKey.currentState!.validate()) return;
 
     final isOffline = ref.read(isOfflineProvider);
@@ -94,7 +141,11 @@ class _ManagementCompanyFormScreenState
               director: _directorController.text.trim().isEmpty ? null : _directorController.text.trim(),
               notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
             );
-            await service.updateManagementCompany(widget.company!.id, update);
+            await service.updateManagementCompany(
+              widget.company!.id,
+              update,
+              ifUnmodifiedSince: _conflictCtrl?.baseVersion,
+            );
           } else {
             final create = ManagementCompanyCreate(
               name: _nameController.text.trim(),
@@ -124,8 +175,9 @@ class _ManagementCompanyFormScreenState
       }
 
       if (saveOffline) {
-        // OFFLINE MODE: сохраняем в PendingChangesQueue
+        // OFFLINE MODE: сохраняем в PendingChangesQueue (включая UUID в payload!)
         final payload = <String, dynamic>{
+          if (_isEditing) 'company_id': widget.company!.id,
           'name': _nameController.text.trim(),
           'phone': _phoneController.text.trim().isEmpty ? null : _phoneController.text.trim(),
           'email': _emailController.text.trim().isEmpty ? null : _emailController.text.trim(),
@@ -137,9 +189,10 @@ class _ManagementCompanyFormScreenState
         final syncRepo = ref.read(syncRepositoryProvider);
         await syncRepo.enqueueChange(
           entityType: 'management_company',
-          entityId: _isEditing ? int.tryParse(widget.company!.id) : null,
+          entityId: null,
           actionType: _isEditing ? 'update' : 'create',
           payload: payload,
+          baseVersion: _conflictCtrl?.baseVersion,
         );
 
         if (mounted) {
@@ -154,6 +207,9 @@ class _ManagementCompanyFormScreenState
         }
       }
     } catch (e) {
+      if (_conflictCtrl?.handleHttpConflict(e) == true) {
+        return;
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -208,6 +264,12 @@ class _ManagementCompanyFormScreenState
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (_conflictCtrl != null)
+                    LiveConflictBanner(
+                      controller: _conflictCtrl!,
+                      entityLabel: 'Управляющая компания',
+                      onCloseDeleted: () => Navigator.of(context).pop(false),
+                    ),
                   _buildSectionHeader('Основное'),
                   _buildFieldCard([
                     _buildTextField(

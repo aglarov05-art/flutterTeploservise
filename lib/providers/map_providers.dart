@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../models/boiler_house_models.dart';
 import '../models/location_models.dart';
@@ -486,3 +487,15 @@ List<String> mapSections(Ref ref) {
 }
 
 // flutter_map MapController is managed outside Riverpod since it has its own lifecycle
+
+/// Реактивный поток фотографий дома из Drift (`HousePhotos`).
+final housePhotosProvider =
+    StreamProvider.family<List<PhotoInfo>, int>((ref, houseId) {
+  return ref.watch(syncRepositoryProvider).watchHousePhotos(houseId);
+});
+
+/// Реактивный поток фотографий котельной из Drift (`BoilerPhotos`).
+final boilerPhotosProvider =
+    StreamProvider.family<List<PhotoInfo>, int>((ref, boilerHouseId) {
+  return ref.watch(syncRepositoryProvider).watchBoilerPhotos(boilerHouseId);
+});

@@ -23,11 +23,13 @@ import '../services/base_api_service.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../services/full_dump_service.dart';
+import '../services/data_sync_service.dart';
 import '../services/print_service.dart';
 import '../repositories/sync_repository.dart';
 import '../utils/app_legal_config.dart';
 import '../utils/app_theme.dart';
 import '../utils/media_permission_helper.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../utils/time_formatter.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/create_user_sheet.dart';
@@ -89,7 +91,8 @@ class SettingsScreen extends ConsumerStatefulWidget {
   ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends ConsumerState<SettingsScreen> {
+class _SettingsScreenState extends ConsumerState<SettingsScreen>
+    with RealtimeScreenMixin<SettingsScreen> {
   APIUserResponse? _currentUser;
   bool _isLoading = true;
   final ValueNotifier<bool> _showPipesNotifier = ValueNotifier<bool>(true);
@@ -108,6 +111,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     super.initState();
     _loadCurrentUser();
     _searchFocusNode.addListener(_onFocusChange);
+    subscribeRealtime(
+      {'user', 'user_permission'},
+      onEvents: (_) => _loadCurrentUser(),
+    );
   }
 
   void _onFocusChange() {
@@ -389,6 +396,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       final resp = await dio.delete('/payment-documents/delete-all',
           queryParameters: {'confirm': 'YES'});
       final data = resp.data as Map<String, dynamic>? ?? {};
+      await ref.read(dataSyncServiceProvider).performSystemReload(
+        scopes: const ['payment_document', 'cashier_operation'],
+      );
       if (hostContext.mounted) {
         ScaffoldMessenger.of(hostContext).showSnackBar(SnackBar(
           content: Text(
@@ -3211,8 +3221,8 @@ class UserProfileScreen extends ConsumerWidget {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Аватар обновлён')),
         );
-        // Refresh users list
-        ref.invalidate(usersProvider);
+        // Refresh users list in unified reactive notifier
+        ref.read(usersWithPresenceProvider.notifier).refresh();
       }
     } catch (e) {
       if (context.mounted) {
@@ -3832,124 +3842,16 @@ class UserProfileScreen extends ConsumerWidget {
               iconColor: Colors.indigo,
               onClose: () => Navigator.pop(ctx),
             ),
-            // Body
+            // Body (live realtime stream for user profile / session history)
             Expanded(
-              child: FutureBuilder<List<Map<String, dynamic>>>(
-                future: ref.read(userServiceProvider).getUserActivity(user.id),
-                builder: (ctx, snap) {
-                  if (snap.connectionState == ConnectionState.waiting) {
-                    return const Center(child: CircularProgressIndicator());
-                  }
-                  if (snap.hasError) {
-                    return IosEmptyState(
-                      icon: Icons.error_outline_rounded,
-                      iconColor: AppTheme.red(ctx),
-                      title: 'Не удалось загрузить историю',
-                      subtitle: '${snap.error}',
-                    );
-                  }
-                  final items = snap.data ?? const [];
-                  if (items.isEmpty) {
-                    return const IosEmptyState(
-                      icon: Icons.history_toggle_off_rounded,
-                      iconColor: Colors.indigo,
-                      title: 'Записей пока нет',
-                      subtitle: 'История появится после первого входа\nили изменения профиля',
-                    );
-                  }
-                  return ListView.builder(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    itemCount: items.length,
-                    itemBuilder: (_, i) {
-                      final row = items[i];
-                      final action = row['action_type']?.toString() ?? 'update';
-                      final color = actionColor(ctx, action);
-                      final icon = actionIcon(action);
-                      final label = row['message']?.toString() ?? actionLabels[action] ?? action;
-                      final ts = formatTimestamp(row['timestamp']?.toString());
-                      final actorName = row['user_name']?.toString() ?? '';
-                      final changeText = buildChangeText(row);
-                      final showActor = actorName.isNotEmpty && action != 'login' && action != 'logout';
-
-                      return IosGlassCard(
-                        margin: const EdgeInsets.only(bottom: 10),
-                        child: IntrinsicHeight(
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Container(width: 4, color: color),
-                              Expanded(
-                                child: Padding(
-                                  padding: const EdgeInsets.fromLTRB(12, 12, 14, 12),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          IosSquircleIcon(
-                                            icon: icon,
-                                            color: color,
-                                            size: 30,
-                                          ),
-                                          const SizedBox(width: 10),
-                                          Expanded(
-                                            child: Text(
-                                              label,
-                                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 8),
-                                      Row(
-                                        children: [
-                                          Icon(Icons.schedule_rounded, size: 13, color: onSurfaceColor.withAlpha(110)),
-                                          const SizedBox(width: 4),
-                                          Text(
-                                            ts,
-                                            style: TextStyle(fontSize: 12, color: onSurfaceColor.withAlpha(130)),
-                                          ),
-                                          if (showActor) ...[
-                                            const SizedBox(width: 14),
-                                            Icon(Icons.person_outline_rounded, size: 13, color: onSurfaceColor.withAlpha(110)),
-                                            const SizedBox(width: 4),
-                                            Expanded(
-                                              child: Text(
-                                                actorName,
-                                                style: TextStyle(fontSize: 12, color: onSurfaceColor.withAlpha(130)),
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                            ),
-                                          ],
-                                        ],
-                                      ),
-                                      if (changeText.isNotEmpty) ...[
-                                        const SizedBox(height: 8),
-                                        Container(
-                                          width: double.infinity,
-                                          padding: const EdgeInsets.all(10),
-                                          decoration: BoxDecoration(
-                                            color: AppTheme.subtleFill(ctx),
-                                            borderRadius: BorderRadius.circular(10),
-                                            border: Border.all(color: onSurfaceColor.withAlpha(15)),
-                                          ),
-                                          child: Text(
-                                            changeText,
-                                            style: TextStyle(fontSize: 12.5, color: onSurfaceColor.withAlpha(175), height: 1.5),
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  );
-                },
+              child: _UserAccountActivityList(
+                userId: user.id,
+                actionLabels: actionLabels,
+                actionColor: actionColor,
+                actionIcon: actionIcon,
+                formatTimestamp: formatTimestamp,
+                buildChangeText: buildChangeText,
+                onSurfaceColor: onSurfaceColor,
               ),
             ),
           ],
@@ -4218,6 +4120,210 @@ class UserProfileScreen extends ConsumerWidget {
       ),
       error: (err, _) => ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Ошибка: $err')),
+      ),
+    );
+  }
+}
+
+/// Живой список истории учётной записи пользователя в модальном листе
+/// (автоматически обновляется по WebSocket без ручного pull-to-refresh).
+class _UserAccountActivityList extends ConsumerStatefulWidget {
+  final int userId;
+  final Map<String, String> actionLabels;
+  final Color Function(BuildContext, String) actionColor;
+  final IconData Function(String) actionIcon;
+  final String Function(String?) formatTimestamp;
+  final String Function(Map<String, dynamic>) buildChangeText;
+  final Color onSurfaceColor;
+
+  const _UserAccountActivityList({
+    required this.userId,
+    required this.actionLabels,
+    required this.actionColor,
+    required this.actionIcon,
+    required this.formatTimestamp,
+    required this.buildChangeText,
+    required this.onSurfaceColor,
+  });
+
+  @override
+  ConsumerState<_UserAccountActivityList> createState() =>
+      _UserAccountActivityListState();
+}
+
+class _UserAccountActivityListState
+    extends ConsumerState<_UserAccountActivityList>
+    with RealtimeScreenMixin<_UserAccountActivityList> {
+  List<Map<String, dynamic>> _items = const [];
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    subscribeRealtime(
+      {'user', 'session_event', 'action_log', 'presence'},
+      onEvents: (_) => _load(silent: true),
+    );
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final rows = await ref.read(userServiceProvider).getUserActivity(widget.userId);
+      if (!mounted) return;
+      setState(() {
+        _items = rows;
+        _loading = false;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      if (!silent || _items.isEmpty) {
+        setState(() {
+          _error = '$e';
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null) {
+      return IosEmptyState(
+        icon: Icons.error_outline_rounded,
+        iconColor: AppTheme.red(context),
+        title: 'Не удалось загрузить историю',
+        subtitle: _error!,
+      );
+    }
+    if (_items.isEmpty) {
+      return const IosEmptyState(
+        icon: Icons.history_toggle_off_rounded,
+        iconColor: Colors.indigo,
+        title: 'Записей пока нет',
+        subtitle: 'История появится после первого входа\nили изменения профиля',
+      );
+    }
+    return RefreshIndicator(
+      onRefresh: () => _load(silent: true),
+      child: ListView.builder(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        itemCount: _items.length,
+        itemBuilder: (_, i) {
+          final row = _items[i];
+          final action = row['action_type']?.toString() ?? 'update';
+          final color = widget.actionColor(context, action);
+          final icon = widget.actionIcon(action);
+          final label =
+              row['message']?.toString() ?? widget.actionLabels[action] ?? action;
+          final ts = widget.formatTimestamp(row['timestamp']?.toString());
+          final actorName = row['user_name']?.toString() ?? '';
+          final changeText = widget.buildChangeText(row);
+          final showActor =
+              actorName.isNotEmpty && action != 'login' && action != 'logout';
+
+          return IosGlassCard(
+            margin: const EdgeInsets.only(bottom: 10),
+            child: IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(width: 4, color: color),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 12, 14, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              IosSquircleIcon(
+                                icon: icon,
+                                color: color,
+                                size: 30,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  label,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w600, fontSize: 14),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Icon(Icons.schedule_rounded,
+                                  size: 13,
+                                  color: widget.onSurfaceColor.withAlpha(110)),
+                              const SizedBox(width: 4),
+                              Text(
+                                ts,
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: widget.onSurfaceColor.withAlpha(130)),
+                              ),
+                              if (showActor) ...[
+                                const SizedBox(width: 14),
+                                Icon(Icons.person_outline_rounded,
+                                    size: 13,
+                                    color: widget.onSurfaceColor.withAlpha(110)),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Text(
+                                    actorName,
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        color: widget.onSurfaceColor.withAlpha(130)),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          if (changeText.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: AppTheme.subtleFill(context),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                    color: widget.onSurfaceColor.withAlpha(15)),
+                              ),
+                              child: Text(
+                                changeText,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: widget.onSurfaceColor.withAlpha(175),
+                                  height: 1.5,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }

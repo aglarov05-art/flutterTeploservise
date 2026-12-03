@@ -248,7 +248,10 @@ class IncidentFormController extends _$IncidentFormController {
     }
   }
 
-  Future<bool> save() async {
+  Future<bool> save({
+    String? ifUnmodifiedSince,
+    bool Function(Object error)? onConflict,
+  }) async {
     debugPrint('🔘 [save] ENTER id=${state.id} boilerHouseId=${state.boilerHouseId} title="${state.title}" '
         'affectedHouses=${state.affectedHouseIds.length} supplyFullyStopped=${state.supplyFullyStopped} '
         'inactiveBoilers=${state.inactiveBoilers}');
@@ -328,7 +331,11 @@ class IncidentFormController extends _$IncidentFormController {
         outcome = await offlineAwareWrite(
           isOffline: ref.read(isOfflineProvider),
           canEditOffline: ref.read(canEditOfflineProvider),
-          online: () => service.updateIncident(state.id!, update),
+          online: () => service.updateIncident(
+            state.id!,
+            update,
+            ifUnmodifiedSince: ifUnmodifiedSince,
+          ),
           offline: () => syncRepo.updateIncidentOffline(update),
         );
       } else {
@@ -405,6 +412,10 @@ class IncidentFormController extends _$IncidentFormController {
       state = state.copyWith(isSaving: false, errorMessage: offlineNotPermittedMessage);
       return false;
     } on DioException catch (e) {
+      if (onConflict != null && onConflict(e)) {
+        state = state.copyWith(isSaving: false, errorMessage: null);
+        return false;
+      }
       final statusCode = e.response?.statusCode;
       final detail = e.response?.data;
       logDebug('❌ [IncidentFormController] DioException: $statusCode, data: $detail');

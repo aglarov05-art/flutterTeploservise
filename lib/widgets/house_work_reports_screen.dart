@@ -9,8 +9,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/base_api_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
+import 'live_conflict_guard.dart';
 
 /// Данные одной работы фиксации.
 class _ReportItem {
@@ -115,7 +118,8 @@ class HouseWorkReportsScreen extends ConsumerStatefulWidget {
 }
 
 class _HouseWorkReportsScreenState
-    extends ConsumerState<HouseWorkReportsScreen> {
+    extends ConsumerState<HouseWorkReportsScreen>
+    with RealtimeScreenMixin<HouseWorkReportsScreen> {
   List<_ReportItem> _items = [];
   List<_CatalogNode> _catalogRoots = [];
   Map<String, _CatalogNode> _catalogFlat = {};
@@ -126,6 +130,7 @@ class _HouseWorkReportsScreenState
   String? _error;
   late int _year;
   late int _month;
+  late final LiveConflictController _conflictCtrl;
 
   static const _monthNames = [
     '', 'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
@@ -143,14 +148,82 @@ class _HouseWorkReportsScreenState
     final now = DateTime.now();
     _year = now.year;
     _month = now.month;
+    _conflictCtrl = LiveConflictController(
+      entityType: 'work_report',
+      entityId: widget.locationId,
+      onAcceptServerData: (data) {
+        final rawItems = data['items'];
+        final dataYear = data['year'];
+        final dataMonth = data['month'];
+        if (rawItems is List &&
+            (dataYear == null || dataYear == _year) &&
+            (dataMonth == null || dataMonth == _month) &&
+            mounted) {
+          setState(() {
+            _items = rawItems
+                .map((e) => _ReportItem.fromJson(Map<String, dynamic>.from(e as Map)))
+                .toList();
+            _dirty = false;
+          });
+        } else {
+          setState(() => _dirty = false);
+          _load(silent: true);
+        }
+      },
+    );
+    _conflictCtrl.addListener(_onConflictChanged);
     _load();
+    subscribeRealtime(
+      {'work_report'},
+      onEvents: (events) {
+        if (!_dirty) {
+          _load(silent: true);
+        } else {
+          _conflictCtrl.markDirty('items');
+          for (final ev in events) {
+            _conflictCtrl.handleRemoteEvent(ev);
+          }
+        }
+      },
+      where: (e) =>
+          e.action == RealtimeAction.reload ||
+          e.locationId == widget.locationId ||
+          e.parentId == widget.locationId,
+    );
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  void _onConflictChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _conflictCtrl.removeListener(_onConflictChanged);
+    _conflictCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<bool> _confirmLeave() async {
+    if (!_dirty) return true;
+    return showIosConfirmDialog(
+      context,
+      title: 'Выйти без сохранения?',
+      message: 'Несохранённые изменения фиксации работ будут потеряны.',
+      cancelLabel: 'Продолжить',
+      confirmLabel: 'Выйти',
+      isDestructive: true,
+      barrierDismissible: false,
+      icon: Icons.warning_amber_rounded,
+    );
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final dio = ref.read(dioProvider);
       final responses = await Future.wait([
@@ -171,8 +244,12 @@ class _HouseWorkReportsScreenState
       _buildTree(catalogItems);
 
       if (!mounted) return;
+      _conflictCtrl.resetDirty(
+        newBaseVersion: reportData['updated_at']?.toString(),
+      );
       setState(() {
         _items = items;
+        _dirty = false;
         _loading = false;
       });
     } catch (e) {
@@ -235,6 +312,7 @@ class _HouseWorkReportsScreenState
   }
 
   Future<void> _save() async {
+    if (!_conflictCtrl.canSave) return;
     setState(() => _saving = true);
     try {
       final dio = ref.read(dioProvider);
@@ -243,12 +321,19 @@ class _HouseWorkReportsScreenState
         'month': _month,
         'items': _items.map((w) => w.toJson()).toList(),
       };
-      final resp =
-          await dio.put('/work-reports/${widget.locationId}', data: body);
+      final headers = _conflictCtrl.buildConcurrencyHeaders();
+      final resp = await dio.put(
+        '/work-reports/${widget.locationId}',
+        data: body,
+        options: headers.isNotEmpty ? Options(headers: headers) : null,
+      );
       final saved = (resp.data['items'] as List)
           .map((e) => _ReportItem.fromJson(e as Map<String, dynamic>))
           .toList();
       if (!mounted) return;
+      _conflictCtrl.resetDirty(
+        newBaseVersion: resp.data is Map ? resp.data['updated_at']?.toString() : null,
+      );
       setState(() {
         _items = saved;
         _saving = false;
@@ -256,6 +341,11 @@ class _HouseWorkReportsScreenState
       });
       _toast('Фиксация сохранена', AppTheme.green(context));
     } catch (e) {
+      if (_dirty) _conflictCtrl.markDirty('items');
+      if (_conflictCtrl.handleHttpConflict(e)) {
+        if (mounted) setState(() => _saving = false);
+        return;
+      }
       if (!mounted) return;
       setState(() => _saving = false);
       _toast(_errorText(e), AppTheme.red(context));
@@ -324,7 +414,16 @@ class _HouseWorkReportsScreenState
     final cs = Theme.of(context).colorScheme;
     final filledCount = _items.where((w) => w.hasData).length;
 
-    return Scaffold(
+    return PopScope(
+      canPop: !_dirty,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop || _saving) return;
+        final navigator = Navigator.of(context);
+        if (await _confirmLeave()) {
+          navigator.pop();
+        }
+      },
+      child: Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         title: Column(
@@ -391,6 +490,13 @@ class _HouseWorkReportsScreenState
       body: Column(
         children: [
           _periodSelector(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+            child: LiveConflictBanner(
+              controller: _conflictCtrl,
+              entityLabel: 'Фиксация работ',
+            ),
+          ),
           Expanded(child: _body()),
         ],
       ),
@@ -449,7 +555,8 @@ class _HouseWorkReportsScreenState
                                 ),
                               )
                             : FilledButton.icon(
-                                onPressed: _dirty ? _save : null,
+                                onPressed:
+                                    (_dirty && _conflictCtrl.canSave) ? _save : null,
                                 icon: const Icon(Icons.save_rounded, size: 18),
                                 label: const Text('Сохранить'),
                               ),
@@ -460,6 +567,7 @@ class _HouseWorkReportsScreenState
               ),
             )
           : null,
+      ),
     );
   }
 

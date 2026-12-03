@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -9,12 +10,15 @@ import '../../models/permission_key.dart';
 import '../../services/accounts_bulk_service.dart';
 import '../../services/base_api_service.dart';
 import '../../services/data_import_service.dart';
+import '../../services/data_sync_service.dart';
 import '../../services/file_export_helper.dart';
 import '../../services/import_center_service.dart';
 import '../../services/import_xls_service.dart';
 import '../../services/permission_service.dart';
+import '../../services/sync_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/gis_dictionaries.dart';
+import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/upload_file.dart';
 import '../../widgets/copyable_reasons.dart';
 import '../../widgets/debt_backfill_dialog.dart';
@@ -61,7 +65,8 @@ class ImportCenterScreen extends ConsumerStatefulWidget {
   ConsumerState<ImportCenterScreen> createState() => _ImportCenterScreenState();
 }
 
-class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen> {
+class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
+    with RealtimeScreenMixin<ImportCenterScreen> {
   late ImportScenario _scenario;
   late String _gisExtraKind;
 
@@ -149,6 +154,23 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen> {
     }
     _policiesByScenario[_scenario.scenarioTag] = _defaultPolicyFor(_scenario);
     _bootstrap();
+    subscribeRealtime(
+      {
+        'payment_document',
+        'account',
+        'saved_location',
+        'boiler_house',
+        'tariff',
+        'system',
+      },
+      onEvents: (_) {
+        if (!_busy && !_busyDryRun && !_busyReconcileOnly) {
+          _loadOverview();
+          _loadBoilerHouses();
+        }
+      },
+      window: const Duration(milliseconds: 350),
+    );
   }
 
   void _applyAutoPeriodFromMainXls() {
@@ -765,6 +787,21 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen> {
 
       if (!dryRun && !reconcileOnly) {
         _loadOverview();
+        final scopes = _scenario == ImportScenario.legacyMigration
+            ? const <String>[]
+            : const ['saved_location', 'account', 'payment_document', 'tariff'];
+        // Фоново очищаем локальный кэш и подтягиваем инкрементальный срез,
+        // не блокируя отображение уже полученного результата импорта.
+        unawaited(
+          Future<void>(() async {
+            try {
+              await ref
+                  .read(dataSyncServiceProvider)
+                  .performSystemReload(scopes: scopes);
+              await ref.read(syncServiceProvider).incrementalSync();
+            } catch (_) {}
+          }),
+        );
       }
       return result;
     } on DioException catch (e) {

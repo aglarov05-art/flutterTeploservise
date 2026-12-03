@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
@@ -17,6 +18,8 @@ import '../../services/base_api_service.dart';
 import '../../services/file_export_helper.dart';
 import '../../services/location_service.dart';
 import '../../services/permission_service.dart';
+import '../../services/realtime_event_bus.dart';
+import '../../utils/realtime_list_patcher.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/media_permission_helper.dart';
 import '../../utils/platform_info.dart';
@@ -129,7 +132,6 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
           upload.path!,
         );
       }
-      ref.invalidate(mapDataProvider);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -166,7 +168,6 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
       await ref
           .read(locationServiceProvider)
           .deleteLocationPhoto(widget.location.id, photoId);
-      ref.invalidate(mapDataProvider);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -228,7 +229,11 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final onSurface = theme.colorScheme.onSurface;
-    final photos = widget.location.photos ?? const <PhotoInfo>[];
+    // Читаем фото напрямую из реактивного Drift-потока watchHousePhotos (без invalidate карты)
+    final driftPhotosAsync = ref.watch(housePhotosProvider(widget.location.id));
+    final photos = driftPhotosAsync.asData?.value ??
+        widget.location.photos ??
+        const <PhotoInfo>[];
 
     final perms = ref.watch(permissionStateProvider);
     final canUpload =
@@ -592,15 +597,34 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
   bool _uploading = false;
   final Set<String> _downloadingKeys = {};
   final Set<int> _deletingIds = {};
+  StreamSubscription<RealtimeDomainEvent>? _rtSub;
 
   @override
   void initState() {
     super.initState();
     _loadDocuments();
+    _rtSub = ref
+        .read(realtimeEventBusProvider)
+        .onEntity('house_document', locationId: widget.locationId)
+        .listen((event) {
+      if (!mounted) return;
+      final patched = RealtimeListPatcher.applyMaps(_documents, event);
+      if (patched != null) {
+        setState(() => _documents = patched);
+      } else {
+        _loadDocuments(silent: true);
+      }
+    });
   }
 
-  Future<void> _loadDocuments() async {
-    if (mounted) {
+  @override
+  void dispose() {
+    _rtSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadDocuments({bool silent = false}) async {
+    if (mounted && !silent) {
       setState(() => _loading = true);
     }
     try {

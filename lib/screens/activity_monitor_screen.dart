@@ -12,6 +12,7 @@ import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
 import '../utils/app_theme.dart';
 import '../utils/platform_info.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import 'payment_documents_screen.dart';
 
@@ -25,7 +26,7 @@ class ActivityMonitorScreen extends ConsumerStatefulWidget {
 }
 
 class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, RealtimeScreenMixin<ActivityMonitorScreen> {
   late TabController _tabController;
   Map<String, dynamic> _data = {};
   bool _isLoading = true;
@@ -46,6 +47,19 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
     _loadData();
+    subscribeRealtime(
+      {
+        'payment_promise',
+        'session_event',
+        'action_log',
+        'payment_document',
+        'cashier_operation',
+        'account',
+        'user',
+        'presence',
+      },
+      onEvents: (_) => _loadData(silent: true),
+    );
   }
 
   @override
@@ -56,11 +70,13 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
     super.dispose();
   }
 
-  Future<void> _loadData() async {
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
+  Future<void> _loadData({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
     try {
       final dio = ref.read(dioProvider);
       final params = <String, dynamic>{};
@@ -70,17 +86,22 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
 
       final response =
           await dio.get('/activity-monitor/', queryParameters: params);
+      if (!mounted) return;
       if (response.statusCode == 200) {
         setState(() {
           _data = response.data as Map<String, dynamic>;
+          _error = null;
           _isLoading = false;
         });
       }
     } catch (e) {
-      setState(() {
-        _error = '$e';
-        _isLoading = false;
-      });
+      if (!mounted) return;
+      if (!silent || _data.isEmpty) {
+        setState(() {
+          _error = '$e';
+          _isLoading = false;
+        });
+      }
     }
   }
 

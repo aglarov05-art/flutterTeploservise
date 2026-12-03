@@ -8,8 +8,10 @@ import '../widgets/incident_type_picker.dart';
 import '../widgets/ios_ui.dart';
 import '../utils/app_theme.dart';
 import '../utils/incident_types.dart';
+import '../services/realtime_event_bus.dart';
 import '../services/user_service.dart';
 import '../models/user_role.dart';
+import '../widgets/live_conflict_guard.dart';
 import 'package:intl/intl.dart';
 
 class IncidentFormScreen extends ConsumerStatefulWidget {
@@ -30,10 +32,23 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
   final _formKey = GlobalKey<FormState>();
   /// Временное кол-во котлов если у котельной totalBoilersCount не задан
   int _localBoilerCount = 1;
+  LiveConflictController? _conflictCtrl;
+  bool _applyingRemotePatch = false;
 
   @override
   void initState() {
     super.initState();
+    final inc = widget.initialIncident;
+    if (inc != null) {
+      _conflictCtrl = LiveConflictController(
+        entityType: 'incident',
+        entityId: inc.id,
+        initialVersion: inc.updatedAt,
+        readCurrentValues: _readCurrentIncidentValues,
+        onSilentPatchCleanField: _applySilentPatchField,
+        onAcceptServerData: _applyFullServerIncident,
+      )..attach(ref.read(realtimeEventBusProvider));
+    }
     // Тип, выбранный до открытия формы, вместе с его подсказками.
     //
     // Через post-frame: контроллер берётся из ref.read, а изменять
@@ -58,7 +73,132 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
   }
 
   @override
+  void dispose() {
+    _conflictCtrl?.dispose();
+    super.dispose();
+  }
+
+  static String _statusWireValue(IncidentStatus status) {
+    return switch (status) {
+      IncidentStatus.open => 'open',
+      IncidentStatus.inProgress => 'in_progress',
+      IncidentStatus.resolved => 'resolved',
+      IncidentStatus.closed => 'closed',
+    };
+  }
+
+  Map<String, dynamic> _readCurrentIncidentValues() {
+    final s = ref.read(incidentFormControllerProvider(widget.initialIncident));
+    return {
+      'title': s.title,
+      'description': s.description,
+      'status': _statusWireValue(s.status),
+      'severity': s.severity,
+      'boiler_house_id': s.boilerHouseId,
+      'assigned_to': s.assignedTo,
+      'resource_hot_water_stopped': s.stopHotWater ? 1 : 0,
+      'resource_heating_stopped': s.stopHeating ? 1 : 0,
+      'supply_fully_stopped': s.supplyFullyStopped,
+      'auto_resolve_on_finish': s.autoResolveOnFinish,
+    };
+  }
+
+  void _applySilentPatchField(String key, dynamic val) {
+    if (!mounted) return;
+    _applyingRemotePatch = true;
+    try {
+      final ctrl = ref.read(
+        incidentFormControllerProvider(widget.initialIncident).notifier,
+      );
+      switch (key) {
+        case 'title':
+          if (val != null) ctrl.updateTitle(val.toString());
+          break;
+        case 'description':
+          ctrl.updateDescription(val?.toString() ?? '');
+          break;
+        case 'status':
+          if (val != null) ctrl.updateStatus(IncidentStatus.fromAny(val));
+          break;
+        case 'severity':
+          if (val != null) ctrl.updateSeverity(val.toString());
+          break;
+        case 'boiler_house_id':
+          if (val is int) ctrl.updateBoilerHouse(val);
+          break;
+        case 'assigned_to':
+          ctrl.updateAssignedTo(
+            val is int ? val : (val == null ? null : int.tryParse('$val')),
+          );
+          break;
+        case 'resource_hot_water_stopped':
+          ctrl.updateStopHotWater(val == 1 || val == true);
+          break;
+        case 'resource_heating_stopped':
+          ctrl.updateStopHeating(val == 1 || val == true);
+          break;
+        case 'supply_fully_stopped':
+          if (val is bool) ctrl.updateSupplyFullyStopped(val);
+          break;
+        case 'auto_resolve_on_finish':
+          if (val is bool) ctrl.updateAutoResolveOnFinish(val);
+          break;
+        case 'started_at':
+          final dt = DateTime.tryParse(val?.toString() ?? '');
+          if (dt != null) ctrl.updateStartedAt(dt.toLocal());
+          break;
+        case 'finished_at':
+          final dt = DateTime.tryParse(val?.toString() ?? '');
+          ctrl.updateFinishedAt(dt?.toLocal());
+          break;
+        case 'resolved_at':
+          final dt = DateTime.tryParse(val?.toString() ?? '');
+          ctrl.updateResolvedAt(dt?.toLocal());
+          break;
+      }
+    } finally {
+      _applyingRemotePatch = false;
+    }
+  }
+
+  void _applyFullServerIncident(Map<String, dynamic> data) {
+    for (final entry in data.entries) {
+      _applySilentPatchField(entry.key, entry.value);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    if (_conflictCtrl != null) {
+      ref.listen<IncidentFormState>(
+        incidentFormControllerProvider(widget.initialIncident),
+        (prev, next) {
+          if (_applyingRemotePatch || prev == null) return;
+          final c = _conflictCtrl!;
+          if (prev.title != next.title) c.markDirty('title');
+          if (prev.description != next.description) c.markDirty('description');
+          if (prev.status != next.status) c.markDirty('status');
+          if (prev.severity != next.severity) c.markDirty('severity');
+          if (prev.boilerHouseId != next.boilerHouseId) c.markDirty('boiler_house_id');
+          if (prev.assignedTo != next.assignedTo) c.markDirty('assigned_to');
+          if (prev.stopHotWater != next.stopHotWater) {
+            c.markDirty('resource_hot_water_stopped');
+          }
+          if (prev.stopHeating != next.stopHeating) {
+            c.markDirty('resource_heating_stopped');
+          }
+          if (prev.supplyFullyStopped != next.supplyFullyStopped) {
+            c.markDirty('supply_fully_stopped');
+          }
+          if (prev.autoResolveOnFinish != next.autoResolveOnFinish) {
+            c.markDirty('auto_resolve_on_finish');
+          }
+          if (prev.startedAt != next.startedAt) c.markDirty('started_at');
+          if (prev.finishedAt != next.finishedAt) c.markDirty('finished_at');
+          if (prev.resolvedAt != next.resolvedAt) c.markDirty('resolved_at');
+        },
+      );
+    }
     final state = ref.watch(incidentFormControllerProvider(widget.initialIncident));
     final controller = ref.read(incidentFormControllerProvider(widget.initialIncident).notifier);
     final mapData = ref.watch(mapDataProvider);
@@ -136,29 +276,61 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
           else
             Padding(
               padding: const EdgeInsets.only(right: 12),
-              child: FilledButton(
-                onPressed: () async {
-                  try {
-                    debugPrint('🔘 [IncidentForm] SAVE pressed, boilerHouseId=${state.boilerHouseId}');
-                    final isValid = _formKey.currentState!.validate();
-                    debugPrint('🔘 [IncidentForm] validate() => $isValid');
-                    if (isValid) {
-                      final success = await controller.save();
-                      debugPrint('🔘 [IncidentForm] save() => $success');
-                      if (success && context.mounted) {
-                        Navigator.pop(context);
-                      }
-                    }
-                  } catch (e, st) {
-                    debugPrint('🔘 [IncidentForm] EXCEPTION in save: $e\n$st');
-                  }
-                },
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                ),
-                child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
-              ),
+              child: _conflictCtrl == null
+                  ? FilledButton(
+                      onPressed: () async {
+                        try {
+                          debugPrint('🔘 [IncidentForm] SAVE pressed, boilerHouseId=${state.boilerHouseId}');
+                          final isValid = _formKey.currentState!.validate();
+                          debugPrint('🔘 [IncidentForm] validate() => $isValid');
+                          if (isValid) {
+                            final success = await controller.save();
+                            debugPrint('🔘 [IncidentForm] save() => $success');
+                            if (success && context.mounted) {
+                              Navigator.pop(context);
+                            }
+                          }
+                        } catch (e, st) {
+                          debugPrint('🔘 [IncidentForm] EXCEPTION in save: $e\n$st');
+                        }
+                      },
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                      ),
+                      child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
+                    )
+                  : ListenableBuilder(
+                      listenable: _conflictCtrl!,
+                      builder: (context, _) => FilledButton(
+                        onPressed: !_conflictCtrl!.canSave
+                            ? null
+                            : () async {
+                                try {
+                                  debugPrint('🔘 [IncidentForm] SAVE pressed, boilerHouseId=${state.boilerHouseId}');
+                                  final isValid = _formKey.currentState!.validate();
+                                  debugPrint('🔘 [IncidentForm] validate() => $isValid');
+                                  if (isValid) {
+                                    final success = await controller.save(
+                                      ifUnmodifiedSince: _conflictCtrl?.baseVersion,
+                                      onConflict: (e) => _conflictCtrl?.handleHttpConflict(e) == true,
+                                    );
+                                    debugPrint('🔘 [IncidentForm] save() => $success');
+                                    if (success && context.mounted) {
+                                      Navigator.pop(context);
+                                    }
+                                  }
+                                } catch (e, st) {
+                                  debugPrint('🔘 [IncidentForm] EXCEPTION in save: $e\n$st');
+                                }
+                              },
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                        ),
+                        child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
+                      ),
+                    ),
             ),
         ],
       ),
@@ -652,6 +824,12 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (_conflictCtrl != null)
+                    LiveConflictBanner(
+                      controller: _conflictCtrl!,
+                      entityLabel: 'Инцидент',
+                      onCloseDeleted: () => Navigator.of(context).pop(),
+                    ),
                   errorBanner,
                   if (isWide)
                     Row(

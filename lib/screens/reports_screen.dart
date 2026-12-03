@@ -10,6 +10,7 @@ import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
 import '../widgets/ios_ui.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
 import 'benefits_screen.dart';
 import 'cashier_detail/cashier_detail_screen.dart';
 import 'reports/report_sections/aging_bucket_payments_sheet.dart';
@@ -27,7 +28,8 @@ class ReportsScreen extends ConsumerStatefulWidget {
   ConsumerState<ReportsScreen> createState() => _ReportsScreenState();
 }
 
-class _ReportsScreenState extends ConsumerState<ReportsScreen> {
+class _ReportsScreenState extends ConsumerState<ReportsScreen>
+    with RealtimeScreenMixin<ReportsScreen> {
   String? _selectedPeriod;
   bool _rangeMode = false;
   String? _selectedPeriodFrom;
@@ -82,10 +84,34 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     );
   }
 
+  String? _lastReportType;
+
   @override
   void initState() {
     super.initState();
     _loadPeriods();
+    subscribeRealtime(
+      const {
+        'payment_document',
+        'cashier_operation',
+        'cashier_shift',
+        'tariff',
+        'benefit',
+        'subsidy',
+        'extra_service',
+        'debt_notice',
+        'account',
+        'saved_location',
+      },
+      window: const Duration(milliseconds: 500),
+      onEvents: (_) {
+        if (_lastReportType != null && !_isLoading && !_isExporting) {
+          _loadReport(_lastReportType!, silent: true);
+        } else if (!_loadingPeriods) {
+          _loadPeriods(silent: true);
+        }
+      },
+    );
   }
 
   @override
@@ -95,8 +121,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     super.dispose();
   }
 
-  Future<void> _loadPeriods() async {
-    setState(() { _loadingPeriods = true; _periodsError = null; });
+  Future<void> _loadPeriods({bool silent = false}) async {
+    if (!silent) {
+      setState(() { _loadingPeriods = true; _periodsError = null; });
+    }
     try {
       final dio = ref.read(dioProvider);
       List<String> periods = [];
@@ -606,10 +634,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   // ЗАГРУЗКА ДАННЫХ
   // ═══════════════════════════════════════════════════════════════════
 
-  Future<void> _loadReport(String type) async {
+  Future<void> _loadReport(String type, {bool silent = false}) async {
+    if (type != 'export_xlsx') {
+      _lastReportType = type;
+    }
     // Проверяем необходимость периода
     final needsPeriod = type != 'benefit_stats' && type != 'monthly' && type != 'debt_aging';
     if (needsPeriod && _selectedPeriod == null) {
+      if (silent) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: const Text('❌ Выберите период'),
@@ -660,12 +692,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     }
 
     // Оборотная ведомость и реестр квитанций
-    setState(() {
-      _isLoading = true;
-      _error = null;
-      _reportData = null;
-      _showAllAdjAccounts = false;
-    });
+    if (!silent || _reportData == null) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+        _reportData = null;
+        _showAllAdjAccounts = false;
+      });
+    }
 
     try {
       final dio = ref.read(dioProvider);

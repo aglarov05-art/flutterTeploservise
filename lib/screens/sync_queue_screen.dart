@@ -4,11 +4,13 @@ import '../database/database.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
 import '../providers/pending_count_provider.dart';
+import '../repositories/offline_outbox_repository.dart';
 import '../repositories/sync_repository.dart';
 import '../services/incident_service.dart';
 import '../services/offline_cache_service.dart';
 import '../services/offline_cache_store.dart';
 import '../services/offline_tile_warmer.dart';
+import '../services/outbox_sync_service.dart';
 import '../services/sync_worker.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
@@ -24,9 +26,32 @@ class SyncQueueScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final changesAsync = ref.watch(_unsyncedChangesProvider);
-    final counts = ref.watch(pendingCountsProvider).value ?? const PendingCounts();
+    final outboxItems = ref.watch(outboxActiveItemsProvider).value ?? const <OfflineOutboxDb>[];
+    final baseCounts = ref.watch(pendingCountsProvider).value ?? const PendingCounts();
     final isOffline = ref.watch(isOfflineProvider);
-    final syncing = ref.watch(syncActivityProvider).value?.isSyncing == true;
+    final syncing = ref.watch(syncActivityProvider).value?.isSyncing == true ||
+        ref.watch(outboxSyncActivityProvider).value?.isSyncing == true;
+
+    final outboxFailed = outboxItems
+        .where((i) => i.status == OutboxStatus.failedNeedsReview)
+        .length;
+    final outboxSyncing =
+        outboxItems.where((i) => i.status == OutboxStatus.syncing).length;
+    final outboxPending = outboxItems.length - outboxFailed - outboxSyncing;
+
+    final counts = PendingCounts(
+      pending: baseCounts.pending + outboxPending,
+      syncing: baseCounts.syncing + outboxSyncing,
+      failed: baseCounts.failed + outboxFailed,
+      conflict: baseCounts.conflict,
+    );
+
+    Future<void> syncAllNow() async {
+      await Future.wait([
+        ref.read(syncWorkerProvider).syncPending(),
+        ref.read(outboxSyncServiceProvider).syncNow(),
+      ]);
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -34,9 +59,15 @@ class SyncQueueScreen extends ConsumerWidget {
         actions: [
           if (counts.problems > 0)
             TextButton(
-              onPressed: () => ref.read(syncRepositoryProvider).retryAllFailed().then(
-                    (_) => ref.read(syncWorkerProvider).syncPending(),
-                  ),
+              onPressed: () async {
+                final scope = ref.read(outboxActorScopeProvider);
+                await ref.read(syncRepositoryProvider).retryAllFailed();
+                await ref.read(offlineOutboxRepositoryProvider).retryAllFailed(
+                      organizationId: scope.organizationId,
+                      userId: scope.userId,
+                    );
+                await syncAllNow();
+              },
               child: const Text('Повторить все'),
             ),
         ],
@@ -47,7 +78,12 @@ class SyncQueueScreen extends ConsumerWidget {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
             children: [
-              _StatusCard(counts: counts, isOffline: isOffline, syncing: syncing),
+              _StatusCard(
+                counts: counts,
+                isOffline: isOffline,
+                syncing: syncing,
+                onSyncNow: syncAllNow,
+              ),
               const SizedBox(height: 18),
               if (ref.watch(canEditOfflineProvider)) ...[
                 const IosSectionHeader('Данные для работы без сети'),
@@ -55,6 +91,90 @@ class SyncQueueScreen extends ConsumerWidget {
                 const SizedBox(height: 22),
               ],
               const IosSectionHeader('Очередь отправки'),
+              if (outboxItems.isNotEmpty) ...[
+                for (final item in outboxItems)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: IosGlassCard(
+                      tintColor: item.status == OutboxStatus.failedNeedsReview
+                          ? AppTheme.red(context)
+                          : AppTheme.orange(context),
+                      padding: const EdgeInsets.all(14),
+                      child: Row(
+                        children: [
+                          IosSquircleIcon(
+                            icon: OutboxOperationType.isChatOperation(item.operationType)
+                                ? Icons.chat_bubble_outline_rounded
+                                : Icons.point_of_sale_rounded,
+                            color: item.status == OutboxStatus.failedNeedsReview
+                                ? AppTheme.red(context)
+                                : AppTheme.orange(context),
+                            size: 36,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.title.isNotEmpty ? item.title : item.operationType,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                                if ((item.lastErrorRu ?? '').isNotEmpty)
+                                  Text(
+                                    item.lastErrorRu!,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: AppTheme.red(context),
+                                    ),
+                                  )
+                                else
+                                  Text(
+                                    'Статус: ${item.status} (попыток: ${item.retryCount})',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurface
+                                          .withAlpha(150),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          if (item.status == OutboxStatus.failedNeedsReview)
+                            IconButton(
+                              tooltip: 'Повторить',
+                              icon: const Icon(Icons.refresh_rounded, size: 20),
+                              onPressed: () async {
+                                await ref
+                                    .read(offlineOutboxRepositoryProvider)
+                                    .retryItem(item.id);
+                                await ref.read(outboxSyncServiceProvider).syncNow();
+                              },
+                            ),
+                          IconButton(
+                            tooltip: 'Удалить из очереди',
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 20,
+                              color: AppTheme.red(context),
+                            ),
+                            onPressed: () => ref
+                                .read(offlineOutboxRepositoryProvider)
+                                .deleteItem(item.id),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 6),
+              ],
               changesAsync.when(
                 loading: () => const Padding(
                   padding: EdgeInsets.all(32),
@@ -65,7 +185,7 @@ class SyncQueueScreen extends ConsumerWidget {
                   padding: const EdgeInsets.all(16),
                   child: Text('Ошибка чтения очереди: $e'),
                 ),
-                data: (changes) => changes.isEmpty
+                data: (changes) => (changes.isEmpty && outboxItems.isEmpty)
                     ? IosGlassCard(
                         padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 16),
                         child: Column(
@@ -119,11 +239,13 @@ class _StatusCard extends ConsumerWidget {
   final PendingCounts counts;
   final bool isOffline;
   final bool syncing;
+  final VoidCallback onSyncNow;
 
   const _StatusCard({
     required this.counts,
     required this.isOffline,
     required this.syncing,
+    required this.onSyncNow,
   });
 
   @override
@@ -195,7 +317,7 @@ class _StatusCard extends ConsumerWidget {
                       : color,
                   onPressed: isOffline || counts.unsynced == 0
                       ? null
-                      : () => ref.read(syncWorkerProvider).syncPending(),
+                      : onSyncNow,
                 ),
         ],
       ),

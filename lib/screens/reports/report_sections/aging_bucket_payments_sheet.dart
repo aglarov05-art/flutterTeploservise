@@ -1,6 +1,8 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../utils/app_theme.dart';
+import '../../../utils/realtime_screen_mixin.dart';
 import '../../../widgets/ios_ui.dart';
 import '../report_utils.dart';
 
@@ -46,7 +48,7 @@ Future<void> showAgingBucketPaymentsSheet({
   );
 }
 
-class AgingBucketPaymentsSheet extends StatefulWidget {
+class AgingBucketPaymentsSheet extends ConsumerStatefulWidget {
   final Dio dio;
   final String title;
   final String? agingBucket;
@@ -77,10 +79,13 @@ class AgingBucketPaymentsSheet extends StatefulWidget {
   });
 
   @override
-  State<AgingBucketPaymentsSheet> createState() => _AgingBucketPaymentsSheetState();
+  ConsumerState<AgingBucketPaymentsSheet> createState() =>
+      _AgingBucketPaymentsSheetState();
 }
 
-class _AgingBucketPaymentsSheetState extends State<AgingBucketPaymentsSheet> {
+class _AgingBucketPaymentsSheetState
+    extends ConsumerState<AgingBucketPaymentsSheet>
+    with RealtimeScreenMixin<AgingBucketPaymentsSheet> {
   final _searchCtrl = TextEditingController();
   String _searchQuery = '';
 
@@ -90,6 +95,7 @@ class _AgingBucketPaymentsSheetState extends State<AgingBucketPaymentsSheet> {
   bool _isOpenPeriod = false;
   List<Map<String, dynamic>> _residents = const [];
   final Set<int> _selectedAccountIds = <int>{};
+  bool _hasLoadedOnce = false;
 
   bool _loadingPayments = false;
   String? _paymentsError;
@@ -108,6 +114,15 @@ class _AgingBucketPaymentsSheetState extends State<AgingBucketPaymentsSheet> {
   void initState() {
     super.initState();
     _loadResidents();
+    subscribeRealtime(
+      const {'payment_document', 'cashier_operation', 'account', 'debt_notice'},
+      window: const Duration(milliseconds: 250),
+      where: (e) {
+        if (e.isBulkReload || widget.locationId == null) return true;
+        return e.locationId == null || e.locationId == widget.locationId;
+      },
+      onEvents: (_) => _loadResidents(silent: true),
+    );
   }
 
   @override
@@ -130,11 +145,13 @@ class _AgingBucketPaymentsSheetState extends State<AgingBucketPaymentsSheet> {
     return int.tryParse(v?.toString() ?? '');
   }
 
-  Future<void> _loadResidents() async {
-    setState(() {
-      _loadingResidents = true;
-      _residentsError = null;
-    });
+  Future<void> _loadResidents({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loadingResidents = true;
+        _residentsError = null;
+      });
+    }
     try {
       final resp = await widget.dio.get(
         '/payment-documents/reports/debtors',
@@ -165,26 +182,36 @@ class _AgingBucketPaymentsSheetState extends State<AgingBucketPaymentsSheet> {
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
 
-      final initialSelected = <int>{};
+      final availableIds = <int>{};
       for (final item in items) {
         final aid = _extractAccountId(item);
-        if (aid != null) initialSelected.add(aid);
+        if (aid != null) availableIds.add(aid);
       }
 
       setState(() {
         _residents = items;
         _isOpenPeriod = map['is_open_period'] == true;
-        _selectedAccountIds
-          ..clear()
-          ..addAll(initialSelected);
+        if (!silent || !_hasLoadedOnce) {
+          _selectedAccountIds
+            ..clear()
+            ..addAll(availableIds);
+        } else {
+          // Сохраняем выбор пользователя, убирая только выбывшие из корзины ЛС.
+          _selectedAccountIds.retainWhere(availableIds.contains);
+        }
+        _hasLoadedOnce = true;
         _loadingResidents = false;
+        _residentsError = null;
       });
 
-      if (initialSelected.isNotEmpty) {
-        await _loadPayments();
+      if (_selectedAccountIds.isNotEmpty) {
+        await _loadPayments(silent: silent);
+      } else {
+        await _loadPayments(silent: true);
       }
     } catch (e) {
       if (!mounted) return;
+      if (silent && _residents.isNotEmpty) return;
       setState(() {
         _residentsError = e.toString();
         _loadingResidents = false;
@@ -192,7 +219,7 @@ class _AgingBucketPaymentsSheetState extends State<AgingBucketPaymentsSheet> {
     }
   }
 
-  Future<void> _loadPayments() async {
+  Future<void> _loadPayments({bool silent = false}) async {
     final reqSeq = ++_paymentsReqSeq;
     if (_selectedAccountIds.isEmpty) {
       setState(() {
@@ -208,10 +235,12 @@ class _AgingBucketPaymentsSheetState extends State<AgingBucketPaymentsSheet> {
       return;
     }
 
-    setState(() {
-      _loadingPayments = true;
-      _paymentsError = null;
-    });
+    if (!silent) {
+      setState(() {
+        _loadingPayments = true;
+        _paymentsError = null;
+      });
+    }
 
     final sortedIds = _selectedAccountIds.toList()..sort();
     final idsCsv = sortedIds.take(500).join(',');

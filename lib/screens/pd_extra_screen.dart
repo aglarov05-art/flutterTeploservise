@@ -4,7 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/gis_details_models.dart';
 import '../services/gis_details_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/month_year_picker_dialog.dart';
 
@@ -60,7 +62,8 @@ const _services = <String, String>{
   'odn_electricity': 'ОДН электричество',
 };
 
-class _PdExtraScreenState extends ConsumerState<PdExtraScreen> {
+class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
+    with RealtimeScreenMixin<PdExtraScreen> {
   final Map<String, List<PdExtraRow>> _rows = {};
   bool _loading = true;
   String? _error;
@@ -95,17 +98,58 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen> {
         _ => AppTheme.accent(context),
       };
 
+  bool _closedOnDelete = false;
+
   @override
   void initState() {
     super.initState();
     _load();
+    subscribeRealtime(
+      const {
+        'gis_pd_penalty',
+        'gis_pd_debt',
+        'gis_pd_energy',
+        'gis_pd_requisite',
+        'gis_pd_service_status',
+        'gis_pd_payment_notice',
+        'payment_document',
+      },
+      where: (e) {
+        if (e.isBulkReload) return true;
+        if (e.affectsId(widget.documentId) || e.parentId == widget.documentId) {
+          return true;
+        }
+        final docIdFromData =
+            e.entityData?['payment_document_id'] ?? e.entityData?['document_id'];
+        return docIdFromData == widget.documentId ||
+            docIdFromData?.toString() == '${widget.documentId}';
+      },
+      onEvents: (events) {
+        final docDeleted = events.any(
+          (e) =>
+              e.entityType == 'payment_document' &&
+              e.action == RealtimeAction.delete &&
+              e.affectsId(widget.documentId),
+        );
+        if (docDeleted) {
+          if (_closedOnDelete || !mounted) return;
+          _closedOnDelete = true;
+          _toast('Платёжный документ удалён на другом устройстве', error: true);
+          if (Navigator.of(context).canPop()) Navigator.of(context).pop();
+          return;
+        }
+        _load(silent: true);
+      },
+    );
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final service = ref.read(gisDetailsServiceProvider);
       for (final kind in _kinds) {

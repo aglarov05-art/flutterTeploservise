@@ -152,8 +152,9 @@ void main() {
 
     testWidgets('BillingScreen: кнопка закрытия периода видна и вызывает POST /period/close', (tester) async {
       final db = AppDatabase.forTesting(NativeDatabase.memory());
-      addTearDown(db.close);
       final adapter = FakeAdapter();
+      adapter.on('GET', '/api/v1/tariffs/billing-periods', (_) => const FakeReply(200, []));
+      adapter.on('GET', '/api/v1/payment-documents/periods', (_) => const FakeReply(200, []));
       adapter.on('GET', '/api/v1/payment-documents/stats', (_) => const FakeReply(200, {'periods': []}));
       adapter.on('POST', '/api/v1/payment-documents/period/close', (_) {
         return const FakeReply(200, {
@@ -163,31 +164,35 @@ void main() {
         });
       });
 
-      await tester.pumpWidget(ProviderScope(
-        overrides: [
-          databaseProvider.overrideWithValue(db),
-          dioProvider.overrideWithValue(fakeDio(adapter)),
-        ],
-        child: const MaterialApp(home: BillingScreen()),
-      ));
-      await tester.pumpAndSettle();
+      try {
+        await tester.pumpWidget(ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            dioProvider.overrideWithValue(fakeDio(adapter)),
+          ],
+          child: const MaterialApp(home: BillingScreen()),
+        ));
+        await tester.pumpAndSettle();
 
-      final closeBtn = find.text('Закрыть период и перенести остатки');
-      await tester.scrollUntilVisible(closeBtn, 200);
-      expect(closeBtn, findsOneWidget);
+        final closeBtn = find.textContaining('Закрыть период (');
+        await tester.scrollUntilVisible(closeBtn, 200);
+        expect(closeBtn, findsOneWidget);
 
-      await tester.tap(closeBtn);
-      await tester.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsOneWidget);
+        await tester.tap(closeBtn);
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsOneWidget);
 
-      await tester.tap(find.descendant(
-        of: find.byType(AlertDialog),
-        matching: find.byIcon(Icons.lock_clock),
-      ));
-      await tester.pumpAndSettle();
+        await tester.tap(find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byIcon(Icons.lock_clock),
+        ));
+        await tester.pumpAndSettle();
 
-      expect(adapter.calls, contains('POST /api/v1/payment-documents/period/close'));
-      expect(find.text('Период закрыт'), findsOneWidget);
+        expect(adapter.calls, contains('POST /api/v1/payment-documents/period/close'));
+        expect(find.text('Период закрыт'), findsOneWidget);
+      } finally {
+        await tester.runAsync(() => db.close());
+      }
     });
 
     testWidgets('SubsidiesScreen: загружает словари /sources и /statuses и показывает кнопку массового назначения',

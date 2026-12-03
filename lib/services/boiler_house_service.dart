@@ -146,15 +146,15 @@ class BoilerHouseService {
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) {
         // Котельная уже удалена на сервере (например, с другого устройства)
-        // Удаляем из локального кеша
-        await _syncRepository.deleteBoilerHouse(id);
+        // Каскадно удаляем из локального кеша вместе с домами и инцидентами
+        await _syncRepository.deleteBoilerHouseCascade(id);
         invalidateAllBoilerHousesCache();
         return;
       }
       rethrow;
     }
-    // Успешное удаление — очищаем локальный кеш
-    await _syncRepository.deleteBoilerHouse(id);
+    // Успешное удаление — каскадно очищаем локальный кеш
+    await _syncRepository.deleteBoilerHouseCascade(id);
     invalidateAllBoilerHousesCache();
   }
 
@@ -176,9 +176,11 @@ class BoilerHouseService {
   /// Список фотографий котельной (GET /boiler-houses/{id}/photos/).
   Future<List<PhotoInfo>> getBoilerHousePhotos(int boilerHouseId) async {
     final response = await _dio.get('/boiler-houses/$boilerHouseId/photos/');
-    return (response.data as List? ?? [])
+    final photos = (response.data as List? ?? [])
         .map((e) => _normalizePhotoUrls(PhotoInfo.fromJson(e as Map<String, dynamic>)))
         .toList();
+    await _syncRepository.replaceBoilerPhotos(boilerHouseId, photos);
+    return photos;
   }
 
   /// Загрузить фотографию котельной (POST /boiler-houses/{id}/photos/).
@@ -218,8 +220,10 @@ class BoilerHouseService {
       '/boiler-houses/$boilerHouseId/photos/',
       data: formData,
     );
+    final photo = _normalizePhotoUrls(PhotoInfo.fromJson(response.data as Map<String, dynamic>));
+    await _syncRepository.upsertBoilerPhotos(boilerHouseId, [photo]);
     invalidateAllBoilerHousesCache();
-    return _normalizePhotoUrls(PhotoInfo.fromJson(response.data as Map<String, dynamic>));
+    return photo;
   }
 
   /// Удалить фотографию котельной (DELETE /boiler-houses/{id}/photos/{photo_id}).
@@ -234,11 +238,11 @@ class BoilerHouseService {
         '/boiler-houses/$boilerHouseId/photos/$photoId',
         queryParameters: {'device_id': devId},
       );
-      invalidateAllBoilerHousesCache();
     } on DioException catch (e) {
-      if (e.response?.statusCode == 404) return;
-      rethrow;
+      if (e.response?.statusCode != 404) rethrow;
     }
+    await _syncRepository.deleteBoilerPhoto(photoId);
+    invalidateAllBoilerHousesCache();
   }
 }
 

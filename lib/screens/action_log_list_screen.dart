@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/action_log_models.dart';
 import '../providers/action_log_providers.dart';
 import '../services/action_log_service.dart';
+import '../services/realtime_event_bus.dart';
+import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 import 'package:intl/intl.dart';
@@ -22,12 +25,15 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
   int? _selectedUserId;
   String? _selectedEntityType;
   String? _selectedActionType;
-  int _offset = 0;
+  String _selectedPeriod = 'all';
   final int _pageSize = 50;
   List<ActionLogEntry> _allLogs = [];
+  bool _isLoading = true;
   bool _hasMore = true;
   bool _isLoadingMore = false;
   bool _flushing = false;
+  String? _error;
+  int _loadEpoch = 0;
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
   Timer? _searchDebounce;
@@ -41,6 +47,10 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     _EntityOption('Пользователи', 'user'),
     _EntityOption('Лицевые счета', 'account'),
     _EntityOption('УК', 'management_company'),
+    _EntityOption('Платёжные документы', 'payment_document'),
+    _EntityOption('Касса', 'cashier_operation'),
+    _EntityOption('Тарифы', 'tariff'),
+    _EntityOption('Объявления', 'resident_announcement'),
   ];
 
   static const List<_EntityOption> _actionOptions = [
@@ -52,33 +62,136 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     _EntityOption('Удаление', 'delete'),
   ];
 
+  static const List<_PeriodOption> _periodOptions = [
+    _PeriodOption('За всё время', 'all'),
+    _PeriodOption('Сегодня', 'today'),
+    _PeriodOption('7 дней', '7d'),
+    _PeriodOption('30 дней', '30d'),
+  ];
+
+  StreamSubscription<RealtimeDomainEvent>? _rtSub;
+  Timer? _rtDebounce;
+
   @override
   void initState() {
     super.initState();
     _selectedUserId = widget.initialUserId;
     _scrollController.addListener(_onScroll);
+    _loadLogs();
     // Fire request-flush when entering the journal
     WidgetsBinding.instance.addPostFrameCallback((_) => _requestFlush());
+    // Стриминг доменных событий в реальном времени без сброса скролла и фильтров
+    _rtSub = ref.read(realtimeEventBusProvider).all.listen(_handleRealtimeEvent);
   }
 
   @override
   void dispose() {
+    _rtSub?.cancel();
+    _rtDebounce?.cancel();
     _scrollController.dispose();
     _searchController.dispose();
     _searchDebounce?.cancel();
     super.dispose();
   }
 
+  DateTime? _periodDateFrom() {
+    final now = DateTime.now();
+    switch (_selectedPeriod) {
+      case 'today':
+        return DateTime(now.year, now.month, now.day);
+      case '7d':
+        return now.subtract(const Duration(days: 7));
+      case '30d':
+        return now.subtract(const Duration(days: 30));
+      default:
+        return null;
+    }
+  }
+
+  bool _matchesActiveFilters(RealtimeDomainEvent ev) {
+    if (_selectedEntityType != null && ev.entityType != _selectedEntityType) {
+      return false;
+    }
+    final actionStr =
+        ev.rawAction.isNotEmpty ? ev.rawAction : ev.action.name;
+    if (_selectedActionType != null && actionStr != _selectedActionType) {
+      return false;
+    }
+    if (_selectedUserId != null && ev.userId != _selectedUserId) {
+      return false;
+    }
+    final from = _periodDateFrom();
+    if (from != null) {
+      final ts = DateTime.tryParse(ev.updatedAt ?? '') ?? ev.receivedAt;
+      if (ts.isBefore(from)) return false;
+    }
+    if (_searchQuery.isNotEmpty) {
+      final q = _searchQuery.toLowerCase();
+      final hay = [
+        ev.entityType,
+        actionStr,
+        ev.actorName ?? '',
+        ev.entityId ?? '',
+      ].join(' ').toLowerCase();
+      if (!hay.contains(q)) return false;
+    }
+    return true;
+  }
+
+  void _handleRealtimeEvent(RealtimeDomainEvent ev) {
+    if (!mounted) return;
+
+    // 1. Мгновенная вставка/обновление вверху ленты при наличии actionLogId
+    if (ev.actionLogId != null &&
+        ev.entityType.isNotEmpty &&
+        _matchesActiveFilters(ev)) {
+      final entry = ActionLogEntry(
+        id: ev.actionLogId!,
+        userId: ev.userId ?? 0,
+        actionType: ev.rawAction.isNotEmpty ? ev.rawAction : ev.action.name,
+        entityType: ev.entityType,
+        entityId: ev.entityIdInt ?? ev.entityId,
+        changes: ev.changes,
+        entityData: ev.entityData,
+        timestamp: DateTime.tryParse(ev.updatedAt ?? '') ?? ev.receivedAt,
+        deviceId: ev.deviceId,
+        userName: ev.actorName,
+      );
+      setState(() {
+        final idx = _allLogs.indexWhere((e) => e.id == entry.id);
+        if (idx >= 0) {
+          _allLogs[idx] = entry;
+        } else {
+          _allLogs = [entry, ..._allLogs];
+        }
+        _isLoading = false;
+        _error = null;
+      });
+    }
+
+    // 2. Тихая синхронизация с сервером (350мс дебаунс) для подтяжки
+    // отформатированных сообщений, фильтров и сохранения текущей глубины скролла.
+    _rtDebounce?.cancel();
+    _rtDebounce = Timer(const Duration(milliseconds: 350), () {
+      if (!mounted) return;
+      _loadLogs(silent: true);
+      ref.invalidate(actionLogUsersProvider);
+    });
+  }
+
   void _onScroll() {
-    if (_scrollController.position.pixels >=
+    if (_scrollController.hasClients &&
+        _scrollController.position.pixels >=
             _scrollController.position.maxScrollExtent - 200 &&
         !_isLoadingMore &&
+        !_isLoading &&
         _hasMore) {
       _loadMore();
     }
   }
 
   Future<void> _requestFlush() async {
+    if (!mounted) return;
     setState(() => _flushing = true);
     try {
       final service = ref.read(actionLogServiceProvider);
@@ -89,52 +202,106 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     if (mounted) setState(() => _flushing = false);
   }
 
-  void _resetAndLoad() {
-    setState(() {
-      _offset = 0;
-      _allLogs = [];
-      _hasMore = true;
-    });
-    // Invalidate the provider to re-fetch
-    ref.invalidate(actionLogListProvider(_currentFilter));
-  }
-
-  ActionLogFilter get _currentFilter => ActionLogFilter(
-        limit: _pageSize,
-        offset: _offset,
+  Future<void> _loadLogs({bool silent = false}) async {
+    final epoch = ++_loadEpoch;
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
+    try {
+      final service = ref.read(actionLogServiceProvider);
+      final targetLimit = silent
+          ? math.max(_pageSize, _allLogs.length)
+          : _pageSize;
+      final fetched = await service.getActionLogs(
+        limit: targetLimit,
+        offset: 0,
         userId: _selectedUserId,
         entityType: _selectedEntityType,
         actionType: _selectedActionType,
         search: _searchQuery.isEmpty ? null : _searchQuery,
+        dateFrom: _periodDateFrom(),
       );
+      if (!mounted || epoch != _loadEpoch) return;
+      // Дедупликация по id (порядок сервера сохраняется).
+      final seen = <int>{};
+      final deduped = <ActionLogEntry>[];
+      for (final item in fetched) {
+        if (item.id == 0 || seen.add(item.id)) {
+          deduped.add(item);
+        }
+      }
+      setState(() {
+        _allLogs = deduped;
+        _hasMore = fetched.length >= targetLimit;
+        _isLoading = false;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted || epoch != _loadEpoch) return;
+      if (!silent || _allLogs.isEmpty) {
+        setState(() {
+          _error = '$e';
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  void _resetAndLoad() {
+    setState(() {
+      _allLogs = [];
+      _hasMore = true;
+      _error = null;
+    });
+    _loadLogs();
+  }
 
   Future<void> _loadMore() async {
     if (_isLoadingMore || !_hasMore) return;
+    final epoch = _loadEpoch;
     setState(() => _isLoadingMore = true);
     try {
       final service = ref.read(actionLogServiceProvider);
       final newLogs = await service.getActionLogs(
         limit: _pageSize,
-        offset: _offset + _pageSize,
+        offset: _allLogs.length,
         userId: _selectedUserId,
         entityType: _selectedEntityType,
         actionType: _selectedActionType,
         search: _searchQuery.isEmpty ? null : _searchQuery,
+        dateFrom: _periodDateFrom(),
       );
+      if (!mounted || epoch != _loadEpoch) return;
+      final existingIds = _allLogs.map((e) => e.id).where((id) => id != 0).toSet();
+      final merged = List<ActionLogEntry>.from(_allLogs);
+      for (final item in newLogs) {
+        if (item.id == 0 || existingIds.add(item.id)) {
+          merged.add(item);
+        }
+      }
       setState(() {
-        _offset += _pageSize;
-        _allLogs.addAll(newLogs);
+        _allLogs = merged;
         _hasMore = newLogs.length >= _pageSize;
         _isLoadingMore = false;
       });
     } catch (_) {
-      setState(() => _isLoadingMore = false);
+      if (mounted && epoch == _loadEpoch) {
+        setState(() => _isLoadingMore = false);
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final logsAsync = ref.watch(actionLogListProvider(_currentFilter));
+    ref.listen<int?>(currentOrganizationProvider, (prev, next) {
+      if (prev != next) {
+        _resetAndLoad();
+        ref.invalidate(actionLogUsersProvider);
+      }
+    });
     final usersAsync = ref.watch(actionLogUsersProvider);
 
     return Scaffold(
@@ -155,7 +322,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
             tooltip: 'Обновить',
             onPressed: () {
               _requestFlush();
-              _resetAndLoad();
+              _loadLogs(silent: _allLogs.isNotEmpty);
             },
           ),
           const SizedBox(width: 12),
@@ -200,38 +367,38 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
           ),
         ),
       ),
-      body: logsAsync.when(
-        skipLoadingOnReload: true,
-        data: (firstPage) {
-          // Merge first page into accumulated list (only when offset == 0)
-          if (_offset == 0 && _allLogs.isEmpty) {
-            _allLogs = List.from(firstPage);
-            _hasMore = firstPage.length >= _pageSize;
-          }
-          return _buildLogList();
-        },
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (err, _) => Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.error_outline, size: 48, color: AppTheme.red(context)),
-                const SizedBox(height: 12),
-                Text('Ошибка загрузки журнала:\n$err',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180))),
-                const SizedBox(height: 16),
-                ElevatedButton(
-                  onPressed: _resetAndLoad,
-                  child: const Text('Повторить'),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.error_outline,
+                            size: 48, color: AppTheme.red(context)),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Ошибка загрузки журнала:\n$_error',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurface
+                                .withAlpha(180),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        ElevatedButton(
+                          onPressed: _resetAndLoad,
+                          child: const Text('Повторить'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : _buildLogList(),
     );
   }
 
@@ -299,6 +466,25 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
                 },
               ) ??
               const SizedBox.shrink(),
+          const SizedBox(width: 8),
+          // Period filter (always placed AFTER Entity/Action/User so index order stays stable)
+          _buildDropdown<String>(
+            value: _selectedPeriod,
+            items: _periodOptions.map((o) {
+              return DropdownMenuItem<String>(
+                value: o.value,
+                child: Text(o.label, style: const TextStyle(fontSize: 13)),
+              );
+            }).toList(),
+            onChanged: (v) {
+              if (v != null && v != _selectedPeriod) {
+                setState(() => _selectedPeriod = v);
+                _resetAndLoad();
+              }
+            },
+            hint: 'Период',
+            isActiveOverride: _selectedPeriod != 'all',
+          ),
         ],
       ),
     );
@@ -309,8 +495,9 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     required List<DropdownMenuItem<T>> items,
     required ValueChanged<T?> onChanged,
     required String hint,
+    bool? isActiveOverride,
   }) {
-    final isActive = value != null;
+    final isActive = isActiveOverride ?? (value != null);
     final accent = AppTheme.accent(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
@@ -348,8 +535,10 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     );
   }
 
-  Widget _buildLogList() {
-    if (_allLogs.isEmpty) {
+  Widget _buildLogList() => _buildLogListFrom(_allLogs);
+
+  Widget _buildLogListFrom(List<ActionLogEntry> logs) {
+    if (logs.isEmpty) {
       return const IosEmptyState(
         icon: Icons.history_rounded,
         title: 'Журнал действий пуст',
@@ -360,7 +549,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     return RefreshIndicator(
       onRefresh: () async {
         _requestFlush();
-        _resetAndLoad();
+        await _loadLogs(silent: _allLogs.isNotEmpty);
       },
       child: Align(
         alignment: Alignment.topCenter,
@@ -368,16 +557,16 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
           child: ListView.builder(
             controller: _scrollController,
             physics: const AlwaysScrollableScrollPhysics(),
-            itemCount: _allLogs.length + (_hasMore ? 1 : 0),
+            itemCount: logs.length + (_hasMore ? 1 : 0),
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
             itemBuilder: (context, index) {
-              if (index >= _allLogs.length) {
+              if (index >= logs.length) {
                 return const Padding(
                   padding: EdgeInsets.all(16),
                   child: Center(child: CircularProgressIndicator()),
                 );
               }
-              return _buildLogTile(_allLogs[index]);
+              return _buildLogTile(logs[index]);
             },
           ),
         ),
@@ -588,4 +777,10 @@ class _EntityOption {
   final String label;
   final String? value;
   const _EntityOption(this.label, this.value);
+}
+
+class _PeriodOption {
+  final String label;
+  final String value;
+  const _PeriodOption(this.label, this.value);
 }

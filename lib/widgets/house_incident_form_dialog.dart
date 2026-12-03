@@ -10,6 +10,7 @@ import '../models/location_models.dart';
 import '../models/user_role.dart';
 import '../providers/incident_form_controller.dart';
 import '../providers/map_providers.dart';
+import '../providers/user_presence_provider.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/media_permission_helper.dart';
@@ -840,7 +841,8 @@ class _HouseIncidentFormDialogState
               ),
             ),
             TextButton(
-              onPressed: () => ref.invalidate(usersProvider),
+              onPressed: () =>
+                  ref.read(usersWithPresenceProvider.notifier).refresh(),
               child: const Text('Повторить'),
             ),
           ],

@@ -1,9 +1,12 @@
+import 'dart:async';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/management_company_models.dart';
 import '../providers/management_company_providers.dart';
 import '../services/management_company_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 import 'management_company_form_screen.dart';
@@ -21,22 +24,76 @@ class ManagementCompanyDetailScreen extends ConsumerStatefulWidget {
 class _ManagementCompanyDetailScreenState
     extends ConsumerState<ManagementCompanyDetailScreen> {
   late ManagementCompanyResponse _company;
+  bool _closedOnDelete = false;
+  StreamSubscription<List<RealtimeDomainEvent>>? _rtSub;
+
+  void _closeDeletedCompany() {
+    if (_closedOnDelete || !mounted) return;
+    _closedOnDelete = true;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (Navigator.of(context).canPop()) Navigator.of(context).pop();
+    messenger?.showSnackBar(
+      const SnackBar(content: Text('Управляющая компания удалена на другом устройстве')),
+    );
+  }
 
   @override
   void initState() {
     super.initState();
     _company = widget.company;
+    _rtSub = ref
+        .read(realtimeEventBusProvider)
+        .onEntitiesCoalesced(
+          const {'management_company', 'saved_location'},
+          where: (e) =>
+              e.isBulkReload ||
+              e.entityType == 'saved_location' ||
+              e.affectsId(_company.id),
+        )
+        .listen((events) {
+      if (!mounted) return;
+      final deleted = events.any(
+        (e) =>
+            e.entityType == 'management_company' &&
+            e.action == RealtimeAction.delete &&
+            e.affectsId(_company.id),
+      );
+      if (deleted) {
+        _closeDeletedCompany();
+        return;
+      }
+      _refresh(silent: true);
+    });
   }
 
-  Future<void> _refresh() async {
+  @override
+  void dispose() {
+    _rtSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refresh({bool silent = false}) async {
     try {
       final service = ref.read(managementCompanyServiceProvider);
       final updated = await service.getManagementCompany(_company.id);
       if (mounted) {
         setState(() => _company = updated);
       }
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        _closeDeletedCompany();
+        return;
+      }
+      if (mounted && !silent) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Ошибка обновления: $e'),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
     } catch (e) {
-      if (mounted) {
+      if (mounted && !silent) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Ошибка обновления: $e'),

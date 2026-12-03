@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 
 /// Экран архива начислений — аналог arh*.DBF / zaparh из FoxPro.
@@ -16,19 +18,31 @@ class ArchivesScreen extends ConsumerStatefulWidget {
   ConsumerState<ArchivesScreen> createState() => _ArchivesScreenState();
 }
 
-class _ArchivesScreenState extends ConsumerState<ArchivesScreen> {
+class _ArchivesScreenState extends ConsumerState<ArchivesScreen>
+    with RealtimeScreenMixin<ArchivesScreen> {
   List<Map<String, dynamic>> _periods = [];
   Map<String, dynamic> _summary = {};
   bool _isLoading = true;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
     _load();
+    subscribeRealtime(
+      const {'payment_document', 'cashier_operation', 'tariff', 'system'},
+      window: const Duration(milliseconds: 300),
+      onEvents: (_) => _load(silent: true),
+    );
   }
 
-  Future<void> _load() async {
-    setState(() => _isLoading = true);
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
     try {
       final dio = ref.read(dioProvider);
       final periodsResp = await dio.get('/archives/periods');
@@ -38,10 +52,25 @@ class _ArchivesScreenState extends ConsumerState<ArchivesScreen> {
           _periods = List<Map<String, dynamic>>.from(periodsResp.data);
           _summary = Map<String, dynamic>.from(summaryResp.data);
           _isLoading = false;
+          _error = null;
         });
       }
     } catch (e) {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) {
+        final msg = ErrorMessageMapper.map(e);
+        setState(() {
+          _isLoading = false;
+          if (!silent || _periods.isEmpty) _error = msg;
+        });
+        if (!silent && _periods.isNotEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Ошибка обновления архива: $msg'),
+              backgroundColor: AppTheme.red(context),
+            ),
+          );
+        }
+      }
     }
   }
 
@@ -63,7 +92,19 @@ class _ArchivesScreenState extends ConsumerState<ArchivesScreen> {
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : Center(
+          : _error != null && _periods.isEmpty
+              ? IosEmptyState(
+                  icon: Icons.error_outline_rounded,
+                  iconColor: AppTheme.red(context),
+                  title: 'Ошибка загрузки архива',
+                  subtitle: _error!,
+                  action: FilledButton.icon(
+                    onPressed: _load,
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Повторить'),
+                  ),
+                )
+              : Center(
               child: IosAdaptiveBody(
                 child: Column(
                   children: [

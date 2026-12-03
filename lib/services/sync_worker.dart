@@ -617,28 +617,37 @@ class SyncWorker {
   }
 
   Future<void> _processManagementCompanyChange(PendingChangeDb change, Map<String, dynamic> payload) async {
+    final targetId = payload['company_id']?.toString() ??
+        payload['id']?.toString() ??
+        (change.entityId != null && change.entityId! > 0 ? change.entityId.toString() : null);
+    final body = Map<String, dynamic>.from(payload)
+      ..remove('company_id')
+      ..remove('id');
     switch (change.actionType) {
       case 'create':
-        final create = ManagementCompanyCreate.fromJson(payload);
+        final create = ManagementCompanyCreate.fromJson(body);
         await _mcService.createManagementCompany(create, idempotencyKey: _idemKey);
         break;
       case 'update':
-        if (change.entityId != null) {
-          final update = ManagementCompanyUpdate.fromJson(payload);
-          await _mcService.updateManagementCompany(
-            change.entityId.toString(),
-            update,
-            idempotencyKey: _idemKey,
-          );
+        if (targetId == null || targetId.isEmpty) {
+          throw StateError('ManagementCompany update missing UUID company_id');
         }
+        final update = ManagementCompanyUpdate.fromJson(body);
+        await _mcService.updateManagementCompany(
+          targetId,
+          update,
+          idempotencyKey: _idemKey,
+          ifUnmodifiedSince: _baseVersion,
+        );
         break;
       case 'delete':
-        if (change.entityId != null) {
-          await _mcService.deleteManagementCompany(
-            change.entityId.toString(),
-            idempotencyKey: _idemKey,
-          );
+        if (targetId == null || targetId.isEmpty) {
+          throw StateError('ManagementCompany delete missing UUID company_id');
         }
+        await _mcService.deleteManagementCompany(
+          targetId,
+          idempotencyKey: _idemKey,
+        );
         break;
     }
   }

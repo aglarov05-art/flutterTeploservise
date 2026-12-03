@@ -7,10 +7,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/api_models.dart';
 import '../models/user_role.dart';
+import '../services/realtime_event_bus.dart';
 import '../providers/user_presence_provider.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import 'ios_ui.dart';
+import 'live_conflict_guard.dart';
 
 /// Нормализует телефон в E.164-совместимый формат для бэкенда (`^\+?[1-9]\d{1,14}$`).
 /// Превращает `8 (999) 123-45-67` → `+79991234567`, `+7 999 123-45-67` → `+79991234567`.
@@ -110,6 +112,7 @@ class IosFormSheetShell extends StatelessWidget {
   final String savingLabel;
   final IconData submitIcon;
   final Color? submitColor;
+  final bool canSubmit;
   final VoidCallback onSubmit;
 
   const IosFormSheetShell({
@@ -119,6 +122,7 @@ class IosFormSheetShell extends StatelessWidget {
     required this.icon,
     this.iconColor,
     required this.isSaving,
+    this.canSubmit = true,
     this.onClose,
     required this.body,
     required this.submitLabel,
@@ -176,7 +180,7 @@ class IosFormSheetShell extends StatelessWidget {
                     width: double.infinity,
                     height: 50,
                     child: FilledButton.icon(
-                      onPressed: isSaving ? null : onSubmit,
+                      onPressed: (isSaving || !canSubmit) ? null : onSubmit,
                       style: FilledButton.styleFrom(
                         backgroundColor: accent,
                         foregroundColor: Colors.white,
@@ -1034,11 +1038,24 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
   bool _isSaving = false;
   bool _submittedOnce = false;
   String? _errorMessage;
+  late final LiveConflictController _conflictCtrl;
+  bool _suppressDirty = false;
+  late String _serverUsername;
+  late String _serverEmail;
+  late String _serverNotes;
+  late UserRole _serverRole;
+  late bool _serverCanEditOffline;
 
   @override
   void initState() {
     super.initState();
     final u = widget.user;
+    _serverUsername = u.username;
+    _serverEmail = u.email;
+    _serverNotes = u.notes ?? '';
+    _serverRole = u.role;
+    _serverCanEditOffline = u.canEditOffline;
+
     _usernameCtrl = TextEditingController(text: u.username);
     _emailCtrl = TextEditingController(text: u.email);
     _lastNameCtrl = TextEditingController(text: u.lastName ?? '');
@@ -1049,10 +1066,127 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
     _notesCtrl = TextEditingController(text: u.notes ?? '');
     _selectedRole = u.role;
     _canEditOffline = u.canEditOffline;
+
+    _conflictCtrl = LiveConflictController(
+      entityType: 'user',
+      entityId: u.id,
+      initialVersion: u.updatedAt,
+      onSilentPatchCleanField: _applyCleanField,
+      onAcceptServerData: _applyServerData,
+      readCurrentValues: () => {
+        'username': _usernameCtrl.text,
+        'email': _emailCtrl.text,
+        'last_name': _lastNameCtrl.text,
+        'first_name': _firstNameCtrl.text,
+        'middle_name': _middleNameCtrl.text,
+        'phone_number': _phoneCtrl.text,
+        'position': _positionCtrl.text,
+        'notes': _notesCtrl.text,
+        'role': _selectedRole.serverValue,
+        'can_edit_offline': _canEditOffline,
+      },
+    )..attach(ref.read(realtimeEventBusProvider));
+    _conflictCtrl.addListener(_onConflictStateChanged);
+
+    _usernameCtrl.addListener(() {
+      if (!_suppressDirty) _conflictCtrl.markDirty('username');
+    });
+    _emailCtrl.addListener(() {
+      if (!_suppressDirty) _conflictCtrl.markDirty('email');
+    });
+    _lastNameCtrl.addListener(() {
+      if (!_suppressDirty) _conflictCtrl.markDirty('last_name');
+    });
+    _firstNameCtrl.addListener(() {
+      if (!_suppressDirty) _conflictCtrl.markDirty('first_name');
+    });
+    _middleNameCtrl.addListener(() {
+      if (!_suppressDirty) _conflictCtrl.markDirty('middle_name');
+    });
+    _phoneCtrl.addListener(() {
+      if (!_suppressDirty) _conflictCtrl.markDirty('phone_number');
+    });
+    _positionCtrl.addListener(() {
+      if (!_suppressDirty) _conflictCtrl.markDirty('position');
+    });
+    _notesCtrl.addListener(() {
+      if (!_suppressDirty) _conflictCtrl.markDirty('notes');
+    });
+  }
+
+  void _onConflictStateChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _applyCleanField(String field, dynamic value) {
+    if (!mounted) return;
+    _suppressDirty = true;
+    try {
+      switch (field) {
+        case 'username':
+          final s = value?.toString() ?? '';
+          _serverUsername = s;
+          _usernameCtrl.text = s;
+          break;
+        case 'email':
+          final s = value?.toString() ?? '';
+          _serverEmail = s;
+          _emailCtrl.text = s;
+          break;
+        case 'last_name':
+          _lastNameCtrl.text = value?.toString() ?? '';
+          break;
+        case 'first_name':
+          _firstNameCtrl.text = value?.toString() ?? '';
+          break;
+        case 'middle_name':
+          _middleNameCtrl.text = value?.toString() ?? '';
+          break;
+        case 'phone_number':
+          _phoneCtrl.text = value?.toString() ?? '';
+          break;
+        case 'position':
+          _positionCtrl.text = value?.toString() ?? '';
+          break;
+        case 'notes':
+          final s = value?.toString() ?? '';
+          _serverNotes = s;
+          _notesCtrl.text = s;
+          break;
+        case 'role':
+          if (value != null) {
+            final parsed = UserRole.fromJson(value.toString());
+            setState(() {
+              _serverRole = parsed;
+              _selectedRole = parsed;
+            });
+          }
+          break;
+        case 'can_edit_offline':
+          if (value is bool) {
+            setState(() {
+              _serverCanEditOffline = value;
+              _canEditOffline = value;
+            });
+          }
+          break;
+      }
+    } finally {
+      _suppressDirty = false;
+    }
+  }
+
+  void _applyServerData(Map<String, dynamic> data) {
+    for (final entry in data.entries) {
+      _applyCleanField(entry.key, entry.value);
+    }
+    if (mounted) setState(() => _errorMessage = null);
   }
 
   @override
   void dispose() {
+    _conflictCtrl.removeListener(_onConflictStateChanged);
+    _conflictCtrl.dispose();
     _usernameCtrl.dispose();
     _emailCtrl.dispose();
     _lastNameCtrl.dispose();
@@ -1068,10 +1202,12 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
     final picked = await _pickUserRoleSheet(context, _selectedRole);
     if (picked != null && mounted) {
       setState(() => _selectedRole = picked);
+      _conflictCtrl.markDirty('role');
     }
   }
 
   Future<void> _submit() async {
+    if (!_conflictCtrl.canSave) return;
     setState(() {
       _submittedOnce = true;
       _errorMessage = null;
@@ -1088,21 +1224,32 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
     try {
       final updated = await ref.read(userServiceProvider).updateUserByAdmin(
             userId: u.id,
-            username: username != u.username ? username : null,
-            email: email != u.email ? email : null,
+            username: username != _serverUsername ? username : null,
+            email: email != _serverEmail ? email : null,
             lastName: _lastNameCtrl.text.trim(),
             firstName: _firstNameCtrl.text.trim(),
             middleName: _middleNameCtrl.text.trim(),
             phoneNumber: phoneNormalized,
             position: _positionCtrl.text.trim(),
-            notes: notesTrimmed != (u.notes ?? '') ? notesTrimmed : null,
-            role: _selectedRole != u.role ? _selectedRole.serverValue : null,
+            notes: notesTrimmed != _serverNotes ? notesTrimmed : null,
+            role: _selectedRole != _serverRole ? _selectedRole.serverValue : null,
             canEditOffline:
-                _canEditOffline != u.canEditOffline ? _canEditOffline : null,
+                _canEditOffline != _serverCanEditOffline ? _canEditOffline : null,
+            ifUnmodifiedSince: _conflictCtrl.baseVersion,
           );
+      _conflictCtrl.resetDirty(newBaseVersion: updated.updatedAt);
       ref.read(usersWithPresenceProvider.notifier).refresh();
       if (mounted) Navigator.pop(context, updated);
     } catch (e) {
+      if (_conflictCtrl.handleHttpConflict(e)) {
+        if (mounted) {
+          setState(() {
+            _isSaving = false;
+            _errorMessage = null;
+          });
+        }
+        return;
+      }
       if (mounted) {
         setState(() {
           _isSaving = false;
@@ -1124,6 +1271,7 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
       icon: Icons.manage_accounts_rounded,
       iconColor: accent,
       isSaving: _isSaving,
+      canSubmit: _conflictCtrl.canSave,
       submitLabel: 'Сохранить изменения',
       savingLabel: 'Сохранение...',
       onSubmit: _submit,
@@ -1137,6 +1285,10 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              LiveConflictBanner(
+                controller: _conflictCtrl,
+                entityLabel: 'Пользователь',
+              ),
               if (_errorMessage != null)
                 IosFormErrorBanner(message: _errorMessage!),
 
@@ -1191,7 +1343,10 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
                       activeThumbColor: AppTheme.accent(context),
                       onChanged: _isSaving
                           ? null
-                          : (v) => setState(() => _canEditOffline = v),
+                          : (v) {
+                              setState(() => _canEditOffline = v);
+                              _conflictCtrl.markDirty('can_edit_offline');
+                            },
                     ),
                   ],
                 ),

@@ -271,6 +271,13 @@ class SyncRepository {
         );
       }
     });
+
+    // Обновляем метку родительского инцидента, чтобы все подписчики списка и карточки
+    // гарантированно получили актуальный lastComment.
+    if (incidentId > 0) {
+      await (_db.update(_db.incidents)..where((t) => t.backendId.equals(incidentId)))
+          .write(IncidentsCompanion(lastLocalEditAt: Value(DateTime.now())));
+    }
   }
 
   /// Максимальный серверный ID комментария в чате инцидента (для catch-up `?after_id=`).
@@ -302,11 +309,22 @@ class SyncRepository {
   }
 
   /// Удаляет комментарий из локальной БД — чтобы он исчез из чата сразу,
-  /// не дожидаясь полной пересинхронизации.
-  Future<void> deleteComment(int commentId) async {
+  /// не дожидаясь полной пересинхронизации, и обновляет lastComment родительского инцидента.
+  Future<int?> deleteComment(int commentId) async {
+    final existing = await (_db.select(_db.incidentComments)
+          ..where((t) => t.backendId.equals(commentId)))
+        .getSingleOrNull();
+    final incidentId = existing?.incidentId;
+
     await (_db.delete(_db.incidentComments)
           ..where((t) => t.backendId.equals(commentId)))
         .go();
+
+    if (incidentId != null && incidentId > 0) {
+      await (_db.update(_db.incidents)..where((t) => t.backendId.equals(incidentId)))
+          .write(IncidentsCompanion(lastLocalEditAt: Value(DateTime.now())));
+    }
+    return incidentId;
   }
 
   Stream<List<IncidentComment>> watchComments(int incidentId) {
@@ -335,6 +353,13 @@ class SyncRepository {
         );
       }
     });
+
+    // Обновляем метку родительского инцидента, чтобы галерея и список
+    // мгновенно получили обновлённые фото.
+    if (incidentId > 0) {
+      await (_db.update(_db.incidents)..where((t) => t.backendId.equals(incidentId)))
+          .write(IncidentsCompanion(lastLocalEditAt: Value(DateTime.now())));
+    }
   }
 
   Stream<List<IncidentResponse>> watchAllIncidents() {
@@ -445,6 +470,7 @@ class SyncRepository {
         _db.incidentPhotos,
         _db.affectedHouses,
         _db.savedLocations,
+        _db.incidentComments,
       },
     ).watch()
       .transform(_DebounceStreamTransformer(const Duration(milliseconds: 100), leading: true))
@@ -464,11 +490,23 @@ class SyncRepository {
         ])
               ..where(_db.affectedHouses.incidentId.equals(inc.backendId)))
             .get();
+        final latestCommentRow = await (_db.select(_db.incidentComments)
+              ..where((t) => t.incidentId.equals(inc.backendId))
+              ..orderBy([
+                (t) => OrderingTerm(expression: t.createdAt, mode: OrderingMode.desc),
+                (t) => OrderingTerm(expression: t.backendId, mode: OrderingMode.desc),
+              ])
+              ..limit(1))
+            .getSingleOrNull();
 
-        return _mapIncidentToResponse(inc,
-            boilerHouse: bh,
-            affectedHousesRows: affectedHousesRows,
-            photos: photos);
+        return _mapIncidentToResponse(
+          inc,
+          boilerHouse: bh,
+          affectedHousesRows: affectedHousesRows,
+          photos: photos,
+          lastComment:
+              latestCommentRow != null ? _mapCommentDbToModel(latestCommentRow) : null,
+        );
       });
   }
 
@@ -881,120 +919,136 @@ class SyncRepository {
     logDebug('🗑️ [SyncRepo] Cleared all cached locations and boiler houses');
   }
 
+  /// Очистка серверных кэш-таблиц Drift при `system.reload` (restore бэкапа,
+  /// clear-data, delete-all ПД, импорт) с ГАРАНТИРОВАННЫМ сохранением очередей
+  /// `pending_changes` и `offline_outbox` (а также локальных отрицательных ID).
+  Future<void> clearAllDomainCacheTables({List<String> scopes = const []}) async {
+    final normalized = scopes.map((s) => s.toLowerCase()).toSet();
+    final isFull = normalized.isEmpty || normalized.contains('all');
+
+    await _db.transaction(() async {
+      if (isFull || normalized.contains('incident')) {
+        await (_db.delete(_db.affectedHouses)
+              ..where((t) => t.incidentId.isBiggerOrEqualValue(0)))
+            .go();
+        await (_db.delete(_db.incidentPhotos)
+              ..where((t) => t.backendId.isBiggerOrEqualValue(0)))
+            .go();
+        await (_db.delete(_db.incidentComments)
+              ..where((t) => t.backendId.isBiggerOrEqualValue(0)))
+            .go();
+        await (_db.delete(_db.incidents)
+              ..where((t) => t.backendId.isBiggerOrEqualValue(0)))
+            .go();
+        await (_db.delete(_db.syncMetadata)
+              ..where((t) => t.syncKey.like('chat_synced_at_%')))
+            .go();
+      }
+      if (isFull || normalized.contains('saved_location')) {
+        await (_db.delete(_db.affectedHouses)
+              ..where((t) => t.savedLocationId.isBiggerOrEqualValue(0)))
+            .go();
+        await _db.delete(_db.housePhotos).go();
+        await _db.delete(_db.savedLocations).go();
+      }
+      if (isFull || normalized.contains('boiler_house')) {
+        await _db.delete(_db.boilerPhotos).go();
+        await _db.delete(_db.boilerHouses).go();
+      }
+      if (isFull || normalized.contains('management_company')) {
+        await _db.delete(_db.managementCompanies).go();
+      }
+      if (isFull ||
+          normalized.contains('payment_document') ||
+          normalized.contains('cashier_operation')) {
+        await _db.delete(_db.paymentDocumentsLocal).go();
+      }
+      if (isFull) {
+        await _db.delete(_db.appUsers).go();
+        await _db.delete(_db.actionLogs).go();
+      }
+    });
+    logDebug('🗑️ [SyncRepo] Cleared Drift domain cache tables (scopes=${isFull ? 'ALL' : normalized.join(',')})');
+  }
+
   Future<void> upsertSavedLocations(List<SavedLocationResponse> locations) async {
     if (locations.isEmpty) return;
     final backendIds = locations.where((l) => l.id > 0).map((l) => l.id).toList();
-    
+
     await _db.transaction(() async {
-      // Батчим DELETE по 500 — SQLite лимит 999 переменных
+      // Находим существующие локальные ID для атомарного update-in-place без DELETE+INSERT.
+      final existingIdByBackend = <int, int>{};
       for (var i = 0; i < backendIds.length; i += 500) {
         final chunk = backendIds.sublist(i, (i + 500).clamp(0, backendIds.length));
-        await (_db.delete(_db.savedLocations)
-          ..where((t) => t.backendId.isIn(chunk)))
-          .go();
+        final rows = await (_db.select(_db.savedLocations)
+              ..where((t) => t.backendId.isIn(chunk)))
+            .get();
+        for (final row in rows) {
+          final bid = row.backendId;
+          if (bid != null && bid > 0) {
+            existingIdByBackend[bid] = row.id;
+          }
+        }
       }
 
       await _db.batch((batch) {
         for (final loc in locations) {
-          batch.insert(
-            _db.savedLocations,
-            SavedLocationsCompanion.insert(
-              backendId: Value(loc.id),
-              locationUUID: Value(loc.locationUUID),
-              name: Value(loc.name),
-              latitude: Value(loc.latitude),
-              longitude: Value(loc.longitude),
-              managementCompany: Value(loc.managementCompanyId),
-              managementCompanyName: Value(loc.managementCompanyName),
-              boilerHouseId: Value(loc.boilerHouseId),
-              floors: Value(loc.floors),
-              residentsCount: Value(loc.residentsCount),
-              rooms: Value(loc.rooms),
-              totalArea: Value(loc.totalArea),
-              yearBuilt: Value(loc.yearBuilt),
-              fiasHouseGuid: Value(loc.fiasHouseGuid),
-              fiasAOGuid: Value(loc.fiasAOGuid),
-              accounts: Value(loc.accountsCount),
-              providesHeating: Value(loc.providesHeating ?? false),
-              providesHotWater: Value(loc.providesHotWater ?? false),
-              updatedAt: Value(loc.updatedAt != null ? DateTime.parse(loc.updatedAt!) : null),
-              // Характеристики и ГИС: без них кэш терял введённое вручную.
-              cadastralNumber: Value(loc.cadastralNumber),
-              commissioningDate: Value(loc.commissioningDate != null
-                  ? DateTime.tryParse(loc.commissioningDate!)
-                  : null),
-              stoveType: Value(loc.stoveType),
-              housingType: Value(loc.housingType),
-              entrancesCount: Value(loc.entrancesCount),
-              nonlivingCount: Value(loc.nonlivingCount),
-              nonlivingArea: Value(loc.nonlivingArea),
-              gisOktmo: Value(loc.gisOktmo),
-              gisState: Value(loc.gisState),
-              gisLifecycleStage: Value(loc.gisLifecycleStage),
-              undergroundFloors: Value(loc.undergroundFloors),
-              gisTimezone: Value(loc.gisTimezone),
-              gisCulturalHeritage: Value(loc.gisCulturalHeritage),
-              gisFederalProperty: Value(loc.gisFederalProperty),
-              gisMunicipalProperty: Value(loc.gisMunicipalProperty),
-              gisHostelType: Value(loc.gisHostelType),
-              gisStatus: Value(loc.gisStatus),
-            ),
+          final companion = SavedLocationsCompanion(
+            backendId: Value(loc.id),
+            locationUUID: Value(loc.locationUUID),
+            name: Value(loc.name),
+            latitude: Value(loc.latitude),
+            longitude: Value(loc.longitude),
+            managementCompany: Value(loc.managementCompanyId),
+            managementCompanyName: Value(loc.managementCompanyName),
+            boilerHouseId: Value(loc.boilerHouseId),
+            floors: Value(loc.floors),
+            residentsCount: Value(loc.residentsCount),
+            rooms: Value(loc.rooms),
+            totalArea: Value(loc.totalArea),
+            yearBuilt: Value(loc.yearBuilt),
+            fiasHouseGuid: Value(loc.fiasHouseGuid),
+            fiasAOGuid: Value(loc.fiasAOGuid),
+            accounts: Value(loc.accountsCount),
+            providesHeating: Value(loc.providesHeating ?? false),
+            providesHotWater: Value(loc.providesHotWater ?? false),
+            updatedAt: Value(
+                loc.updatedAt != null ? DateTime.tryParse(loc.updatedAt!) : null),
+            // Характеристики и ГИС: без них кэш терял введённое вручную.
+            cadastralNumber: Value(loc.cadastralNumber),
+            commissioningDate: Value(loc.commissioningDate != null
+                ? DateTime.tryParse(loc.commissioningDate!)
+                : null),
+            stoveType: Value(loc.stoveType),
+            housingType: Value(loc.housingType),
+            entrancesCount: Value(loc.entrancesCount),
+            nonlivingCount: Value(loc.nonlivingCount),
+            nonlivingArea: Value(loc.nonlivingArea),
+            gisOktmo: Value(loc.gisOktmo),
+            gisState: Value(loc.gisState),
+            gisLifecycleStage: Value(loc.gisLifecycleStage),
+            undergroundFloors: Value(loc.undergroundFloors),
+            gisTimezone: Value(loc.gisTimezone),
+            gisCulturalHeritage: Value(loc.gisCulturalHeritage),
+            gisFederalProperty: Value(loc.gisFederalProperty),
+            gisMunicipalProperty: Value(loc.gisMunicipalProperty),
+            gisHostelType: Value(loc.gisHostelType),
+            gisStatus: Value(loc.gisStatus),
           );
 
-          if (loc.accounts != null) {
-            for (final acc in loc.accounts!) {
-              batch.insert(
-                _db.myAccounts,
-                MyAccountsCompanion.insert(
-                  accountNumber: Value(acc.accountNumber),
-                  address: Value(acc.address),
-                  area: Value(acc.area),
-                  closeDate: Value(acc.closeDate != null ? DateTime.parse(acc.closeDate!) : null),
-                  email: Value(acc.email),
-                  fio: Value(acc.fio),
-                  jkuIdentifier: Value(acc.jkuIdentifier),
-                  locationUUID: acc.locationUUID ?? loc.locationUUID ?? '',
-                  openDate: Value(acc.openDate != null ? DateTime.parse(acc.openDate!) : null),
-                  phone: Value(acc.phone),
-                  serviceType: Value(acc.serviceType),
-                  status: Value(acc.status),
-                  // Поля ГИС лицевого счёта — та же причина.
-                  backendId: Value(acc.id),
-                  locationId: Value(acc.locationId),
-                  cadastralNumber: Value(acc.cadastralNumber),
-                  roomsCount: Value(acc.roomsCount),
-                  gisEls: Value(acc.gisEls),
-                  gisAccountType: Value(acc.gisAccountType),
-                  gisIsTenant: Value(acc.gisIsTenant),
-                  gisIsSplit: Value(acc.gisIsSplit),
-                  gisLastName: Value(acc.gisLastName),
-                  gisFirstName: Value(acc.gisFirstName),
-                  gisMiddleName: Value(acc.gisMiddleName),
-                  gisSnils: Value(acc.gisSnils),
-                  gisDocType: Value(acc.gisDocType),
-                  gisDocNumber: Value(acc.gisDocNumber),
-                  gisDocSeries: Value(acc.gisDocSeries),
-                  gisDocDate: Value(acc.gisDocDate),
-                  gisOgrn: Value(acc.gisOgrn),
-                  gisNza: Value(acc.gisNza),
-                  gisKpp: Value(acc.gisKpp),
-                  livingArea: Value(acc.livingArea),
-                  heatedArea: Value(acc.heatedArea),
-                  residentsCount: Value(acc.residentsCount),
-                  gisPremisesType: Value(acc.gisPremisesType),
-                  gisPremisesNumber: Value(acc.gisPremisesNumber),
-                  gisRoomNumber: Value(acc.gisRoomNumber),
-                  gisPaymentShare: Value(acc.gisPaymentShare),
-                  gisPremisesCharacteristic:
-                      Value(acc.gisPremisesCharacteristic),
-                  gisEntranceNumber: Value(acc.gisEntranceNumber),
-                  gisCommonProperty: Value(acc.gisCommonProperty),
-                  gisConfirmed: Value(acc.gisConfirmed),
-                  gisStatus: Value(acc.gisStatus),
-                ),
-                mode: InsertMode.insertOrReplace,
-              );
-            }
+          final existingLocalId = existingIdByBackend[loc.id];
+          if (existingLocalId != null) {
+            batch.update(
+              _db.savedLocations,
+              companion,
+              where: (t) => t.id.equals(existingLocalId),
+            );
+          } else {
+            batch.insert(
+              _db.savedLocations,
+              companion,
+              mode: InsertMode.insertOrReplace,
+            );
           }
 
           if (loc.photos != null) {
@@ -1005,9 +1059,7 @@ class SyncRepository {
                   backendId: Value(photo.id),
                   url: Value(photo.url),
                   thumbnailUrl: Value(photo.thumbnailUrl),
-                  createdAt: DateTime.parse(photo.createdAt ?? DateTime.now().toIso8601String()),
-                  // url не nullable — `?.` и fallback были недостижимы.
-                  // Пустая строка даёт '' у .last, поэтому подстраховка остаётся.
+                  createdAt: DateTime.tryParse(photo.createdAt ?? '') ?? DateTime.now(),
                   fileName: photo.url.split('/').last.isEmpty
                       ? 'photo.jpg'
                       : photo.url.split('/').last,
@@ -1560,6 +1612,96 @@ class SyncRepository {
           .write(IncidentsCompanion(lastLocalEditAt: Value(DateTime.now())));
       dev.log('📸 [SyncRepo] Bumped lastLocalEditAt for incident $incidentId', name: 'SYNC');
     }
+  }
+
+  Future<void> upsertLocationPhotos(int houseId, List<PhotoInfo> photos) async {
+    if (photos.isEmpty || houseId <= 0) return;
+    await _db.batch((batch) {
+      for (final photo in photos) {
+        batch.insert(
+          _db.housePhotos,
+          HousePhotosCompanion.insert(
+            backendId: Value(photo.id),
+            url: Value(photo.url),
+            thumbnailUrl: Value(photo.thumbnailUrl),
+            createdAt: DateTime.tryParse(photo.createdAt ?? '') ?? DateTime.now(),
+            fileName: photo.url.split('/').last.isEmpty
+                ? 'photo.jpg'
+                : photo.url.split('/').last,
+            id: photo.id.toString(),
+            sha256: '',
+            houseId: Value(houseId),
+          ),
+          mode: InsertMode.insertOrReplace,
+        );
+      }
+    });
+  }
+
+  Future<void> upsertBoilerPhotos(int boilerHouseId, List<PhotoInfo> photos) async {
+    if (photos.isEmpty || boilerHouseId <= 0) return;
+    await _db.batch((batch) {
+      for (final photo in photos) {
+        batch.insert(
+          _db.boilerPhotos,
+          BoilerPhotosCompanion.insert(
+            backendId: Value(photo.id),
+            url: Value(photo.url),
+            thumbnailUrl: Value(photo.thumbnailUrl),
+            createdAt: Value(DateTime.tryParse(photo.createdAt ?? '') ?? DateTime.now()),
+            fileName: photo.url.split('/').last.isEmpty
+                ? 'photo.jpg'
+                : photo.url.split('/').last,
+            id: photo.id.toString(),
+            boilerHouseId: Value(boilerHouseId),
+          ),
+          mode: InsertMode.insertOrReplace,
+        );
+      }
+    });
+  }
+
+  /// Полностью сверяет локальный кэш фото котельной с ответом сервера.
+  Future<void> replaceBoilerPhotos(int boilerHouseId, List<PhotoInfo> photos) async {
+    if (boilerHouseId <= 0) return;
+    await _db.transaction(() async {
+      await (_db.delete(_db.boilerPhotos)
+            ..where((t) => t.boilerHouseId.equals(boilerHouseId)))
+          .go();
+      if (photos.isNotEmpty) {
+        await upsertBoilerPhotos(boilerHouseId, photos);
+      }
+    });
+  }
+
+  Stream<List<PhotoInfo>> watchHousePhotos(int houseId) {
+    return (_db.select(_db.housePhotos)
+          ..where((t) => t.houseId.equals(houseId))
+          ..orderBy([(t) => OrderingTerm.desc(t.backendId)]))
+        .watch()
+        .map((rows) => rows
+            .map((p) => PhotoInfo(
+                  id: p.backendId,
+                  url: p.url ?? '',
+                  thumbnailUrl: p.thumbnailUrl,
+                  createdAt: p.createdAt.toIso8601String(),
+                ))
+            .toList());
+  }
+
+  Stream<List<PhotoInfo>> watchBoilerPhotos(int boilerHouseId) {
+    return (_db.select(_db.boilerPhotos)
+          ..where((t) => t.boilerHouseId.equals(boilerHouseId))
+          ..orderBy([(t) => OrderingTerm.desc(t.backendId)]))
+        .watch()
+        .map((rows) => rows
+            .map((p) => PhotoInfo(
+                  id: p.backendId,
+                  url: p.url ?? '',
+                  thumbnailUrl: p.thumbnailUrl,
+                  createdAt: p.createdAt?.toIso8601String(),
+                ))
+            .toList());
   }
 
   Future<void> deleteLocationPhoto(int backendId) async {

@@ -14,9 +14,12 @@ import '../models/address_matcher_models.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/address_matcher_service.dart';
 import '../services/file_export_helper.dart';
+import '../services/realtime_event_bus.dart';
+import '../services/realtime_service.dart';
 import '../services/secure_storage_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/constants.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/address_matcher_export_widgets.dart';
 import '../widgets/address_matcher_review_widgets.dart';
 import '../widgets/address_matcher_setup_widgets.dart';
@@ -58,7 +61,8 @@ class AddressCompareScreen extends ConsumerStatefulWidget {
       _AddressCompareScreenState();
 }
 
-class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
+class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
+    with RealtimeScreenMixin<AddressCompareScreen> {
   final FocusNode _workspaceFocusNode = FocusNode();
 
   /// Текущий шаг: 0 = Выбор списков, 1 = Проверка и редактирование, 2 = Скачать отчёт.
@@ -142,6 +146,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
   // ── Шаг 2: Активная сессия, фильтры, виды и Split View редактирование ────
   MatcherSessionInfo? _session;
   Timer? _pollTimer;
+  StreamSubscription<bool>? _wsStateSub;
+  VoidCallback? _triggerActiveSessionPoll;
   Timer? _reclassifyDebounce;
 
   static const int _resultsPageSize = 150;
@@ -218,6 +224,42 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
       c.addListener(_onCredentialFieldChanged);
     }
     _initLoad();
+    subscribeRealtime(
+      {'address_matcher_session', 'address_matcher_rule'},
+      onEvents: (events) {
+        final activeId = _session?.sessionId;
+        final hasActiveSessionUpdate = activeId != null &&
+            events.any((e) =>
+                e.entityType == 'address_matcher_session' &&
+                (e.entityId == activeId ||
+                    e.entityData?['session_id']?.toString() == activeId ||
+                    e.action == RealtimeAction.reload));
+        if (hasActiveSessionUpdate && _triggerActiveSessionPoll != null) {
+          _triggerActiveSessionPoll!();
+        } else {
+          _refreshRecentSessions();
+        }
+      },
+      window: const Duration(milliseconds: 150),
+    );
+    _wsStateSub = ref.read(realtimeServiceProvider).connectionState.listen((connected) {
+      if (!mounted) return;
+      if (connected) {
+        // WS подключён — HTTP-поллинг больше не нужен, прогресс идёт по WS.
+        _pollTimer?.cancel();
+        _pollTimer = null;
+        if (_session?.isRunning == true) {
+          _triggerActiveSessionPoll?.call();
+        }
+      } else if (_session?.isRunning == true &&
+          _triggerActiveSessionPoll != null &&
+          (_pollTimer == null || !_pollTimer!.isActive)) {
+        // Fallback HTTP-поллинг только при отключённом WS.
+        _pollTimer = Timer.periodic(const Duration(milliseconds: 1000), (_) {
+          _triggerActiveSessionPoll?.call();
+        });
+      }
+    });
   }
 
   void _onCredentialFieldChanged() {
@@ -236,7 +278,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     ]) {
       c.removeListener(_onCredentialFieldChanged);
     }
+    _wsStateSub?.cancel();
     _pollTimer?.cancel();
+    _triggerActiveSessionPoll = null;
     _reclassifyDebounce?.cancel();
     _refSearchDebounce?.cancel();
     _workspaceFocusNode.dispose();
@@ -793,6 +837,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
     bool jumpToStep2OnDone = false,
   }) {
     _pollTimer?.cancel();
+    _pollTimer = null;
+    _triggerActiveSessionPoll = null;
     bool inFlight = false;
     int transientErrors = 0;
     int backoffTicksToSkip = 0;
@@ -826,6 +872,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
 
         if (!info.isRunning) {
           _pollTimer?.cancel();
+          _pollTimer = null;
+          _triggerActiveSessionPoll = null;
           if (info.isCompleted) {
             if (info.hasPartialEnrichment && mounted) {
               setState(() => _dismissedPartialBanner = false);
@@ -860,6 +908,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
           backoffTicksToSkip = transientErrors.clamp(1, 3);
         } else {
           _pollTimer?.cancel();
+          _pollTimer = null;
+          _triggerActiveSessionPoll = null;
           _showSnack(
             _isTransientNetworkError(e)
                 ? 'Связь с сервером прервалась — обработка продолжается на сервере, статус обновится при восстановлении сети'
@@ -872,10 +922,16 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen> {
       }
     }
 
+    _triggerActiveSessionPoll = () => pollOnce();
     pollOnce();
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 700), (_) {
-      pollOnce();
-    });
+    final wsConnected = ref.read(realtimeServiceProvider).isConnected;
+    if (!wsConnected) {
+      // Fallback HTTP-поллинг запускается ТОЛЬКО когда WebSocket отключён.
+      // При активном WS прогресс доставляется событиями `address_matcher_session`.
+      _pollTimer = Timer.periodic(const Duration(milliseconds: 1000), (_) {
+        pollOnce();
+      });
+    }
   }
 
   bool _isTransientNetworkError(Object e) {

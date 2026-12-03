@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,6 +13,7 @@ import '../../screens/accounts_list_screen.dart';
 import '../../screens/announcement_editor_screen.dart';
 import '../../screens/house_structure_screen.dart';
 import '../../services/permission_service.dart';
+import '../../services/realtime_event_bus.dart';
 import '../../services/user_service.dart';
 import '../../utils/app_theme.dart';
 import '../house_incident_form_dialog.dart';
@@ -51,7 +53,7 @@ Future<void> showHouseDetailSheet(
   );
 }
 
-class _HouseDetailSheet extends ConsumerWidget {
+class _HouseDetailSheet extends ConsumerStatefulWidget {
   final SavedLocationResponse initialLocation;
   final void Function(SavedLocationResponse loc) onEditLocation;
   final void Function(SavedLocationResponse loc) onDeleteLocation;
@@ -69,6 +71,53 @@ class _HouseDetailSheet extends ConsumerWidget {
     this.onEditBoilerHouse,
     this.onCreateIncident,
   });
+
+  @override
+  ConsumerState<_HouseDetailSheet> createState() => _HouseDetailSheetState();
+}
+
+class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
+  bool _closedOnDelete = false;
+  StreamSubscription<RealtimeDomainEvent>? _rtDeleteSub;
+
+  SavedLocationResponse get initialLocation => widget.initialLocation;
+  void Function(SavedLocationResponse loc) get onEditLocation => widget.onEditLocation;
+  void Function(SavedLocationResponse loc) get onDeleteLocation => widget.onDeleteLocation;
+  void Function(BoilerHouseResponse bh) get onOpenBoilerIncidents => widget.onOpenBoilerIncidents;
+  void Function(SavedLocationResponse loc) get onOpenLocationIncidents => widget.onOpenLocationIncidents;
+  void Function(BoilerHouseResponse bh)? get onEditBoilerHouse => widget.onEditBoilerHouse;
+  Future<void> Function(SavedLocationResponse loc)? get onCreateIncident => widget.onCreateIncident;
+
+  @override
+  void initState() {
+    super.initState();
+    _rtDeleteSub = ref
+        .read(realtimeEventBusProvider)
+        .onEntity('saved_location', entityId: widget.initialLocation.id)
+        .listen((event) {
+      if (event.action == RealtimeAction.delete) {
+        _closeDeletedHouse();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _rtDeleteSub?.cancel();
+    super.dispose();
+  }
+
+  void _closeDeletedHouse() {
+    if (_closedOnDelete || !mounted) return;
+    _closedOnDelete = true;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+    messenger?.showSnackBar(
+      const SnackBar(content: Text('Дом был удалён на другом устройстве')),
+    );
+  }
 
   String _buildSubtitle(SavedLocationResponse loc) {
     final parts = <String>[];
@@ -115,16 +164,22 @@ class _HouseDetailSheet extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final data = ref.watch(mapDataProvider);
 
-    SavedLocationResponse loc = initialLocation;
+    SavedLocationResponse? liveLoc;
     for (final item in data.locations) {
       if (item.id == initialLocation.id) {
-        loc = item;
+        liveLoc = item;
         break;
       }
     }
+    if (liveLoc == null && !data.isLoading && !_closedOnDelete) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _closeDeletedHouse();
+      });
+    }
+    final loc = liveLoc ?? initialLocation;
 
     BoilerHouseResponse? linkedBH;
     if (loc.boilerHouseId != null) {

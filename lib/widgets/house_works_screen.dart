@@ -9,8 +9,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/base_api_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
+import 'live_conflict_guard.dart';
 
 /// Данные одной работы из перечня дома.
 class _WorkItem {
@@ -87,7 +90,8 @@ class HouseWorksScreen extends ConsumerStatefulWidget {
   ConsumerState<HouseWorksScreen> createState() => _HouseWorksScreenState();
 }
 
-class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
+class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen>
+    with RealtimeScreenMixin<HouseWorksScreen> {
   List<_WorkItem> _items = [];
   List<_CatalogNode> _catalogRoots = [];
   Map<String, _CatalogNode> _catalogFlat = {};
@@ -96,18 +100,82 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
   bool _dirty = false;
   bool _autoFilling = false;
   String? _error;
+  late final LiveConflictController _conflictCtrl;
 
   @override
   void initState() {
     super.initState();
+    _conflictCtrl = LiveConflictController(
+      entityType: 'house_work',
+      entityId: widget.locationId,
+      onAcceptServerData: (data) {
+        final rawItems = data['items'];
+        if (rawItems is List && mounted) {
+          setState(() {
+            _items = rawItems
+                .map((e) => _WorkItem.fromJson(Map<String, dynamic>.from(e as Map)))
+                .toList();
+            _dirty = false;
+          });
+        } else {
+          setState(() => _dirty = false);
+          _load(silent: true);
+        }
+      },
+    );
+    _conflictCtrl.addListener(_onConflictChanged);
     _load();
+    subscribeRealtime(
+      {'house_work'},
+      onEvents: (events) {
+        if (!_dirty) {
+          _load(silent: true);
+        } else {
+          _conflictCtrl.markDirty('items');
+          for (final ev in events) {
+            _conflictCtrl.handleRemoteEvent(ev);
+          }
+        }
+      },
+      where: (e) =>
+          e.action == RealtimeAction.reload ||
+          e.locationId == widget.locationId ||
+          e.parentId == widget.locationId,
+    );
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  void _onConflictChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _conflictCtrl.removeListener(_onConflictChanged);
+    _conflictCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<bool> _confirmLeave() async {
+    if (!_dirty) return true;
+    return showIosConfirmDialog(
+      context,
+      title: 'Выйти без сохранения?',
+      message: 'Несохранённые изменения перечня работ будут потеряны.',
+      cancelLabel: 'Продолжить',
+      confirmLabel: 'Выйти',
+      isDestructive: true,
+      barrierDismissible: false,
+      icon: Icons.warning_amber_rounded,
+    );
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final dio = ref.read(dioProvider);
       final responses = await Future.wait([
@@ -127,8 +195,12 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
       _buildTree(catalogItems);
 
       if (!mounted) return;
+      _conflictCtrl.resetDirty(
+        newBaseVersion: worksData['updated_at']?.toString(),
+      );
       setState(() {
         _items = items;
+        _dirty = false;
         _loading = false;
       });
     } catch (e) {
@@ -194,16 +266,24 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
   }
 
   Future<void> _save() async {
+    if (!_conflictCtrl.canSave) return;
     setState(() => _saving = true);
     try {
       final dio = ref.read(dioProvider);
       final body = {'items': _items.map((w) => w.toJson()).toList()};
-      final resp =
-          await dio.put('/house-works/${widget.locationId}', data: body);
+      final headers = _conflictCtrl.buildConcurrencyHeaders();
+      final resp = await dio.put(
+        '/house-works/${widget.locationId}',
+        data: body,
+        options: headers.isNotEmpty ? Options(headers: headers) : null,
+      );
       final saved = (resp.data['items'] as List)
           .map((e) => _WorkItem.fromJson(e as Map<String, dynamic>))
           .toList();
       if (!mounted) return;
+      _conflictCtrl.resetDirty(
+        newBaseVersion: resp.data is Map ? resp.data['updated_at']?.toString() : null,
+      );
       setState(() {
         _items = saved;
         _saving = false;
@@ -211,6 +291,11 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
       });
       _toast('Перечень сохранён', AppTheme.green(context));
     } catch (e) {
+      if (_dirty) _conflictCtrl.markDirty('items');
+      if (_conflictCtrl.handleHttpConflict(e)) {
+        if (mounted) setState(() => _saving = false);
+        return;
+      }
       if (!mounted) return;
       setState(() => _saving = false);
       _toast(_errorText(e), AppTheme.red(context));
@@ -297,7 +382,16 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
     final cs = Theme.of(context).colorScheme;
     final completeCount = _items.where((w) => w.complete).length;
 
-    return Scaffold(
+    return PopScope(
+      canPop: !_dirty,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop || _saving) return;
+        final navigator = Navigator.of(context);
+        if (await _confirmLeave()) {
+          navigator.pop();
+        }
+      },
+      child: Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         title: Column(
@@ -361,23 +455,36 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
           ),
         ),
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-              ? IosEmptyState(
-                  icon: Icons.error_outline_rounded,
-                  iconColor: AppTheme.red(context),
-                  title: 'Ошибка загрузки',
-                  subtitle: _error!,
-                  action: FilledButton.icon(
-                    onPressed: _load,
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
-                    label: const Text('Повторить'),
-                  ),
-                )
-              : _items.isEmpty
-                  ? _emptyState()
-                  : _buildList(),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: LiveConflictBanner(
+              controller: _conflictCtrl,
+              entityLabel: 'Перечень работ',
+            ),
+          ),
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _error != null
+                    ? IosEmptyState(
+                        icon: Icons.error_outline_rounded,
+                        iconColor: AppTheme.red(context),
+                        title: 'Ошибка загрузки',
+                        subtitle: _error!,
+                        action: FilledButton.icon(
+                          onPressed: _load,
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                          label: const Text('Повторить'),
+                        ),
+                      )
+                    : _items.isEmpty
+                        ? _emptyState()
+                        : _buildList(),
+          ),
+        ],
+      ),
       bottomNavigationBar: _items.isNotEmpty
           ? Container(
               decoration: BoxDecoration(
@@ -433,7 +540,8 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
                                 ),
                               )
                             : FilledButton.icon(
-                                onPressed: _dirty ? _save : null,
+                                onPressed:
+                                    (_dirty && _conflictCtrl.canSave) ? _save : null,
                                 icon: const Icon(Icons.save_rounded, size: 18),
                                 label: const Text('Сохранить'),
                               ),
@@ -444,6 +552,7 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen> {
               ),
             )
           : null,
+      ),
     );
   }
 

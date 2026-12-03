@@ -35,8 +35,18 @@ class OrganizationService {
     return OrganizationResponse.fromJson(response.data as Map<String, dynamic>);
   }
 
-  Future<OrganizationResponse> update(int id, OrganizationUpdate data) async {
-    final response = await _dio.patch('/organizations/$id', data: data.toJson());
+  Future<OrganizationResponse> update(
+    int id,
+    OrganizationUpdate data, {
+    String? ifUnmodifiedSince,
+  }) async {
+    final response = await _dio.patch(
+      '/organizations/$id',
+      data: data.toJson(),
+      options: (ifUnmodifiedSince != null && ifUnmodifiedSince.isNotEmpty)
+          ? Options(headers: {'If-Unmodified-Since': ifUnmodifiedSince})
+          : null,
+    );
     return OrganizationResponse.fromJson(response.data as Map<String, dynamic>);
   }
 }

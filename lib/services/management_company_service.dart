@@ -41,11 +41,15 @@ class ManagementCompanyService {
     String id,
     ManagementCompanyUpdate update, {
     String? idempotencyKey,
+    String? ifUnmodifiedSince,
   }) async {
     final response = await _dio.put(
       '/management-companies/$id',
       data: update.toJson(),
-      options: offlineWriteOptions(idempotencyKey: idempotencyKey),
+      options: offlineWriteOptions(
+        idempotencyKey: idempotencyKey,
+        ifUnmodifiedSince: ifUnmodifiedSince,
+      ),
     );
     return ManagementCompanyResponse.fromJson(response.data);
   }

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_list_patcher.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 
 /// Справочник дополнительных услуг организации: автостоянка,
@@ -14,7 +16,8 @@ class ExtraServicesScreen extends ConsumerStatefulWidget {
       _ExtraServicesScreenState();
 }
 
-class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen> {
+class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
+    with RealtimeScreenMixin<ExtraServicesScreen> {
   List<Map<String, dynamic>> _services = [];
   List<Map<String, dynamic>> _portalCatalog = [];
   bool _isLoading = true;
@@ -30,27 +33,57 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen> {
   void initState() {
     super.initState();
     _load();
+    subscribeRealtime(
+      const {'extra_service', 'account_extra_service', 'extra_service_subscriber', 'tariff'},
+      onEvents: (events) {
+        final onlyExtra = events.isNotEmpty &&
+            events.every((e) => e.entityType == 'extra_service' && !e.isBulkReload);
+        if (onlyExtra) {
+          var current = _services;
+          var ok = true;
+          for (final ev in events) {
+            final patched = RealtimeListPatcher.applyMaps(current, ev);
+            if (patched == null) {
+              ok = false;
+              break;
+            }
+            current = patched;
+          }
+          if (ok) {
+            setState(() => _services = current);
+            return;
+          }
+        }
+        _load(silent: true);
+      },
+    );
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
     try {
       final dio = ref.read(dioProvider);
       final results = await Future.wait([
         dio.get('/extra-services/'),
         dio.get('/extra-services/portal-catalog'),
       ]);
+      if (!mounted) return;
       final items = (results[0].data['items'] as List?) ?? [];
       final catalog = (results[1].data['items'] as List?) ?? [];
       setState(() {
         _services = items.cast<Map<String, dynamic>>();
         _portalCatalog = catalog.cast<Map<String, dynamic>>();
         _isLoading = false;
+        _error = null;
       });
     } catch (e) {
+      if (!mounted) return;
+      if (silent && _services.isNotEmpty) return;
       setState(() {
         _error = '$e';
         _isLoading = false;
@@ -483,7 +516,8 @@ class _SubscribersSheet extends ConsumerStatefulWidget {
   ConsumerState<_SubscribersSheet> createState() => _SubscribersSheetState();
 }
 
-class _SubscribersSheetState extends ConsumerState<_SubscribersSheet> {
+class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
+    with RealtimeScreenMixin<_SubscribersSheet> {
   List<Map<String, dynamic>> _items = [];
   bool _isLoading = true;
   String? _error;
@@ -492,13 +526,19 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet> {
   void initState() {
     super.initState();
     _load();
+    subscribeRealtime(
+      const {'extra_service', 'account_extra_service', 'tariff'},
+      onEvents: (_) => _load(silent: true),
+    );
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
     try {
       final resp = await ref
           .read(dioProvider)

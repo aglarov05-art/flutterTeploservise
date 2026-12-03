@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/resident_dossier_models.dart';
 import 'base_api_service.dart';
+import 'realtime_event_bus.dart';
+import 'tenant_service.dart';
 
 class ResidentDossierService {
   final Dio _dio;
@@ -35,8 +37,18 @@ class ResidentDossierService {
     );
   }
 
-  Future<void> saveDossier(int accountId, Map<String, dynamic> payload) async {
-    await _dio.put('/resident-dossiers/$accountId', data: payload);
+  Future<void> saveDossier(
+    int accountId,
+    Map<String, dynamic> payload, {
+    String? ifUnmodifiedSince,
+  }) async {
+    await _dio.put(
+      '/resident-dossiers/$accountId',
+      data: payload,
+      options: (ifUnmodifiedSince != null && ifUnmodifiedSince.isNotEmpty)
+          ? Options(headers: {'If-Unmodified-Since': ifUnmodifiedSince})
+          : null,
+    );
   }
 
   Future<void> reviewDossier(
@@ -117,6 +129,15 @@ final residentDossierServiceProvider = Provider<ResidentDossierService>((ref) {
 
 /// Количество ЛС с непроверенными анкетами/документами для бейджа в «Люди и справочники».
 final pendingDossiersCountProvider = FutureProvider.autoDispose<int>((ref) async {
+  ref.watch(currentOrganizationProvider);
+  final bus = ref.read(realtimeEventBusProvider);
+  final sub = bus
+      .onEntitiesCoalesced(
+        {'resident_profile', 'resident_document', 'resident'},
+        window: const Duration(milliseconds: 200),
+      )
+      .listen((_) => ref.invalidateSelf());
+  ref.onDispose(sub.cancel);
   try {
     final page = await ref
         .watch(residentDossierServiceProvider)

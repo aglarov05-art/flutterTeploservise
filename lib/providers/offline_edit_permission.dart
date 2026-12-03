@@ -1,24 +1,27 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/api_models.dart';
 import '../services/user_cache_service.dart';
 import '../services/user_service.dart';
 import 'connectivity_provider.dart';
+import 'user_presence_provider.dart';
 
 /// Может ли текущий пользователь редактировать данные без интернета.
 /// Админы всегда могут. Остальные — только если `canEditOffline == true`.
 ///
-/// Источник — currentUserProvider (GET /users/me). Раньше читался
-/// authProvider из providers/auth_provider.dart: это был второй провайдер с
-/// тем же именем, и он инициализировался лишь как побочный эффект импорта из
-/// incident_providers. Пока его состояние пустое, `user == null` → offline
-/// запись запрещалась даже админу.
-///
-/// OFFLINE: currentUserProvider при недоступном сервере отдаёт кэшированный
-/// профиль (см. UserCacheService), поэтому флаг доступен и без сети.
-/// Логика решения — в [UserCacheService.hasOfflineAccess], чтобы старт
-/// приложения без сети (auth_providers) и UI решали одинаково.
+/// Источник — currentUserProvider (GET /users/me + UserCacheService),
+/// дополненный мгновенным WS-снимком из usersWithPresenceProvider для текущего user.id.
 final canEditOfflineProvider = Provider<bool>((ref) {
-  final user = ref.watch(currentUserProvider).value;
-  return UserCacheService.hasOfflineAccess(user);
+  final me = ref.watch(currentUserProvider).value;
+  if (me == null) return false;
+  final users = ref.watch(usersWithPresenceProvider.select((s) => s.users));
+  APIUserResponse? liveMe;
+  for (final u in users) {
+    if (u.id == me.id) {
+      liveMe = u;
+      break;
+    }
+  }
+  return UserCacheService.hasOfflineAccess(liveMe ?? me);
 });
 
 /// Итоговый флаг: может ли пользователь вносить изменения прямо сейчас.

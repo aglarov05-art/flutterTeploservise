@@ -21,6 +21,8 @@ class ActionLogService {
     String? entityType,
     String? actionType,
     String? search,
+    DateTime? dateFrom,
+    DateTime? dateTo,
   }) async {
     final queryParams = <String, dynamic>{
       'limit': limit,
@@ -30,6 +32,8 @@ class ActionLogService {
     if (entityType != null) queryParams['entity_type'] = entityType;
     if (actionType != null) queryParams['action_type'] = actionType;
     if (search != null && search.isNotEmpty) queryParams['search'] = search;
+    if (dateFrom != null) queryParams['date_from'] = dateFrom.toUtc().toIso8601String();
+    if (dateTo != null) queryParams['date_to'] = dateTo.toUtc().toIso8601String();
 
     final response = await _dio.get(
       '/action-logs/',

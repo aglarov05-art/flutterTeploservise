@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'base_api_service.dart';
+import 'realtime_event_bus.dart';
 import 'tenant_service.dart';
 
 /// Исполнитель ГИС ЖКХ — от кого уходит ответ на обращение.
@@ -75,6 +76,11 @@ final gisExecutorServiceProvider = Provider<GisExecutorService>((ref) {
 final gisExecutorsProvider =
     FutureProvider<List<GisExecutor>>((ref) async {
   ref.watch(currentOrganizationProvider);
+  final bus = ref.read(realtimeEventBusProvider);
+  final sub = bus
+      .onEntitiesCoalesced({'gis_executor'}, window: const Duration(milliseconds: 120))
+      .listen((_) => ref.invalidateSelf());
+  ref.onDispose(sub.cancel);
   return ref.watch(gisExecutorServiceProvider).list();
 });
 

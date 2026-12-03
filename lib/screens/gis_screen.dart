@@ -14,6 +14,7 @@ import '../services/boiler_house_service.dart';
 import '../services/file_export_helper.dart';
 import '../services/gis_service.dart';
 import '../services/permission_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/upload_file.dart';
@@ -29,6 +30,29 @@ import 'import_center/import_center_screen.dart';
 const List<String> gisImportAllowedExtensions = ['xlsx', 'xlsm', 'zip'];
 
 final gisTemplatesProvider = FutureProvider<List<GisTemplateInfo>>((ref) async {
+  ref.watch(currentOrganizationProvider);
+  final bus = ref.read(realtimeEventBusProvider);
+  final sub = bus
+      .onEntitiesCoalesced(
+        {
+          'house_work',
+          'work_plan',
+          'work_report',
+          'saved_location',
+          'account',
+          'payment_document',
+          'incident',
+          'gis_entrance',
+          'gis_lift',
+          'gis_room',
+          'gis_parameter',
+          'gis_account_basis',
+          'gis_executor',
+        },
+        window: const Duration(milliseconds: 300),
+      )
+      .listen((_) => ref.invalidateSelf());
+  ref.onDispose(sub.cancel);
   return ref.watch(gisServiceProvider).getTemplates();
 });
 
@@ -36,6 +60,11 @@ final gisTemplatesProvider = FutureProvider<List<GisTemplateInfo>>((ref) async {
 final gisBoilerHousesProvider =
     FutureProvider<List<BoilerHouseResponse>>((ref) async {
   ref.watch(currentOrganizationProvider); // сброс кэша при смене организации
+  final bus = ref.read(realtimeEventBusProvider);
+  final sub = bus
+      .onEntitiesCoalesced({'boiler_house'}, window: const Duration(milliseconds: 150))
+      .listen((_) => ref.invalidateSelf());
+  ref.onDispose(sub.cancel);
   return ref.watch(boilerHouseServiceProvider).getAllBoilerHouses();
 });
 

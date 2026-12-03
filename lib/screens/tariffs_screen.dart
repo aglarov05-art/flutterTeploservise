@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_list_patcher.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 
 /// Экран управления тарифами — аналог cengz, cento, centbo, cenLIF и др. форм FoxPro.
@@ -14,7 +16,8 @@ class TariffsScreen extends ConsumerStatefulWidget {
   ConsumerState<TariffsScreen> createState() => _TariffsScreenState();
 }
 
-class _TariffsScreenState extends ConsumerState<TariffsScreen> {
+class _TariffsScreenState extends ConsumerState<TariffsScreen>
+    with RealtimeScreenMixin<TariffsScreen> {
   List<Map<String, dynamic>> _tariffs = [];
   bool _isLoading = true;
   String? _error;
@@ -66,13 +69,49 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
   void initState() {
     super.initState();
     _load();
+    subscribeRealtime(
+      const {'tariff', 'extra_service'},
+      onEvents: (events) {
+        final onlyTariffs = events.isNotEmpty &&
+            events.every((e) => e.entityType == 'tariff' && !e.isBulkReload);
+        if (onlyTariffs) {
+          var current = _tariffs;
+          var ok = true;
+          for (final ev in events) {
+            final patched = RealtimeListPatcher.applyMaps(
+              current,
+              ev,
+              matchesFilter: (m) {
+                if (!_showInactive && m['is_active'] == false) return false;
+                if (_selectedService != null && m['service'] != _selectedService) {
+                  return false;
+                }
+                return true;
+              },
+            );
+            if (patched == null) {
+              ok = false;
+              break;
+            }
+            current = patched;
+          }
+          if (ok) {
+            setState(() => _tariffs = current);
+            return;
+          }
+        }
+        _load(silent: true);
+      },
+    );
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
     try {
       final dio = ref.read(dioProvider);
       final params = <String, dynamic>{
@@ -81,6 +120,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
       if (_selectedService != null) params['service'] = _selectedService;
 
       final resp = await dio.get('/tariffs/', queryParameters: params);
+      if (!mounted) return;
       if (resp.statusCode == 200) {
         setState(
             () => _tariffs = (resp.data as List).cast<Map<String, dynamic>>());
@@ -88,15 +128,17 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen> {
 
       final extra = await dio
           .get('/extra-services/', queryParameters: {'active_only': true});
+      if (!mounted) return;
       final items = (extra.data['items'] as List?) ?? [];
       setState(() => _extraServices = {
             for (final item in items.cast<Map<String, dynamic>>())
               item['code'] as String: (item['name'] ?? item['code']) as String,
           });
     } catch (e) {
-      setState(() => _error = '$e');
+      if (!mounted) return;
+      if (!silent || _tariffs.isEmpty) setState(() => _error = '$e');
     }
-    setState(() => _isLoading = false);
+    if (mounted) setState(() => _isLoading = false);
   }
 
   @override

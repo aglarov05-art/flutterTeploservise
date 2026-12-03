@@ -9,8 +9,10 @@ import '../../screens/gis_executors_screen.dart';
 import '../../services/gis_executor_service.dart';
 import '../../services/incident_service.dart';
 import '../../services/permission_service.dart';
+import '../../services/realtime_event_bus.dart';
 import '../../utils/app_theme.dart';
 import '../ios_ui.dart';
+import '../live_conflict_guard.dart';
 
 /// Обращение ГИС ЖКХ и ответ оператора.
 ///
@@ -38,6 +40,78 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   late bool _autoSend;
   bool _saving = false;
   bool _dirty = false;
+  bool _suppressDirty = false;
+  late LiveConflictController _conflictCtrl;
+
+  void _initConflictController() {
+    _conflictCtrl = LiveConflictController(
+      entityType: 'incident',
+      entityId: widget.incident.id,
+      initialVersion: widget.incident.updatedAt,
+      readCurrentValues: () => {
+        'gis_answer_text': _answer.text.trim(),
+        'gis_answer_executor_name': _execName.text.trim(),
+        'gis_answer_executor_guid': _execGuid.text.trim(),
+        'gis_answer_mark_done': _markDone,
+        'gis_answer_auto_send': _autoSend,
+      },
+      onSilentPatchCleanField: _applyServerField,
+      onAcceptServerData: _applyAllServerData,
+    )..attach(ref.read(realtimeEventBusProvider));
+  }
+
+  void _applyServerField(String key, dynamic val) {
+    if (!mounted) return;
+    _suppressDirty = true;
+    try {
+      switch (key) {
+        case 'gis_answer_text':
+          _answer.text = (val ?? '').toString();
+          break;
+        case 'gis_answer_executor_name':
+          _execName.text = (val ?? '').toString();
+          break;
+        case 'gis_answer_executor_guid':
+          _execGuid.text = (val ?? '').toString();
+          break;
+        case 'gis_answer_mark_done':
+          if (val is bool) setState(() => _markDone = val);
+          break;
+        case 'gis_answer_auto_send':
+          if (val is bool) setState(() => _autoSend = val);
+          break;
+      }
+    } finally {
+      _suppressDirty = false;
+    }
+  }
+
+  void _applyAllServerData(Map<String, dynamic> data) {
+    if (!mounted) return;
+    _suppressDirty = true;
+    try {
+      if (data.containsKey('gis_answer_text')) {
+        _answer.text = (data['gis_answer_text'] ?? '').toString();
+      }
+      if (data.containsKey('gis_answer_executor_name')) {
+        _execName.text = (data['gis_answer_executor_name'] ?? '').toString();
+      }
+      if (data.containsKey('gis_answer_executor_guid')) {
+        _execGuid.text = (data['gis_answer_executor_guid'] ?? '').toString();
+      }
+      setState(() {
+        if (data['gis_answer_mark_done'] is bool) {
+          _markDone = data['gis_answer_mark_done'] as bool;
+        }
+        if (data['gis_answer_auto_send'] is bool) {
+          _autoSend = data['gis_answer_auto_send'] as bool;
+        }
+        _dirty = false;
+      });
+    } finally {
+      _suppressDirty = false;
+    }
+  }
 
   @override
   void initState() {
@@ -49,21 +123,79 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     _execGuid = TextEditingController(
       text: widget.incident.gisAnswerExecutorGuid ?? '',
     );
-    for (final c in [_execName, _execGuid]) {
-      c.addListener(() {
-        if (!_dirty) setState(() => _dirty = true);
-      });
-    }
     _markDone = widget.incident.gisAnswerMarkDone ?? false;
     _autoSend = widget.incident.gisAnswerAutoSend ?? true;
+    _initConflictController();
+
+    _execName.addListener(() {
+      if (_suppressDirty) return;
+      _conflictCtrl.markDirty('gis_answer_executor_name');
+      if (!_dirty) setState(() => _dirty = true);
+    });
+    _execGuid.addListener(() {
+      if (_suppressDirty) return;
+      _conflictCtrl.markDirty('gis_answer_executor_guid');
+      if (!_dirty) setState(() => _dirty = true);
+    });
     _answer.addListener(() {
+      if (_suppressDirty) return;
+      _conflictCtrl.markDirty('gis_answer_text');
       final changed = _answer.text != (widget.incident.gisAnswerText ?? '');
       if (changed != _dirty) setState(() => _dirty = changed);
     });
   }
 
   @override
+  void didUpdateWidget(covariant GisAppealCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldInc = oldWidget.incident;
+    final nextInc = widget.incident;
+
+    if (oldInc.id != nextInc.id) {
+      _conflictCtrl.dispose();
+      _suppressDirty = true;
+      _answer.text = nextInc.gisAnswerText ?? '';
+      _execName.text = nextInc.gisAnswerExecutorName ?? '';
+      _execGuid.text = nextInc.gisAnswerExecutorGuid ?? '';
+      _markDone = nextInc.gisAnswerMarkDone ?? false;
+      _autoSend = nextInc.gisAnswerAutoSend ?? true;
+      _dirty = false;
+      _suppressDirty = false;
+      _initConflictController();
+      return;
+    }
+
+    final serverChanged =
+        oldInc.gisAnswerText != nextInc.gisAnswerText ||
+        oldInc.gisAnswerExecutorName != nextInc.gisAnswerExecutorName ||
+        oldInc.gisAnswerExecutorGuid != nextInc.gisAnswerExecutorGuid ||
+        oldInc.gisAnswerMarkDone != nextInc.gisAnswerMarkDone ||
+        oldInc.gisAnswerAutoSend != nextInc.gisAnswerAutoSend ||
+        oldInc.updatedAt != nextInc.updatedAt;
+    if (!serverChanged) return;
+
+    _conflictCtrl.handleRemoteEvent(
+      RealtimeDomainEvent(
+        entityType: 'incident',
+        action: RealtimeAction.update,
+        rawAction: 'update',
+        entityId: '${nextInc.id}',
+        updatedAt: nextInc.updatedAt,
+        entityData: {
+          'gis_answer_text': nextInc.gisAnswerText ?? '',
+          'gis_answer_executor_name': nextInc.gisAnswerExecutorName ?? '',
+          'gis_answer_executor_guid': nextInc.gisAnswerExecutorGuid ?? '',
+          'gis_answer_mark_done': nextInc.gisAnswerMarkDone ?? false,
+          'gis_answer_auto_send': nextInc.gisAnswerAutoSend ?? true,
+        },
+        receivedAt: DateTime.now(),
+      ),
+    );
+  }
+
+  @override
   void dispose() {
+    _conflictCtrl.dispose();
     _answer.dispose();
     _execName.dispose();
     _execGuid.dispose();
@@ -71,6 +203,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   }
 
   Future<void> _save() async {
+    if (!_conflictCtrl.canSave) return;
     if (!ref
         .read(permissionStateProvider)
         .hasPermission(PermissionKey.incidentUpdate)) {
@@ -79,7 +212,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     }
     setState(() => _saving = true);
     try {
-      await ref.read(incidentServiceProvider).updateIncident(
+      final updated = await ref.read(incidentServiceProvider).updateIncident(
             widget.incident.id,
             IncidentUpdate(
               id: widget.incident.id,
@@ -89,7 +222,9 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
               gisAnswerMarkDone: _markDone,
               gisAnswerAutoSend: _autoSend,
             ),
+            ifUnmodifiedSince: _conflictCtrl.baseVersion,
           );
+      _conflictCtrl.resetDirty(newBaseVersion: updated.updatedAt);
       if (mounted) {
         setState(() => _dirty = false);
         _toast(
@@ -98,6 +233,9 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         );
       }
     } on DioException catch (e) {
+      if (_conflictCtrl.handleHttpConflict(e)) {
+        return;
+      }
       final detail = e.response?.data;
       if (mounted) {
         _toast(
@@ -242,6 +380,12 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
             const SizedBox(height: 14),
             _buildAppealTextBlock(context, inc.gisText!),
           ],
+
+          const SizedBox(height: 12),
+          LiveConflictBanner(
+            controller: _conflictCtrl,
+            entityLabel: 'Обращение ГИС',
+          ),
 
           // Портал принимает ответ только у обращения в статусе
           // «В работе» или «Исполнено» (INT043021). Предупреждаем
@@ -505,10 +649,13 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
                 dense: true,
                 value: _markDone,
-                onChanged: (v) => setState(() {
-                  _markDone = v;
-                  _dirty = true;
-                }),
+                onChanged: (v) {
+                  setState(() {
+                    _markDone = v;
+                    _dirty = true;
+                  });
+                  _conflictCtrl.markDirty('gis_answer_mark_done');
+                },
                 title: Text(
                   'Отметить обращение исполненным',
                   style: TextStyle(
@@ -537,10 +684,13 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
                 dense: true,
                 value: _autoSend,
-                onChanged: (v) => setState(() {
-                  _autoSend = v;
-                  _dirty = true;
-                }),
+                onChanged: (v) {
+                  setState(() {
+                    _autoSend = v;
+                    _dirty = true;
+                  });
+                  _conflictCtrl.markDirty('gis_answer_auto_send');
+                },
                 title: Text(
                   'Отправить ответ заявителю автоматически',
                   style: TextStyle(
@@ -565,7 +715,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           width: double.infinity,
           height: 46,
           child: FilledButton.icon(
-            onPressed: _saving || !_dirty ? null : _save,
+            onPressed: _saving || !_dirty || !_conflictCtrl.canSave ? null : _save,
             style: FilledButton.styleFrom(
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),

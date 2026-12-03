@@ -11,7 +11,9 @@ import '../services/accounts_bulk_service.dart';
 import '../services/base_api_service.dart';
 import '../services/gis_details_service.dart';
 import '../services/permission_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/upload_file.dart';
 import '../widgets/copyable_reasons.dart';
@@ -45,7 +47,8 @@ class AccountsBulkScreen extends ConsumerStatefulWidget {
   ConsumerState<AccountsBulkScreen> createState() => _AccountsBulkScreenState();
 }
 
-class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
+class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
+    with RealtimeScreenMixin<AccountsBulkScreen> {
   final _from = TextEditingController(text: '1');
   final _to = TextEditingController(text: '20');
   final _list = TextEditingController();
@@ -85,11 +88,37 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen> {
   /// Из файла: полная замена ранее загруженных счетов дома. Удаляет
   /// записи — поэтому выключено и подтверждается отдельно.
   bool _replaceExisting = false;
+  bool _closedOnDelete = false;
 
   @override
   void initState() {
     super.initState();
     _loadEntrances();
+    subscribeRealtime(
+      const {'gis_entrance', 'saved_location'},
+      where: (e) => e.isBulkReload || e.locationId == widget.locationId || e.affectsId(widget.locationId),
+      onEvents: (events) {
+        final houseDeleted = events.any(
+          (e) =>
+              e.entityType == 'saved_location' &&
+              e.action == RealtimeAction.delete &&
+              e.affectsId(widget.locationId),
+        );
+        if (houseDeleted) {
+          if (_closedOnDelete || !mounted) return;
+          _closedOnDelete = true;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('Дом удалён на другом устройстве'),
+              backgroundColor: AppTheme.red(context),
+            ),
+          );
+          if (Navigator.of(context).canPop()) Navigator.of(context).pop();
+          return;
+        }
+        _loadEntrances();
+      },
+    );
   }
 
   /// Подъезды дома — для выбора вместо ручного ввода.

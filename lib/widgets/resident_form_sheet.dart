@@ -1,11 +1,14 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/base_api_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import 'create_user_sheet.dart';
 import 'ios_ui.dart';
+import 'live_conflict_guard.dart';
 
 /// Открывает форму создания или редактирования жильца в едином iOS 27.2.1 стиле
 /// (полностью идентичном [CreateUserSheet] / [EditUserSheet]).
@@ -65,6 +68,8 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
 
   late bool _promiseToPay;
   DateTime? _promiseDate;
+  LiveConflictController? _conflictCtrl;
+  bool _suppressDirty = false;
 
   @override
   void initState() {
@@ -87,6 +92,76 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
       _promiseDate = DateTime.tryParse(rawPromiseDate);
     }
 
+    if (e != null && e['id'] != null) {
+      final ctrlMap = <String, TextEditingController>{
+        'username': _usernameCtrl,
+        'email': _emailCtrl,
+        'last_name': _lastNameCtrl,
+        'first_name': _firstNameCtrl,
+        'middle_name': _middleNameCtrl,
+        'phone_number': _phoneCtrl,
+        'address': _addressCtrl,
+        'apartment': _apartmentCtrl,
+        'account_number': _accountCtrl,
+        'notes': _notesCtrl,
+      };
+      _conflictCtrl = LiveConflictController(
+        entityType: 'resident',
+        entityId: e['id'],
+        initialVersion: e['updated_at']?.toString(),
+        readCurrentValues: () => {
+          for (final entry in ctrlMap.entries) entry.key: entry.value.text.trim(),
+          'promise_to_pay': _promiseToPay,
+          'promise_date': _formattedPromiseDateIso,
+        },
+        onSilentPatchCleanField: (field, val) {
+          if (!mounted) return;
+          _suppressDirty = true;
+          try {
+            final ctrl = ctrlMap[field];
+            if (ctrl != null) {
+              ctrl.text = (val ?? '').toString();
+            } else if (field == 'promise_to_pay' && val is bool) {
+              setState(() => _promiseToPay = val);
+            } else if (field == 'promise_date') {
+              setState(() => _promiseDate = val != null ? DateTime.tryParse('$val') : null);
+            }
+          } finally {
+            _suppressDirty = false;
+          }
+        },
+        onAcceptServerData: (data) {
+          if (!mounted) return;
+          _suppressDirty = true;
+          try {
+            for (final entry in ctrlMap.entries) {
+              if (data.containsKey(entry.key)) {
+                entry.value.text = (data[entry.key] ?? '').toString();
+              }
+            }
+            setState(() {
+              if (data['promise_to_pay'] is bool) {
+                _promiseToPay = data['promise_to_pay'] as bool;
+              }
+              if (data.containsKey('promise_date')) {
+                _promiseDate = data['promise_date'] != null
+                    ? DateTime.tryParse('${data['promise_date']}')
+                    : null;
+              }
+            });
+          } finally {
+            _suppressDirty = false;
+          }
+        },
+      )..attach(ref.read(realtimeEventBusProvider));
+
+      for (final entry in ctrlMap.entries) {
+        entry.value.addListener(() {
+          if (!_suppressDirty) _conflictCtrl?.markDirty(entry.key);
+        });
+      }
+    }
+
     _passwordCtrl.addListener(() {
       if (mounted) setState(() {});
     });
@@ -95,6 +170,7 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
 
   @override
   void dispose() {
+    _conflictCtrl?.dispose();
     _usernameCtrl.dispose();
     _emailCtrl.dispose();
     _passwordCtrl.dispose();
@@ -312,6 +388,7 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
   }
 
   Future<void> _submit() async {
+    if (_conflictCtrl != null && !_conflictCtrl!.canSave) return;
     setState(() {
       _submittedOnce = true;
       _errorMessage = null;
@@ -373,7 +450,12 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
           'promise_to_pay': _promiseToPay,
           'promise_date': ?promiseDateIso,
         };
-        final resp = await dio.put('/residents/${existing['id']}', data: payload);
+        final headers = _conflictCtrl?.buildConcurrencyHeaders() ?? const {};
+        final resp = await dio.put(
+          '/residents/${existing['id']}',
+          data: payload,
+          options: headers.isNotEmpty ? Options(headers: headers) : null,
+        );
         saved = resp.data is Map
             ? Map<String, dynamic>.from(resp.data as Map)
             : {'id': existing['id'], 'username': username};
@@ -381,6 +463,10 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
 
       if (mounted) Navigator.pop(context, saved);
     } catch (e) {
+      if (_conflictCtrl?.handleHttpConflict(e) == true) {
+        if (mounted) setState(() => _isSaving = false);
+        return;
+      }
       if (mounted) {
         setState(() {
           _isSaving = false;
@@ -420,6 +506,12 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (_conflictCtrl != null)
+                LiveConflictBanner(
+                  controller: _conflictCtrl!,
+                  entityLabel: 'Карточка жильца',
+                  onCloseDeleted: () => Navigator.of(context).pop(),
+                ),
               if (_errorMessage != null)
                 IosFormErrorBanner(message: _errorMessage!),
 

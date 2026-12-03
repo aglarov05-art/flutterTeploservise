@@ -105,7 +105,7 @@ ReceiptDataModel _sampleReceipt({bool offline = false}) => ReceiptDataModel(
         targetPeriodDate: '2026-11-01',
         targetPeriodLabel: 'Ноябрь 2026',
         monthsLabel: 'Ноябрь 2026 (частично)',
-        text: 'Переплата в счёт Ноябрь 2026 (частично): 500,00 ₽',
+        text: 'Аванс в счёт Ноября 2026 (частично): 500,00 ₽',
       ),
       balanceAfterPayment: const BalanceAfterPayment(
         debtBefore: 3000.0,
@@ -198,7 +198,7 @@ void main() {
         remainder: 350.0,
         remainderPeriodDate: '2026-11-01',
         remainderPeriodLabel: 'Ноябрь 2026',
-        remainderText: 'Переплата за Ноябрь 2026: 350,00 ₽',
+        remainderText: 'Аванс в счёт Ноября 2026 (частично): 350,00 ₽',
         targetPeriodDate: '2026-09-01',
         targetPeriodLabel: 'Сентябрь 2026',
         monthsLabel: 'Сентябрь, Октябрь 2026 и частично Ноябрь 2026',
@@ -207,7 +207,7 @@ void main() {
           AdvanceCoveredMonth(periodDate: '2026-10-01', periodLabel: 'Октябрь 2026', amount: 1000.0, isFull: true),
           AdvanceCoveredMonth(periodDate: '2026-11-01', periodLabel: 'Ноябрь 2026', amount: 350.0, isFull: false),
         ],
-        text: 'Переплата за Сентябрь, Октябрь 2026 и частично Ноябрь 2026: 2 350,00 ₽',
+        text: 'Аванс за Сентябрь, Октябрь 2026 и частично Ноябрь 2026: 2 350,00 ₽',
       ),
       balanceAfterPayment: const BalanceAfterPayment(
         debtBefore: 6000.0,
@@ -242,7 +242,7 @@ void main() {
     expect(ppd.items[7].displayLabel, 'Октябрь');
     expect(ppd.items[7].isAdvance, isTrue);
     expect(ppd.hasOverpayment, isTrue);
-    expect(ppd.overpaymentText, 'Переплата за Ноябрь 2026: 350,00 ₽');
+    expect(ppd.overpaymentText, 'Аванс в счёт Ноября 2026 (частично): 350,00 ₽');
 
     // Все 5 стандартов × все 7 макетов генерируют валидный и реально различающийся PDF.
     final a4HalfByStyle = <ReceiptDisplayStyle, int>{};
@@ -293,7 +293,7 @@ void main() {
     expect(find.textContaining('• Сентябрь'), findsOneWidget);
     expect(find.textContaining('1 200,00 ₽'), findsWidgets);
     expect(find.byKey(const Key('receipt_advance_box')), findsOneWidget);
-    expect(find.textContaining('Переплата за Ноябрь 2026: 500,00 ₽'), findsWidgets);
+    expect(find.textContaining('Аванс в счёт Ноября 2026 (частично): 500,00 ₽'), findsWidgets);
     expect(find.byKey(const Key('receipt_balance_after_text')), findsOneWidget);
 
     // По умолчанию выбран Подробный — виден бейдж «По умолчанию».
@@ -700,7 +700,7 @@ void main() {
       expect(overpaidModel.advanceBreakdown!.monthsLabel, 'Ноябрь, Декабрь 2026');
       expect(
         overpaidModel.advanceBreakdown!.text,
-        'Переплата за Ноябрь, Декабрь 2026: 2 124,00 ₽',
+        'Аванс за Ноябрь, Декабрь 2026: 2 124,00 ₽',
       );
       expect(overpaidModel.advanceBreakdown!.coveredMonths.length, 2);
       expect(overpaidModel.cashierName, isNull);

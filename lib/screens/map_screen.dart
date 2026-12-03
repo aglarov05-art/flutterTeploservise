@@ -128,20 +128,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
     // Не двигаем карту при нажатии — только показываем popup
   }
 
-  StreamSubscription<void>? _refreshSubscription;
-
   @override
   void initState() {
     super.initState();
     Future.microtask(() {
       ref.read(unreadCountsProvider.notifier).fetchAll();
     });
-    // Force a complete rebuild of the map data if a global refresh is triggered
-    _refreshSubscription = ref.read(globalRefreshEventControllerProvider).stream.listen((_) {
-      if (mounted) {
-        ref.invalidate(mapDataProvider);
-      }
-    });
+    // MapData уже подписан на 3 Drift-потока (boilerHouses, savedLocations, incidents) —
+    // НЕ дёргаем ref.invalidate(mapDataProvider) на каждое WS-событие, чтобы не вызывать
+    // HTTP-шторм полной перезагрузки карты.
 
     // Предзагрузка тайлов: когда карта перестаёт двигаться на 1200мс,
     // мягко батчами подгружаем ближайшие тайлы соседнего зума.
@@ -160,7 +155,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
     _preloadGeneration++;
     _preloadTimer?.cancel();
     _mapEventSubscription?.cancel();
-    _refreshSubscription?.cancel();
     _zoomAnimation?.dispose();
     _searchController.dispose();
     _mapController.dispose();
@@ -571,7 +565,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
       );
       
       if (result != null) {
-        ref.invalidate(mapDataProvider);
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Котельная успешно добавлена')),
@@ -597,7 +590,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
       );
       
       if (result != null) {
-        ref.invalidate(mapDataProvider);
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Дом успешно добавлен')),
@@ -671,8 +663,32 @@ class _MapScreenState extends ConsumerState<MapScreen>
     // Инициализируем менеджер расписания для автообновления пинов
     ref.watch(incidentScheduleManagerProvider);
 
+    final rawMapData = ref.watch(mapDataProvider);
     final mapData = ref.watch(filteredMapDataProvider);
     final sections = ref.watch(mapSectionsProvider);
+
+    // Синхронизируем выбранную котельную с живыми данными Drift (обновление/удаление).
+    if (_selectedBoilerHouse != null) {
+      BoilerHouseResponse? freshSelected;
+      for (final b in rawMapData.boilerHouses) {
+        if (b.id == _selectedBoilerHouse!.id) {
+          freshSelected = b;
+          break;
+        }
+      }
+      if (freshSelected != null) {
+        _selectedBoilerHouse = freshSelected;
+      } else if (!rawMapData.isLoading) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _selectedBoilerHouse != null) {
+            setState(() {
+              _selectedBoilerHouse = null;
+              _onlyHousesWithIncidents = false;
+            });
+          }
+        });
+      }
+    }
 
 
     final tileConfig = ref.watch(resolvedMapTileSourceProvider);
@@ -2039,18 +2055,66 @@ class _MapScreenState extends ConsumerState<MapScreen>
   // Info Popup (floating callout on pin tap)
   // --------------------------------------------------------------------------
   Widget _buildInfoPopup() {
+    final rawData = ref.watch(mapDataProvider);
+    final data = ref.watch(filteredMapDataProvider);
     final isBoilerHouse = _tappedItem is BoilerHouseResponse;
-    final data = ref.read(filteredMapDataProvider);
 
     if (isBoilerHouse) {
+      final tappedBh = _tappedItem as BoilerHouseResponse;
+      BoilerHouseResponse? fresh;
+      for (final b in rawData.boilerHouses) {
+        if (b.id == tappedBh.id) {
+          fresh = b;
+          break;
+        }
+      }
+      if (fresh == null && !rawData.isLoading) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _tappedItem != null) {
+            setState(() {
+              _tappedItem = null;
+              _tappedPosition = null;
+            });
+          }
+        });
+        return const SizedBox.shrink();
+      }
+      if (fresh != null) {
+        _tappedItem = fresh;
+      }
       return _buildBoilerHouseCallout(data);
-    } else {
+    } else if (_tappedItem is SavedLocationResponse) {
+      final tappedLoc = _tappedItem as SavedLocationResponse;
+      SavedLocationResponse? fresh;
+      for (final l in rawData.locations) {
+        if (l.id == tappedLoc.id) {
+          fresh = l;
+          break;
+        }
+      }
+      if (fresh == null && !rawData.isLoading) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _tappedItem != null) {
+            setState(() {
+              _tappedItem = null;
+              _tappedPosition = null;
+            });
+          }
+        });
+        return const SizedBox.shrink();
+      }
+      if (fresh != null) {
+        _tappedItem = fresh;
+      }
       return _buildHouseCallout(data);
     }
+    return const SizedBox.shrink();
   }
 
   Widget _buildBoilerHouseCallout(MapDataState data) {
     final bh = _tappedItem as BoilerHouseResponse;
+    final bhPhotos =
+        ref.watch(boilerPhotosProvider(bh.id)).asData?.value ?? const <PhotoInfo>[];
     
     final activeIncidents = data.incidents.where((inc) => 
       inc.boilerHouseId == bh.id && 
@@ -2174,6 +2238,44 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           const SizedBox(height: 3),
                           _buildStatusRow(Icons.water_drop_rounded, 'Без ГВС: $residentsWithoutHotWater чел.', AppTheme.red(context)),
                         ],
+                      ],
+                      if (bhPhotos.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          height: 44,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: math.min(bhPhotos.length, 4),
+                            separatorBuilder: (_, _) => const SizedBox(width: 6),
+                            itemBuilder: (_, idx) {
+                              final p = bhPhotos[idx];
+                              final url = (p.thumbnailUrl != null &&
+                                      p.thumbnailUrl!.isNotEmpty)
+                                  ? p.thumbnailUrl!
+                                  : p.url;
+                              return ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: Image.network(
+                                  url,
+                                  width: 44,
+                                  height: 44,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, _, _) => Container(
+                                    width: 44,
+                                    height: 44,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .surfaceContainerHighest,
+                                    child: const Icon(
+                                      Icons.broken_image_outlined,
+                                      size: 16,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
                       ],
                       // Кнопка 2GIS
                       const SizedBox(height: 8),
@@ -3970,7 +4072,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
     if (confirm) {
       try {
         await ref.read(boilerHouseServiceProvider).deleteBoilerHouse(bh.id);
-        ref.invalidate(mapDataProvider);
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Котельная удалена')));
         }
@@ -4000,7 +4101,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
     
     if (result != null && mounted) {
-      ref.invalidate(mapDataProvider);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Котельная успешно обновлена')),
       );
@@ -4124,7 +4224,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
     }
     try {
       await ref.read(locationServiceProvider).deleteSavedLocation(loc.id);
-      ref.invalidate(mapDataProvider);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Дом удален')));
       }
@@ -4150,7 +4249,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
         if (forceConfirm) {
           try {
             await ref.read(locationServiceProvider).deleteSavedLocation(loc.id, force: true);
-            ref.invalidate(mapDataProvider);
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(content: Text('Дом и все данные удалены')),
@@ -4195,7 +4293,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
     
     if (result != null && mounted) {
-      ref.invalidate(mapDataProvider);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Дом успешно обновлен')),
       );

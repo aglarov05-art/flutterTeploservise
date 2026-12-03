@@ -6,6 +6,7 @@ import '../models/permission_key.dart';
 import '../services/announcement_service.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import 'announcement_editor_screen.dart';
 
@@ -19,7 +20,8 @@ class AnnouncementsManagementScreen extends ConsumerStatefulWidget {
 }
 
 class _AnnouncementsManagementScreenState
-    extends ConsumerState<AnnouncementsManagementScreen> {
+    extends ConsumerState<AnnouncementsManagementScreen>
+    with RealtimeScreenMixin<AnnouncementsManagementScreen> {
   String _tab = 'active';
   StaffAnnouncementsPage? _page;
   bool _loading = true;
@@ -29,13 +31,19 @@ class _AnnouncementsManagementScreenState
   void initState() {
     super.initState();
     _load();
+    subscribeRealtime(
+      {'resident_announcement'},
+      onEvents: (_) => _load(silent: true),
+    );
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final page = await ref
           .read(announcementServiceProvider)
@@ -43,14 +51,17 @@ class _AnnouncementsManagementScreenState
       if (!mounted) return;
       setState(() {
         _page = page;
+        _error = null;
         _loading = false;
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _error = '$e';
-        _loading = false;
-      });
+      if (!silent || _page == null) {
+        setState(() {
+          _error = '$e';
+          _loading = false;
+        });
+      }
     }
   }
 
@@ -181,62 +192,10 @@ class _AnnouncementsManagementScreenState
         expand: false,
         initialChildSize: 0.65,
         maxChildSize: 0.9,
-        builder: (ctx, scrollCtrl) => FutureBuilder<AnnouncementViewsPage>(
-          future: ref.read(announcementServiceProvider).getViews(item.id),
-          builder: (ctx, snap) {
-            if (snap.connectionState == ConnectionState.waiting) {
-              return const Center(child: CircularProgressIndicator());
-            }
-            if (snap.hasError) {
-              return Center(child: Text('Ошибка: ${snap.error}'));
-            }
-            final data = snap.data!;
-            return Column(
-              children: [
-                IosSheetHeader(
-                  title: 'Кто просмотрел',
-                  subtitle:
-                      'Уникальных ЛС: ${data.uniqueAccountsCount} · Всего показов: ${data.totalViewsCount}',
-                  icon: Icons.visibility_rounded,
-                  iconColor: AppTheme.accent(ctx),
-                  onClose: () => Navigator.pop(ctx),
-                ),
-                Expanded(
-                  child: data.items.isEmpty
-                      ? const IosEmptyState(
-                          icon: Icons.visibility_off_outlined,
-                          title: 'Пока нет просмотров',
-                          subtitle:
-                              'Статистика появится, как только жильцы нажмут «Ознакомлен».',
-                        )
-                      : ListView.separated(
-                          controller: scrollCtrl,
-                          padding: const EdgeInsets.all(16),
-                          itemCount: data.items.length,
-                          separatorBuilder: (_, _) => const Divider(height: 1),
-                          itemBuilder: (_, i) {
-                            final v = data.items[i];
-                            return ListTile(
-                              title: Text(
-                                '${v.fio ?? 'Без ФИО'} · ЛС ${v.accountNumber ?? v.accountId}',
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w600),
-                              ),
-                              subtitle: Text(
-                                '${v.address ?? ''}\nПоследний показ: ${_fmtDt(v.lastSeenAt)}',
-                              ),
-                              isThreeLine: true,
-                              trailing: IosStatusPill(
-                                label: '${v.viewsCount} раз',
-                                color: AppTheme.accent(ctx),
-                              ),
-                            );
-                          },
-                        ),
-                ),
-              ],
-            );
-          },
+        builder: (ctx, scrollCtrl) => _AnnouncementViewsSheet(
+          announcementId: item.id,
+          scrollController: scrollCtrl,
+          formatDateTime: _fmtDt,
         ),
       ),
     );
@@ -500,6 +459,126 @@ class _AnnouncementsManagementScreenState
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Живой bottom sheet статистики просмотров (`ack`) объявления —
+/// мгновенно обновляется по WebSocket при каждом ознакомлении жильцов.
+class _AnnouncementViewsSheet extends ConsumerStatefulWidget {
+  final int announcementId;
+  final ScrollController scrollController;
+  final String Function(DateTime?) formatDateTime;
+
+  const _AnnouncementViewsSheet({
+    required this.announcementId,
+    required this.scrollController,
+    required this.formatDateTime,
+  });
+
+  @override
+  ConsumerState<_AnnouncementViewsSheet> createState() =>
+      _AnnouncementViewsSheetState();
+}
+
+class _AnnouncementViewsSheetState
+    extends ConsumerState<_AnnouncementViewsSheet>
+    with RealtimeScreenMixin<_AnnouncementViewsSheet> {
+  AnnouncementViewsPage? _data;
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    subscribeRealtime(
+      {'resident_announcement'},
+      onEvents: (_) => _load(silent: true),
+      where: (e) => e.affectsId(widget.announcementId),
+    );
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final page = await ref
+          .read(announcementServiceProvider)
+          .getViews(widget.announcementId);
+      if (!mounted) return;
+      setState(() {
+        _data = page;
+        _error = null;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      if (!silent || _data == null) {
+        setState(() {
+          _error = '$e';
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null) {
+      return Center(child: Text('Ошибка: $_error'));
+    }
+    final data = _data!;
+    return Column(
+      children: [
+        IosSheetHeader(
+          title: 'Кто просмотрел',
+          subtitle:
+              'Уникальных ЛС: ${data.uniqueAccountsCount} · Всего показов: ${data.totalViewsCount}',
+          icon: Icons.visibility_rounded,
+          iconColor: AppTheme.accent(context),
+          onClose: () => Navigator.pop(context),
+        ),
+        Expanded(
+          child: data.items.isEmpty
+              ? const IosEmptyState(
+                  icon: Icons.visibility_off_outlined,
+                  title: 'Пока нет просмотров',
+                  subtitle:
+                      'Статистика появится, как только жильцы нажмут «Ознакомлен».',
+                )
+              : ListView.separated(
+                  controller: widget.scrollController,
+                  padding: const EdgeInsets.all(16),
+                  itemCount: data.items.length,
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (_, i) {
+                    final v = data.items[i];
+                    return ListTile(
+                      title: Text(
+                        '${v.fio ?? 'Без ФИО'} · ЛС ${v.accountNumber ?? v.accountId}',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: Text(
+                        '${v.address ?? ''}\nПоследний показ: ${widget.formatDateTime(v.lastSeenAt)}',
+                      ),
+                      isThreeLine: true,
+                      trailing: IosStatusPill(
+                        label: '${v.viewsCount} раз',
+                        color: AppTheme.accent(context),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 }

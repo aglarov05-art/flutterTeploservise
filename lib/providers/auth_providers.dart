@@ -14,7 +14,7 @@ import '../services/permission_service.dart';
 import '../services/server_reachability_service.dart';
 import '../services/tenant_service.dart';
 import '../services/realtime_service.dart';
-import '../services/event_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../services/offline_cache_store.dart';
 import '../repositories/sync_repository.dart';
 import '../services/user_cache_service.dart';
@@ -72,10 +72,10 @@ class Auth extends _$Auth {
 
   @override
   AuthState build() {
-    // Слушаем logout events от AuthInterceptor (при 401 + failed refresh)
-    final eventService = ref.watch(eventServiceProvider);
+    // Слушаем logout / permissionsStale events от AuthInterceptor через RealtimeEventBus
+    final eventBus = ref.watch(realtimeEventBusProvider);
     _eventSubscription?.cancel();
-    _eventSubscription = eventService.events.listen((event) {
+    _eventSubscription = eventBus.appEvents.listen((event) {
       if (event == AppEvent.logout) {
         logDebug('🔑 [Auth] Received logout event — redirecting to login');
         ref.read(backgroundProcessGateProvider).transitionTo(

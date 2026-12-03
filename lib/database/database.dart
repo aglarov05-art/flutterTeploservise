@@ -400,6 +400,7 @@ class CachedRecords extends Table {
   Set<Column> get primaryKey => {collection, recordId};
 }
 
+@TableIndex(name: 'saved_locations_backend_id', columns: {#backendId}, unique: true)
 @DataClassName('SavedLocationDb')
 class SavedLocations extends Table {
   IntColumn get accounts => integer().nullable().withDefault(const Constant(0))();
@@ -623,7 +624,8 @@ class AppDatabase extends _$AppDatabase {
   // 21: RESILIENT ONLINE-FIRST: таблица offline_outbox для транзакционной
   // очереди кассовых операций.
   // 22: RESILIENT CHAT: client_message_id и поля вложений в incident_comments.
-  int get schemaVersion => 22;
+  // 23: REALTIME: уникальный индекс saved_locations_backend_id для атомарного upsert без DELETE+INSERT.
+  int get schemaVersion => 23;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(

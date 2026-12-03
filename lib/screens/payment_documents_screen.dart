@@ -18,6 +18,7 @@ import '../services/file_export_helper.dart';
 import '../services/offline_cache_interceptor.dart';
 import '../services/outbox_sync_service.dart';
 import '../services/permission_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../services/server_reachability_service.dart';
 import '../services/user_cache_service.dart';
 import '../utils/app_theme.dart';
@@ -26,6 +27,8 @@ import '../utils/io_error_checks.dart';
 import '../utils/network_errors.dart';
 import '../utils/offline_write.dart';
 import '../utils/platform_info.dart';
+import '../utils/realtime_list_patcher.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/gis_appeals_actions.dart';
 import '../widgets/gis_payment_docs_actions.dart';
 import '../widgets/ios_ui.dart';
@@ -246,7 +249,8 @@ class PaymentDocumentsScreen extends ConsumerStatefulWidget {
   ConsumerState<PaymentDocumentsScreen> createState() => _PaymentDocumentsScreenState();
 }
 
-class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen> {
+class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
+    with RealtimeScreenMixin<PaymentDocumentsScreen> {
   // Данные
   List<Map<String, dynamic>> _documents = [];
   bool _isLoading = true;
@@ -330,11 +334,97 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     }
   }
 
-  // Debounce таймер
+  // Debounce таймеры
   Timer? _searchDebounce;
+  Timer? _statsDebounce;
   ProviderSubscription<ServerReachability>? _reachabilitySub;
   ProviderSubscription<AsyncValue<OutboxSyncActivity>>? _outboxSyncSub;
   bool _wasOffline = false;
+
+  void _scheduleStatisticsRefresh() {
+    _statsDebounce?.cancel();
+    _statsDebounce = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) _loadStatistics();
+    });
+  }
+
+  bool _matchesDocFilters(Map<String, dynamic> doc) {
+    if (widget.accountId != null && doc['account_id'] != widget.accountId) {
+      return false;
+    }
+    if (_selectedPeriod != null &&
+        doc['period_date']?.toString() != _selectedPeriod) {
+      return false;
+    }
+    if (_selectedLocationId != null &&
+        doc['location_id'] != _selectedLocationId) {
+      return false;
+    }
+    final rawDebt =
+        doc['total_debt_end'] ?? doc['debt_end'] ?? doc['total_debt'];
+    final debtEnd = rawDebt is num
+        ? rawDebt.toDouble()
+        : double.tryParse(rawDebt?.toString() ?? '') ?? 0.0;
+    if (_hasDebt && debtEnd <= 0.005) return false;
+    if (_hasOverpayment && debtEnd >= -0.005) return false;
+    if (_minDebt != null && debtEnd < _minDebt!) return false;
+    if (_maxDebt != null && debtEnd > _maxDebt!) return false;
+    final q = _searchController.text.trim().toLowerCase();
+    if (q.isNotEmpty) {
+      final hay =
+          '${doc['account_number'] ?? ''} ${doc['fio'] ?? ''} ${doc['address'] ?? ''} ${doc['location_name'] ?? ''}'
+              .toLowerCase();
+      if (!hay.contains(q)) return false;
+    }
+    return true;
+  }
+
+  bool _tryPatchDocumentsInPlace(List<RealtimeDomainEvent> events) {
+    if (events.isEmpty || events.any((e) => e.isBulkReload)) return false;
+    final hasOtherTypes = events.any((e) =>
+        e.entityType != 'payment_document' &&
+        e.entityType != 'cashier_operation' &&
+        e.entityType != 'cashier_shift');
+    if (hasOtherTypes) return false;
+
+    final pdEvents =
+        events.where((e) => e.entityType == 'payment_document').toList();
+    // Только смена кассира — список строк ПД не менялся, обновляем только статистику.
+    if (pdEvents.isEmpty &&
+        events.every((e) => e.entityType == 'cashier_shift')) {
+      return true;
+    }
+    if (pdEvents.isEmpty) return false;
+
+    final patchedDocIds = <int>{};
+    for (final e in pdEvents) {
+      final id = e.entityId is int
+          ? e.entityId as int
+          : int.tryParse('${e.entityId}');
+      if (id != null) patchedDocIds.add(id);
+    }
+    final uncoveredCashierOp = events.any((e) =>
+        e.entityType == 'cashier_operation' &&
+        (e.parentId == null || !patchedDocIds.contains(e.parentId)));
+    if (uncoveredCashierOp) return false;
+
+    var current = _documents;
+    for (final ev in pdEvents) {
+      final patched = RealtimeListPatcher.applyMaps(
+        current,
+        ev,
+        matchesFilter: _matchesDocFilters,
+      );
+      if (patched == null) return false;
+      current = patched;
+    }
+    final delta = current.length - _documents.length;
+    setState(() {
+      _documents = current;
+      _totalCount = (_totalCount + delta).clamp(0, 1 << 30);
+    });
+    return true;
+  }
 
   @override
   void initState() {
@@ -372,6 +462,46 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         }
       },
     );
+
+    // Мгновенная синхронизация ПД, кассовых операций, смены кассира, ЛС, тарифов,
+    // льгот, субсидий и доп. услуг: in-place патч строк без сброса скролла/фильтров
+    // + дебаунс-обновление сводной статистики и периодов.
+    subscribeRealtime(
+      const {
+        'payment_document',
+        'cashier_operation',
+        'cashier_shift',
+        'account',
+        'saved_location',
+        'tariff',
+        'subsidy',
+        'benefit',
+        'extra_service',
+        'extra_service_subscriber',
+        'gis_pd_penalty',
+        'gis_pd_debt',
+      },
+      window: const Duration(milliseconds: 150),
+      onEvents: (events) {
+        if (events.any((e) =>
+            e.isBulkReload ||
+            e.entityType == 'saved_location' ||
+            (e.entityType == 'payment_document' &&
+                (e.action == RealtimeAction.create ||
+                    e.action == RealtimeAction.delete)))) {
+          _loadPeriods();
+          if (events.any((e) => e.isBulkReload || e.entityType == 'saved_location')) {
+            _loadLocations();
+          }
+        }
+        if (_tryPatchDocumentsInPlace(events)) {
+          _scheduleStatisticsRefresh();
+          return;
+        }
+        _loadDocuments(preserveScroll: true);
+        _scheduleStatisticsRefresh();
+      },
+    );
   }
 
   @override
@@ -379,6 +509,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     _reachabilitySub?.close();
     _outboxSyncSub?.close();
     _searchDebounce?.cancel();
+    _statsDebounce?.cancel();
     _searchController.dispose();
     _listScrollController.dispose();
     super.dispose();

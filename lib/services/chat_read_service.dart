@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'base_api_service.dart';
+import 'realtime_event_bus.dart';
+import 'realtime_service.dart';
 
 /// Модель непрочитанных комментариев для инцидента
 class UnreadCountItem {
@@ -58,7 +61,29 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
   final Map<int, DateTime> _recentlyReadAt = {};
 
   @override
-  Map<int, int> build() => {};
+  Map<int, int> build() {
+    final realtime = ref.watch(realtimeServiceProvider);
+    final bus = ref.watch(realtimeEventBusProvider);
+    final sub = realtime.onChatRead.listen((payload) {
+      final rawId = payload['incident_id'];
+      final incId = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
+      if (incId != null && incId > 0) {
+        clearIncident(incId);
+      }
+    });
+    final incSub = bus.onEntity('incident').listen((event) {
+      if (event.action == RealtimeAction.delete && event.entityIdInt != null) {
+        clearIncident(event.entityIdInt!);
+      } else if (event.isBulkReload) {
+        fetchAll().ignore();
+      }
+    });
+    ref.onDispose(() {
+      sub.cancel();
+      incSub.cancel();
+    });
+    return {};
+  }
 
   bool isIncidentOpen(int incidentId) => (_openIncidentRefs[incidentId] ?? 0) > 0;
 

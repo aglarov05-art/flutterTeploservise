@@ -15,9 +15,11 @@ import '../services/device_id_service.dart';
 import '../services/user_service.dart';
 import '../services/avatar_cache_service.dart';
 import '../services/permission_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/media_permission_helper.dart';
 import '../utils/platform_info.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/logout_confirm.dart';
@@ -30,7 +32,8 @@ class ProfileScreen extends ConsumerStatefulWidget {
   ConsumerState<ProfileScreen> createState() => _ProfileScreenState();
 }
 
-class _ProfileScreenState extends ConsumerState<ProfileScreen> {
+class _ProfileScreenState extends ConsumerState<ProfileScreen>
+    with RealtimeScreenMixin<ProfileScreen> {
   APIUserResponse? _user;
   String? _deviceId;
   DeviceInfoData? _deviceInfo;
@@ -42,9 +45,17 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   void initState() {
     super.initState();
     _loadData();
+    subscribeRealtime(
+      {'user', 'user_permission'},
+      onEvents: (_) => _loadData(silent: true),
+      where: (e) =>
+          e.action == RealtimeAction.reload ||
+          _user == null ||
+          e.affectsId(_user!.id),
+    );
   }
 
-  Future<void> _loadData() async {
+  Future<void> _loadData({bool silent = false}) async {
     try {
       final authService = ref.read(authServiceProvider);
       final deviceIdService = ref.read(deviceIdServiceProvider);
@@ -60,6 +71,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           _user = results[0] as APIUserResponse;
           _deviceId = results[1] as String;
           _deviceInfo = results[2] as DeviceInfoData;
+          _error = null;
           _isLoading = false;
         });
       }
@@ -74,7 +86,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         // GPS недоступен — не критично
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && (!silent || _user == null)) {
         setState(() {
           _error = 'Ошибка загрузки профиля';
           _isLoading = false;

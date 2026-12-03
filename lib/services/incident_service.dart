@@ -44,13 +44,22 @@ class IncidentService {
   }
 
   Future<IncidentResponse> getIncident(int id) async {
-    final response = await _dio.get('/incidents/$id');
-    final incident = IncidentResponse.fromJson(response.data);
-    
-    // Cache to local DB
-    await _syncRepository.upsertIncidents([incident]);
-    
-    return incident;
+    try {
+      final response = await _dio.get('/incidents/$id');
+      final incident = IncidentResponse.fromJson(response.data);
+
+      // Cache to local DB
+      await _syncRepository.upsertIncidents([incident]);
+
+      return incident;
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        // Инцидент удалён на сервере — удаляем из локальной БД, чтобы watchIncidentById
+        // немедленно эмитил null и экран деталей закрылся.
+        await _syncRepository.deleteIncident(id);
+      }
+      rethrow;
+    }
   }
 
   /// [idempotencyKey] — OFFLINE: постоянный ключ отложенного создания.

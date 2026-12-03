@@ -20698,6 +20698,10 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     'incident_photos_incident_id',
     'CREATE INDEX incident_photos_incident_id ON incident_photos (incident_id)',
   );
+  late final Index savedLocationsBackendId = Index(
+    'saved_locations_backend_id',
+    'CREATE UNIQUE INDEX saved_locations_backend_id ON saved_locations (backend_id)',
+  );
   late final Index cachedRecordsParent = Index(
     'cached_records_parent',
     'CREATE INDEX cached_records_parent ON cached_records (collection, parent_id)',
@@ -20731,6 +20735,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     offlineOutbox,
     affectedHousesIncidentId,
     incidentPhotosIncidentId,
+    savedLocationsBackendId,
     cachedRecordsParent,
     offlineOutboxScopeStatus,
   ];

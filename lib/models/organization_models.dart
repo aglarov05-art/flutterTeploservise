@@ -10,6 +10,7 @@ class OrganizationResponse {
   final String? requisites;
   final bool isActive;
   final int usersCount;
+  final String? updatedAt;
 
   const OrganizationResponse({
     required this.id,
@@ -19,6 +20,7 @@ class OrganizationResponse {
     this.requisites,
     required this.isActive,
     required this.usersCount,
+    this.updatedAt,
   });
 
   factory OrganizationResponse.fromJson(Map<String, dynamic> json) {
@@ -30,6 +32,7 @@ class OrganizationResponse {
       requisites: json['requisites'] as String?,
       isActive: json['is_active'] as bool? ?? true,
       usersCount: (json['users_count'] as num?)?.toInt() ?? 0,
+      updatedAt: json['updated_at']?.toString(),
     );
   }
 
@@ -41,6 +44,7 @@ class OrganizationResponse {
         'requisites': requisites,
         'is_active': isActive,
         'users_count': usersCount,
+        if (updatedAt != null) 'updated_at': updatedAt,
       };
 }
 

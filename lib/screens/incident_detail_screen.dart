@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,6 +11,7 @@ import '../repositories/sync_repository.dart';
 import '../services/chat_read_service.dart';
 import '../services/incident_service.dart';
 import '../services/permission_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/offline_write.dart';
 import '../widgets/incident_detail/affected_houses_card.dart';
@@ -44,7 +46,21 @@ class IncidentDetailScreen extends ConsumerStatefulWidget {
 class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   bool _refreshing = false;
   bool _togglingStatus = false;
+  bool _hadIncident = false;
+  bool _closedOnDelete = false;
   late final UnreadCountsNotifier _unreadNotifier;
+  StreamSubscription<RealtimeDomainEvent>? _rtDeleteSub;
+
+  void _closeDeletedIncident([String message = 'Инцидент был удалён на другом устройстве']) {
+    if (_closedOnDelete || !mounted) return;
+    _closedOnDelete = true;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+  }
 
   @override
   void initState() {
@@ -55,10 +71,20 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
     Future.microtask(() {
       _unreadNotifier.enterIncident(widget.incidentId);
     });
+    _rtDeleteSub = ref
+        .read(realtimeEventBusProvider)
+        .onEntity('incident', entityId: widget.incidentId)
+        .listen((event) {
+      if (!mounted) return;
+      if (event.action == RealtimeAction.delete) {
+        _closeDeletedIncident();
+      }
+    });
   }
 
   @override
   void dispose() {
+    _rtDeleteSub?.cancel();
     _unreadNotifier.leaveIncident(widget.incidentId);
     super.dispose();
   }
@@ -438,6 +464,13 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   Widget build(BuildContext context) {
     final incidentAsync = ref.watch(singleIncidentProvider(widget.incidentId));
     final currentIncident = incidentAsync.asData?.value;
+    if (currentIncident != null) {
+      _hadIncident = true;
+    } else if (_hadIncident && incidentAsync.hasValue && !_closedOnDelete) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _closeDeletedIncident('Инцидент был удалён');
+      });
+    }
     final canEdit = ref
         .watch(permissionStateProvider)
         .hasPermission(PermissionKey.incidentUpdate);

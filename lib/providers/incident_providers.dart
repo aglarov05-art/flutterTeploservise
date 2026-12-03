@@ -4,6 +4,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
 import '../services/incident_service.dart';
+import '../services/realtime_event_bus.dart';
 
 import '../services/user_service.dart';
 import '../models/user_role.dart';
@@ -70,11 +71,12 @@ class IncidentFilter extends _$IncidentFilter {
 }
 
 final allIncidentsProvider = StreamProvider<List<IncidentResponse>>((ref) {
-  // CRITICAL: Prevent instant destruction, but also throttle fast updates
-  // to prevent UI cascades as requested (2 seconds rate limit).
-  ref.keepAlive(); 
+  ref.keepAlive();
   final syncRepo = ref.watch(syncRepositoryProvider);
-  return syncRepo.watchAllIncidents().transform(_ThrottleWithTrailingStreamTransformer(const Duration(seconds: 2)));
+  // 80ms trailing throttle: мгновенный отклик <100мс при защите от burst-пачек
+  return syncRepo.watchAllIncidents().transform(
+    _ThrottleWithTrailingStreamTransformer(const Duration(milliseconds: 80)),
+  );
 });
 
 class _ThrottleWithTrailingStreamTransformer<T> extends StreamTransformerBase<T, T> {
@@ -131,16 +133,8 @@ class _ThrottleWithTrailingStreamTransformer<T> extends StreamTransformerBase<T,
   }
 }
 
-// Global Event Stream for explicit UI refreshes bypassing Riverpod caches
-final globalRefreshEventControllerProvider = Provider<StreamController<void>>((ref) {
-  final controller = StreamController<void>.broadcast();
-  ref.onDispose(controller.close);
-  return controller;
-});
-
-final globalRefreshEventProvider = StreamProvider<void>((ref) {
-  return ref.watch(globalRefreshEventControllerProvider).stream;
-});
+// Глобальный нетипизированный globalRefreshEventControllerProvider удалён:
+// все экраны и провайдеры работают через Drift-стримы и типизированный RealtimeEventBus.
 
 class IncidentViewModel {
   final IncidentResponse raw;
@@ -519,16 +513,29 @@ Stream<IncidentResponse?> singleIncident(Ref ref, int id) {
     }
   });
 
-  // Подписка на globalRefreshEvent — при получении WebSocket-обновления
-  // (например, фото загружено другим устройством в реальном времени)
-  // перезагружаем данные инцидента с сервера.
-  ref.listen(globalRefreshEventProvider, (prev, next) {
-    Future.microtask(() async {
-      try {
-        await incidentService.getIncident(id);
-      } catch (_) {}
-    });
-  });
+  // Точечная подписка через RealtimeEventBus только на события ЭТОГО инцидента
+  // (не дёргаем HTTP на каждое несвязанное WS-событие в системе).
+  final bus = ref.watch(realtimeEventBusProvider);
+  final sub = bus
+      .onEntitiesCoalesced(
+        const {'incident', 'incident_photo', 'incident_attachment'},
+        where: (e) => e.affectsId(id) || e.parentId == id,
+      )
+      .listen((events) {
+        final deleted = events.any(
+          (e) => e.entityType == 'incident' && e.action == RealtimeAction.delete && e.affectsId(id),
+        );
+        if (deleted) {
+          syncRepo.deleteIncident(id).ignore();
+          return;
+        }
+        Future.microtask(() async {
+          try {
+            await incidentService.getIncident(id);
+          } catch (_) {}
+        });
+      });
+  ref.onDispose(sub.cancel);
 
   return syncRepo.watchIncidentById(id);
 }

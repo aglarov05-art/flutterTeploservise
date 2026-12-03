@@ -16,6 +16,42 @@ const List<String> monthsRu = [
   'Декабрь',
 ];
 
+const List<String> monthsRuGen = [
+  '',
+  'Января',
+  'Февраля',
+  'Марта',
+  'Апреля',
+  'Мая',
+  'Июня',
+  'Июля',
+  'Августа',
+  'Сентября',
+  'Октября',
+  'Ноября',
+  'Декабря',
+];
+
+/// Подпись месяца в родительном падеже: `Ноября 2026` (для «в счёт Ноября 2026»).
+String? formatPeriodGenitiveRu(DateTime? d, {String? fallbackLabel}) {
+  if (d != null && d.month >= 1 && d.month <= 12) {
+    return '${monthsRuGen[d.month]} ${d.year}';
+  }
+  if (fallbackLabel != null && fallbackLabel.trim().isNotEmpty) {
+    final parts = fallbackLabel.trim().split(RegExp(r'\s+'));
+    if (parts.length == 2) {
+      final low = parts[0].toLowerCase();
+      for (var m = 1; m <= 12; m++) {
+        if (monthsRu[m].toLowerCase() == low) {
+          return '${monthsRuGen[m]} ${parts[1]}';
+        }
+      }
+    }
+    return fallbackLabel;
+  }
+  return null;
+}
+
 const List<String> shortMonthsRu = [
   '',
   'Янв',

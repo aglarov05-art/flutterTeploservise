@@ -5,9 +5,12 @@ import 'package:dio/dio.dart';
 import '../models/location_models.dart';
 import '../services/base_api_service.dart';
 import '../services/location_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/gis_dictionaries.dart';
 import '../widgets/bulk_fields_sheet.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_list_patcher.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/house_form_dialog.dart';
 import '../widgets/ios_ui.dart';
 import 'package:latlong2/latlong.dart';
@@ -19,7 +22,8 @@ class AddressBookScreen extends ConsumerStatefulWidget {
   ConsumerState<AddressBookScreen> createState() => _AddressBookScreenState();
 }
 
-class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
+class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
+    with RealtimeScreenMixin<AddressBookScreen> {
   List<SavedLocationResponse> _locations = [];
   bool _isLoading = true;
   String? _error;
@@ -37,11 +41,57 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
 
+  bool _matchesLocationSearch(SavedLocationResponse loc) {
+    final q = _searchQuery.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    final hay =
+        '${loc.name} ${loc.cadastralNumber ?? ''} ${loc.managementCompanyName ?? ''}'
+            .toLowerCase();
+    return hay.contains(q);
+  }
+
+  bool _tryPatchLocationsInPlace(List<RealtimeDomainEvent> events) {
+    if (events.isEmpty ||
+        events.any((e) => e.isBulkReload || e.entityType != 'saved_location')) {
+      return false;
+    }
+    var current = _locations;
+    for (final ev in events) {
+      final patched = RealtimeListPatcher.apply<SavedLocationResponse>(
+        current,
+        ev,
+        idOf: (l) => l.id,
+        fromJson: SavedLocationResponse.fromJson,
+        matchesFilter: _matchesLocationSearch,
+      );
+      if (patched == null) return false;
+      current = patched;
+    }
+    setState(() {
+      _locations = current;
+      RealtimeListPatcher.pruneSelection<int, SavedLocationResponse>(
+        _selectedIds,
+        _locations,
+        (l) => l.id,
+      );
+      if (_selectedIds.isEmpty) _selectionMode = false;
+    });
+    return true;
+  }
+
   @override
   void initState() {
     super.initState();
     _loadLocations();
     _scrollController.addListener(_onScroll);
+    subscribeRealtime(
+      const {'saved_location', 'boiler_house', 'management_company', 'account'},
+      window: const Duration(milliseconds: 150),
+      onEvents: (events) {
+        if (_tryPatchLocationsInPlace(events)) return;
+        _loadLocations(silent: true, preserveWindow: true);
+      },
+    );
   }
 
   @override
@@ -61,21 +111,37 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
     }
   }
 
-  Future<void> _loadLocations({bool append = false}) async {
+  Future<void> _loadLocations({
+    bool append = false,
+    bool silent = false,
+    bool preserveWindow = false,
+  }) async {
+    final savedOffset = (silent && _scrollController.hasClients)
+        ? _scrollController.offset
+        : null;
+    final fetchLimit = (preserveWindow && !append)
+        ? (_locations.length > _limit ? _locations.length : _limit)
+        : _limit;
+    final fetchSkip = (preserveWindow && !append) ? 0 : _skip;
+
     if (!append) {
-      setState(() {
-        _isLoading = true;
-        _error = null;
+      if (!silent) {
+        setState(() {
+          _isLoading = true;
+          _error = null;
+          _skip = 0;
+          _hasMore = true;
+        });
+      } else if (!preserveWindow) {
         _skip = 0;
-        _hasMore = true;
-      });
+      }
     }
 
     try {
       final locationService = ref.read(locationServiceProvider);
       final results = await locationService.searchHouses(
-        skip: _skip,
-        limit: _limit,
+        skip: append ? _skip : fetchSkip,
+        limit: fetchLimit,
         q: _searchQuery.isNotEmpty ? _searchQuery : null,
       );
 
@@ -83,15 +149,34 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen> {
       setState(() {
         if (append) {
           _locations.addAll(results);
+          _hasMore = results.length >= _limit;
         } else {
           _locations = results;
+          _hasMore = results.length >= fetchLimit;
+          if (preserveWindow) {
+            _skip = (_locations.length - _limit).clamp(0, 1 << 30);
+          }
         }
-        _hasMore = results.length >= _limit;
+        RealtimeListPatcher.pruneSelection<int, SavedLocationResponse>(
+          _selectedIds,
+          _locations,
+          (l) => l.id,
+        );
+        if (_selectedIds.isEmpty) _selectionMode = false;
         _isLoading = false;
         _isLoadingMore = false;
       });
+      if (savedOffset != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_scrollController.hasClients) {
+            final maxExt = _scrollController.position.maxScrollExtent;
+            _scrollController.jumpTo(savedOffset.clamp(0.0, maxExt));
+          }
+        });
+      }
     } catch (e) {
       if (!mounted) return;
+      if (silent && _locations.isNotEmpty) return;
       setState(() {
         _error = _dioMessage(e);
         _isLoading = false;

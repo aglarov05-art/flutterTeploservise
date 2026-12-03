@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/cashier_financial_guard.dart';
 import '../widgets/debt_backfill_dialog.dart';
 import '../widgets/ios_ui.dart';
@@ -21,7 +22,8 @@ class BillingScreen extends ConsumerStatefulWidget {
   ConsumerState<BillingScreen> createState() => _BillingScreenState();
 }
 
-class _BillingScreenState extends ConsumerState<BillingScreen> {
+class _BillingScreenState extends ConsumerState<BillingScreen>
+    with RealtimeScreenMixin<BillingScreen> {
   // Параметры начисления
   DateTime _selectedDate =
       DateTime(DateTime.now().year, DateTime.now().month, 1);
@@ -99,10 +101,23 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
   void initState() {
     super.initState();
     _loadRecentPeriods();
+    subscribeRealtime(
+      const {
+        'tariff',
+        'payment_document',
+        'cashier_operation',
+        'saved_location',
+        'extra_service',
+        'benefit',
+        'subsidy',
+      },
+      window: const Duration(milliseconds: 250),
+      onEvents: (_) => _loadRecentPeriods(silent: true),
+    );
   }
 
-  Future<void> _loadRecentPeriods() async {
-    if (mounted) setState(() => _loadingPeriods = true);
+  Future<void> _loadRecentPeriods({bool silent = false}) async {
+    if (mounted && !silent) setState(() => _loadingPeriods = true);
     try {
       final dio = ref.read(dioProvider);
       final queryParams = <String, dynamic>{

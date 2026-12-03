@@ -2,12 +2,12 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/api_models.dart';
+import '../providers/user_presence_provider.dart';
 import 'auth_service.dart';
 import 'base_api_service.dart';
 import 'offline_auth_vault_service.dart';
 import 'offline_cache_store.dart';
 import 'user_cache_service.dart';
-import 'tenant_service.dart';
 import '../utils/constants.dart';
 import '../utils/network_errors.dart';
 
@@ -115,6 +115,7 @@ class UserService {
     bool? isActive,
     bool? isBlocked,
     bool? canEditOffline,
+    String? ifUnmodifiedSince,
   }) async {
     final body = <String, dynamic>{};
     if (username != null) body['username'] = username;
@@ -130,7 +131,13 @@ class UserService {
     if (isBlocked != null) body['is_blocked'] = isBlocked;
     if (canEditOffline != null) body['can_edit_offline'] = canEditOffline;
 
-    final response = await _dio.put('/users/$userId', data: body);
+    final response = await _dio.put(
+      '/users/$userId',
+      data: body,
+      options: (ifUnmodifiedSince != null && ifUnmodifiedSince.isNotEmpty)
+          ? Options(headers: {'If-Unmodified-Since': ifUnmodifiedSince})
+          : null,
+    );
     return APIUserResponse.fromJson(response.data);
   }
 
@@ -230,16 +237,22 @@ class UserService {
   }
 }
 
-// Provider to hold and cache the list of users
-final usersProvider = FutureProvider<List<APIUserResponse>>((ref) async {
-  ref.watch(currentOrganizationProvider); // сброс кэша при смене организации
-  final userService = ref.watch(userServiceProvider);
-  return await userService.getAllUsers();
+// Единый реактивный источник списка пользователей — напрямую из usersWithPresenceProvider
+// (без дублирующего кэша и лишних GET /users/ на каждое WS-событие).
+final usersProvider = Provider<AsyncValue<List<APIUserResponse>>>((ref) {
+  final presenceState = ref.watch(usersWithPresenceProvider);
+  if (presenceState.isLoading && presenceState.users.isEmpty) {
+    return const AsyncValue.loading();
+  }
+  if (presenceState.error != null && presenceState.users.isEmpty) {
+    return AsyncValue.error(presenceState.error!, StackTrace.current);
+  }
+  return AsyncValue.data(presenceState.users);
 });
 
-final usersMapProvider = FutureProvider<Map<int, APIUserResponse>>((ref) async {
-  final usersList = await ref.watch(usersProvider.future);
-  return {for (var user in usersList) user.id: user};
+final usersMapProvider = Provider<AsyncValue<Map<int, APIUserResponse>>>((ref) {
+  final usersAsync = ref.watch(usersProvider);
+  return usersAsync.whenData((list) => {for (final user in list) user.id: user});
 });
 
 /// Текущий пользователь — GET /users/me.

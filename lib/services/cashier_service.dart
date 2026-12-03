@@ -83,83 +83,139 @@ class CashierService {
     );
   }
 
+  Map<String, String> _mutationHeaders({
+    required String idempotencyKey,
+    String? ifUnmodifiedSince,
+  }) =>
+      {
+        'Idempotency-Key': idempotencyKey,
+        if (ifUnmodifiedSince != null && ifUnmodifiedSince.isNotEmpty)
+          'If-Unmodified-Since': ifUnmodifiedSince,
+      };
+
   Future<Map<String, dynamic>> pay(
     int docId,
-    Map<String, dynamic> payload,
-  ) async {
+    Map<String, dynamic> payload, {
+    String? ifUnmodifiedSince,
+  }) async {
     final txId = payload['client_tx_id']?.toString() ?? _uuid.v4();
     final resp = await _dio.post(
       '/payment-documents/$docId/pay',
       data: payload,
-      options: Options(headers: {'Idempotency-Key': txId}),
+      options: Options(
+        headers: _mutationHeaders(
+          idempotencyKey: txId,
+          ifUnmodifiedSince: ifUnmodifiedSince,
+        ),
+      ),
     );
     return Map<String, dynamic>.from(resp.data as Map);
   }
 
   Future<Map<String, dynamic>> payAuto(
     int docId,
-    Map<String, dynamic> payload,
-  ) async {
+    Map<String, dynamic> payload, {
+    String? ifUnmodifiedSince,
+  }) async {
     final txId = payload['client_tx_id']?.toString() ?? _uuid.v4();
     final resp = await _dio.post(
       '/payment-documents/$docId/pay-auto',
       data: payload,
-      options: Options(headers: {'Idempotency-Key': txId}),
+      options: Options(
+        headers: _mutationHeaders(
+          idempotencyKey: txId,
+          ifUnmodifiedSince: ifUnmodifiedSince,
+        ),
+      ),
     );
     return Map<String, dynamic>.from(resp.data as Map);
   }
 
   Future<Map<String, dynamic>> recalc(
     int docId,
-    Map<String, dynamic> payload,
-  ) async {
+    Map<String, dynamic> payload, {
+    String? ifUnmodifiedSince,
+  }) async {
     final txId = payload['client_tx_id']?.toString() ?? _uuid.v4();
     final resp = await _dio.post(
       '/payment-documents/$docId/recalc',
       data: payload,
-      options: Options(headers: {'Idempotency-Key': txId}),
+      options: Options(
+        headers: _mutationHeaders(
+          idempotencyKey: txId,
+          ifUnmodifiedSince: ifUnmodifiedSince,
+        ),
+      ),
     );
     return Map<String, dynamic>.from(resp.data as Map);
   }
 
   Future<Map<String, dynamic>> charge(
     int docId,
-    Map<String, dynamic> payload,
-  ) async {
+    Map<String, dynamic> payload, {
+    String? ifUnmodifiedSince,
+  }) async {
     final txId = payload['client_tx_id']?.toString() ?? _uuid.v4();
     final resp = await _dio.post(
       '/payment-documents/$docId/charge',
       data: payload,
-      options: Options(headers: {'Idempotency-Key': txId}),
+      options: Options(
+        headers: _mutationHeaders(
+          idempotencyKey: txId,
+          ifUnmodifiedSince: ifUnmodifiedSince,
+        ),
+      ),
     );
     return Map<String, dynamic>.from(resp.data as Map);
   }
 
   Future<Map<String, dynamic>> correct(
     int docId,
-    Map<String, dynamic> payload,
-  ) async {
+    Map<String, dynamic> payload, {
+    String? ifUnmodifiedSince,
+  }) async {
     final txId = payload['client_tx_id']?.toString() ?? _uuid.v4();
     final resp = await _dio.post(
       '/payment-documents/$docId/correct',
       data: payload,
-      options: Options(headers: {'Idempotency-Key': txId}),
+      options: Options(
+        headers: _mutationHeaders(
+          idempotencyKey: txId,
+          ifUnmodifiedSince: ifUnmodifiedSince,
+        ),
+      ),
     );
     return Map<String, dynamic>.from(resp.data as Map);
   }
 
-  Future<Map<String, dynamic>> undo(int docId) async {
+  Future<Map<String, dynamic>> undo(
+    int docId, {
+    String? ifUnmodifiedSince,
+  }) async {
     final resp = await _dio.post(
       '/payment-documents/$docId/undo',
-      options: Options(headers: {'Idempotency-Key': _uuid.v4()}),
+      options: Options(
+        headers: _mutationHeaders(
+          idempotencyKey: _uuid.v4(),
+          ifUnmodifiedSince: ifUnmodifiedSince,
+        ),
+      ),
     );
     return Map<String, dynamic>.from(resp.data as Map);
   }
 
-  Future<Map<String, dynamic>> redo(int docId) async {
+  Future<Map<String, dynamic>> redo(
+    int docId, {
+    String? ifUnmodifiedSince,
+  }) async {
     final resp = await _dio.post(
       '/payment-documents/$docId/redo',
-      options: Options(headers: {'Idempotency-Key': _uuid.v4()}),
+      options: Options(
+        headers: _mutationHeaders(
+          idempotencyKey: _uuid.v4(),
+          ifUnmodifiedSince: ifUnmodifiedSince,
+        ),
+      ),
     );
     return Map<String, dynamic>.from(resp.data as Map);
   }

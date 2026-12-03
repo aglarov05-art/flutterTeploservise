@@ -2,10 +2,14 @@ import 'dart:async';
 import 'dart:developer' as dev;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/api_models.dart';
+import '../services/avatar_cache_service.dart';
 import '../services/background_process_gate.dart';
+import '../services/offline_auth_vault_service.dart';
 import '../services/realtime_service.dart';
 import '../services/tenant_service.dart';
+import '../services/user_cache_service.dart';
 import '../services/user_service.dart';
+import '../utils/constants.dart';
 import 'connectivity_provider.dart';
 
 /// ─────────────────────────────────────────────────
@@ -416,13 +420,25 @@ class UsersNotifier extends Notifier<UsersState> {
     );
   }
 
-  /// Handle user entity update (is_active, is_blocked changes)
+  /// Handle user entity update (is_active, is_blocked, delete changes)
   void _handleUserUpdate(Map<String, dynamic> data) {
+    final actionType = data['action_type']?.toString().toLowerCase();
     final entityData = data['entity_data'] as Map<String, dynamic>?;
+
+    // Удаление обрабатываем даже если сервер не прислал полный entity_data
+    if (actionType == 'delete' || actionType == 'self_delete') {
+      final rawId = entityData?['id'] ?? data['entity_id'];
+      final userId = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
+      if (userId == null) return;
+      final newUsers = state.users.where((u) => u.id != userId).toList();
+      final newPresence = Map<int, UserPresence>.from(state.presence)..remove(userId);
+      state = state.copyWith(users: newUsers, presence: newPresence);
+      return;
+    }
+
     if (entityData == null) return;
 
     try {
-      final actionType = data['action_type']?.toString();
       final updatedUser = APIUserResponse.fromJson(entityData);
       final userId = updatedUser.id;
 
@@ -431,17 +447,48 @@ class UsersNotifier extends Notifier<UsersState> {
         name: 'PRESENCE',
       );
 
-      // Update, insert, or delete user in list
-      List<APIUserResponse> newUsers;
-      if (actionType == 'delete') {
-        newUsers = state.users.where((u) => u.id != userId).toList();
-      } else if (state.users.any((u) => u.id == userId)) {
+      // Update or insert user in list
+      APIUserResponse? previousUser;
+      for (final u in state.users) {
+        if (u.id == userId) {
+          previousUser = u;
+          break;
+        }
+      }
+      final List<APIUserResponse> newUsers;
+      if (previousUser != null) {
         newUsers = state.users.map((u) => u.id == userId ? updatedUser : u).toList();
       } else {
         newUsers = [...state.users, updatedUser];
       }
 
-      // Also update presence from entity_data
+      // Сбрасываем кэш аватарки при смене avatar_url (для любого сотрудника)
+      if (previousUser?.avatarUrl != updatedUser.avatarUrl) {
+        final avatarCache = ref.read(avatarCacheServiceProvider);
+        if (previousUser?.avatarUrl != null && previousUser!.avatarUrl!.isNotEmpty) {
+          avatarCache.invalidateAvatar(previousUser.avatarUrl!).ignore();
+        }
+        if (updatedUser.avatarUrl != null && updatedUser.avatarUrl!.isNotEmpty) {
+          avatarCache.invalidateAvatar(updatedUser.avatarUrl!).ignore();
+        }
+      }
+
+      // Если обновился текущий пользователь — синхронизируем UserCacheService,
+      // OfflineAuthVault и currentUserProvider (а значит и canEditOfflineProvider).
+      final myId = ref.read(currentUserIdProvider);
+      if (myId != null && myId == userId) {
+        UserCacheService.saveUser(updatedUser).ignore();
+        ref
+            .read(offlineAuthVaultProvider)
+            .updateUserProfile(
+              serverBaseUrl: AppConstants.baseUrl,
+              user: updatedUser,
+            )
+            .ignore();
+        ref.invalidate(currentUserProvider);
+      }
+
+      // Also update presence from entity_data (сохраняем накопленные GPS-координаты)
       final changes = data['changes'] as Map<String, dynamic>?;
       final newPresence = Map<int, UserPresence>.from(state.presence);
 
@@ -457,9 +504,12 @@ class UsersNotifier extends Notifier<UsersState> {
             } catch (_) {}
           }
 
+          final prevPresence = newPresence[userId];
           newPresence[userId] = UserPresence(
-            isOnline: isOnline ?? newPresence[userId]?.isOnline ?? false,
-            lastSeen: lastSeen ?? newPresence[userId]?.lastSeen,
+            isOnline: isOnline ?? prevPresence?.isOnline ?? false,
+            lastSeen: lastSeen ?? prevPresence?.lastSeen,
+            lastLatitude: prevPresence?.lastLatitude,
+            lastLongitude: prevPresence?.lastLongitude,
           );
         }
       }
@@ -510,10 +560,13 @@ class UsersNotifier extends Notifier<UsersState> {
 
       final newPresence = Map<int, UserPresence>.from(state.presence);
       if (!activate) {
-        // User deactivated → they'll be force-disconnected → mark offline
+        // User deactivated → they'll be force-disconnected → mark offline (preserving GPS)
+        final prevPresence = newPresence[userId];
         newPresence[userId] = UserPresence(
           isOnline: false,
           lastSeen: DateTime.now(),
+          lastLatitude: prevPresence?.lastLatitude,
+          lastLongitude: prevPresence?.lastLongitude,
         );
       }
 

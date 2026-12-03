@@ -11,6 +11,8 @@ import 'package:url_launcher/url_launcher.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_list_patcher.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/month_year_picker_dialog.dart';
 
@@ -23,7 +25,8 @@ class DebtNoticesScreen extends ConsumerStatefulWidget {
   ConsumerState<DebtNoticesScreen> createState() => _DebtNoticesScreenState();
 }
 
-class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
+class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
+    with RealtimeScreenMixin<DebtNoticesScreen> {
   List<Map<String, dynamic>> _notices = [];
   bool _isLoading = true;
   String? _error;
@@ -89,6 +92,54 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
     super.initState();
     _load();
     _preloadAccounts();
+    subscribeRealtime(
+      const {'debt_notice', 'payment_document', 'cashier_operation', 'account'},
+      window: const Duration(milliseconds: 150),
+      onEvents: (events) {
+        if (events.any((e) => e.entityType == 'account')) {
+          _preloadAccounts();
+        }
+        final onlyNotices = events.isNotEmpty &&
+            events.every((e) => e.entityType == 'debt_notice' && !e.isBulkReload);
+        if (onlyNotices) {
+          var current = _notices;
+          var ok = true;
+          for (final ev in events) {
+            final patched = RealtimeListPatcher.applyMaps(
+              current,
+              ev,
+              matchesFilter: (m) {
+                if (_filterType != null && m['notice_type'] != _filterType) {
+                  return false;
+                }
+                if (_filterStatus != null && m['status'] != _filterStatus) {
+                  return false;
+                }
+                return true;
+              },
+            );
+            if (patched == null) {
+              ok = false;
+              break;
+            }
+            current = patched;
+          }
+          if (ok) {
+            setState(() {
+              _notices = current;
+              RealtimeListPatcher.pruneSelection<int, Map<String, dynamic>>(
+                _selectedIds,
+                _notices,
+                (n) => n['id'] as int?,
+              );
+              if (_selectedIds.isEmpty) _selectionMode = false;
+            });
+            return;
+          }
+        }
+        _load(silent: true);
+      },
+    );
   }
 
   /// Предзагрузка аккаунтов в фоне — чтобы пикер открывался мгновенно
@@ -96,27 +147,39 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen> {
     try {
       final dio = ref.read(dioProvider);
       final resp = await dio.get('/accounts/', queryParameters: {'limit': 10000});
-      if (resp.statusCode == 200) {
+      if (resp.statusCode == 200 && mounted) {
         _cachedAccounts = (resp.data as List).cast<Map<String, dynamic>>();
       }
     } catch (_) {}
   }
 
-  Future<void> _load() async {
-    setState(() { _isLoading = true; _error = null; });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() { _isLoading = true; _error = null; });
+    }
     try {
       final dio = ref.read(dioProvider);
       final params = <String, dynamic>{'limit': 500};
       if (_filterType != null) params['notice_type'] = _filterType;
       if (_filterStatus != null) params['status'] = _filterStatus;
       final resp = await dio.get('/debt-notices/', queryParameters: params);
+      if (!mounted) return;
       if (resp.statusCode == 200) {
-        setState(() => _notices = (resp.data as List).cast<Map<String, dynamic>>());
+        setState(() {
+          _notices = (resp.data as List).cast<Map<String, dynamic>>();
+          RealtimeListPatcher.pruneSelection<int, Map<String, dynamic>>(
+            _selectedIds,
+            _notices,
+            (n) => n['id'] as int?,
+          );
+          if (_selectedIds.isEmpty) _selectionMode = false;
+        });
       }
     } catch (e) {
-      setState(() => _error = '$e');
+      if (!mounted) return;
+      if (!silent || _notices.isEmpty) setState(() => _error = '$e');
     }
-    setState(() => _isLoading = false);
+    if (mounted) setState(() => _isLoading = false);
   }
 
   void _exitSelectionMode() {

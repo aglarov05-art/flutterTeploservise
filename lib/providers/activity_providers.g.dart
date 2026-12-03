@@ -52,7 +52,7 @@ final class IncidentActivityFeedProvider
 }
 
 String _$incidentActivityFeedHash() =>
-    r'f3f172ae39abfb5f45c420185a2febd5e43bc84e';
+    r'bfc44a774e3a92f9de2104e76c72227a9c52aded';
 
 final class IncidentActivityFeedFamily extends $Family
     with

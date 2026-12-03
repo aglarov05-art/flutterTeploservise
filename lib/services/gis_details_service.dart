@@ -64,13 +64,20 @@ class GisDetailsService {
     required String ownerType,
     required int ownerId,
     required List<GisParamValue> params,
+    String? ifUnmodifiedSince,
   }) async {
-    final response = await _dio.put('/gis/details/params', data: {
-      'group_key': groupKey,
-      'owner_type': ownerType,
-      'owner_id': ownerId,
-      'params': params.map((e) => e.toJson()).toList(),
-    });
+    final response = await _dio.put(
+      '/gis/details/params',
+      data: {
+        'group_key': groupKey,
+        'owner_type': ownerType,
+        'owner_id': ownerId,
+        'params': params.map((e) => e.toJson()).toList(),
+      },
+      options: (ifUnmodifiedSince != null && ifUnmodifiedSince.isNotEmpty)
+          ? Options(headers: {'If-Unmodified-Since': ifUnmodifiedSince})
+          : null,
+    );
     return GisParamSaveResult.fromJson(
         response.data as Map<String, dynamic>);
   }

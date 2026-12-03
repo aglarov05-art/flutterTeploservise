@@ -6,9 +6,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/organization_models.dart';
+import '../services/realtime_event_bus.dart';
 import '../services/organization_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/live_conflict_guard.dart';
 
 /// Создание организации (с первым администратором) или правка существующей.
 ///
@@ -47,6 +49,8 @@ class _OrganizationFormScreenState
   bool _isSaving = false;
   bool _isActive = true;
   bool _obscurePassword = true;
+  LiveConflictController? _conflictCtrl;
+  bool _suppressDirty = false;
 
   bool get _isEditing => widget.organization != null;
 
@@ -74,10 +78,81 @@ class _OrganizationFormScreenState
       controller.addListener(_syncDirtyState);
     }
     _initialSnapshot = _snapshot();
+
+    if (o != null) {
+      _conflictCtrl = LiveConflictController(
+        entityType: 'organization',
+        entityId: o.id,
+        initialVersion: o.updatedAt,
+        onSilentPatchCleanField: _applyCleanField,
+        onAcceptServerData: _applyServerData,
+        readCurrentValues: () => {
+          'name': _nameController.text,
+          'inn': _innController.text,
+          'ogrn': _ogrnController.text,
+          'requisites': _requisitesController.text,
+          'is_active': _isActive,
+        },
+      )..attach(ref.read(realtimeEventBusProvider));
+      _conflictCtrl!.addListener(_onConflictChanged);
+
+      _nameController.addListener(() {
+        if (!_suppressDirty) _conflictCtrl?.markDirty('name');
+      });
+      _innController.addListener(() {
+        if (!_suppressDirty) _conflictCtrl?.markDirty('inn');
+      });
+      _ogrnController.addListener(() {
+        if (!_suppressDirty) _conflictCtrl?.markDirty('ogrn');
+      });
+      _requisitesController.addListener(() {
+        if (!_suppressDirty) _conflictCtrl?.markDirty('requisites');
+      });
+    }
+  }
+
+  void _onConflictChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _applyCleanField(String field, dynamic value) {
+    if (!mounted) return;
+    _suppressDirty = true;
+    try {
+      switch (field) {
+        case 'name':
+          _nameController.text = value?.toString() ?? '';
+          break;
+        case 'inn':
+          _innController.text = value?.toString() ?? '';
+          break;
+        case 'ogrn':
+          _ogrnController.text = value?.toString() ?? '';
+          break;
+        case 'requisites':
+          _requisitesController.text = value?.toString() ?? '';
+          break;
+        case 'is_active':
+          if (value is bool) setState(() => _isActive = value);
+          break;
+      }
+      _initialSnapshot = _snapshot();
+      _syncDirtyState();
+    } finally {
+      _suppressDirty = false;
+    }
+  }
+
+  void _applyServerData(Map<String, dynamic> data) {
+    for (final entry in data.entries) {
+      _applyCleanField(entry.key, entry.value);
+    }
   }
 
   @override
   void dispose() {
+    _conflictCtrl?.removeListener(_onConflictChanged);
+    _conflictCtrl?.dispose();
     for (final controller in _allControllers) {
       controller.removeListener(_syncDirtyState);
     }
@@ -222,6 +297,7 @@ class _OrganizationFormScreenState
   }
 
   Future<void> _save() async {
+    if (_conflictCtrl != null && !_conflictCtrl!.canSave) return;
     if (!_formKey.currentState!.validate()) return;
 
     setState(() => _isSaving = true);
@@ -230,7 +306,7 @@ class _OrganizationFormScreenState
       final String message;
 
       if (_isEditing) {
-        await service.update(
+        final updated = await service.update(
           widget.organization!.id,
           OrganizationUpdate(
             name: _nameController.text.trim(),
@@ -239,7 +315,9 @@ class _OrganizationFormScreenState
             requisites: _requisitesController.text.trim(),
             isActive: _isActive,
           ),
+          ifUnmodifiedSince: _conflictCtrl?.baseVersion,
         );
+        _conflictCtrl?.resetDirty(newBaseVersion: updated.updatedAt);
         message = 'Организация обновлена';
       } else {
         await service.create(
@@ -266,6 +344,9 @@ class _OrganizationFormScreenState
         );
       }
     } catch (e) {
+      if (_conflictCtrl != null && _conflictCtrl!.handleHttpConflict(e)) {
+        return;
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -348,7 +429,10 @@ class _OrganizationFormScreenState
             Padding(
               padding: const EdgeInsets.only(right: 12),
               child: FilledButton(
-                onPressed: _isSaving ? null : _save,
+                onPressed: (_isSaving ||
+                        (_conflictCtrl != null && !_conflictCtrl!.canSave))
+                    ? null
+                    : _save,
                 style: FilledButton.styleFrom(
                   minimumSize: const Size(88, 36),
                   padding: const EdgeInsets.symmetric(
@@ -382,6 +466,11 @@ class _OrganizationFormScreenState
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
               children: [
+                if (_conflictCtrl != null)
+                  LiveConflictBanner(
+                    controller: _conflictCtrl!,
+                    entityLabel: 'Организация',
+                  ),
                 _buildHeroCard(context),
                 const SizedBox(height: 20),
                 if (isWideCreate)
@@ -663,6 +752,7 @@ class _OrganizationFormScreenState
                 activeTrackColor: green,
                 onChanged: (v) {
                   setState(() => _isActive = v);
+                  _conflictCtrl?.markDirty('is_active');
                   _syncDirtyState();
                 },
               ),
@@ -882,7 +972,10 @@ class _OrganizationFormScreenState
       height: 50,
       width: isWideCreate ? 320 : double.infinity,
       child: FilledButton.icon(
-        onPressed: _isSaving ? null : _save,
+        onPressed: (_isSaving ||
+                (_conflictCtrl != null && !_conflictCtrl!.canSave))
+            ? null
+            : _save,
         style: FilledButton.styleFrom(
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
