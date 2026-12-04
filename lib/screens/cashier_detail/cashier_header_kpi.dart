@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../../models/cashier_detail_models.dart';
+import '../../models/legal_case_models.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/money_format.dart';
 import '../../widgets/ios_ui.dart';
+import '../../widgets/legal_case_badge.dart';
 import '../../widgets/review_common_widgets.dart';
 
 /// Шапка карточки документа: статус (`ReviewStatusBadge`), баннер архивного
@@ -15,6 +17,8 @@ class CashierHeaderKpi extends StatelessWidget {
   final double pendingPaidSum;
   final VoidCallback? onOpenLatestPeriod;
   final VoidCallback? onOpenPenalties;
+  final VoidCallback? onOpenLegalCase;
+  final VoidCallback? onPreviewDecisionFile;
 
   const CashierHeaderKpi({
     super.key,
@@ -24,6 +28,8 @@ class CashierHeaderKpi extends StatelessWidget {
     this.pendingPaidSum = 0.0,
     this.onOpenLatestPeriod,
     this.onOpenPenalties,
+    this.onOpenLegalCase,
+    this.onPreviewDecisionFile,
   });
 
   @override
@@ -194,15 +200,107 @@ class CashierHeaderKpi extends StatelessWidget {
                 );
               }),
 
-              // ── Чипы: Пени (PdPenalty) + Аванс ──
+              // ── Чипы: Пени (PdPenalty), Аванс, Судебное решение / скан ──
               if (details.penaltiesSummary.count > 0 ||
                   details.advance.available > 0.005 ||
-                  details.advance.appliedNow > 0.005) ...[
+                  details.advance.appliedNow > 0.005 ||
+                  details.legalCase?.hasDecisionFile == true ||
+                  details.legalCase?.recoveryStatus ==
+                      LegalRecoveryStatus.recoveredAuto) ...[
                 SizedBox(height: compact ? 6 : 10),
                 Wrap(
                   spacing: 8,
                   runSpacing: compact ? 4 : 6,
                   children: [
+                    if (details.legalCase?.recoveryStatus ==
+                        LegalRecoveryStatus.recoveredAuto)
+                      InkWell(
+                        key: const Key('cashier_legal_recovered_auto_chip'),
+                        onTap: onOpenLegalCase,
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: compact ? 4 : 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: green.withAlpha(24),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: green.withAlpha(110)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.verified_rounded, size: 15, color: green),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  LegalRecoveryStatus.recoveredAuto.label,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: green,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (details.legalCase?.hasDecisionFile == true &&
+                        onPreviewDecisionFile != null)
+                      InkWell(
+                        key: const Key('cashier_legal_decision_file_chip'),
+                        onTap: onPreviewDecisionFile,
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: compact ? 4 : 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: (details.isActiveCourtDecision ? red : accent)
+                                .withAlpha(24),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color:
+                                  (details.isActiveCourtDecision ? red : accent)
+                                      .withAlpha(110),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.description_rounded,
+                                size: 15,
+                                color: details.isActiveCourtDecision ? red : accent,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'Скан решения суда',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: details.isActiveCourtDecision
+                                        ? red
+                                        : accent,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              Icon(
+                                Icons.open_in_new_rounded,
+                                size: 14,
+                                color: details.isActiveCourtDecision ? red : accent,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     if (details.penaltiesSummary.count > 0)
                       InkWell(
                         key: const Key('cashier_penalties_chip'),
@@ -312,6 +410,17 @@ class CashierHeaderKpi extends StatelessWidget {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             statusBadge,
+            if (details.isActiveCourtDecision ||
+                (details.legalCase != null &&
+                    (details.legalCase!.isInWork ||
+                        details.legalCase!.isRecovered)))
+              LegalCaseStatusBadge(
+                legalCase: details.legalCase,
+                hasCourtDecisionFallback: details.hasCourtDecision,
+                compact: true,
+                showRecovered: true,
+                onTap: onOpenLegalCase,
+              ),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(

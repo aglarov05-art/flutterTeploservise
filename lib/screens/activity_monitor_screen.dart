@@ -8,12 +8,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
+import '../models/legal_case_models.dart';
+import '../models/permission_key.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
+import '../services/permission_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/platform_info.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/legal_case_badge.dart';
+import '../widgets/legal_case_sheet.dart';
 import 'payment_documents_screen.dart';
 
 /// Монитор активности жильцов — анализ платёжной дисциплины
@@ -40,12 +46,14 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
     Tab(icon: Icon(Icons.trending_down_rounded, size: 19), text: 'Нерегулярные'),
     Tab(icon: Icon(Icons.check_circle_rounded, size: 19), text: 'Стабильные'),
     Tab(icon: Icon(Icons.handshake_rounded, size: 19), text: 'Обещали'),
+    Tab(icon: Icon(Icons.balance_rounded, size: 19), text: 'Досудебка / Суд'),
+    Tab(icon: Icon(Icons.gavel_rounded, size: 19), text: 'Суд. решение'),
   ];
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(length: _tabs.length, vsync: this);
     _loadData();
     subscribeRealtime(
       {
@@ -57,9 +65,215 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
         'account',
         'user',
         'presence',
+        'legal_case',
       },
-      onEvents: (_) => _loadData(silent: true),
+      onEvents: _handleRealtimeEvents,
     );
+  }
+
+  void _handleRealtimeEvents(List<RealtimeDomainEvent> events) {
+    if (!mounted || events.isEmpty) return;
+
+    final hasNonLegalOrBulk = events.any(
+      (e) =>
+          e.isBulkReload ||
+          e.entityType != 'legal_case' ||
+          e.entityData == null,
+    );
+    if (hasNonLegalOrBulk || _data.isEmpty) {
+      unawaited(_loadData(silent: true));
+      return;
+    }
+
+    var patchedAny = false;
+    for (final event in events) {
+      final ed = event.entityData;
+      if (ed == null) continue;
+      final accountId = _extractAccountIdFromEvent(event, ed);
+      if (accountId == null) continue;
+      _applyLegalCasePatch(accountId, ed);
+      patchedAny = true;
+    }
+
+    if (!patchedAny) {
+      unawaited(_loadData(silent: true));
+    }
+  }
+
+  int? _extractAccountIdFromEvent(
+    RealtimeDomainEvent event,
+    Map<String, dynamic> entityData,
+  ) {
+    final fromData = entityData['account_id'];
+    if (fromData is num) return fromData.toInt();
+    if (fromData is String) {
+      final parsed = int.tryParse(fromData);
+      if (parsed != null) return parsed;
+    }
+    if (event.parentType == 'account' && event.parentId != null) {
+      return event.parentId;
+    }
+    final rawId = event.entityId;
+    return rawId == null ? null : int.tryParse(rawId);
+  }
+
+  /// Точечное in-place обновление карточки ЛС, списков вкладок и KPI-счётчиков
+  /// по событию `legal_case` (без перезагрузки HTTP и без сброса скролла/поиска/вкладки).
+  void _applyLegalCasePatch(int accountId, Map<String, dynamic> summaryJson) {
+    if (!mounted || _data.isEmpty) return;
+
+    final summary = LegalCaseSummary.fromJson(summaryJson);
+    final normalizedJson = summary.toJson();
+    final isActiveDecision = summary.isActiveCourtDecision;
+    final isInWork = summary.isInWork;
+
+    final rawCategories = _data['categories'];
+    if (rawCategories is! Map) return;
+
+    final updatedCategories = <String, List<Map<String, dynamic>>>{};
+    for (final entry in rawCategories.entries) {
+      final list = entry.value;
+      if (list is List) {
+        updatedCategories[entry.key.toString()] = list
+            .whereType<Map>()
+            .map((m) => Map<String, dynamic>.from(m))
+            .toList();
+      }
+    }
+
+    Map<String, dynamic>? canonicalEntry;
+    const baseCategoryKeys = ['chronic', 'irregular', 'stable', 'promised'];
+    for (final key in baseCategoryKeys) {
+      final list = updatedCategories[key];
+      if (list == null) continue;
+      for (var i = 0; i < list.length; i++) {
+        final itemAccId = (list[i]['account_id'] as num?)?.toInt();
+        if (itemAccId == accountId) {
+          final patched = Map<String, dynamic>.from(list[i])
+            ..['legal_case'] = normalizedJson
+            ..['has_court_decision'] = isActiveDecision;
+          list[i] = patched;
+          canonicalEntry ??= patched;
+        }
+      }
+    }
+
+    // Fallback: если ЛС присутствовал только в legal_in_work / court_decision
+    if (canonicalEntry == null) {
+      for (final key in const ['legal_in_work', 'court_decision']) {
+        final list = updatedCategories[key];
+        if (list == null) continue;
+        for (final item in list) {
+          if ((item['account_id'] as num?)?.toInt() == accountId) {
+            canonicalEntry = Map<String, dynamic>.from(item)
+              ..['legal_case'] = normalizedJson
+              ..['has_court_decision'] = isActiveDecision;
+            break;
+          }
+        }
+        if (canonicalEntry != null) break;
+      }
+    }
+
+    final legalInWorkList =
+        updatedCategories['legal_in_work'] ?? <Map<String, dynamic>>[];
+    final courtDecisionList =
+        updatedCategories['court_decision'] ?? <Map<String, dynamic>>[];
+
+    legalInWorkList.removeWhere(
+      (item) => (item['account_id'] as num?)?.toInt() == accountId,
+    );
+    courtDecisionList.removeWhere(
+      (item) => (item['account_id'] as num?)?.toInt() == accountId,
+    );
+
+    if (canonicalEntry != null) {
+      if (isInWork) {
+        legalInWorkList.add(Map<String, dynamic>.from(canonicalEntry));
+        legalInWorkList.sort(
+          (a, b) => ((b['current_debt'] as num?)?.toDouble() ?? 0).compareTo(
+            (a['current_debt'] as num?)?.toDouble() ?? 0,
+          ),
+        );
+      }
+      if (isActiveDecision) {
+        courtDecisionList.add(Map<String, dynamic>.from(canonicalEntry));
+        courtDecisionList.sort(
+          (a, b) => ((b['current_debt'] as num?)?.toDouble() ?? 0).compareTo(
+            (a['current_debt'] as num?)?.toDouble() ?? 0,
+          ),
+        );
+      }
+    }
+
+    updatedCategories['legal_in_work'] = legalInWorkList;
+    updatedCategories['court_decision'] = courtDecisionList;
+
+    // Пересчитываем сводные счётчики по уникальным ЛС
+    final seenAccountIds = <int>{};
+    var pretrialSentCount = 0;
+    var pretrialDeliveredCount = 0;
+    var courtFiledCount = 0;
+    var recoveredCount = 0;
+
+    for (final key in const [
+      'chronic',
+      'irregular',
+      'stable',
+      'legal_in_work',
+      'court_decision',
+    ]) {
+      final list = updatedCategories[key];
+      if (list == null) continue;
+      for (final item in list) {
+        final id = (item['account_id'] as num?)?.toInt();
+        if (id == null || !seenAccountIds.add(id)) continue;
+        final lc = LegalCaseSummary.tryFromDynamic(item['legal_case']);
+        if (lc == null) continue;
+        if (lc.stage == LegalCaseStage.pretrialSent) {
+          pretrialSentCount++;
+        } else if (lc.stage == LegalCaseStage.pretrialDelivered) {
+          pretrialDeliveredCount++;
+        } else if (lc.stage == LegalCaseStage.courtFiled) {
+          courtFiledCount++;
+        }
+        if (lc.isRecovered) {
+          recoveredCount++;
+        }
+      }
+    }
+
+    final updatedSummary = Map<String, dynamic>.from(_summary)
+      ..['legal_in_work_count'] = legalInWorkList.length
+      ..['court_decision_count'] = courtDecisionList.length
+      ..['pretrial_sent_count'] = pretrialSentCount
+      ..['pretrial_delivered_count'] = pretrialDeliveredCount
+      ..['court_filed_count'] = courtFiledCount
+      ..['recovered_count'] = recoveredCount;
+
+    setState(() {
+      _data = {
+        ..._data,
+        'summary': updatedSummary,
+        'categories': updatedCategories,
+      };
+    });
+  }
+
+  Future<void> _openLegalCaseSheet(Map<String, dynamic> item) async {
+    final accountId = (item['account_id'] as num?)?.toInt();
+    if (accountId == null) return;
+    final initialSummary = LegalCaseSummary.tryFromDynamic(item['legal_case']);
+    final updated = await showLegalCaseSheet(
+      context,
+      accountId: accountId,
+      accountNumber: item['account_number']?.toString(),
+      fio: item['fio']?.toString(),
+      address: item['address']?.toString(),
+      initialSummary: initialSummary,
+    );
+    if (!mounted || updated == null) return;
+    _applyLegalCasePatch(accountId, updated.summary.toJson());
   }
 
   @override
@@ -114,13 +328,17 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
 
   Future<void> _exportPdf() async {
     final currentTab = _tabController.index;
-    final cat = currentTab == 0
-        ? 'chronic'
-        : currentTab == 1
-            ? 'irregular'
-            : currentTab == 2
-                ? 'stable'
-                : 'promised';
+    const tabCategories = [
+      'chronic',
+      'irregular',
+      'stable',
+      'promised',
+      'legal_in_work',
+      'court_decision',
+    ];
+    final cat = (currentTab >= 0 && currentTab < tabCategories.length)
+        ? tabCategories[currentTab]
+        : 'chronic';
     final defaultName =
         'monitor_${cat}_${DateTime.now().millisecondsSinceEpoch}.pdf';
 
@@ -261,7 +479,8 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
         bottom: TabBar(
           controller: _tabController,
           tabs: _tabs,
-          isScrollable: false,
+          isScrollable: true,
+          tabAlignment: TabAlignment.center,
         ),
       ),
       body: LayoutBuilder(builder: (context, constraints) {
@@ -332,6 +551,20 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                                   isWide,
                                   pad,
                                 ),
+                                _buildList(
+                                  _getList('legal_in_work'),
+                                  AppTheme.systemPurple,
+                                  Icons.balance_rounded,
+                                  isWide,
+                                  pad,
+                                ),
+                                _buildList(
+                                  _getList('court_decision'),
+                                  red,
+                                  Icons.gavel_rounded,
+                                  isWide,
+                                  pad,
+                                ),
                               ],
                             ),
                 ),
@@ -349,55 +582,255 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
     final accent = AppTheme.accent(context);
+    final legalInWorkCount =
+        (_summary['legal_in_work_count'] as num?)?.toInt() ??
+            _getList('legal_in_work').length;
+    final courtDecisionCount =
+        (_summary['court_decision_count'] as num?)?.toInt() ??
+            _getList('court_decision').length;
+    final pretrialSent =
+        (_summary['pretrial_sent_count'] as num?)?.toInt() ?? 0;
+    final pretrialDelivered =
+        (_summary['pretrial_delivered_count'] as num?)?.toInt() ?? 0;
+    final courtFiled = (_summary['court_filed_count'] as num?)?.toInt() ?? 0;
+    final stageBreakdown =
+        (pretrialSent + pretrialDelivered + courtFiled) > 0
+            ? 'Отпр: $pretrialSent · Вруч: $pretrialDelivered · Суд: $courtFiled'
+            : null;
 
     if (isWide) {
       return Padding(
         padding: EdgeInsets.symmetric(horizontal: pad, vertical: 6),
-        child: Row(children: [
-          Expanded(
-              child: _summaryCard(context, 'Всего',
-                  '${_summary['total_accounts'] ?? 0}', cs.onSurface, Icons.people_rounded)),
-          const SizedBox(width: 10),
-          Expanded(
-              child: _summaryCard(context, 'Стабильные',
-                  '${_summary['stable_count'] ?? 0}', green, Icons.check_circle_rounded)),
-          const SizedBox(width: 10),
-          Expanded(
-              child: _summaryCard(context, 'Нерегулярные',
-                  '${_summary['irregular_count'] ?? 0}', orange, Icons.trending_down_rounded)),
-          const SizedBox(width: 10),
-          Expanded(
-              child: _summaryCard(context, 'Злостные',
-                  '${_summary['chronic_count'] ?? 0}', red, Icons.warning_amber_rounded)),
-          const SizedBox(width: 10),
-          Expanded(
-              child: _summaryCard(context, 'Обещали',
-                  '${_summary['promised_count'] ?? 0}', accent, Icons.handshake_rounded)),
-        ]),
+        child: Column(
+          children: [
+            Row(children: [
+              Expanded(
+                child: _summaryCard(
+                  context,
+                  'Всего',
+                  '${_summary['total_accounts'] ?? 0}',
+                  cs.onSurface,
+                  Icons.people_rounded,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _summaryCard(
+                  context,
+                  'Стабильные',
+                  '${_summary['stable_count'] ?? 0}',
+                  green,
+                  Icons.check_circle_rounded,
+                  onTap: () => _tabController.animateTo(2),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _summaryCard(
+                  context,
+                  'Нерегулярные',
+                  '${_summary['irregular_count'] ?? 0}',
+                  orange,
+                  Icons.trending_down_rounded,
+                  onTap: () => _tabController.animateTo(1),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _summaryCard(
+                  context,
+                  'Злостные',
+                  '${_summary['chronic_count'] ?? 0}',
+                  red,
+                  Icons.warning_amber_rounded,
+                  onTap: () => _tabController.animateTo(0),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _summaryCard(
+                  context,
+                  'Обещали',
+                  '${_summary['promised_count'] ?? 0}',
+                  accent,
+                  Icons.handshake_rounded,
+                  onTap: () => _tabController.animateTo(3),
+                ),
+              ),
+            ]),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(
+                child: _summaryCard(
+                  context,
+                  'Досудебка / Суд',
+                  '$legalInWorkCount',
+                  AppTheme.systemPurple,
+                  Icons.balance_rounded,
+                  key: const ValueKey('kpi_legal_in_work'),
+                  subtitle: stageBreakdown,
+                  onTap: () => _tabController.animateTo(4),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _summaryCard(
+                  context,
+                  'Судебные решения',
+                  '$courtDecisionCount',
+                  red,
+                  Icons.gavel_rounded,
+                  key: const ValueKey('kpi_court_decision'),
+                  subtitle: courtDecisionCount > 0
+                      ? 'Активные невзысканные'
+                      : 'Нет активных',
+                  onTap: () => _tabController.animateTo(5),
+                ),
+              ),
+            ]),
+          ],
+        ),
       );
     }
 
     return IosGlassCard(
       margin: EdgeInsets.symmetric(horizontal: pad, vertical: 4),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceAround,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      child: Column(
         children: [
-          _summaryItem('Всего', '${_summary['total_accounts'] ?? 0}', cs.onSurface),
-          _summaryItem('Стабильн.', '${_summary['stable_count'] ?? 0}', green),
-          _summaryItem('Нерегул.', '${_summary['irregular_count'] ?? 0}', orange),
-          _summaryItem('Злостные', '${_summary['chronic_count'] ?? 0}', red),
-          _summaryItem('Обещали', '${_summary['promised_count'] ?? 0}', accent),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: [
+              _summaryItem(
+                'Всего',
+                '${_summary['total_accounts'] ?? 0}',
+                cs.onSurface,
+              ),
+              _summaryItem(
+                'Стабильн.',
+                '${_summary['stable_count'] ?? 0}',
+                green,
+                onTap: () => _tabController.animateTo(2),
+              ),
+              _summaryItem(
+                'Нерегул.',
+                '${_summary['irregular_count'] ?? 0}',
+                orange,
+                onTap: () => _tabController.animateTo(1),
+              ),
+              _summaryItem(
+                'Злостные',
+                '${_summary['chronic_count'] ?? 0}',
+                red,
+                onTap: () => _tabController.animateTo(0),
+              ),
+              _summaryItem(
+                'Обещали',
+                '${_summary['promised_count'] ?? 0}',
+                accent,
+                onTap: () => _tabController.animateTo(3),
+              ),
+            ],
+          ),
+          Divider(height: 14, color: cs.onSurface.withAlpha(20)),
+          Row(
+            children: [
+              Expanded(
+                child: _compactLegalKpiPill(
+                  context,
+                  key: const ValueKey('kpi_legal_in_work'),
+                  icon: Icons.balance_rounded,
+                  label: 'Досудебка / Суд',
+                  value: '$legalInWorkCount',
+                  color: AppTheme.systemPurple,
+                  onTap: () => _tabController.animateTo(4),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _compactLegalKpiPill(
+                  context,
+                  key: const ValueKey('kpi_court_decision'),
+                  icon: Icons.gavel_rounded,
+                  label: 'Суд. решения',
+                  value: '$courtDecisionCount',
+                  color: red,
+                  onTap: () => _tabController.animateTo(5),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );
   }
 
-  Widget _summaryCard(BuildContext context, String label, String value,
-      Color color, IconData icon) {
+  Widget _compactLegalKpiPill(
+    BuildContext context, {
+    Key? key,
+    required IconData icon,
+    required String label,
+    required String value,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      key: key,
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: color.withAlpha(24),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: color.withAlpha(80), width: 0.8),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, size: 15, color: color),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: color,
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Text(
+              value,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w800,
+                color: color,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _summaryCard(
+    BuildContext context,
+    String label,
+    String value,
+    Color color,
+    IconData icon, {
+    Key? key,
+    String? subtitle,
+    VoidCallback? onTap,
+  }) {
     final cs = Theme.of(context).colorScheme;
     final tint = color == cs.onSurface ? AppTheme.systemIndigo : color;
     return IosGlassCard(
+      key: key,
+      onTap: onTap,
       tintColor: tint,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
       child: Row(children: [
@@ -421,6 +854,16 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                   color: color,
                 ),
               ),
+              if (subtitle != null)
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: cs.onSurface.withAlpha(125),
+                  ),
+                ),
             ],
           ),
         ),
@@ -428,16 +871,35 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
     );
   }
 
-  Widget _summaryItem(String label, String value, Color color) {
-    return Column(
+  Widget _summaryItem(
+    String label,
+    String value,
+    Color color, {
+    VoidCallback? onTap,
+  }) {
+    final content = Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(value,
-            style: TextStyle(
-                fontSize: 16, fontWeight: FontWeight.w700, color: color)),
+        Text(
+          value,
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
+            color: color,
+          ),
+        ),
         const SizedBox(height: 1),
         Text(label, style: TextStyle(fontSize: 10, color: color.withAlpha(200))),
       ],
+    );
+    if (onTap == null) return content;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        child: content,
+      ),
     );
   }
 
@@ -471,7 +933,11 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
     final accent = AppTheme.accent(context);
+    final canReadLegal = ref
+        .watch(permissionStateProvider)
+        .hasPermission(PermissionKey.legalCaseRead);
 
+    final accountId = (item['account_id'] as num?)?.toInt();
     final fio = item['fio'] ?? 'Не указано';
     final address = item['address'] ?? '';
     final debt = (item['current_debt'] as num?)?.toDouble() ?? 0;
@@ -481,6 +947,14 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
     final hasPromise = item['has_active_promise'] == true;
     final neverPaid = item['never_paid'] == true;
     final unpaidStreak = (item['unpaid_streak'] as num?)?.toInt() ?? 0;
+    final legalCase = LegalCaseSummary.tryFromDynamic(item['legal_case']);
+    final hasCourtDecision = item['has_court_decision'] == true;
+    final isActiveDecision =
+        (legalCase?.isActiveCourtDecision ?? false) ||
+        (legalCase == null && hasCourtDecision);
+    final hasVisibleLegalBadge =
+        isActiveDecision ||
+        (legalCase != null && (legalCase.isInWork || legalCase.isRecovered));
     final debtColor = debt > 0.01 ? red : green;
 
     return IosGlassCard(
@@ -491,9 +965,9 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
         children: [
           Container(
             width: 3.5,
-            height: isWide ? 46 : 42,
+            height: hasVisibleLegalBadge ? (isWide ? 60 : 54) : (isWide ? 46 : 42),
             decoration: BoxDecoration(
-              color: color,
+              color: isActiveDecision ? red : color,
               borderRadius: BorderRadius.circular(2),
             ),
           ),
@@ -520,6 +994,21 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),
+                if (hasVisibleLegalBadge) ...[
+                  const SizedBox(height: 5),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: LegalCaseStatusBadge(
+                      legalCase: legalCase,
+                      hasCourtDecisionFallback: hasCourtDecision,
+                      compact: true,
+                      showRecovered: true,
+                      onTap: canReadLegal && accountId != null
+                          ? () => _openLegalCaseSheet(item)
+                          : null,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 6),
                 Row(children: [
                   SizedBox(
@@ -592,7 +1081,27 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
               color: debtColor,
             ),
           ),
-          const SizedBox(width: 4),
+          if (canReadLegal && accountId != null) ...[
+            const SizedBox(width: 2),
+            IconButton(
+              key: ValueKey('legal_case_btn_$accountId'),
+              tooltip: 'Судебно-претензионная работа',
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              icon: Icon(
+                Icons.gavel_rounded,
+                size: 18,
+                color: isActiveDecision
+                    ? red
+                    : (legalCase?.isInWork ?? false)
+                        ? AppTheme.systemPurple
+                        : cs.onSurface.withAlpha(135),
+              ),
+              onPressed: () => _openLegalCaseSheet(item),
+            ),
+          ],
+          const SizedBox(width: 2),
           Icon(Icons.chevron_right_rounded,
               size: 18, color: cs.onSurface.withAlpha(90)),
         ],
@@ -601,10 +1110,15 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
   }
 
   void _showResidentDetails(Map<String, dynamic> item, Color color) {
-    final accountId = item['account_id'] as int?;
+    final accountId = (item['account_id'] as num?)?.toInt();
     final promises =
         (item['promises'] as List?)?.cast<Map<String, dynamic>>() ?? [];
     final debt = (item['current_debt'] as num?)?.toDouble() ?? 0;
+    final legalCase = LegalCaseSummary.tryFromDynamic(item['legal_case']);
+    final hasCourtDecision = item['has_court_decision'] == true;
+    final canReadLegal = ref
+        .read(permissionStateProvider)
+        .hasPermission(PermissionKey.legalCaseRead);
 
     showModalBottomSheet(
       context: context,
@@ -679,6 +1193,76 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                           ),
                         ),
                         const SizedBox(height: 14),
+                        if (legalCase != null || hasCourtDecision || canReadLegal) ...[
+                          IosGlassCard(
+                            onTap: canReadLegal && accountId != null
+                                ? () {
+                                    Navigator.pop(ctx);
+                                    _openLegalCaseSheet(item);
+                                  }
+                                : null,
+                            tintColor: (legalCase?.isActiveCourtDecision ??
+                                    hasCourtDecision)
+                                ? red
+                                : AppTheme.systemPurple,
+                            padding: const EdgeInsets.all(12),
+                            child: Row(
+                              children: [
+                                IosSquircleIcon(
+                                  icon: Icons.gavel_rounded,
+                                  color: (legalCase?.isActiveCourtDecision ??
+                                          hasCourtDecision)
+                                      ? red
+                                      : AppTheme.systemPurple,
+                                  size: 34,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Судебно-претензионная работа',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: cs.onSurface.withAlpha(145),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      if (legalCase != null &&
+                                          (legalCase.isActiveCourtDecision ||
+                                              legalCase.isInWork ||
+                                              legalCase.isRecovered))
+                                        LegalCaseStatusBadge(
+                                          legalCase: legalCase,
+                                          hasCourtDecisionFallback:
+                                              hasCourtDecision,
+                                          showRecovered: true,
+                                        )
+                                      else
+                                        Text(
+                                          'Не в работе',
+                                          style: TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: cs.onSurface,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                if (canReadLegal && accountId != null)
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    size: 20,
+                                    color: cs.onSurface.withAlpha(110),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                        ],
                         IosGlassCard(
                           padding: const EdgeInsets.all(14),
                           child: Column(children: [
@@ -818,6 +1402,20 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                               ]),
                             );
                           }),
+                          const SizedBox(height: 10),
+                        ],
+                        if (canReadLegal && accountId != null) ...[
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.tonalIcon(
+                              icon: const Icon(Icons.gavel_rounded, size: 18),
+                              label: const Text('Судебно-претензионная работа'),
+                              onPressed: () {
+                                Navigator.pop(ctx);
+                                _openLegalCaseSheet(item);
+                              },
+                            ),
+                          ),
                           const SizedBox(height: 10),
                         ],
                         Row(children: [

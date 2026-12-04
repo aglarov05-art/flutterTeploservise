@@ -51,6 +51,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     _EntityOption('Касса', 'cashier_operation'),
     _EntityOption('Тарифы', 'tariff'),
     _EntityOption('Объявления', 'resident_announcement'),
+    _EntityOption('Судебная работа', 'legal_case'),
   ];
 
   static const List<_EntityOption> _actionOptions = [
@@ -60,6 +61,12 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     _EntityOption('Создание', 'create'),
     _EntityOption('Обновление', 'update'),
     _EntityOption('Удаление', 'delete'),
+    _EntityOption('Смена этапа (суд)', 'stage_changed'),
+    _EntityOption('Загрузка решения суда', 'file_uploaded'),
+    _EntityOption('Взыскано (вручную)', 'recovered_manual'),
+    _EntityOption('Взыскано (авто)', 'recovered_auto_payment'),
+    _EntityOption('Возврат из взысканных', 'reopened_auto_undo'),
+    _EntityOption('Новый цикл взыскания', 'new_cycle_started'),
   ];
 
   static const List<_PeriodOption> _periodOptions = [
@@ -204,6 +211,9 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
 
   Future<void> _loadLogs({bool silent = false}) async {
     final epoch = ++_loadEpoch;
+    final savedScroll = (silent && _scrollController.hasClients)
+        ? _scrollController.offset
+        : null;
     if (!silent) {
       setState(() {
         _isLoading = true;
@@ -239,6 +249,15 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
         _isLoading = false;
         _error = null;
       });
+      if (savedScroll != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_scrollController.hasClients) {
+            _scrollController.jumpTo(
+              savedScroll.clamp(0.0, _scrollController.position.maxScrollExtent),
+            );
+          }
+        });
+      }
     } catch (e) {
       if (!mounted || epoch != _loadEpoch) return;
       if (!silent || _allLogs.isEmpty) {
@@ -576,8 +595,8 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
 
   Widget _buildLogTile(ActionLogEntry log) {
     final dateStr = DateFormat('dd.MM.yy HH:mm').format(log.timestamp.toLocal());
-    final icon = _iconForAction(log.actionType);
-    final iconColor = _colorForAction(log.actionType);
+    final icon = log.actionIcon;
+    final iconColor = log.actionColor(context);
     final onSurface = Theme.of(context).colorScheme.onSurface;
 
     return Padding(
@@ -643,8 +662,8 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
   void _showLogDetails(ActionLogEntry log) {
     final dateStr =
         DateFormat('dd.MM.yyyy HH:mm:ss').format(log.timestamp.toLocal());
-    final icon = _iconForAction(log.actionType);
-    final iconColor = _colorForAction(log.actionType);
+    final icon = log.actionIcon;
+    final iconColor = log.actionColor(context);
 
     showModalBottomSheet(
       context: context,
@@ -736,40 +755,6 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
       buf.writeln('$key: $value');
     });
     return buf.toString().trimRight();
-  }
-
-  IconData _iconForAction(String actionType) {
-    switch (actionType) {
-      case 'create':
-        return Icons.add_circle_outline;
-      case 'update':
-        return Icons.edit_outlined;
-      case 'delete':
-        return Icons.delete_outline;
-      case 'login':
-        return Icons.login;
-      case 'logout':
-        return Icons.logout;
-      default:
-        return Icons.info_outline;
-    }
-  }
-
-  Color _colorForAction(String actionType) {
-    switch (actionType) {
-      case 'create':
-        return AppTheme.green(context);
-      case 'update':
-        return AppTheme.accent(context);
-      case 'delete':
-        return AppTheme.red(context);
-      case 'login':
-        return AppTheme.green(context);
-      case 'logout':
-        return AppTheme.orange(context);
-      default:
-        return Theme.of(context).colorScheme.onSurface.withAlpha(140);
-    }
   }
 }
 

@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:path_provider/path_provider.dart';
+import '../models/legal_case_models.dart';
 import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
@@ -32,6 +33,8 @@ import '../utils/realtime_screen_mixin.dart';
 import '../widgets/gis_appeals_actions.dart';
 import '../widgets/gis_payment_docs_actions.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/legal_case_badge.dart';
+import '../widgets/legal_case_sheet.dart';
 import '../widgets/month_year_picker_dialog.dart';
 import '../widgets/resilient_ui.dart';
 import '../widgets/sync_center_sheet.dart';
@@ -192,6 +195,108 @@ String formatPaymentExportError(Object error) {
   }
 }
 
+/// Форматирует дату в русском формате `ДД.ММ.ГГГГ`.
+String formatRuDate(DateTime dt) =>
+    '${dt.day.toString().padLeft(2, '0')}.${dt.month.toString().padLeft(2, '0')}.${dt.year}';
+
+/// Парсит дату в формате `ДД.ММ.ГГГГ` (или ISO `YYYY-MM-DD`).
+DateTime? parseRuDate(String raw) {
+  final s = raw.trim();
+  if (s.isEmpty) return null;
+  final ruMatch = RegExp(r'^(\d{1,2})\.(\d{1,2})\.(\d{4})$').firstMatch(s);
+  if (ruMatch != null) {
+    final day = int.tryParse(ruMatch.group(1)!);
+    final month = int.tryParse(ruMatch.group(2)!);
+    final year = int.tryParse(ruMatch.group(3)!);
+    if (day != null &&
+        month != null &&
+        year != null &&
+        month >= 1 &&
+        month <= 12 &&
+        day >= 1 &&
+        day <= 31) {
+      final candidate = DateTime(year, month, day);
+      if (candidate.year == year &&
+          candidate.month == month &&
+          candidate.day == day) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+  return DateTime.tryParse(s);
+}
+
+/// Вычисляет срок оплаты по умолчанию для досудебного уведомления (`noticeDate + 15 дней`).
+String computeDefaultDosudebDeadline(
+  String noticeDateRu, {
+  int days = 15,
+  DateTime? fallbackNow,
+}) {
+  final base = parseRuDate(noticeDateRu) ?? (fallbackNow ?? DateTime.now());
+  return formatRuDate(base.add(Duration(days: days)));
+}
+
+/// Формирует текстовый блок банковских реквизитов организации (включая КПП и ОГРН).
+String buildOrgRequisitesExportText(Map<String, dynamic> r) {
+  final parts = <String>[];
+  final inn = sanitizeExportField(r['inn']?.toString());
+  final kpp = sanitizeExportField(r['kpp']?.toString());
+  final ogrn = sanitizeExportField(r['ogrn']?.toString());
+  final bik = sanitizeExportField(r['bik']?.toString());
+  final acc = sanitizeExportField(r['account_number']?.toString());
+  final bank = sanitizeExportField(r['bank_name']?.toString());
+  final corr = sanitizeExportField(r['corr_account']?.toString());
+  if (inn.isNotEmpty) parts.add('ИНН: $inn');
+  if (kpp.isNotEmpty) parts.add('КПП: $kpp');
+  if (ogrn.isNotEmpty) parts.add('ОГРН: $ogrn');
+  if (bik.isNotEmpty) parts.add('БИК: $bik');
+  if (acc.isNotEmpty) parts.add('Р/с: $acc');
+  if (bank.isNotEmpty) parts.add('Банк: $bank');
+  if (corr.isNotEmpty) parts.add('Корр/с: $corr');
+  return parts.join('\n');
+}
+
+/// Вычисляет динамический период задолженности (`periodFrom`, `periodTo`) для судебного приказа
+/// без каких-либо жёстко зашитых дат.
+({String periodFrom, String periodTo}) computeDefaultCourtOrderPeriod({
+  String? selectedPeriodIso,
+  List<String> availablePeriodsIso = const [],
+  DateTime? now,
+}) {
+  final current = now ?? DateTime.now();
+  final parsedPeriods = <DateTime>[];
+  for (final raw in availablePeriodsIso) {
+    final dt = DateTime.tryParse(raw.trim());
+    if (dt != null) {
+      parsedPeriods.add(DateTime(dt.year, dt.month, 1));
+    }
+  }
+  parsedPeriods.sort();
+
+  final selectedDt = selectedPeriodIso != null
+      ? DateTime.tryParse(selectedPeriodIso.trim())
+      : null;
+  final endMonth = selectedDt != null
+      ? DateTime(selectedDt.year, selectedDt.month, 1)
+      : (parsedPeriods.isNotEmpty
+          ? parsedPeriods.last
+          : DateTime(current.year, current.month, 1));
+  // Последний календарный день месяца endMonth
+  final periodToDate = DateTime(endMonth.year, endMonth.month + 1, 0);
+
+  final startMonth = parsedPeriods.isNotEmpty
+      ? parsedPeriods.first
+      : DateTime(endMonth.year - 1, endMonth.month, 1);
+  final clampedStart =
+      startMonth.isAfter(periodToDate) ? endMonth : startMonth;
+
+  return (
+    periodFrom: formatRuDate(DateTime(clampedStart.year, clampedStart.month, 1)),
+    periodTo: formatRuDate(periodToDate),
+  );
+}
+
 /// Собирает query-параметры для GET `/payment-documents/` и `/statistics`.
 ///
 /// Вынесено в чистую функцию для unit-тестов: при поиске (напр. `150а`)
@@ -206,6 +311,7 @@ Map<String, dynamic> buildPaymentDocumentsQueryParams({
   required String sortOrder,
   bool hasDebt = false,
   bool hasOverpayment = false,
+  bool hasCourtDecision = false,
   double? minDebt,
   double? maxDebt,
 }) {
@@ -227,6 +333,7 @@ Map<String, dynamic> buildPaymentDocumentsQueryParams({
   }
   if (hasDebt) params['has_debt'] = true;
   if (hasOverpayment) params['has_overpayment'] = true;
+  if (hasCourtDecision) params['has_court_decision'] = true;
   if (minDebt != null) params['min_debt'] = minDebt;
   if (maxDebt != null) params['max_debt'] = maxDebt;
   return params;
@@ -273,6 +380,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   // Фильтры долгов
   bool _hasDebt = false;
   bool _hasOverpayment = false;
+  bool _hasCourtDecision = false;
   double? _minDebt;
   double? _maxDebt;
 
@@ -367,6 +475,13 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         : double.tryParse(rawDebt?.toString() ?? '') ?? 0.0;
     if (_hasDebt && debtEnd <= 0.005) return false;
     if (_hasOverpayment && debtEnd >= -0.005) return false;
+    if (_hasCourtDecision) {
+      final lc = LegalCaseSummary.tryFromDynamic(doc['legal_case']);
+      final isActiveDecision =
+          (lc?.isActiveCourtDecision ?? false) ||
+          (lc == null && doc['has_court_decision'] == true);
+      if (!isActiveDecision) return false;
+    }
     if (_minDebt != null && debtEnd < _minDebt!) return false;
     if (_maxDebt != null && debtEnd > _maxDebt!) return false;
     final q = _searchController.text.trim().toLowerCase();
@@ -379,22 +494,91 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     return true;
   }
 
+  int? _extractLegalEventAccountId(RealtimeDomainEvent event) {
+    final ed = event.entityData;
+    final rawFromData = ed?['account_id'];
+    if (rawFromData is num) return rawFromData.toInt();
+    if (rawFromData is String) {
+      final parsed = int.tryParse(rawFromData);
+      if (parsed != null) return parsed;
+    }
+    if (event.parentType == 'account' && event.parentId != null) {
+      return event.parentId;
+    }
+    final rawId = event.entityId;
+    return rawId == null ? null : int.tryParse(rawId);
+  }
+
+  /// Применяет патч `legal_case` к загруженным карточкам ПД по `account_id` in-place.
+  void _applyLegalCasePatchToDocs(
+    int accountId,
+    Map<String, dynamic> summaryJson,
+  ) {
+    if (!mounted) return;
+    final summary = LegalCaseSummary.fromJson(summaryJson);
+    final normalized = summary.toJson();
+    final isActiveDecision = summary.isActiveCourtDecision;
+
+    final next = <Map<String, dynamic>>[];
+    var changed = false;
+    for (final doc in _documents) {
+      final docAccId = (doc['account_id'] as num?)?.toInt();
+      if (docAccId == accountId) {
+        changed = true;
+        final updated = Map<String, dynamic>.from(doc)
+          ..['legal_case'] = normalized
+          ..['has_court_decision'] = isActiveDecision;
+        if (!_hasCourtDecision || isActiveDecision) {
+          next.add(updated);
+        }
+      } else {
+        next.add(doc);
+      }
+    }
+
+    if (!changed) return;
+    final delta = next.length - _documents.length;
+    setState(() {
+      _documents = next;
+      _totalCount = (_totalCount + delta).clamp(0, 1 << 30);
+    });
+  }
+
+  Future<void> _openLegalCaseSheetForDoc(Map<String, dynamic> doc) async {
+    final accId = (doc['account_id'] as num?)?.toInt();
+    if (accId == null) return;
+    final updated = await showLegalCaseSheet(
+      context,
+      accountId: accId,
+      accountNumber: doc['account_number']?.toString(),
+      fio: doc['fio']?.toString(),
+      address: (doc['address'] ?? doc['location_name'])?.toString(),
+      initialSummary: LegalCaseSummary.tryFromDynamic(doc['legal_case']),
+    );
+    if (!mounted || updated == null) return;
+    _applyLegalCasePatchToDocs(accId, updated.summary.toJson());
+  }
+
   bool _tryPatchDocumentsInPlace(List<RealtimeDomainEvent> events) {
     if (events.isEmpty || events.any((e) => e.isBulkReload)) return false;
     final hasOtherTypes = events.any((e) =>
         e.entityType != 'payment_document' &&
         e.entityType != 'cashier_operation' &&
-        e.entityType != 'cashier_shift');
+        e.entityType != 'cashier_shift' &&
+        e.entityType != 'legal_case');
     if (hasOtherTypes) return false;
 
     final pdEvents =
         events.where((e) => e.entityType == 'payment_document').toList();
+    final legalEvents =
+        events.where((e) => e.entityType == 'legal_case').toList();
+
     // Только смена кассира — список строк ПД не менялся, обновляем только статистику.
     if (pdEvents.isEmpty &&
+        legalEvents.isEmpty &&
         events.every((e) => e.entityType == 'cashier_shift')) {
       return true;
     }
-    if (pdEvents.isEmpty) return false;
 
     final patchedDocIds = <int>{};
     for (final e in pdEvents) {
@@ -408,7 +592,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         (e.parentId == null || !patchedDocIds.contains(e.parentId)));
     if (uncoveredCashierOp) return false;
 
-    var current = _documents;
+    var current = List<Map<String, dynamic>>.from(_documents);
     for (final ev in pdEvents) {
       final patched = RealtimeListPatcher.applyMaps(
         current,
@@ -418,6 +602,39 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       if (patched == null) return false;
       current = patched;
     }
+
+    for (final ev in legalEvents) {
+      final ed = ev.entityData;
+      if (ed == null) return false;
+      final accId = _extractLegalEventAccountId(ev);
+      if (accId == null) return false;
+      final summary = LegalCaseSummary.fromJson(ed);
+      final normalized = summary.toJson();
+      final isActiveDecision = summary.isActiveCourtDecision;
+
+      var matchedAny = false;
+      final next = <Map<String, dynamic>>[];
+      for (final doc in current) {
+        if ((doc['account_id'] as num?)?.toInt() == accId) {
+          matchedAny = true;
+          final updated = Map<String, dynamic>.from(doc)
+            ..['legal_case'] = normalized
+            ..['has_court_decision'] = isActiveDecision;
+          if (_matchesDocFilters(updated)) {
+            next.add(updated);
+          }
+        } else {
+          next.add(doc);
+        }
+      }
+      // Если активен фильтр «Судебное решение» и у ЛС появилось решение, но строки
+      // не было на экране — делаем silent reload, чтобы подгрузить этот ЛС.
+      if (!matchedAny && _hasCourtDecision && isActiveDecision) {
+        return false;
+      }
+      current = next;
+    }
+
     final delta = current.length - _documents.length;
     setState(() {
       _documents = current;
@@ -480,6 +697,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         'extra_service_subscriber',
         'gis_pd_penalty',
         'gis_pd_debt',
+        'legal_case',
       },
       window: const Duration(milliseconds: 150),
       onEvents: (events) {
@@ -524,6 +742,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         sortOrder: _sortOrder,
         hasDebt: _hasDebt,
         hasOverpayment: _hasOverpayment,
+        hasCourtDecision: _hasCourtDecision,
         minDebt: _minDebt,
         maxDebt: _maxDebt,
       );
@@ -734,6 +953,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
           contentType: response.headers.value(Headers.contentTypeHeader),
           contentDisposition: response.headers.value('content-disposition'),
         );
+        final limitWarning =
+            response.headers.value('x-court-order-limit-warning');
         final defaultName = '${namePrefix}_$stamp.$actualExt';
         await FileExportHelper.exportBytes(
           bytes: Uint8List.fromList(response.data ?? const <int>[]),
@@ -742,11 +963,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
           subject: defaultName,
         );
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('✅ Скачано: $defaultName'),
-              duration: const Duration(seconds: 5),
-            ),
+          _showExportCompletionNotices(
+            successText: '✅ Скачано: $defaultName',
+            isCourtOrder: isCourtOrder,
+            limitWarningHeader: limitWarning,
+            markedPretrialSent: extraParams['mark_pretrial_sent'] == 'true',
           );
         }
         return;
@@ -807,6 +1028,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         contentType: response.headers.value(Headers.contentTypeHeader),
         contentDisposition: response.headers.value('content-disposition'),
       );
+      final limitWarning =
+          response.headers.value('x-court-order-limit-warning');
       final defaultName = '${namePrefix}_$stamp.$actualExt';
 
       // iOS/Android: переименовываем temp-файл с правильным расширением и шарим
@@ -828,6 +1051,14 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             sharePositionOrigin: shareOrigin,
           ),
         );
+        if (mounted) {
+          _showExportCompletionNotices(
+            successText: null,
+            isCourtOrder: isCourtOrder,
+            limitWarningHeader: limitWarning,
+            markedPretrialSent: extraParams['mark_pretrial_sent'] == 'true',
+          );
+        }
         return;
       }
 
@@ -851,12 +1082,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       await tempDownloadFile.copy(filePath);
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('✅ Сохранено: $filePath'),
-            duration: const Duration(seconds: 5),
-            action: SnackBarAction(label: 'OK', onPressed: () {}),
-          ),
+        _showExportCompletionNotices(
+          successText: '✅ Сохранено: $filePath',
+          isCourtOrder: isCourtOrder,
+          limitWarningHeader: limitWarning,
+          markedPretrialSent: extraParams['mark_pretrial_sent'] == 'true',
         );
       }
     } catch (e) {
@@ -897,6 +1127,49 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   /// Текст ошибки экспорта (делегирует чистой [formatPaymentExportError]).
   String _exportErrorText(Object error) => formatPaymentExportError(error);
 
+  void _showExportCompletionNotices({
+    required String? successText,
+    required bool isCourtOrder,
+    required String? limitWarningHeader,
+    required bool markedPretrialSent,
+  }) {
+    final messenger = ScaffoldMessenger.of(context);
+    final hasLimitWarning = isCourtOrder &&
+        limitWarningHeader != null &&
+        limitWarningHeader.trim().isNotEmpty;
+
+    if (hasLimitWarning) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            '${successText != null ? '$successText\n' : ''}'
+            '⚠️ Внимание: сумма требований по части ЛС превышает 500 000 ₽ '
+            '(предел приказного производства по ч. 1 ст. 121 ГПК РФ — требуется исковое заявление).',
+          ),
+          backgroundColor: AppTheme.orange(context),
+          duration: const Duration(seconds: 9),
+          action: SnackBarAction(
+            label: 'OK',
+            textColor: Colors.white,
+            onPressed: () {},
+          ),
+        ),
+      );
+    } else if (successText != null) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(successText),
+          duration: const Duration(seconds: 5),
+          action: SnackBarAction(label: 'OK', onPressed: () {}),
+        ),
+      );
+    }
+
+    if (markedPretrialSent) {
+      unawaited(_loadDocuments(preserveScroll: true));
+    }
+  }
+
   Future<Map<String, String>?> _showDosudebSettings(String format) async {
     // Загружаем ВСЕ реквизиты организаций
     List<Map<String, dynamic>> allRequisites = [];
@@ -926,10 +1199,12 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
               'org_name': m['name'] ?? '',
               'director_name': m['director'] ?? '',
               'director_title': 'Генеральный директор',
-              'city': 'г. Махачкала',
+              'city': m['city'] ?? '',
               'bik': '',
               'account_number': '',
-              'inn': '',
+              'inn': m['inn'] ?? '',
+              'kpp': m['kpp'] ?? '',
+              'ogrn': m['ogrn'] ?? '',
               'bank_name': '',
               'corr_account': '',
               'is_default': 0,
@@ -951,55 +1226,45 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       defaults = allRequisites.first;
     }
 
-    final deadlineCtrl = TextEditingController(text: '20.10.2026');
+    final todayRu = formatRuDate(DateTime.now());
+    final noticeDateCtrl = TextEditingController(text: todayRu);
+    final deadlineCtrl = TextEditingController(
+      text: computeDefaultDosudebDeadline(todayRu),
+    );
+    bool deadlineManuallyEdited = false;
+
     final orgNameCtrl = TextEditingController(
-      text: sanitizeExportField(defaults['org_name'] as String?).isNotEmpty
-          ? sanitizeExportField(defaults['org_name'] as String?)
-          : 'ООО УК "СТАНДАРТ СЕРВИС"',
+      text: sanitizeExportField(defaults['org_name']?.toString()),
     );
     final directorTitleCtrl = TextEditingController(
-      text: sanitizeExportField(defaults['director_title'] as String?).isNotEmpty
-          ? sanitizeExportField(defaults['director_title'] as String?)
+      text: sanitizeExportField(defaults['director_title']?.toString()).isNotEmpty
+          ? sanitizeExportField(defaults['director_title']?.toString())
           : 'Генеральный директор',
     );
     final directorNameCtrl = TextEditingController(
-      text: sanitizeExportField(defaults['director_name'] as String?).isNotEmpty
-          ? sanitizeExportField(defaults['director_name'] as String?)
-          : 'Агларов Ш.Р.',
+      text: sanitizeExportField(defaults['director_name']?.toString()),
     );
     final cityCtrl = TextEditingController(
-      text: sanitizeExportField(defaults['city'] as String?).isNotEmpty
-          ? sanitizeExportField(defaults['city'] as String?)
-          : 'г. Махачкала',
+      text: sanitizeExportField(defaults['city']?.toString()),
     );
 
-    String buildRequisitesText(Map<String, dynamic> r) {
-      final parts = <String>[];
-      final bik = sanitizeExportField(r['bik'] as String?);
-      final acc = sanitizeExportField(r['account_number'] as String?);
-      final inn = sanitizeExportField(r['inn'] as String?);
-      final bank = sanitizeExportField(r['bank_name'] as String?);
-      final corr = sanitizeExportField(r['corr_account'] as String?);
-      if (bik.isNotEmpty) parts.add('БИК: $bik');
-      if (acc.isNotEmpty) parts.add('Р/с: $acc');
-      if (inn.isNotEmpty) parts.add('ИНН: $inn');
-      if (bank.isNotEmpty) parts.add('Банк: $bank');
-      if (corr.isNotEmpty) parts.add('Корр/с: $corr');
-      return parts.join('\n');
-    }
-
-    final requisitesCtrl = TextEditingController(text: buildRequisitesText(defaults));
-    final noticeDateCtrl = TextEditingController(
-      text: '${DateTime.now().day.toString().padLeft(2, '0')}.${DateTime.now().month.toString().padLeft(2, '0')}.${DateTime.now().year}',
+    final requisitesCtrl = TextEditingController(
+      text: buildOrgRequisitesExportText(defaults),
     );
 
     String? selectedReqId = defaults['id']?.toString();
 
     final isPersonal = format == 'dosudebnoye';
     final title = isPersonal ? 'Досудебное (личное)' : 'Досудебное (общее)';
+    final canUpdateLegal = ref
+        .read(permissionStateProvider)
+        .hasPermission(PermissionKey.legalCaseUpdate);
 
     bool excludePromises = true;
     bool excludePayers = true;
+    bool excludeCourtDecisions = false;
+    bool maskFio = false;
+    bool markPretrialSent = false;
     final excludeFioCtrl = TextEditingController();
 
     // Выше были запросы реквизитов — экран мог закрыться за это время.
@@ -1033,10 +1298,12 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                                 final nc = TextEditingController(text: existing?['org_name'] ?? '');
                                 final dtc = TextEditingController(text: existing?['director_title'] ?? 'Генеральный директор');
                                 final dnc = TextEditingController(text: existing?['director_name'] ?? '');
-                                final cc = TextEditingController(text: existing?['city'] ?? 'г. Махачкала');
+                                final cc = TextEditingController(text: existing?['city'] ?? '');
                                 final bikc = TextEditingController(text: existing?['bik'] ?? '');
                                 final acc = TextEditingController(text: existing?['account_number'] ?? '');
                                 final innc = TextEditingController(text: existing?['inn'] ?? '');
+                                final kppc = TextEditingController(text: existing?['kpp'] ?? '');
+                                final ogrnc = TextEditingController(text: existing?['ogrn'] ?? '');
                                 final bnc = TextEditingController(text: existing?['bank_name'] ?? '');
                                 final corc = TextEditingController(text: existing?['corr_account'] ?? '');
 
@@ -1059,6 +1326,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                                           const Text('Реквизиты', style: TextStyle(fontWeight: FontWeight.w700)),
                                           const SizedBox(height: 8),
                                           TextField(controller: innc, decoration: const InputDecoration(labelText: 'ИНН')),
+                                          const SizedBox(height: 8),
+                                          TextField(controller: kppc, decoration: const InputDecoration(labelText: 'КПП')),
+                                          const SizedBox(height: 8),
+                                          TextField(controller: ogrnc, decoration: const InputDecoration(labelText: 'ОГРН')),
                                           const SizedBox(height: 8),
                                           TextField(controller: bikc, decoration: const InputDecoration(labelText: 'БИК')),
                                           const SizedBox(height: 8),
@@ -1083,6 +1354,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                                             'bik': bikc.text.trim(),
                                             'account_number': acc.text.trim(),
                                             'inn': innc.text.trim(),
+                                            'kpp': kppc.text.trim(),
+                                            'ogrn': ogrnc.text.trim(),
                                             'bank_name': bnc.text.trim(),
                                             'corr_account': corc.text.trim(),
                                           };
@@ -1176,11 +1449,12 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                       if (selected != null) {
                         setDialogState(() {
                           selectedReqId = selected['id']?.toString();
-                          orgNameCtrl.text = selected['org_name'] ?? '';
-                          directorTitleCtrl.text = selected['director_title'] ?? 'Генеральный директор';
-                          directorNameCtrl.text = selected['director_name'] ?? '';
-                          cityCtrl.text = selected['city'] ?? 'г. Махачкала';
-                          requisitesCtrl.text = buildRequisitesText(selected);
+                          orgNameCtrl.text = sanitizeExportField(selected['org_name']?.toString());
+                          final dirTitle = sanitizeExportField(selected['director_title']?.toString());
+                          directorTitleCtrl.text = dirTitle.isNotEmpty ? dirTitle : 'Генеральный директор';
+                          directorNameCtrl.text = sanitizeExportField(selected['director_name']?.toString());
+                          cityCtrl.text = sanitizeExportField(selected['city']?.toString());
+                          requisitesCtrl.text = buildOrgRequisitesExportText(selected);
                         });
                       }
                     },
@@ -1204,17 +1478,35 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                 ],
                 TextField(
                   controller: noticeDateCtrl,
-                  decoration: const InputDecoration(labelText: 'Дата составления', prefixIcon: Icon(Icons.calendar_today_rounded)),
+                  onChanged: (val) {
+                    if (!deadlineManuallyEdited && parseRuDate(val) != null) {
+                      deadlineCtrl.text = computeDefaultDosudebDeadline(val);
+                    }
+                  },
+                  decoration: const InputDecoration(
+                    labelText: 'Дата составления',
+                    hintText: 'дд.мм.гггг',
+                    prefixIcon: Icon(Icons.calendar_today_rounded),
+                  ),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: deadlineCtrl,
-                  decoration: const InputDecoration(labelText: 'Срок оплаты (до)', prefixIcon: Icon(Icons.timer_rounded)),
+                  onChanged: (_) => deadlineManuallyEdited = true,
+                  decoration: const InputDecoration(
+                    labelText: 'Срок оплаты (до)',
+                    hintText: 'Авто: дата составления + 15 дней',
+                    prefixIcon: Icon(Icons.timer_rounded),
+                  ),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: orgNameCtrl,
-                  decoration: const InputDecoration(labelText: 'Название организации', prefixIcon: Icon(Icons.business_rounded)),
+                  decoration: const InputDecoration(
+                    labelText: 'Название организации',
+                    hintText: 'Подставляется из реквизитов организации',
+                    prefixIcon: Icon(Icons.business_rounded),
+                  ),
                 ),
                 const SizedBox(height: 10),
                 TextField(
@@ -1224,19 +1516,31 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                 const SizedBox(height: 10),
                 TextField(
                   controller: directorNameCtrl,
-                  decoration: const InputDecoration(labelText: 'ФИО руководителя', prefixIcon: Icon(Icons.person_rounded)),
+                  decoration: const InputDecoration(
+                    labelText: 'ФИО руководителя',
+                    hintText: 'Фамилия И.О.',
+                    prefixIcon: Icon(Icons.person_rounded),
+                  ),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: cityCtrl,
-                  decoration: const InputDecoration(labelText: 'Город', prefixIcon: Icon(Icons.location_city_rounded)),
+                  decoration: const InputDecoration(
+                    labelText: 'Город',
+                    hintText: 'Напр.: г. Махачкала',
+                    prefixIcon: Icon(Icons.location_city_rounded),
+                  ),
                 ),
                 if (isPersonal) ...[
                   const SizedBox(height: 10),
                   TextField(
                     controller: requisitesCtrl,
-                    maxLines: 3,
-                    decoration: const InputDecoration(labelText: 'Реквизиты для оплаты', prefixIcon: Icon(Icons.account_balance_rounded), alignLabelWithHint: true),
+                    maxLines: 4,
+                    decoration: const InputDecoration(
+                      labelText: 'Реквизиты для оплаты (ИНН, КПП, ОГРН, БИК, Р/с)',
+                      prefixIcon: Icon(Icons.account_balance_rounded),
+                      alignLabelWithHint: true,
+                    ),
                   ),
                 ],
                 // Фильтры исключений — внизу
@@ -1246,7 +1550,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('Защита от ошибок', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                      const Text('Параметры и защита от ошибок', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
                       const SizedBox(height: 4),
                       SwitchListTile.adaptive(
                         value: excludePromises,
@@ -1264,12 +1568,47 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                         subtitle: const Text('Кто ежемесячно платит', style: TextStyle(fontSize: 11.5)),
                         onChanged: (v) => setDialogState(() => excludePayers = v),
                       ),
+                      SwitchListTile.adaptive(
+                        key: const ValueKey('dosudeb_exclude_court_decisions'),
+                        value: excludeCourtDecisions,
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Исключить с активным судебным решением', style: TextStyle(fontSize: 13)),
+                        subtitle: const Text('Не включать ЛС со статусом «Есть судебное решение»', style: TextStyle(fontSize: 11.5)),
+                        onChanged: (v) => setDialogState(() => excludeCourtDecisions = v),
+                      ),
+                      if (!isPersonal)
+                        SwitchListTile.adaptive(
+                          key: const ValueKey('dosudeb_mask_fio'),
+                          value: maskFio,
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Скрыть ФИО (152-ФЗ)', style: TextStyle(fontSize: 13)),
+                          subtitle: const Text('Для размещения списка в общедоступных местах', style: TextStyle(fontSize: 11.5)),
+                          onChanged: (v) => setDialogState(() => maskFio = v),
+                        ),
+                      if (isPersonal && canUpdateLegal)
+                        SwitchListTile.adaptive(
+                          key: const ValueKey('dosudeb_mark_pretrial_sent'),
+                          value: markPretrialSent,
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text(
+                            'Отметить этап «Отправлено досудебное уведомление» у выгруженных ЛС',
+                            style: TextStyle(fontSize: 13),
+                          ),
+                          subtitle: const Text(
+                            'Автоматически переведёт ЛС на Этап 1 воронки взыскания',
+                            style: TextStyle(fontSize: 11.5),
+                          ),
+                          onChanged: (v) => setDialogState(() => markPretrialSent = v),
+                        ),
                       const SizedBox(height: 8),
                       TextField(
                         controller: excludeFioCtrl,
                         decoration: const InputDecoration(
                           labelText: 'Исключить по ФИО',
-                          hintText: 'Амирбеков Г Г, Иванов',
+                          hintText: 'Иванов И.И., Петров',
                           prefixIcon: Icon(Icons.person_off_rounded),
                           helperText: 'Через запятую. Частичное совпадение.',
                           helperMaxLines: 2,
@@ -1299,6 +1638,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                     'requisites': sanitizeExportField(requisitesCtrl.text, keepNewlines: true),
                   'exclude_promises': excludePromises.toString(),
                   'exclude_payers': excludePayers.toString(),
+                  'exclude_court_decisions': excludeCourtDecisions.toString(),
+                  if (!isPersonal) 'mask_fio': maskFio.toString(),
+                  if (isPersonal && canUpdateLegal)
+                    'mark_pretrial_sent': markPretrialSent.toString(),
                   if (cleanExcludeFio.isNotEmpty)
                     'exclude_fio': cleanExcludeFio,
                 });
@@ -1328,63 +1671,75 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     }
     if (defaults.isEmpty && allRequisites.isNotEmpty) defaults = allRequisites.first;
 
+    final defaultPeriod = computeDefaultCourtOrderPeriod(
+      selectedPeriodIso: _selectedPeriod,
+      availablePeriodsIso: _periods,
+    );
+
     final orgNameCtrl = TextEditingController(
-      text: sanitizeExportField(defaults['org_name'] as String?).isNotEmpty
-          ? sanitizeExportField(defaults['org_name'] as String?)
-          : 'ООО УК «Стандарт-Сервис»',
+      text: sanitizeExportField(defaults['org_name']?.toString()),
     );
     final directorTitleCtrl = TextEditingController(
-      text: sanitizeExportField(defaults['director_title'] as String?).isNotEmpty
-          ? sanitizeExportField(defaults['director_title'] as String?)
+      text: sanitizeExportField(defaults['director_title']?.toString()).isNotEmpty
+          ? sanitizeExportField(defaults['director_title']?.toString())
           : 'Генеральный директор',
     );
     final directorNameCtrl = TextEditingController(
-      text: sanitizeExportField(defaults['director_name'] as String?).isNotEmpty
-          ? sanitizeExportField(defaults['director_name'] as String?)
-          : 'Агларов Ш.Р.',
+      text: sanitizeExportField(defaults['director_name']?.toString()),
     );
     final cityCtrl = TextEditingController(
-      text: sanitizeExportField(defaults['city'] as String?).isNotEmpty
-          ? sanitizeExportField(defaults['city'] as String?)
-          : 'г. Махачкала',
+      text: sanitizeExportField(defaults['city']?.toString()),
     );
-    final orgAddressCtrl = TextEditingController(text: sanitizeExportField(defaults['address'] as String?));
-    final orgInnCtrl = TextEditingController(text: sanitizeExportField(defaults['inn'] as String?));
-    final orgOgrnCtrl = TextEditingController(text: sanitizeExportField(defaults['ogrn'] as String?));
-    final bankNameCtrl = TextEditingController(text: sanitizeExportField(defaults['bank_name'] as String?));
-    final bikCtrl = TextEditingController(text: sanitizeExportField(defaults['bik'] as String?));
-    final bankAccountCtrl = TextEditingController(text: sanitizeExportField(defaults['account_number'] as String?));
-    final corrAccountCtrl = TextEditingController(text: sanitizeExportField(defaults['corr_account'] as String?));
-    final courtNameCtrl = TextEditingController(text: 'судебного участка №11');
-    final courtAddressCtrl = TextEditingController(text: 'г. Махачкала');
-    final contractDateCtrl = TextEditingController(text: '23.07.2022');
+    final orgAddressCtrl = TextEditingController(text: sanitizeExportField(defaults['address']?.toString()));
+    final orgInnCtrl = TextEditingController(text: sanitizeExportField(defaults['inn']?.toString()));
+    final orgOgrnCtrl = TextEditingController(text: sanitizeExportField(defaults['ogrn']?.toString()));
+    final bankNameCtrl = TextEditingController(text: sanitizeExportField(defaults['bank_name']?.toString()));
+    final bikCtrl = TextEditingController(text: sanitizeExportField(defaults['bik']?.toString()));
+    final bankAccountCtrl = TextEditingController(text: sanitizeExportField(defaults['account_number']?.toString()));
+    final corrAccountCtrl = TextEditingController(text: sanitizeExportField(defaults['corr_account']?.toString()));
+    final courtNameCtrl = TextEditingController();
+    final courtAddressCtrl = TextEditingController(
+      text: sanitizeExportField(defaults['city']?.toString()),
+    );
+    final contractDateCtrl = TextEditingController();
     final tariffCtrl = TextEditingController(text: '12.00');
-    final periodFromCtrl = TextEditingController(text: '23.07.2022');
-    final periodToCtrl = TextEditingController(text: '30.04.2026');
-    final representativeCtrl = TextEditingController(text: 'Амирбеков М.Г.');
+    final periodFromCtrl = TextEditingController(text: defaultPeriod.periodFrom);
+    final periodToCtrl = TextEditingController(text: defaultPeriod.periodTo);
+    final representativeCtrl = TextEditingController();
 
     int? selectedReqId = defaults.isNotEmpty ? (defaults['id'] as int?) : null;
     String outputFormat = 'zip';
     bool excludePromises = true;
     bool excludePayers = true;
+    bool excludeCourtDecisions = false;
     final excludeFioCtrl = TextEditingController();
 
     // ── Настройки расчёта пени ──
-    // Значения по умолчанию совпадают с эталонным калькулятором
-    // https://etr-torgi.ru/calc/penya300/ : 1/300, ставка по периодам её
-    // действия. Специфика ЖКУ (1/130 с 91-го дня, 30 льготных дней,
-    // мораторий) включается галочками — чтобы расчёт можно было сверить
-    // с калькулятором один-в-один.
+    // По умолчанию включён пресет ЖКУ по ч. 14 ст. 155 ЖК РФ:
+    // 30 льготных дней, 1/300 -> 1/130 с 91-го дня, кап ставки ЦБ 9,5% (ПП РФ № 474/329)
+    // и помесячный FIFO-расчёт пеней по неоплаченным периодам ПД.
+    bool useJkuPreset = true;
     String penaltyFraction = '1/300';
     String penaltyRateMode = 'PDS';
-    bool penaltyJkuProgressive = false;
-    bool penaltyGrace = false;
+    bool penaltyJkuProgressive = true;
+    bool penaltyGrace = true;
+    bool penaltyCap95 = true;
+    bool useMonthlyJkuPenalties = true;
     bool penaltyMoratorium = false;
     bool partialAuto = true;
     final penaltyRateDateCtrl = TextEditingController();
     final penaltyStartCtrl = TextEditingController();
     final partialDateCtrl = TextEditingController();
     final partialAmountCtrl = TextEditingController();
+
+    void syncPresetFlag() {
+      useJkuPreset = penaltyFraction == '1/300' &&
+          penaltyRateMode == 'PDS' &&
+          penaltyGrace &&
+          penaltyJkuProgressive &&
+          penaltyCap95 &&
+          useMonthlyJkuPenalties;
+    }
 
     void fillFromRequisites(Map<String, dynamic> r, void Function(void Function()) setState) {
       orgNameCtrl.text = sanitizeExportField(r['org_name'] as String?);
@@ -1489,34 +1844,97 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                   const SizedBox(height: 16),
                   const Text('Суд', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
                   const SizedBox(height: 8),
-                  TextField(controller: courtNameCtrl, decoration: const InputDecoration(labelText: 'Судебный участок', isDense: true)),
+                  TextField(
+                    controller: courtNameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Судебный участок',
+                      hintText: 'Напр.: судебного участка № ...',
+                      isDense: true,
+                    ),
+                  ),
                   const SizedBox(height: 8),
-                  TextField(controller: courtAddressCtrl, decoration: const InputDecoration(labelText: 'Адрес суда', isDense: true)),
+                  TextField(
+                    controller: courtAddressCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Адрес суда',
+                      hintText: 'Город, улица, дом суда',
+                      isDense: true,
+                    ),
+                  ),
 
                   const SizedBox(height: 16),
                   const Text('Параметры расчёта', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
                   const SizedBox(height: 8),
                   Row(children: [
-                    Expanded(child: TextField(controller: contractDateCtrl, decoration: const InputDecoration(labelText: 'Дата договора', isDense: true))),
+                    Expanded(
+                      child: TextField(
+                        controller: contractDateCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Дата договора',
+                          hintText: 'дд.мм.гггг (опционально)',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
                     const SizedBox(width: 8),
                     Expanded(child: TextField(controller: tariffCtrl, decoration: const InputDecoration(labelText: 'Тариф ₽/м²', isDense: true), keyboardType: TextInputType.number)),
                   ]),
                   const SizedBox(height: 8),
                   Row(children: [
-                    Expanded(child: TextField(controller: periodFromCtrl, decoration: const InputDecoration(labelText: 'Период с', isDense: true))),
+                    Expanded(child: TextField(controller: periodFromCtrl, decoration: const InputDecoration(labelText: 'Период с', hintText: 'дд.мм.гггг', isDense: true))),
                     const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: periodToCtrl, decoration: const InputDecoration(labelText: 'Период по', isDense: true))),
+                    Expanded(child: TextField(controller: periodToCtrl, decoration: const InputDecoration(labelText: 'Период по', hintText: 'дд.мм.гггг', isDense: true))),
                   ]),
                   const SizedBox(height: 8),
                   Row(children: [
-                    Expanded(child: TextField(controller: representativeCtrl, decoration: const InputDecoration(labelText: 'Представитель', isDense: true))),
+                    Expanded(
+                      child: TextField(
+                        controller: representativeCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Представитель (опц.)',
+                          hintText: 'Пусто — подпись руководителя',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
                     const SizedBox(width: 8),
                     Expanded(child: TextField(controller: cityCtrl, decoration: const InputDecoration(labelText: 'Город', isDense: true))),
                   ]),
 
                   const SizedBox(height: 16),
                   const Text('Расчёт пени', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 6),
+                  SwitchListTile.adaptive(
+                    key: const ValueKey('court_order_jku_preset_switch'),
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'По ст. 155 ч. 14 ЖК РФ (льгота 30 дн., 1/300 → 1/130, кап ставки ЦБ 9,5%, помесячный расчёт)',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: const Text(
+                      'Рекомендуемый режим ЖКУ; выключите для ручной/эталонной настройки',
+                      style: TextStyle(fontSize: 11.5),
+                    ),
+                    value: useJkuPreset,
+                    onChanged: (v) => setDialogState(() {
+                      useJkuPreset = v;
+                      if (v) {
+                        penaltyFraction = '1/300';
+                        penaltyRateMode = 'PDS';
+                        penaltyGrace = true;
+                        penaltyJkuProgressive = true;
+                        penaltyCap95 = true;
+                        useMonthlyJkuPenalties = true;
+                      } else {
+                        penaltyGrace = false;
+                        penaltyJkuProgressive = false;
+                        penaltyCap95 = false;
+                        useMonthlyJkuPenalties = false;
+                      }
+                    }),
+                  ),
+                  const SizedBox(height: 6),
                   Row(children: [
                     Expanded(
                       child: DropdownButtonFormField<String>(
@@ -1530,7 +1948,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                           DropdownMenuItem(value: '1/130', child: Text('1/130')),
                           DropdownMenuItem(value: '1/150', child: Text('1/150')),
                         ],
-                        onChanged: (v) => setDialogState(() => penaltyFraction = v ?? '1/300'),
+                        onChanged: (v) => setDialogState(() {
+                          penaltyFraction = v ?? '1/300';
+                          syncPresetFlag();
+                        }),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -1560,7 +1981,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                       DropdownMenuItem(value: 'DPIS', child: Text('на день подачи иска в суд (сегодня)')),
                       DropdownMenuItem(value: 'UD', child: Text('на указанную дату')),
                     ],
-                    onChanged: (v) => setDialogState(() => penaltyRateMode = v ?? 'PDS'),
+                    onChanged: (v) => setDialogState(() {
+                      penaltyRateMode = v ?? 'PDS';
+                      syncPresetFlag();
+                    }),
                   ),
                   if (penaltyRateMode == 'UD') ...[
                     const SizedBox(height: 8),
@@ -1574,17 +1998,45 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                   ],
                   SwitchListTile.adaptive(
                     dense: true, contentPadding: EdgeInsets.zero,
-                    title: const Text('С 91-го дня считать по 1/130 (п.14 ст.155 ЖК РФ)',
+                    title: const Text('С 91-го дня считать по 1/130 (ч. 14 ст. 155 ЖК РФ)',
                         style: TextStyle(fontSize: 13)),
                     value: penaltyJkuProgressive,
-                    onChanged: (v) => setDialogState(() => penaltyJkuProgressive = v),
+                    onChanged: (v) => setDialogState(() {
+                      penaltyJkuProgressive = v;
+                      syncPresetFlag();
+                    }),
                   ),
                   SwitchListTile.adaptive(
                     dense: true, contentPadding: EdgeInsets.zero,
-                    title: const Text('Первые 30 дней без пени (п.14 ст.155 ЖК РФ)',
+                    title: const Text('Первые 30 дней без пени (ч. 14 ст. 155 ЖК РФ)',
                         style: TextStyle(fontSize: 13)),
                     value: penaltyGrace,
-                    onChanged: (v) => setDialogState(() => penaltyGrace = v),
+                    onChanged: (v) => setDialogState(() {
+                      penaltyGrace = v;
+                      syncPresetFlag();
+                    }),
+                  ),
+                  SwitchListTile.adaptive(
+                    key: const ValueKey('court_order_cap_95_switch'),
+                    dense: true, contentPadding: EdgeInsets.zero,
+                    title: const Text('Ограничить ставку ЦБ до 9,5% (ПП РФ № 474 / № 329)',
+                        style: TextStyle(fontSize: 13)),
+                    value: penaltyCap95,
+                    onChanged: (v) => setDialogState(() {
+                      penaltyCap95 = v;
+                      syncPresetFlag();
+                    }),
+                  ),
+                  SwitchListTile.adaptive(
+                    key: const ValueKey('court_order_monthly_jku_switch'),
+                    dense: true, contentPadding: EdgeInsets.zero,
+                    title: const Text('Помесячный FIFO-расчёт пеней ЖКУ (с 11-го числа след. мес.)',
+                        style: TextStyle(fontSize: 13)),
+                    value: useMonthlyJkuPenalties,
+                    onChanged: (v) => setDialogState(() {
+                      useMonthlyJkuPenalties = v;
+                      syncPresetFlag();
+                    }),
                   ),
                   SwitchListTile.adaptive(
                     dense: true, contentPadding: EdgeInsets.zero,
@@ -1656,6 +2108,13 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                     value: excludePayers,
                     onChanged: (v) => setDialogState(() => excludePayers = v),
                   ),
+                  SwitchListTile.adaptive(
+                    key: const ValueKey('court_order_exclude_court_decisions'),
+                    dense: true, contentPadding: EdgeInsets.zero,
+                    title: const Text('Исключить с активным судебным решением', style: TextStyle(fontSize: 13)),
+                    value: excludeCourtDecisions,
+                    onChanged: (v) => setDialogState(() => excludeCourtDecisions = v),
+                  ),
                   const SizedBox(height: 6),
                   TextField(
                     controller: excludeFioCtrl,
@@ -1704,6 +2163,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                   'output_format': outputFormat,
                   'exclude_promises': excludePromises.toString(),
                   'exclude_payers': excludePayers.toString(),
+                  'exclude_court_decisions': excludeCourtDecisions.toString(),
                   if (cleanExcludeFio.isNotEmpty)
                     'exclude_fio': cleanExcludeFio,
                   // Настройки расчёта пени
@@ -1715,6 +2175,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                     'penalty_start': cleanPenaltyStart,
                   'penalty_grace_days': penaltyGrace ? '30' : '0',
                   'penalty_jku_progressive': penaltyJkuProgressive.toString(),
+                  'penalty_cap_9_5': penaltyCap95.toString(),
+                  'use_monthly_jku_penalties': useMonthlyJkuPenalties.toString(),
                   'penalty_moratorium': penaltyMoratorium.toString(),
                   'partial_payment_auto': partialAuto.toString(),
                   if (!partialAuto && cleanPartialDate.isNotEmpty)
@@ -2011,6 +2473,15 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             selected: _hasOverpayment,
             onSelected: (v) { setState(() { _hasOverpayment = v; _hasDebt = false; }); _loadDocuments(); },
             selectedColor: green.withAlpha(45),
+          ),
+          const SizedBox(width: 6),
+          FilterChip(
+            key: const ValueKey('pd_filter_court_decision'),
+            label: const Text('Судебное решение'),
+            avatar: Icon(Icons.gavel_rounded, size: 16, color: _hasCourtDecision ? red : null),
+            selected: _hasCourtDecision,
+            onSelected: (v) { setState(() => _hasCourtDecision = v); _loadDocuments(); },
+            selectedColor: red.withAlpha(45),
           ),
           const SizedBox(width: 6),
           _buildFilterChip(
@@ -2320,6 +2791,18 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final isDebt = totalDebtEnd > 0.01;
     final isOverpaid = totalDebtEnd < -0.01;
     final debtColor = isDebt ? red : isOverpaid ? green : cs.onSurface.withAlpha(135);
+    final docAccountId = (doc['account_id'] as num?)?.toInt();
+    final legalCase = LegalCaseSummary.tryFromDynamic(doc['legal_case']);
+    final hasCourtDecision = doc['has_court_decision'] == true;
+    final hasActiveCourtDecision =
+        (legalCase?.isActiveCourtDecision ?? false) ||
+        (legalCase == null && hasCourtDecision);
+    final hasVisibleLegalBadge =
+        hasActiveCourtDecision ||
+        (legalCase != null && legalCase.isInWork);
+    final canReadLegal = ref
+        .watch(permissionStateProvider)
+        .hasPermission(PermissionKey.legalCaseRead);
 
     return IosGlassCard(
       onTap: () async {
@@ -2387,6 +2870,15 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                       _miniTag('Д.нач', doc['total_debt_start'], cs.onSurface.withAlpha(140)),
                       _miniTag('Перер.', effectiveRecalc, accent),
                     ],
+                    if (hasVisibleLegalBadge)
+                      LegalCaseStatusBadge(
+                        legalCase: legalCase,
+                        hasCourtDecisionFallback: hasCourtDecision,
+                        compact: true,
+                        onTap: canReadLegal && docAccountId != null
+                            ? () => _openLegalCaseSheetForDoc(doc)
+                            : null,
+                      ),
                     if (doc['dossier_unverified_warning'] == true)
                       IosStatusPill(
                         label: 'Анкета не проверена',
@@ -2627,7 +3119,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   bool _hasActiveFilters() {
-    return _selectedPeriod != null || _selectedLocationId != null || _hasDebt || _hasOverpayment || _minDebt != null || _maxDebt != null || _searchController.text.isNotEmpty;
+    return _selectedPeriod != null || _selectedLocationId != null || _hasDebt || _hasOverpayment || _hasCourtDecision || _minDebt != null || _maxDebt != null || _searchController.text.isNotEmpty;
   }
 
   void _clearFilters() {
@@ -2638,6 +3130,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       _selectedLocationName = null;
       _hasDebt = false;
       _hasOverpayment = false;
+      _hasCourtDecision = false;
       _minDebt = null;
       _maxDebt = null;
       _sortBy = 'address';

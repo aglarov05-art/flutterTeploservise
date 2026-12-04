@@ -84,6 +84,11 @@ class PermissionKey {
   static const announcementUpdate = 'announcement.update';
   static const announcementDelete = 'announcement.delete';
 
+  // ─── Судебно-претензионная работа ───
+  static const legalCaseRead = 'legal_case.read';
+  static const legalCaseUpdate = 'legal_case.update';
+  static const legalCaseUploadDecision = 'legal_case.upload_decision';
+
   // ─── Пользователи ───
   static const userRead = 'user.read';
   static const userCreate = 'user.create';
@@ -116,6 +121,7 @@ class PermissionKey {
     residentRead, residentCreate, residentUpdate, residentDelete,
     residentDossierRead, residentDossierUpdate, residentDossierVerify, residentDossierDelete,
     announcementRead, announcementCreate, announcementUpdate, announcementDelete,
+    legalCaseRead, legalCaseUpdate, legalCaseUploadDecision,
     managementCompanyRead, managementCompanyCreate, managementCompanyUpdate,
     managementCompanyDelete, managementCompanyImport, managementCompanyExport,
     reportRead, reportCreate, reportApprove,

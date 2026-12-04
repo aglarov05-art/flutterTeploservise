@@ -28,7 +28,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
   static const String _allFinanceEntityTypes =
       'account,payment_document,cashier_operation,tariff,benefit,subsidy,'
       'extra_service,extra_service_subscriber,gis_pd_penalty,gis_pd_debt,'
-      'gis_pd_energy,gis_pd_requisite,debt_notice,meter_reading';
+      'gis_pd_energy,gis_pd_requisite,debt_notice,meter_reading,legal_case';
 
   int? _selectedUserId;
   String? _selectedCategory; // null = все финансовые сущности
@@ -62,6 +62,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
       'gis_pd_penalty,gis_pd_debt,gis_pd_energy,gis_pd_requisite',
     ),
     _FilterOption('Уведомления и счётчики', 'debt_notice,meter_reading'),
+    _FilterOption('Судебная работа', 'legal_case'),
   ];
 
   static const List<_FilterOption> _periodOptions = [
@@ -87,6 +88,12 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
     _FilterOption('Удаление периодов', 'period_delete'),
     _FilterOption('Разбивка долга', 'debt_backfill'),
     _FilterOption('Массовое удаление', 'delete_all'),
+    _FilterOption('Смена этапа (суд)', 'stage_changed'),
+    _FilterOption('Загрузка решения суда', 'file_uploaded'),
+    _FilterOption('Взыскано (вручную)', 'recovered_manual'),
+    _FilterOption('Взыскано (авто)', 'recovered_auto_payment'),
+    _FilterOption('Возврат из взысканных', 'reopened_auto_undo'),
+    _FilterOption('Новый цикл взыскания', 'new_cycle_started'),
   ];
 
   @override
@@ -120,6 +127,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
         'gis_pd_requisite',
         'debt_notice',
         'meter_reading',
+        'legal_case',
         'account',
         'system',
       },
@@ -512,6 +520,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
         ('ГИС ПД', Colors.deepOrange),
       'debt_notice' => ('Уведомление о долге', AppTheme.red(context)),
       'meter_reading' => ('Счётчик', Colors.cyan),
+      'legal_case' => ('Судебная работа', AppTheme.red(context)),
       _ => (entityType, Colors.blueGrey),
     };
   }
@@ -520,8 +529,8 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
     final cs = Theme.of(context).colorScheme;
     final dateStr =
         DateFormat('dd.MM.yy HH:mm').format(log.timestamp.toLocal());
-    final icon = _iconForAction(log.actionType);
-    final iconColor = _colorForAction(log.actionType);
+    final icon = log.actionIcon;
+    final iconColor = log.actionColor(context);
     final (categoryLabel, categoryColor) = _categoryBadge(log.entityType);
 
     final accountNumber = log.changes?['account_number']?.toString() ?? '';
@@ -618,7 +627,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
   void _showLogDetails(ActionLogEntry log) {
     final dateStr =
         DateFormat('dd.MM.yyyy HH:mm:ss').format(log.timestamp.toLocal());
-    final actionColor = _colorForAction(log.actionType);
+    final actionColor = log.actionColor(context);
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
@@ -642,7 +651,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
                   IosSheetHeader(
                     title: log.actionLabel,
                     subtitle: dateStr,
-                    icon: _iconForAction(log.actionType),
+                    icon: log.actionIcon,
                     iconColor: actionColor,
                   ),
                   Expanded(
@@ -952,66 +961,20 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
       'skipped': 'Пропущено',
       'deleted_documents': 'Удалено документов',
       'deleted_operations': 'Удалено операций',
+      'stage': 'Этап воронки',
+      'recovery_status': 'Статус взыскания',
+      'has_court_decision': 'Есть решение суда',
+      'cycle_number': 'Цикл взыскания',
+      'court_name': 'Судебный участок',
+      'case_number': 'Номер дела',
+      'court_decision_number': 'Номер решения суда',
+      'decision_file_original_name': 'Файл решения суда',
+      'pretrial_sent_date': 'Дата отправки досудебного',
+      'pretrial_delivered_date': 'Дата вручения досудебного',
+      'court_filed_date': 'Дата подачи в суд',
+      'court_decision_date': 'Дата решения суда',
     };
     return names[field] ?? field;
-  }
-
-  IconData _iconForAction(String actionType) {
-    switch (actionType) {
-      case 'create':
-        return Icons.add_circle_outline_rounded;
-      case 'update':
-        return Icons.edit_outlined;
-      case 'delete':
-      case 'delete_all':
-        return Icons.delete_outline_rounded;
-      case 'payment':
-      case 'pay_auto':
-        return Icons.payments_outlined;
-      case 'undo':
-        return Icons.undo_rounded;
-      case 'redo':
-        return Icons.redo_rounded;
-      case 'recalc':
-        return Icons.calculate_outlined;
-      case 'charge':
-        return Icons.receipt_long_outlined;
-      case 'correction':
-        return Icons.tune_rounded;
-      case 'period_close':
-        return Icons.calendar_today_rounded;
-      default:
-        return Icons.info_outline_rounded;
-    }
-  }
-
-  Color _colorForAction(String actionType) {
-    switch (actionType) {
-      case 'create':
-        return AppTheme.green(context);
-      case 'update':
-        return AppTheme.accent(context);
-      case 'delete':
-      case 'delete_all':
-        return AppTheme.red(context);
-      case 'payment':
-      case 'pay_auto':
-        return AppTheme.green(context);
-      case 'undo':
-        return AppTheme.orange(context);
-      case 'redo':
-        return AppTheme.systemMint;
-      case 'recalc':
-        return AppTheme.systemPurple;
-      case 'charge':
-        return AppTheme.systemIndigo;
-      case 'correction':
-        return Colors.brown;
-      case 'period_close':
-        return Colors.blueGrey;
-      default:
-        return Colors.blueGrey;
-    }
   }
 }
 

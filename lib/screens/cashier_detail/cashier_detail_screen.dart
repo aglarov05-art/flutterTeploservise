@@ -6,11 +6,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../database/database.dart';
 import '../../models/cashier_detail_models.dart';
+import '../../models/legal_case_models.dart';
 import '../../models/permission_key.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../repositories/offline_outbox_repository.dart';
 import '../../services/cashier_service.dart';
 import '../../services/file_export_helper.dart';
+import '../../services/legal_case_service.dart';
 import '../../services/outbox_sync_service.dart';
 import '../../services/permission_service.dart';
 import '../../services/realtime_event_bus.dart';
@@ -22,6 +24,8 @@ import '../../utils/realtime_screen_mixin.dart';
 import '../../widgets/debt_backfill_dialog.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/isolated_scroll_area.dart';
+import '../../widgets/legal_case_sheet.dart';
+import '../../widgets/private_document_viewer.dart';
 import '../../widgets/resilient_ui.dart';
 import '../../widgets/sync_center_sheet.dart';
 import '../announcement_editor_screen.dart';
@@ -133,6 +137,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         'account_extra_service',
         'extra_service_subscriber',
         'account',
+        'legal_case',
       },
       window: const Duration(milliseconds: 120),
       where: (e) {
@@ -143,7 +148,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           return true;
         }
         final accId = _details?.accountId;
-        if (accId != null && (e.affectsId(accId) || e.parentId == accId)) return true;
+        if (accId != null) {
+          if (e.affectsId(accId) || e.parentId == accId) return true;
+          final accFromData = e.entityData?['account_id'];
+          if (accFromData == accId || accFromData?.toString() == '$accId') {
+            return true;
+          }
+        }
         return e.entityType == 'extra_service';
       },
       onEvents: (events) {
@@ -156,6 +167,19 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         if (deleted) {
           _handleRemoteDocumentDeleted();
           return;
+        }
+        // Мгновенно применяем свежий снимок legal_case до завершения silent GET,
+        // чтобы бейдж «Есть судебное решение» снялся за 0 мс при авто-взыскании.
+        final legalEvents = events
+            .where((e) => e.entityType == 'legal_case' && e.entityData != null)
+            .toList();
+        if (legalEvents.isNotEmpty && _details != null) {
+          final latestLegal = LegalCaseSummary.fromJson(
+            legalEvents.last.entityData!,
+          );
+          setState(() {
+            _details = _details!.copyWithLegalCase(latestLegal);
+          });
         }
         _loadDetails(silent: true);
         if (_operationsPage != null ||
@@ -405,6 +429,95 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     );
   }
 
+  Future<void> _openLegalCaseSheet() async {
+    final d = _details;
+    final accId = d?.accountId;
+    if (d == null || accId == null) return;
+    final updated = await showLegalCaseSheet(
+      context,
+      accountId: accId,
+      accountNumber: d.accountNumber,
+      fio: d.fio,
+      address: d.address ?? d.locationName,
+      initialSummary: d.legalCase,
+    );
+    if (!mounted || updated == null) return;
+    setState(() {
+      if (_details != null) {
+        _details = _details!.copyWithLegalCase(updated.summary);
+      }
+    });
+  }
+
+  Future<void> _previewDecisionFile() async {
+    final d = _details;
+    final accId = d?.accountId;
+    final lc = d?.legalCase;
+    if (d == null || accId == null || lc == null || !lc.hasDecisionFile) return;
+    if (ref.read(isOfflineProvider)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Файл решения суда недоступен без интернета'),
+          backgroundColor: AppTheme.orange(context),
+        ),
+      );
+      return;
+    }
+    final service = ref.read(legalCaseServiceProvider);
+    final filename = lc.decisionFileOriginalName ?? 'court_decision.pdf';
+    final mime = lc.decisionFileMimeType ?? 'application/pdf';
+    if (lc.canPreviewDecisionFile) {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => PrivateDocumentViewerScreen(
+            title: 'Решение суда',
+            filename: filename,
+            mimeType: mime,
+            loadBytes: () async {
+              final dl = await service.downloadDecisionFile(
+                accId,
+                inline: true,
+                fallbackFilename: filename,
+                fallbackMimeType: mime,
+              );
+              return dl.bytes;
+            },
+          ),
+        ),
+      );
+      return;
+    }
+    try {
+      final dl = await service.downloadDecisionFile(
+        accId,
+        inline: false,
+        fallbackFilename: filename,
+        fallbackMimeType: mime,
+      );
+      final saved = await FileExportHelper.exportBytes(
+        bytes: dl.bytes,
+        fileName: dl.filename,
+        mimeType: dl.mimeType,
+        subject: 'Решение суда · Л/С ${d.accountNumber ?? accId}',
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(saved != null ? 'Сохранено: $saved' : 'Файл готов: ${dl.filename}'),
+          backgroundColor: AppTheme.green(context),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Не удалось открыть файл: ${ErrorMessageMapper.map(e)}'),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+    }
+  }
+
   /// Открывает диалог печати чека (7 шаблонов + выбор сектора + принтер + WYSIWYG-превью).
   Future<void> _openReceiptDialog({String? txGroupId, int? operationId}) async {
     if (_receiptDialogOpen) return;
@@ -566,6 +679,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     final canCreate = perms.hasPermission(PermissionKey.accountCreate);
     final canUpdate = perms.hasPermission(PermissionKey.accountUpdate);
     final canDelete = perms.hasPermission(PermissionKey.accountDelete);
+    final canReadLegal = perms.hasPermission(PermissionKey.legalCaseRead);
     final isOffline = ref.watch(isOfflineProvider);
 
     final pendingOps =
@@ -653,6 +767,18 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                 ),
             ],
             if (_details != null && _details!.accountId != null) ...[
+              if (canReadLegal) ...[
+                const SizedBox(width: 6),
+                IosCircleIconButton(
+                  key: const Key('cashier_appbar_legal_btn'),
+                  icon: Icons.gavel_rounded,
+                  iconColor: effectiveDetails?.isActiveCourtDecision == true
+                      ? AppTheme.red(context)
+                      : AppTheme.systemPurple,
+                  tooltip: 'Судебно-претензионная работа',
+                  onPressed: _openLegalCaseSheet,
+                ),
+              ],
               const SizedBox(width: 6),
               IosCircleIconButton(
                 icon: Icons.badge_rounded,
@@ -760,6 +886,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                     viewportHeight: constraints.maxHeight,
                     canCreate: canCreate,
                     canUpdate: canUpdate,
+                    canReadLegal: canReadLegal,
                   ),
         bottomNavigationBar: (!isSplit &&
                 effectiveDetails != null &&
@@ -785,6 +912,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     required double viewportHeight,
     required bool canCreate,
     required bool canUpdate,
+    required bool canReadLegal,
   }) {
     final freshnessCard = _servedFromCache
         ? OfflineFreshnessBadge(cachedAt: _cachedAt, onRefresh: _loadDetails)
@@ -819,6 +947,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
               ? null
               : () => _openPeriodDoc(effectiveDetails.latestDocId),
           onOpenPenalties: _openGisExtras,
+          onOpenLegalCase: (canReadLegal && effectiveDetails.accountId != null)
+              ? _openLegalCaseSheet
+              : null,
+          onPreviewDecisionFile: (canReadLegal &&
+                  effectiveDetails.accountId != null &&
+                  effectiveDetails.legalCase?.hasDecisionFile == true)
+              ? _previewDecisionFile
+              : null,
         );
 
     Widget buildServicesTable({

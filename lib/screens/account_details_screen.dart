@@ -3,13 +3,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/gis_details_models.dart';
+import '../models/legal_case_models.dart';
 import '../models/permission_key.dart';
+import '../services/file_export_helper.dart';
 import '../services/gis_details_service.dart';
+import '../services/legal_case_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/legal_case_badge.dart';
+import '../widgets/legal_case_sheet.dart';
+import '../widgets/private_document_viewer.dart';
 import 'announcement_editor_screen.dart';
 import 'gis_params_screen.dart';
 import 'resident_dossier_screen.dart';
@@ -59,6 +65,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
     with RealtimeScreenMixin<AccountDetailsScreen> {
   List<GisRoom> _rooms = [];
   List<AccountBasis> _bases = [];
+  LegalCaseSummary? _legalCase;
   bool _loading = true;
   String? _error;
   bool _closedOnDelete = false;
@@ -70,8 +77,23 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
     super.initState();
     _load();
     subscribeRealtime(
-      const {'gis_room', 'gis_account_basis', 'gis_parameter', 'account', 'resident_profile'},
-      where: (e) => e.isBulkReload || e.affectsId(widget.accountId) || e.parentId == widget.accountId,
+      const {
+        'gis_room',
+        'gis_account_basis',
+        'gis_parameter',
+        'account',
+        'resident_profile',
+        'legal_case',
+      },
+      where: (e) {
+        if (e.isBulkReload) return true;
+        if (e.affectsId(widget.accountId) || e.parentId == widget.accountId) {
+          return true;
+        }
+        final accFromData = e.entityData?['account_id'];
+        return accFromData == widget.accountId ||
+            accFromData?.toString() == '${widget.accountId}';
+      },
       onEvents: (events) {
         final deleted = events.any(
           (e) =>
@@ -85,6 +107,20 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
           _toast('Лицевой счёт удалён на другом устройстве', error: true);
           if (Navigator.of(context).canPop()) Navigator.of(context).pop();
           return;
+        }
+        final legalEvents = events
+            .where((e) => e.entityType == 'legal_case' && e.entityData != null)
+            .toList();
+        if (legalEvents.isNotEmpty) {
+          final nextSummary = LegalCaseSummary.fromJson(
+            legalEvents.last.entityData!,
+          );
+          if (mounted) {
+            setState(() => _legalCase = nextSummary);
+          }
+          if (events.every((e) => e.entityType == 'legal_case' && !e.isBulkReload)) {
+            return;
+          }
         }
         _load(silent: true);
       },
@@ -100,16 +136,85 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
     }
     try {
       final service = ref.read(gisDetailsServiceProvider);
-      final results = await Future.wait([
+      final canReadLegal = ref
+          .read(permissionStateProvider)
+          .hasPermission(PermissionKey.legalCaseRead);
+      final legalFuture = canReadLegal
+          ? ref
+              .read(legalCaseServiceProvider)
+              .getAccountLegalCase(widget.accountId)
+              .then<LegalCaseSummary?>((d) => d.summary)
+              .catchError((_) => _legalCase)
+          : Future<LegalCaseSummary?>.value(null);
+      final results = await Future.wait<Object?>([
         service.getRooms(widget.accountId),
         service.getBases(widget.accountId),
+        legalFuture,
       ]);
       _rooms = results[0] as List<GisRoom>;
       _bases = results[1] as List<AccountBasis>;
+      _legalCase = results[2] as LegalCaseSummary?;
     } catch (e) {
       _error = _message(e);
     }
     if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _openLegalCaseSheet() async {
+    final updated = await showLegalCaseSheet(
+      context,
+      accountId: widget.accountId,
+      accountNumber: widget.accountTitle,
+      initialSummary: _legalCase,
+    );
+    if (!mounted || updated == null) return;
+    setState(() => _legalCase = updated.summary);
+  }
+
+  Future<void> _previewDecisionFile() async {
+    final lc = _legalCase;
+    if (lc == null || !lc.hasDecisionFile) return;
+    final service = ref.read(legalCaseServiceProvider);
+    final filename = lc.decisionFileOriginalName ?? 'court_decision.pdf';
+    final mime = lc.decisionFileMimeType ?? 'application/pdf';
+    if (lc.canPreviewDecisionFile) {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => PrivateDocumentViewerScreen(
+            title: 'Решение суда',
+            filename: filename,
+            mimeType: mime,
+            loadBytes: () async {
+              final dl = await service.downloadDecisionFile(
+                widget.accountId,
+                inline: true,
+                fallbackFilename: filename,
+                fallbackMimeType: mime,
+              );
+              return dl.bytes;
+            },
+          ),
+        ),
+      );
+      return;
+    }
+    try {
+      final dl = await service.downloadDecisionFile(
+        widget.accountId,
+        inline: false,
+        fallbackFilename: filename,
+        fallbackMimeType: mime,
+      );
+      final saved = await FileExportHelper.exportBytes(
+        bytes: dl.bytes,
+        fileName: dl.filename,
+        mimeType: dl.mimeType,
+        subject: 'Решение суда · ${widget.accountTitle}',
+      );
+      _toast(saved != null ? 'Сохранено: $saved' : 'Файл готов: ${dl.filename}');
+    } catch (e) {
+      _toast(_message(e), error: true);
+    }
   }
 
   String _message(Object error) {
@@ -132,6 +237,14 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final perms = ref.watch(permissionStateProvider);
+    final canDossier = perms.hasPermission(PermissionKey.residentDossierRead);
+    final canLegal = perms.hasPermission(PermissionKey.legalCaseRead);
+    final canAnnouncement = perms.hasPermission(PermissionKey.announcementCreate);
+    final lc = _legalCase;
+    final hasVisibleLegalBadge = lc != null &&
+        (lc.isActiveCourtDecision || lc.isInWork || lc.isRecovered);
+
     return Scaffold(
       appBar: AppBar(
         title: Column(
@@ -169,22 +282,12 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                       child: ListView(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
                         children: [
-                          if (ref
-                                  .watch(permissionStateProvider)
-                                  .hasPermission(
-                                      PermissionKey.residentDossierRead) ||
-                              ref
-                                  .watch(permissionStateProvider)
-                                  .hasPermission(
-                                      PermissionKey.announcementCreate))
+                          if (canDossier || canLegal || canAnnouncement)
                             IosGlassCard(
                               margin: const EdgeInsets.only(bottom: 14),
                               child: Column(
                                 children: [
-                                  if (ref
-                                      .watch(permissionStateProvider)
-                                      .hasPermission(
-                                          PermissionKey.residentDossierRead))
+                                  if (canDossier)
                                     IosNavTile(
                                       icon: Icons.badge_rounded,
                                       iconColor: AppTheme.accent(context),
@@ -200,19 +303,62 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                                         ),
                                       ),
                                     ),
-                                  if (ref
-                                          .watch(permissionStateProvider)
-                                          .hasPermission(PermissionKey
-                                              .residentDossierRead) &&
-                                      ref
-                                          .watch(permissionStateProvider)
-                                          .hasPermission(
-                                              PermissionKey.announcementCreate))
+                                  if (canDossier && canLegal)
                                     const Divider(height: 1, indent: 56),
-                                  if (ref
-                                      .watch(permissionStateProvider)
-                                      .hasPermission(
-                                          PermissionKey.announcementCreate))
+                                  if (canLegal) ...[
+                                    IosNavTile(
+                                      key: const Key('account_details_legal_case_tile'),
+                                      icon: Icons.gavel_rounded,
+                                      iconColor: lc?.isActiveCourtDecision == true
+                                          ? AppTheme.red(context)
+                                          : AppTheme.systemPurple,
+                                      title: 'Судебно-претензионная работа',
+                                      subtitle: lc == null ||
+                                              lc.stage == LegalCaseStage.none
+                                          ? 'Этапы 1–5, загрузка решения суда, статус взыскания'
+                                          : (lc.isRecovered
+                                              ? lc.recoveryStatus.label
+                                              : lc.stage.label),
+                                      trailing: hasVisibleLegalBadge
+                                          ? LegalCaseStatusBadge(
+                                              legalCase: lc,
+                                              compact: true,
+                                              showRecovered: true,
+                                            )
+                                          : null,
+                                      onTap: _openLegalCaseSheet,
+                                    ),
+                                    if (lc?.hasDecisionFile == true)
+                                      Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          56,
+                                          0,
+                                          14,
+                                          10,
+                                        ),
+                                        child: Align(
+                                          alignment: Alignment.centerLeft,
+                                          child: OutlinedButton.icon(
+                                            key: const Key(
+                                              'account_details_preview_decision_file_btn',
+                                            ),
+                                            onPressed: _previewDecisionFile,
+                                            icon: const Icon(
+                                              Icons.description_rounded,
+                                              size: 16,
+                                            ),
+                                            label: Text(
+                                              lc!.decisionFileOriginalName ??
+                                                  'Открыть файл решения суда',
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                  if ((canDossier || canLegal) && canAnnouncement)
+                                    const Divider(height: 1, indent: 56),
+                                  if (canAnnouncement)
                                     IosNavTile(
                                       icon: Icons.campaign_rounded,
                                       iconColor: AppTheme.orange(context),

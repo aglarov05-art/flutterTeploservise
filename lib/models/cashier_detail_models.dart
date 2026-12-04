@@ -4,6 +4,7 @@ import '../database/database.dart';
 import '../repositories/offline_outbox_repository.dart';
 import '../utils/gost_qr_builder.dart';
 import '../utils/money_format.dart';
+import 'legal_case_models.dart';
 
 double _toDouble(dynamic v) {
   if (v == null) return 0.0;
@@ -472,7 +473,13 @@ class CashierDocumentDetails {
   final List<CashierLedgerEvent> ledger;
   final Map<String, dynamic>? accountingStart;
   final String? estimatedPeriodFrom;
+  final LegalCaseSummary? legalCase;
+  final bool hasCourtDecision;
   final Map<String, dynamic> raw;
+
+  bool get isActiveCourtDecision =>
+      (legalCase?.isActiveCourtDecision ?? false) ||
+      (legalCase == null && hasCourtDecision);
 
   const CashierDocumentDetails({
     required this.id,
@@ -504,6 +511,8 @@ class CashierDocumentDetails {
     required this.ledger,
     this.accountingStart,
     this.estimatedPeriodFrom,
+    this.legalCase,
+    this.hasCourtDecision = false,
     required this.raw,
   });
 
@@ -520,6 +529,10 @@ class CashierDocumentDetails {
         : (totals.debtEnd >= 0.005
             ? (totals.paid >= 0.005 ? 'partial' : 'debt')
             : 'paid');
+    final parsedLegalCase = LegalCaseSummary.tryFromDynamic(j['legal_case']);
+    final parsedHasCourtDecision =
+        (parsedLegalCase?.isActiveCourtDecision ?? false) ||
+        (parsedLegalCase == null && j['has_court_decision'] == true);
 
     return CashierDocumentDetails(
       id: _toInt(j['id']),
@@ -577,7 +590,51 @@ class CashierDocumentDetails {
           ? Map<String, dynamic>.from(j['accounting_start'] as Map)
           : null,
       estimatedPeriodFrom: j['estimated_period_from']?.toString(),
+      legalCase: parsedLegalCase,
+      hasCourtDecision: parsedHasCourtDecision,
       raw: Map<String, dynamic>.from(j),
+    );
+  }
+
+  /// Возвращает копию с обновлённой проекцией судебно-претензионного дела.
+  CashierDocumentDetails copyWithLegalCase(LegalCaseSummary? nextLegalCase) {
+    final nextHasDecision = nextLegalCase?.isActiveCourtDecision ?? false;
+    final nextRaw = Map<String, dynamic>.from(raw)
+      ..['legal_case'] = nextLegalCase?.toJson()
+      ..['has_court_decision'] = nextHasDecision;
+    return CashierDocumentDetails(
+      id: id,
+      accountId: accountId,
+      accountNumber: accountNumber,
+      updatedAt: updatedAt,
+      fio: fio,
+      address: address,
+      locationName: locationName,
+      area: area,
+      cadastralNumber: cadastralNumber,
+      roomsCount: roomsCount,
+      periodDate: periodDate,
+      gisPdType: gisPdType,
+      documentStatus: documentStatus,
+      isLatestPeriod: isLatestPeriod,
+      latestDocId: latestDocId,
+      latestPeriodDate: latestPeriodDate,
+      penaltiesSummary: penaltiesSummary,
+      undoAvailable: undoAvailable,
+      redoAvailable: redoAvailable,
+      lastUndoableSummary: lastUndoableSummary,
+      lastRedoableSummary: lastRedoableSummary,
+      services: services,
+      totals: totals,
+      resident: resident,
+      advance: advance,
+      periodHistory: periodHistory,
+      ledger: ledger,
+      accountingStart: accountingStart,
+      estimatedPeriodFrom: estimatedPeriodFrom,
+      legalCase: nextLegalCase,
+      hasCourtDecision: nextHasDecision,
+      raw: nextRaw,
     );
   }
 
@@ -817,6 +874,8 @@ class CashierDocumentDetails {
       ledger: [...ledger, ...optimisticEvents],
       accountingStart: accountingStart,
       estimatedPeriodFrom: estimatedPeriodFrom,
+      legalCase: legalCase,
+      hasCourtDecision: hasCourtDecision,
       raw: raw,
     );
   }

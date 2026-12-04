@@ -203,7 +203,7 @@ class DataSyncService {
       return true;
     }
 
-    // Hard deduplication for identical updates within 5s (excluding photos & cashier)
+    // Hard deduplication for identical updates within 5s (excluding photos, cashier & legal cases)
     const nonDedupEntities = {
       'incident_photo',
       'saved_location_photo',
@@ -211,6 +211,7 @@ class DataSyncService {
       'cashier_operation',
       'payment_document',
       'address_matcher_session',
+      'legal_case',
     };
     if (actionType == 'update' &&
         entityData != null &&
@@ -410,6 +411,9 @@ class DataSyncService {
           await _invalidateHttp('/activity-monitor');
           await _invalidateHttp('/action-logs');
           break;
+        case 'legal_case':
+          await _handleLegalCase(actionType, entityIdRaw, entityData, domainEvent);
+          break;
         case 'meter_reading':
           await _applyToOfflineRecords(
             OfflineCollections.meterReading,
@@ -562,7 +566,8 @@ class DataSyncService {
       }
 
       if (_batchMode) _batchAppliedCount++;
-      _publishBusEvent(domainEvent);
+      final eventToPublish = _enrichPublishedEvent(entityType, entityIdRaw, entityData, domainEvent);
+      _publishBusEvent(eventToPublish);
       await _trackActionId(actionId);
       dev.log('✅ [DataSync] Processed $actionType $entityType id=$entityIdRaw', name: 'SYNC');
       return true;
@@ -633,10 +638,122 @@ class DataSyncService {
         collection == OfflineCollections.subsidy ||
         collection == OfflineCollections.debtNotice ||
         collection == OfflineCollections.paymentPromise ||
-        collection == OfflineCollections.meterReading) {
+        collection == OfflineCollections.meterReading ||
+        collection == OfflineCollections.legalCase) {
       return _parseInt(data['account_id']);
     }
     return null;
+  }
+
+  static bool _isActiveCourtDecisionMap(Map<String, dynamic> data) {
+    if (data['is_active_court_decision'] is bool) {
+      return data['is_active_court_decision'] == true;
+    }
+    final stage = (data['stage'] ?? '').toString().toLowerCase();
+    final hasDecision = data['has_court_decision'] == true;
+    final rec = (data['recovery_status'] ?? 'unrecovered').toString().toLowerCase();
+    return stage == 'court_decision' && hasDecision && rec == 'unrecovered';
+  }
+
+  Future<void> _invalidateLegalCaseHttpCaches() async {
+    await _invalidateHttp('/legal-cases');
+    await _invalidateHttp('/activity-monitor');
+    await _invalidateHttp('/accounts');
+    await _invalidateHttp('/payment-documents');
+    await _invalidateHttp('/residents');
+    await _invalidateHttp('/debt-notices');
+    await _invalidateHttp('/action-logs');
+  }
+
+  /// Обработка WS-события `legal_case`:
+  /// - сохраняет снимок `LegalCaseSummary` в `CachedRecords('legal_case', accountId)`;
+  /// - мержит `legal_case` и `has_court_decision` в `CachedRecords('account', accountId)`;
+  /// - инвалидирует HTTP-кэш всех затронутых экранов.
+  Future<void> _handleLegalCase(
+    String actionType,
+    dynamic entityIdRaw,
+    Map<String, dynamic>? entityData,
+    RealtimeDomainEvent domainEvent,
+  ) async {
+    final accountId = _parseInt(entityData?['account_id']) ??
+        domainEvent.parentId ??
+        _parseInt(entityIdRaw);
+
+    try {
+      final store = _ref.read(offlineCacheStoreProvider);
+      if (actionType == 'delete') {
+        if (accountId != null && accountId > 0) {
+          await store.deleteRecord(OfflineCollections.legalCase, accountId.toString());
+          await store.mergeRecord(
+            OfflineCollections.account,
+            accountId.toString(),
+            {'legal_case': null, 'has_court_decision': false},
+          );
+        }
+      } else if (entityData != null && accountId != null && accountId > 0) {
+        final summaryJson = Map<String, dynamic>.from(entityData);
+        summaryJson['account_id'] ??= accountId;
+        final isActive = _isActiveCourtDecisionMap(summaryJson);
+        summaryJson['is_active_court_decision'] = isActive;
+
+        await store.putRecords(OfflineCollections.legalCase, [
+          OfflineRecord(
+            accountId.toString(),
+            summaryJson,
+            parentId: accountId,
+          ),
+        ]);
+        await store.mergeRecord(
+          OfflineCollections.account,
+          accountId.toString(),
+          {
+            'legal_case': summaryJson,
+            'has_court_decision': isActive,
+          },
+        );
+      }
+    } catch (e) {
+      dev.log('⚠️ [DataSync] legal_case cache update failed: $e', name: 'SYNC');
+    }
+
+    await _invalidateLegalCaseHttpCaches();
+    _notifyReload('legal_case', accountId ?? entityIdRaw);
+  }
+
+  RealtimeDomainEvent _enrichPublishedEvent(
+    String entityType,
+    dynamic entityIdRaw,
+    Map<String, dynamic>? entityData,
+    RealtimeDomainEvent base,
+  ) {
+    if (entityType != 'legal_case') return base;
+    final accountId = base.parentId ??
+        _parseInt(entityData?['account_id']) ??
+        _parseInt(entityIdRaw);
+    if (accountId == null || (base.parentId == accountId && base.parentType == 'account')) {
+      return base;
+    }
+    return RealtimeDomainEvent(
+      entityType: base.entityType,
+      action: base.action,
+      rawAction: base.rawAction,
+      entityId: base.entityId,
+      entityIdInt: base.entityIdInt,
+      entityData: base.entityData,
+      changes: base.changes,
+      parentType: 'account',
+      parentId: accountId,
+      locationId: base.locationId,
+      affectedIds: base.affectedIds,
+      affectedScopes: base.affectedScopes,
+      organizationId: base.organizationId,
+      userId: base.userId,
+      actorName: base.actorName,
+      updatedAt: base.updatedAt,
+      deviceId: base.deviceId,
+      actionLogId: base.actionLogId,
+      receivedAt: base.receivedAt,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -769,6 +886,10 @@ class DataSyncService {
         if (normalized.contains('incident')) {
           await cacheStore.invalidateHttpByPathPrefix('/incidents');
         }
+        if (normalized.contains('legal_case')) {
+          await cacheStore.replaceRecords(OfflineCollections.legalCase, const []);
+          await _invalidateLegalCaseHttpCaches();
+        }
       }
 
       if (isFull || normalized.contains('boiler_house')) {
@@ -867,6 +988,9 @@ class DataSyncService {
       }
       if (scopes.contains('debt_notice')) {
         await _invalidateHttp('/debt-notices');
+      }
+      if (scopes.contains('legal_case')) {
+        await _invalidateLegalCaseHttpCaches();
       }
     } catch (e) {
       dev.log('[DataSync] Не удалось перечитать $entityType: $e', name: 'SYNC');

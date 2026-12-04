@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/legal_case_models.dart';
 import '../models/location_models.dart';
 import '../models/permission_key.dart';
 import '../services/location_service.dart';
@@ -10,6 +11,7 @@ import '../providers/offline_edit_permission.dart';
 import '../providers/pending_count_provider.dart';
 import '../utils/offline_write.dart';
 import '../services/permission_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../services/server_reachability_service.dart';
 import '../services/sync_worker.dart';
 import '../models/gis_details_models.dart';
@@ -24,6 +26,8 @@ import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/bulk_fields_sheet.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/legal_case_badge.dart';
+import '../widgets/legal_case_sheet.dart';
 import '../widgets/offline_guard.dart';
 import '../widgets/resilient_ui.dart';
 import 'account_form_screen.dart';
@@ -106,32 +110,84 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     );
 
     subscribeRealtime(
-      const {'account', 'saved_location', 'gis_entrance', 'resident_profile'},
+      const {
+        'account',
+        'saved_location',
+        'gis_entrance',
+        'resident_profile',
+        'legal_case',
+      },
       window: const Duration(milliseconds: 120),
       onEvents: (events) {
         if (events.any((e) => e.entityType == 'gis_entrance')) {
           _loadEntrances();
         }
-        // Патчим ВСЕ коалесированные account-события in-place без сброса скролла,
-        // поиска и выделенных чекбоксов (_selected).
-        final allPatchableAccounts = events.isNotEmpty &&
-            events.every((e) => e.entityType == 'account' && !e.isBulkReload);
-        if (allPatchableAccounts) {
+        // Патчим ВСЕ коалесированные account и legal_case события in-place
+        // через RealtimeListPatcher без сброса скролла, поиска и чекбоксов (_selected).
+        final allPatchable = events.isNotEmpty &&
+            events.every(
+              (e) =>
+                  (e.entityType == 'account' || e.entityType == 'legal_case') &&
+                  !e.isBulkReload,
+            );
+        if (allPatchable) {
           var current = _accounts;
           var allApplied = true;
           for (final ev in events) {
-            final patched = RealtimeListPatcher.applyMaps(
-              current,
-              ev,
-              matchesFilter: widget.locationId == null
-                  ? null
-                  : (m) => m['location_id'] == widget.locationId,
-            );
-            if (patched == null) {
-              allApplied = false;
-              break;
+            if (ev.entityType == 'legal_case') {
+              final ed = ev.entityData;
+              if (ed == null) {
+                allApplied = false;
+                break;
+              }
+              final accId = _extractLegalAccountId(ev, ed);
+              if (accId == null) {
+                allApplied = false;
+                break;
+              }
+              // Патчим только если ЛС присутствует в загруженном списке
+              final existsLocally =
+                  current.any((a) => (a['id'] as num?)?.toInt() == accId);
+              if (!existsLocally) continue;
+              final summary = LegalCaseSummary.fromJson(ed);
+              final synthetic = RealtimeDomainEvent(
+                entityType: 'account',
+                action: RealtimeAction.update,
+                rawAction: 'update',
+                entityId: '$accId',
+                entityData: {
+                  'id': accId,
+                  'legal_case': summary.toJson(),
+                  'has_court_decision': summary.isActiveCourtDecision,
+                },
+                receivedAt: ev.receivedAt,
+              );
+              final patched = RealtimeListPatcher.applyMaps(
+                current,
+                synthetic,
+                matchesFilter: widget.locationId == null
+                    ? null
+                    : (m) => m['location_id'] == widget.locationId,
+              );
+              if (patched == null) {
+                allApplied = false;
+                break;
+              }
+              current = patched;
+            } else {
+              final patched = RealtimeListPatcher.applyMaps(
+                current,
+                ev,
+                matchesFilter: widget.locationId == null
+                    ? null
+                    : (m) => m['location_id'] == widget.locationId,
+              );
+              if (patched == null) {
+                allApplied = false;
+                break;
+              }
+              current = patched;
             }
-            current = patched;
           }
           if (allApplied) {
             setState(() {
@@ -266,6 +322,32 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   /// Выбранный фильтр пробелов; null — показывать всё.
   String? _gapFilter;
 
+  /// Фильтр «Судебное решение» (`has_court_decision`).
+  bool _onlyCourtDecision = false;
+
+  int? _extractLegalAccountId(
+    RealtimeDomainEvent ev,
+    Map<String, dynamic> ed,
+  ) {
+    final fromData = ed['account_id'];
+    if (fromData is num) return fromData.toInt();
+    if (fromData is String) {
+      final parsed = int.tryParse(fromData);
+      if (parsed != null) return parsed;
+    }
+    if (ev.parentType == 'account' && ev.parentId != null) {
+      return ev.parentId;
+    }
+    final rawId = ev.entityId;
+    return rawId == null ? null : int.tryParse(rawId);
+  }
+
+  bool _hasActiveCourtDecision(Map<String, dynamic> account) {
+    final lc = LegalCaseSummary.tryFromDynamic(account['legal_case']);
+    if (lc != null) return lc.isActiveCourtDecision;
+    return account['has_court_decision'] == true;
+  }
+
   bool _isBlank(Map<String, dynamic> account, String field) {
     final value = account[field];
     if (value == null) return true;
@@ -274,11 +356,48 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     return false;
   }
 
-  /// Счета после поиска И фильтра пробелов.
+  /// Счета после поиска, фильтра «Судебное решение» и фильтра пробелов.
   List<Map<String, dynamic>> get _visibleAccounts {
+    Iterable<Map<String, dynamic>> items = _filteredAccounts;
+    if (_onlyCourtDecision) {
+      items = items.where(_hasActiveCourtDecision);
+    }
     final filter = _gapFilter;
-    if (filter == null) return _filteredAccounts;
-    return _filteredAccounts.where((a) => _isBlank(a, filter)).toList();
+    if (filter != null) {
+      items = items.where((a) => _isBlank(a, filter));
+    }
+    return items.toList();
+  }
+
+  Future<void> _openLegalCase(Map<String, dynamic> account) async {
+    final accId = (account['id'] as num?)?.toInt();
+    if (accId == null) return;
+    final updated = await showLegalCaseSheet(
+      context,
+      accountId: accId,
+      accountNumber: account['account_number']?.toString(),
+      fio: account['fio']?.toString(),
+      address: account['address']?.toString(),
+      initialSummary: LegalCaseSummary.tryFromDynamic(account['legal_case']),
+    );
+    if (!mounted || updated == null) return;
+    final synthetic = RealtimeDomainEvent(
+      entityType: 'account',
+      action: RealtimeAction.update,
+      rawAction: 'update',
+      entityId: '$accId',
+      entityData: {
+        'id': accId,
+        'legal_case': updated.summary.toJson(),
+        'has_court_decision': updated.summary.isActiveCourtDecision,
+      },
+      receivedAt: DateTime.now(),
+    );
+    final patched = RealtimeListPatcher.applyMaps(_accounts, synthetic);
+    if (patched != null) {
+      setState(() => _accounts = patched);
+      _filterAccounts();
+    }
   }
 
   void _toggle(int accountId) {
@@ -630,14 +749,33 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                 ),
               ),
 
-              // Пробелы в данных — чипами: по ним и собирается партия для
-              // массовой правки.
+              // Фильтры: «Судебное решение» и пробелы в данных ГИС
               SizedBox(
                 height: 38,
                 child: ListView(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: FilterChip(
+                        key: const ValueKey('accounts_filter_court_decision'),
+                        visualDensity: VisualDensity.compact,
+                        avatar: Icon(
+                          Icons.gavel_rounded,
+                          size: 15,
+                          color: _onlyCourtDecision ? AppTheme.red(context) : null,
+                        ),
+                        label: Text(
+                          'Судебное решение · '
+                          '${_filteredAccounts.where(_hasActiveCourtDecision).length}',
+                          style: const TextStyle(fontSize: 11.5),
+                        ),
+                        selected: _onlyCourtDecision,
+                        selectedColor: AppTheme.red(context).withAlpha(45),
+                        onSelected: (on) => setState(() => _onlyCourtDecision = on),
+                      ),
+                    ),
                     for (final entry in _gaps.entries)
                       Padding(
                         padding: const EdgeInsets.only(right: 6),
@@ -663,10 +801,12 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                 child: Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    _gapFilter == null
-                        ? 'Найдено: ${_visibleAccounts.length} из ${_accounts.length}'
-                        : 'Не заполнено «${_gaps[_gapFilter]!.replaceFirst('без ', '')}»: '
-                            '${_visibleAccounts.length} из ${_filteredAccounts.length}',
+                    _onlyCourtDecision && _gapFilter == null
+                        ? 'С судебным решением: ${_visibleAccounts.length} из ${_filteredAccounts.length}'
+                        : _gapFilter == null
+                            ? 'Найдено: ${_visibleAccounts.length} из ${_accounts.length}'
+                            : 'Не заполнено «${_gaps[_gapFilter]!.replaceFirst('без ', '')}»: '
+                                '${_visibleAccounts.length} из ${_filteredAccounts.length}',
                     style: TextStyle(
                       fontSize: 12,
                       color: Theme.of(context).colorScheme.onSurface.withAlpha(135),
@@ -696,7 +836,9 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                                 icon: Icons.search_off_rounded,
                                 iconColor: AppTheme.accent(context),
                                 title: 'Лицевые счета не найдены',
-                                subtitle: _searchController.text.isNotEmpty || _gapFilter != null
+                                subtitle: _searchController.text.isNotEmpty ||
+                                        _gapFilter != null ||
+                                        _onlyCourtDecision
                                     ? 'Попробуйте изменить запрос или снять фильтр'
                                     : 'В этом доме пока нет лицевых счетов',
                               )
@@ -867,6 +1009,16 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     final isPending = account[offlinePendingField] == true;
     final residentBlocked = resident?['is_blocked'] == true;
     final residentColor = residentBlocked ? AppTheme.red(context) : AppTheme.green(context);
+    final legalCase = LegalCaseSummary.tryFromDynamic(account['legal_case']);
+    final hasCourtDecision = account['has_court_decision'] == true;
+    final isActiveDecision =
+        (legalCase?.isActiveCourtDecision ?? false) ||
+        (legalCase == null && hasCourtDecision);
+    final hasVisibleLegalBadge =
+        isActiveDecision || (legalCase != null && legalCase.isInWork);
+    final canReadLegal = ref
+        .watch(permissionStateProvider)
+        .hasPermission(PermissionKey.legalCaseRead);
 
     return IosGlassCard(
       margin: const EdgeInsets.symmetric(vertical: 4),
@@ -960,6 +1112,21 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
+                if (hasVisibleLegalBadge)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 5),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: LegalCaseStatusBadge(
+                        legalCase: legalCase,
+                        hasCourtDecisionFallback: hasCourtDecision,
+                        compact: true,
+                        onTap: canReadLegal && accountId != null
+                            ? () => _openLegalCase(account)
+                            : null,
+                      ),
+                    ),
+                  ),
                 const SizedBox(height: 6),
                 // Жилец
                 if (resident != null)
@@ -1005,6 +1172,22 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
               ],
             ),
           ),
+          // Судебно-претензионная работа по ЛС
+          if (canReadLegal && accountId != null)
+            IconButton(
+              key: Key('legal_case_account_$accountId'),
+              icon: Icon(
+                Icons.gavel_rounded,
+                size: 19,
+                color: isActiveDecision
+                    ? AppTheme.red(context)
+                    : (legalCase?.isInWork ?? false)
+                        ? AppTheme.systemPurple
+                        : cs.onSurface.withAlpha(140),
+              ),
+              tooltip: 'Судебное дело',
+              onPressed: () => _openLegalCase(account),
+            ),
           // Явная кнопка редактирования ЛС (на десктопе и мобильных, не только свайп)
           if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountUpdate))
             IconButton(

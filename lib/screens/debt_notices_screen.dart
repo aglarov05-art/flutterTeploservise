@@ -8,12 +8,18 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../models/legal_case_models.dart';
+import '../models/permission_key.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
+import '../services/permission_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/legal_case_badge.dart';
+import '../widgets/legal_case_sheet.dart';
 import '../widgets/month_year_picker_dialog.dart';
 
 /// Экран уведомлений о задолженности — переработанный.
@@ -93,36 +99,73 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     _load();
     _preloadAccounts();
     subscribeRealtime(
-      const {'debt_notice', 'payment_document', 'cashier_operation', 'account'},
+      const {
+        'debt_notice',
+        'payment_document',
+        'cashier_operation',
+        'account',
+        'legal_case',
+      },
       window: const Duration(milliseconds: 150),
       onEvents: (events) {
         if (events.any((e) => e.entityType == 'account')) {
           _preloadAccounts();
         }
-        final onlyNotices = events.isNotEmpty &&
-            events.every((e) => e.entityType == 'debt_notice' && !e.isBulkReload);
-        if (onlyNotices) {
-          var current = _notices;
+        final onlyPatchable = events.isNotEmpty &&
+            events.every(
+              (e) =>
+                  (e.entityType == 'debt_notice' || e.entityType == 'legal_case') &&
+                  !e.isBulkReload,
+            );
+        if (onlyPatchable) {
+          var current = List<Map<String, dynamic>>.from(_notices);
           var ok = true;
           for (final ev in events) {
-            final patched = RealtimeListPatcher.applyMaps(
-              current,
-              ev,
-              matchesFilter: (m) {
-                if (_filterType != null && m['notice_type'] != _filterType) {
-                  return false;
-                }
-                if (_filterStatus != null && m['status'] != _filterStatus) {
-                  return false;
-                }
-                return true;
-              },
-            );
-            if (patched == null) {
-              ok = false;
-              break;
+            if (ev.entityType == 'legal_case') {
+              final ed = ev.entityData;
+              if (ed == null) {
+                ok = false;
+                break;
+              }
+              final accId = _extractLegalAccountId(ev, ed);
+              if (accId == null) {
+                ok = false;
+                break;
+              }
+              final summary = LegalCaseSummary.fromJson(ed);
+              final normalized = summary.toJson();
+              final isActive = summary.isActiveCourtDecision;
+              current = [
+                for (final n in current)
+                  if ((n['account_id'] as num?)?.toInt() == accId)
+                    {
+                      ...n,
+                      'legal_case': normalized,
+                      'has_court_decision': isActive,
+                    }
+                  else
+                    n,
+              ];
+            } else {
+              final patched = RealtimeListPatcher.applyMaps(
+                current,
+                ev,
+                matchesFilter: (m) {
+                  if (_filterType != null && m['notice_type'] != _filterType) {
+                    return false;
+                  }
+                  if (_filterStatus != null && m['status'] != _filterStatus) {
+                    return false;
+                  }
+                  return true;
+                },
+              );
+              if (patched == null) {
+                ok = false;
+                break;
+              }
+              current = patched;
             }
-            current = patched;
           }
           if (ok) {
             setState(() {
@@ -140,6 +183,61 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         _load(silent: true);
       },
     );
+  }
+
+  int? _extractLegalAccountId(
+    RealtimeDomainEvent ev,
+    Map<String, dynamic> ed,
+  ) {
+    final fromData = ed['account_id'];
+    if (fromData is num) return fromData.toInt();
+    if (fromData is String) {
+      final parsed = int.tryParse(fromData);
+      if (parsed != null) return parsed;
+    }
+    if (ev.parentType == 'account' && ev.parentId != null) {
+      return ev.parentId;
+    }
+    final rawId = ev.entityId;
+    return rawId == null ? null : int.tryParse(rawId);
+  }
+
+  void _applyLegalCasePatchToNotices(
+    int accountId,
+    Map<String, dynamic> summaryJson,
+  ) {
+    if (!mounted) return;
+    final summary = LegalCaseSummary.fromJson(summaryJson);
+    final normalized = summary.toJson();
+    final isActive = summary.isActiveCourtDecision;
+    setState(() {
+      _notices = [
+        for (final n in _notices)
+          if ((n['account_id'] as num?)?.toInt() == accountId)
+            {
+              ...n,
+              'legal_case': normalized,
+              'has_court_decision': isActive,
+            }
+          else
+            n,
+      ];
+    });
+  }
+
+  Future<void> _openLegalCaseForNotice(Map<String, dynamic> n) async {
+    final accId = (n['account_id'] as num?)?.toInt();
+    if (accId == null) return;
+    final updated = await showLegalCaseSheet(
+      context,
+      accountId: accId,
+      accountNumber: n['account_number']?.toString(),
+      fio: n['fio']?.toString(),
+      address: n['address']?.toString(),
+      initialSummary: LegalCaseSummary.tryFromDynamic(n['legal_case']),
+    );
+    if (!mounted || updated == null) return;
+    _applyLegalCasePatchToNotices(accId, updated.summary.toJson());
   }
 
   /// Предзагрузка аккаунтов в фоне — чтобы пикер открывался мгновенно
@@ -481,6 +579,16 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     final stColor = _statusColor(context, status);
     final icon = typeIcons[type] ?? Icons.mail_rounded;
     final debt = (n['debt_amount'] as num?)?.toDouble() ?? 0;
+    final accId = (n['account_id'] as num?)?.toInt();
+    final legalCase = LegalCaseSummary.tryFromDynamic(n['legal_case']);
+    final hasCourtDecision = n['has_court_decision'] == true;
+    final hasVisibleLegalBadge =
+        (legalCase?.isActiveCourtDecision ?? false) ||
+        (legalCase == null && hasCourtDecision) ||
+        (legalCase != null && (legalCase.isInWork || legalCase.isRecovered));
+    final canReadLegal = ref
+        .watch(permissionStateProvider)
+        .hasPermission(PermissionKey.legalCaseRead);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 12, 8, 0),
@@ -515,6 +623,21 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                   style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(140)),
                   maxLines: 1, overflow: TextOverflow.ellipsis,
                 ),
+                if (hasVisibleLegalBadge) ...[
+                  const SizedBox(height: 5),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: LegalCaseStatusBadge(
+                      legalCase: legalCase,
+                      hasCourtDecisionFallback: hasCourtDecision,
+                      compact: true,
+                      showRecovered: true,
+                      onTap: canReadLegal && accId != null
+                          ? () => _openLegalCaseForNotice(n)
+                          : null,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -542,16 +665,39 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
               iconSize: 20,
               icon: Icon(Icons.more_horiz_rounded, color: cs.onSurface.withAlpha(150)),
               onSelected: (v) {
+                if (v == 'legal_case') _openLegalCaseForNotice(n);
                 if (v == 'edit') _edit(n);
                 if (v == 'send') _updateStatus(n['id'] as int, 'sent');
+                if (v == 'deliver') _updateStatus(n['id'] as int, 'delivered');
                 if (v == 'pdf') _exportSinglePdf(n);
                 if (v == 'whatsapp') _shareSingleWhatsApp(n);
                 if (v == 'delete') _delete(n['id'] as int);
               },
               itemBuilder: (_) => [
+                if (canReadLegal && accId != null)
+                  PopupMenuItem(
+                    value: 'legal_case',
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        Icons.gavel_rounded,
+                        size: 18,
+                        color: (legalCase?.isActiveCourtDecision ?? hasCourtDecision)
+                            ? red
+                            : AppTheme.systemPurple,
+                      ),
+                      title: const Text(
+                        'Этапы взыскания / Суд',
+                        style: TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ),
                 const PopupMenuItem(value: 'edit', child: ListTile(dense: true, contentPadding: EdgeInsets.zero, leading: Icon(Icons.edit_rounded, size: 18), title: Text('Редактировать', style: TextStyle(fontSize: 13)))),
                 if (status == 'draft')
                   PopupMenuItem(value: 'send', child: ListTile(dense: true, contentPadding: EdgeInsets.zero, leading: Icon(Icons.send_rounded, size: 18, color: accent), title: const Text('Отметить отправленным', style: TextStyle(fontSize: 13)))),
+                if (status == 'sent')
+                  PopupMenuItem(value: 'deliver', child: ListTile(dense: true, contentPadding: EdgeInsets.zero, leading: Icon(Icons.mark_email_read_rounded, size: 18, color: AppTheme.green(context)), title: const Text('Отметить доставленным', style: TextStyle(fontSize: 13)))),
                 PopupMenuItem(value: 'pdf', child: ListTile(dense: true, contentPadding: EdgeInsets.zero, leading: Icon(Icons.picture_as_pdf_rounded, size: 18, color: red), title: const Text('Экспорт PDF', style: TextStyle(fontSize: 13)))),
                 PopupMenuItem(value: 'whatsapp', child: ListTile(dense: true, contentPadding: EdgeInsets.zero, leading: Icon(Icons.chat_rounded, size: 18, color: AppTheme.green(context)), title: const Text('WhatsApp', style: TextStyle(fontSize: 13)))),
                 PopupMenuItem(value: 'delete', child: ListTile(dense: true, contentPadding: EdgeInsets.zero, leading: Icon(Icons.delete_outline_rounded, size: 18, color: red), title: const Text('Удалить', style: TextStyle(fontSize: 13)))),
@@ -744,6 +890,12 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     final debt = (n['debt_amount'] as num?)?.toDouble() ?? 0;
     final breakdown = n['debt_breakdown'] as Map<String, dynamic>? ?? {};
     final textContent = n['text_content'] as String?;
+    final accId = (n['account_id'] as num?)?.toInt();
+    final legalCase = LegalCaseSummary.tryFromDynamic(n['legal_case']);
+    final hasCourtDecision = n['has_court_decision'] == true;
+    final canReadLegal = ref
+        .read(permissionStateProvider)
+        .hasPermission(PermissionKey.legalCaseRead);
 
     showModalBottomSheet(
       context: context,
@@ -791,6 +943,81 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                       ),
                     ),
                     const SizedBox(height: 12),
+                    if (canReadLegal && accId != null) ...[
+                      IosGlassCard(
+                        tintColor: (legalCase?.isActiveCourtDecision ??
+                                hasCourtDecision)
+                            ? red
+                            : AppTheme.systemPurple,
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                IosSquircleIcon(
+                                  icon: Icons.gavel_rounded,
+                                  color: (legalCase?.isActiveCourtDecision ??
+                                          hasCourtDecision)
+                                      ? red
+                                      : AppTheme.systemPurple,
+                                  size: 32,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Судебная воронка ЛС',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: theme.colorScheme.onSurface
+                                              .withAlpha(150),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 3),
+                                      if (legalCase != null &&
+                                          (legalCase.isActiveCourtDecision ||
+                                              legalCase.isInWork ||
+                                              legalCase.isRecovered))
+                                        LegalCaseStatusBadge(
+                                          legalCase: legalCase,
+                                          hasCourtDecisionFallback:
+                                              hasCourtDecision,
+                                          showRecovered: true,
+                                        )
+                                      else
+                                        const Text(
+                                          'Не в работе',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            SizedBox(
+                              width: double.infinity,
+                              child: FilledButton.tonalIcon(
+                                key: const Key('debt_notice_open_legal_case_btn'),
+                                onPressed: () {
+                                  Navigator.pop(ctx);
+                                  _openLegalCaseForNotice(n);
+                                },
+                                icon: const Icon(Icons.gavel_rounded, size: 17),
+                                label: const Text('Этапы взыскания / Решение суда'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
                     IosGlassCard(
                       padding: const EdgeInsets.all(14),
                       child: Column(

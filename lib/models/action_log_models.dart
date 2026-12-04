@@ -2,6 +2,9 @@
 /// Matches the backend response from /api/v1/action-logs/
 library;
 
+import 'package:flutter/material.dart';
+import '../utils/app_theme.dart';
+
 class ActionLogEntry {
   final int id;
   final String? uuid;
@@ -88,6 +91,13 @@ class ActionLogEntry {
       case 'fix_declared_periods': return 'Пересчёт периодов оплаты';
       case 'reload': return 'Массовое обновление';
       case 'delete_all': return 'Массовое удаление';
+      case 'stage_changed': return 'Смена этапа';
+      case 'file_uploaded': return 'Загрузка решения суда';
+      case 'file_deleted': return 'Удаление файла решения';
+      case 'recovered_manual': return 'Взыскано (вручную)';
+      case 'recovered_auto_payment': return 'Взыскано (авто по оплате)';
+      case 'reopened_auto_undo': return 'Возврат из взысканных';
+      case 'new_cycle_started': return 'Новый цикл взыскания';
       default: return actionType;
     }
   }
@@ -113,10 +123,115 @@ class ActionLogEntry {
       case 'gis_pd_requisite': return 'реквизита ПД ГИС';
       case 'debt_notice': return 'уведомления о долге';
       case 'meter_reading': return 'показания счётчика';
+      case 'legal_case': return 'судебного дела';
       case 'incident_photo': return 'фото инцидента';
       case 'saved_location_photo': return 'фото дома';
       case 'boiler_house_photo': return 'фото котельной';
       default: return entityType;
+    }
+  }
+
+  /// Единая иконка для типа действия / сущности (включая `legal_case`).
+  IconData get actionIcon {
+    switch (actionType) {
+      case 'stage_changed':
+        return Icons.gavel_rounded;
+      case 'file_uploaded':
+        return Icons.upload_file_rounded;
+      case 'file_deleted':
+        return Icons.delete_sweep_rounded;
+      case 'recovered_manual':
+      case 'recovered_auto_payment':
+        return Icons.verified_rounded;
+      case 'reopened_auto_undo':
+        return Icons.history_rounded;
+      case 'new_cycle_started':
+        return Icons.restart_alt_rounded;
+      case 'create':
+        return entityType == 'legal_case'
+            ? Icons.gavel_rounded
+            : Icons.add_circle_outline_rounded;
+      case 'update':
+        return entityType == 'legal_case'
+            ? Icons.gavel_rounded
+            : Icons.edit_outlined;
+      case 'delete':
+      case 'delete_all':
+        return Icons.delete_outline_rounded;
+      case 'login':
+        return Icons.login_rounded;
+      case 'logout':
+        return Icons.logout_rounded;
+      case 'payment':
+      case 'pay_auto':
+        return Icons.payments_outlined;
+      case 'undo':
+        return Icons.undo_rounded;
+      case 'redo':
+        return Icons.redo_rounded;
+      case 'recalc':
+        return Icons.calculate_outlined;
+      case 'charge':
+        return Icons.receipt_long_outlined;
+      case 'correction':
+        return Icons.tune_rounded;
+      case 'period_close':
+        return Icons.calendar_today_rounded;
+      default:
+        return entityType == 'legal_case'
+            ? Icons.gavel_rounded
+            : Icons.info_outline_rounded;
+    }
+  }
+
+  /// Единый цвет для типа действия / сущности (включая `legal_case`).
+  Color actionColor(BuildContext context) {
+    switch (actionType) {
+      case 'stage_changed':
+        return AppTheme.systemPurple;
+      case 'file_uploaded':
+        return AppTheme.accent(context);
+      case 'file_deleted':
+        return AppTheme.red(context);
+      case 'recovered_manual':
+      case 'recovered_auto_payment':
+        return AppTheme.green(context);
+      case 'reopened_auto_undo':
+        return AppTheme.orange(context);
+      case 'new_cycle_started':
+        return AppTheme.systemIndigo;
+      case 'create':
+        return entityType == 'legal_case'
+            ? AppTheme.systemPurple
+            : AppTheme.green(context);
+      case 'update':
+        return entityType == 'legal_case'
+            ? AppTheme.systemPurple
+            : AppTheme.accent(context);
+      case 'delete':
+      case 'delete_all':
+        return AppTheme.red(context);
+      case 'login':
+      case 'payment':
+      case 'pay_auto':
+        return AppTheme.green(context);
+      case 'logout':
+      case 'undo':
+        return AppTheme.orange(context);
+      case 'redo':
+        return AppTheme.systemMint;
+      case 'recalc':
+        return AppTheme.systemPurple;
+      case 'charge':
+        return AppTheme.systemIndigo;
+      case 'correction':
+        return Colors.brown;
+      case 'period_close':
+        return Colors.blueGrey;
+      default:
+        return entityType == 'legal_case'
+            ? AppTheme.systemPurple
+            : Colors.blueGrey;
     }
   }
 }
