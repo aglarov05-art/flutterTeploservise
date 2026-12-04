@@ -972,4 +972,98 @@ void main() {
       expect(junFormula, isNot(contains(bad)));
     }
   });
+
+  testWidgets(
+      'Desktop Split View (>=960px): all 5 Cashier Actions mode buttons fit inside right panel and are tappable without horizontal scroll',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+
+    final adapter = _MockAdapter();
+    adapter.handlers['GET /payment-documents/77/details'] =
+        (_) => _sampleDetails(isLatestPeriod: true);
+    adapter.handlers['GET /import/xls-details/12'] = (_) => [];
+    adapter.handlers['POST /payment-documents/77/preview-operation'] = (_) => {
+          'operation': 'undo',
+          'doc_id': 77,
+          'can_apply': true,
+          'services_diff': const [],
+          'totals_diff': {
+            'old_debt_end': 1500.0,
+            'new_debt_end': 2000.0,
+            'delta_debt_end': 500.0,
+            'old_paid': 500.0,
+            'new_paid': 0.0,
+            'total_applied': 500.0,
+            'overpayment_amount': 0.0,
+            'capped_excess': 0.0,
+          },
+          'covered_periods': const [],
+          'affected_future_periods': const [],
+          'warnings': const [],
+        };
+    final dio = Dio(BaseOptions(baseUrl: ''))..httpClientAdapter = adapter;
+
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        databaseProvider.overrideWithValue(db),
+        dioProvider.overrideWithValue(dio),
+        isOfflineProvider.overrideWithValue(false),
+        outboxActorScopeProvider.overrideWithValue(
+          const OutboxActorScope(organizationId: 1, userId: 1),
+        ),
+        outboxSyncActivityProvider.overrideWith(
+          (_) => const Stream<OutboxSyncActivity>.empty(),
+        ),
+        permissionStateProvider.overrideWith(
+          () => _StubPermNotifier(const PermissionSnapshot(
+            isLoaded: true,
+            permissions: {
+              PermissionKey.accountRead: true,
+              PermissionKey.accountCreate: true,
+              PermissionKey.accountUpdate: true,
+            },
+          )),
+        ),
+      ],
+      child: const MaterialApp(home: CashierDetailScreen(docId: 77)),
+    ));
+    await tester.pumpAndSettle();
+
+    final panelRect =
+        tester.getRect(find.byKey(const Key('cashier_operation_panel')));
+    const modeKeys = [
+      Key('cashier_mode_pay'),
+      Key('cashier_mode_recalc'),
+      Key('cashier_mode_charge'),
+      Key('cashier_mode_correct'),
+      Key('cashier_mode_undoRedo'),
+    ];
+    for (final k in modeKeys) {
+      final f = find.byKey(k);
+      expect(f, findsOneWidget);
+      final r = tester.getRect(f);
+      expect(r.left, greaterThanOrEqualTo(panelRect.left - 0.5));
+      expect(r.right, lessThanOrEqualTo(panelRect.right + 0.5));
+    }
+
+    // Кликаем напрямую по ранее скрытым кнопкам без горизонтальной прокрутки
+    await tester.tap(find.byKey(const Key('cashier_mode_correct')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('cashier_correct_value_field')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('cashier_mode_undoRedo')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('cashier_undo_redo_target_toggle')),
+      findsOneWidget,
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
 }

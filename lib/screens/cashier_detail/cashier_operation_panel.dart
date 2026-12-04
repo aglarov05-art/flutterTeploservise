@@ -854,39 +854,39 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           ),
           const SizedBox(height: 10),
 
-          // Переключатель режима операции
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final (m, lbl, ic) in availableModes)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      key: Key('cashier_mode_${m.name}'),
-                      selected: _mode == m,
-                      avatar: Icon(ic, size: 15),
-                      label: Text(lbl, style: const TextStyle(fontSize: 12)),
-                      onSelected: (_busy || widget.isDocumentDeleted)
-                          ? null
-                          : (_) {
-                              setState(() {
-                                _mode = m;
-                                _validationError = null;
-                                _amountFieldError = null;
-                                _noteFieldError = null;
-                                _preview = null;
-                                _previewError = null;
-                                if (m == CashierPanelMode.correct) {
-                                  _syncCorrectFieldValue();
-                                }
-                              });
-                              _schedulePreview(immediate: true);
-                            },
-                    ),
-                  ),
-              ],
-            ),
+          // Переключатель режима операции: Wrap вместо горизонтального скролла —
+          // все 5 кнопок сразу видны и кликабельны в правой колонке 440px на Desktop/Web.
+          Wrap(
+            key: const Key('cashier_mode_selector'),
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final (m, lbl, ic) in availableModes)
+                ChoiceChip(
+                  key: Key('cashier_mode_${m.name}'),
+                  selected: _mode == m,
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  avatar: Icon(ic, size: 15),
+                  label: Text(lbl, style: const TextStyle(fontSize: 12)),
+                  onSelected: (_busy || widget.isDocumentDeleted)
+                      ? null
+                      : (_) {
+                          setState(() {
+                            _mode = m;
+                            _validationError = null;
+                            _amountFieldError = null;
+                            _noteFieldError = null;
+                            _preview = null;
+                            _previewError = null;
+                            if (m == CashierPanelMode.correct) {
+                              _syncCorrectFieldValue();
+                            }
+                          });
+                          _schedulePreview(immediate: true);
+                        },
+                ),
+            ],
           ),
           const SizedBox(height: 12),
 
