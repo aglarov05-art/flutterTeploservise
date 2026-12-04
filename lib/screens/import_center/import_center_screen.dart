@@ -99,8 +99,14 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       DateTime(DateTime.now().year, DateTime.now().month, 1);
   bool _periodAutoDetected = false;
   String? _autoDetectedFromFilename;
+  String? _autoDetectedSourceLabel;
   String _tariffService = 'auto';
   String _tariffServiceOdn = 'auto';
+  bool _autoBackfill = false;
+  bool _autoBackfillTouchedByUser = false;
+  XlsInspectResult? _xlsInspect;
+  bool _inspectingXls = false;
+  String? _autoSwapNotice;
 
   // Параметры Миграции БД
   ImportPreview? _dumpPreview;
@@ -179,6 +185,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     if (_scenario != ImportScenario.billingXls || _files.isEmpty) {
       _periodAutoDetected = false;
       _autoDetectedFromFilename = null;
+      _autoDetectedSourceLabel = null;
       return;
     }
     final mainName = _files.values.first.name;
@@ -187,10 +194,93 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       _selectedPeriod = detected;
       _periodAutoDetected = true;
       _autoDetectedFromFilename = mainName;
+      _autoDetectedSourceLabel = 'Авто из файла «$mainName»';
     } else {
       _periodAutoDetected = false;
       _autoDetectedFromFilename = null;
+      _autoDetectedSourceLabel = null;
     }
+  }
+
+  Future<void> _inspectSelectedXlsFiles({bool allowAutoPeriod = true}) async {
+    if (_scenario != ImportScenario.billingXls) return;
+    final mainFile = _files.values.firstOrNull;
+    final secondFile = _xlsFile2;
+    if (mainFile == null && secondFile == null) {
+      if (mounted) {
+        setState(() {
+          _xlsInspect = null;
+          _inspectingXls = false;
+          _autoSwapNotice = null;
+        });
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() => _inspectingXls = true);
+    }
+    final res = await ref.read(importCenterServiceProvider).inspectXls(
+          file: mainFile,
+          file2: secondFile,
+          selectedPeriod: _periodStr,
+        );
+    if (!mounted) return;
+    if (res == null) {
+      setState(() => _inspectingXls = false);
+      return;
+    }
+
+    String? swapNote;
+    setState(() {
+      _inspectingXls = false;
+      _xlsInspect = res;
+
+      // Авто-исправление перепутанных слотов (2BD9 в основном слоте / baosna во втором).
+      if (res.swappedFiles) {
+        if (res.fileKind == 'bd9' &&
+            res.file2Kind == 'baosna' &&
+            mainFile != null &&
+            secondFile != null) {
+          _files
+            ..clear()
+            ..[secondFile.key] = secondFile;
+          _xlsFile2 = mainFile;
+          swapNote =
+              'Файлы автоматически расставлены по местам: «${secondFile.name}» → оборотка baosna, «${mainFile.name}» → реестр оплат 2BD9.';
+        } else if (res.fileKind == 'bd9' &&
+            secondFile == null &&
+            mainFile != null) {
+          _files.clear();
+          _xlsFile2 = mainFile;
+          swapNote =
+              '«${mainFile.name}» распознан как реестр оплат (2BD9) и перенесён во второй слот. Теперь выберите основной файл baosna.';
+        } else if (res.file2Kind == 'baosna' &&
+            mainFile == null &&
+            secondFile != null) {
+          _files[secondFile.key] = secondFile;
+          _xlsFile2 = null;
+          swapNote =
+              '«${secondFile.name}» распознан как оборотка baosna и перенесён в основной слот.';
+        }
+      }
+      _autoSwapNotice = swapNote;
+
+      // Авто-подстановка истинного периода из шапки/дат оплат 2BD9/преемственности сальдо БД.
+      if (allowAutoPeriod && res.detectedPeriod != null) {
+        _selectedPeriod = res.detectedPeriod!;
+        _periodAutoDetected = true;
+        _autoDetectedFromFilename = _files.values.firstOrNull?.name;
+        _autoDetectedSourceLabel = 'Авто ${res.detectedSourceLabel}';
+      }
+
+      // Авто-включение раскладки входящего долга при первичной загрузке первого периода.
+      if (!_autoBackfillTouchedByUser) {
+        _autoBackfill = res.recommendedAutoBackfill;
+      }
+      if (swapNote != null) {
+        _invalidatePreview();
+      }
+    });
   }
 
   @override
@@ -262,6 +352,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       _periodStr,
       _tariffService,
       _tariffServiceOdn,
+      '$_autoBackfill',
       '${_selectedBoilerHouseId ?? ''}',
       _gisExtraKind,
       '$_preferFileNumbers',
@@ -295,6 +386,9 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       _loadSchema(),
       _loadOverview(),
       _loadSavedForScenario(_scenario),
+      if (_scenario == ImportScenario.billingXls &&
+          (_files.isNotEmpty || _xlsFile2 != null))
+        _inspectSelectedXlsFiles(allowAutoPeriod: widget.initialPeriod == null),
     ]);
   }
 
@@ -373,6 +467,11 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       _xlsFile2 = null;
       _periodAutoDetected = false;
       _autoDetectedFromFilename = null;
+      _autoDetectedSourceLabel = null;
+      _autoBackfill = false;
+      _autoBackfillTouchedByUser = false;
+      _xlsInspect = null;
+      _autoSwapNotice = null;
       _dumpPreview = null;
       _invalidatePreview();
       _error = null;
@@ -433,6 +532,8 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
 
       if (_scenario == ImportScenario.legacyMigration && _files.isNotEmpty) {
         await _loadDumpPreview(_files.values.first);
+      } else if (_scenario == ImportScenario.billingXls && _files.isNotEmpty) {
+        await _inspectSelectedXlsFiles(allowAutoPeriod: true);
       }
     } catch (e) {
       setState(() => _error = 'Ошибка выбора файла: $e');
@@ -454,6 +555,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         _invalidatePreview();
         _error = null;
       });
+      await _inspectSelectedXlsFiles(allowAutoPeriod: !_periodAutoDetected);
     } catch (e) {
       setState(() => _error = 'Ошибка выбора второго файла: $e');
     }
@@ -513,8 +615,13 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         _selectedPeriod = DateTime(picked.year, picked.month, 1);
         _periodAutoDetected = false;
         _autoDetectedFromFilename = null;
+        _autoDetectedSourceLabel = null;
         _invalidatePreview();
       });
+      if (_scenario == ImportScenario.billingXls &&
+          (_files.isNotEmpty || _xlsFile2 != null)) {
+        await _inspectSelectedXlsFiles(allowAutoPeriod: false);
+      }
     }
   }
 
@@ -606,6 +713,8 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     required bool dryRun,
     bool reconcileOnly = false,
     bool confirmPeriodMismatch = false,
+    bool confirmOverwriteCashierOps = false,
+    bool preserveCashierOpsAccounts = false,
     bool skipConfirm = false,
     ItemOverrides? overridesOverride,
   }) async {
@@ -676,6 +785,9 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
               tariffService: _tariffService,
               tariffServiceOdn: _tariffServiceOdn,
               confirmPeriodMismatch: confirmPeriodMismatch,
+              confirmOverwriteCashierOps: confirmOverwriteCashierOps,
+              preserveCashierOpsAccounts: preserveCashierOpsAccounts,
+              autoBackfill: _autoBackfill,
               onSendProgress: (sent, total) {
                 if (total > 0 && mounted) {
                   setState(() => _uploadProgress = sent / total);
@@ -840,6 +952,17 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           }
           return null;
         }
+        if (detailMap['code']?.toString() == 'IMPORT_CASHIER_OPS_CONFLICT') {
+          if (mounted) {
+            setState(() {
+              _busy = false;
+              _busyDryRun = false;
+              _busyReconcileOnly = false;
+            });
+            await _handleCashierOpsConflict409(detailMap);
+          }
+          return null;
+        }
       }
       if (mounted) setState(() => _error = _errorText(e));
       return null;
@@ -947,6 +1070,107 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       await _run(
         dryRun: false,
         confirmPeriodMismatch: true,
+        skipConfirm: true,
+      );
+    }
+  }
+
+  Future<void> _handleCashierOpsConflict409(Map<String, dynamic> detail) async {
+    final msg = detail['message']?.toString() ??
+        'За выбранный период уже проведены кассовые операции.';
+    final opsCount = (detail['operations_count'] as num?)?.toInt() ?? 0;
+    final accsCount = (detail['affected_accounts_count'] as num?)?.toInt() ?? 0;
+    final totalAmt = (detail['operations_total_amount'] as num?)?.toDouble() ?? 0.0;
+    final samples = ((detail['sample_accounts'] as List?) ?? const [])
+        .whereType<Map>()
+        .take(5)
+        .map((m) => m['account_number']?.toString() ?? '#${m['account_id']}')
+        .toList();
+
+    final choice = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) {
+        final red = AppTheme.red(ctx);
+        final green = AppTheme.green(ctx);
+        return AlertDialog(
+          key: const Key('import_cashier_ops_409_dialog'),
+          title: Row(
+            children: [
+              Icon(Icons.point_of_sale_rounded, color: red),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text('В периоде есть оплаты кассы (409)'),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 500,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(msg, style: const TextStyle(fontSize: 13)),
+                const SizedBox(height: 10),
+                if (opsCount > 0)
+                  Text(
+                    'Затронуто: $accsCount ЛС · $opsCount операций на ${totalAmt.toStringAsFixed(2)} ₽',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                if (samples.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Примеры ЛС: ${samples.join(', ')}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                Text(
+                  'Рекомендуется сохранить ЛС с кассовыми операциями и обновить только остальные квартиры.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: green,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop('cancel'),
+              child: const Text('Отмена'),
+            ),
+            OutlinedButton(
+              key: const Key('import_409_overwrite_cashier_btn'),
+              style: OutlinedButton.styleFrom(foregroundColor: red),
+              onPressed: () => Navigator.of(ctx).pop('overwrite_all'),
+              child: const Text('Перезаписать все ЛС'),
+            ),
+            FilledButton(
+              key: const Key('import_409_preserve_cashier_btn'),
+              onPressed: () => Navigator.of(ctx).pop('preserve_cashier'),
+              child: const Text('Сохранить ЛС с кассой, обновить остальные'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (!mounted) return;
+    if (choice == 'preserve_cashier') {
+      await _run(
+        dryRun: false,
+        preserveCashierOpsAccounts: true,
+        skipConfirm: true,
+      );
+    } else if (choice == 'overwrite_all') {
+      await _run(
+        dryRun: false,
+        confirmOverwriteCashierOps: true,
         skipConfirm: true,
       );
     }
@@ -1772,13 +1996,21 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                       tooltip: 'Убрать',
                       onPressed: _busy
                           ? null
-                          : () => setState(() {
+                          : () {
+                              setState(() {
                                 _files.remove(entry.key);
                                 if (_scenario == ImportScenario.billingXls) {
                                   _applyAutoPeriodFromMainXls();
+                                  _xlsInspect = null;
+                                  _autoSwapNotice = null;
                                 }
                                 _invalidatePreview();
-                              }),
+                              });
+                              if (_scenario == ImportScenario.billingXls &&
+                                  _xlsFile2 != null) {
+                                _inspectSelectedXlsFiles(allowAutoPeriod: true);
+                              }
+                            },
                     ),
                   ],
                 ),
@@ -1809,10 +2041,17 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                     tooltip: 'Убрать второй файл',
                     onPressed: _busy
                         ? null
-                        : () => setState(() {
+                        : () {
+                            setState(() {
                               _xlsFile2 = null;
+                              _xlsInspect = null;
+                              _autoSwapNotice = null;
                               _invalidatePreview();
-                            }),
+                            });
+                            if (_files.isNotEmpty) {
+                              _inspectSelectedXlsFiles(allowAutoPeriod: false);
+                            }
+                          },
                   ),
                 ],
               ],
@@ -1867,9 +2106,10 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                               border: Border.all(color: green.withAlpha(90)),
                             ),
                             child: Text(
-                              _autoDetectedFromFilename != null
-                                  ? 'Авто из файла «$_autoDetectedFromFilename»'
-                                  : 'Авто из файла',
+                              _autoDetectedSourceLabel ??
+                                  (_autoDetectedFromFilename != null
+                                      ? 'Авто из файла «$_autoDetectedFromFilename»'
+                                      : 'Авто из файла'),
                               style: TextStyle(
                                 fontSize: 11,
                                 fontWeight: FontWeight.w600,
@@ -1987,6 +2227,127 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                       }),
             ),
           ],
+          if (_autoSwapNotice != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              key: const ValueKey('xls_auto_swap_notice'),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: accent.withAlpha(22),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: accent.withAlpha(90)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.swap_horiz_rounded, size: 18, color: accent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _autoSwapNotice!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: accent,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (_inspectingXls) ...[
+            const SizedBox(height: 8),
+            const LinearProgressIndicator(minHeight: 2),
+          ],
+          if (_xlsInspect != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              key: const ValueKey('xls_inspect_summary_box'),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerHighest.withAlpha(90),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: cs.outlineVariant.withAlpha(110)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      if (_xlsInspect!.bd9Format != null)
+                        IosStatusPill(
+                          label: _xlsInspect!.bd9Format == 'bd9gistoodn_17'
+                              ? '2BD9GISTOODN · 17 кол. с ОДН'
+                              : 'BD9GISTO · 12 кол.',
+                          color: AppTheme.systemIndigo,
+                        ),
+                      for (final svc in _xlsInspect!.activeServiceLabels)
+                        IosStatusPill(label: svc, color: accent),
+                      if (_xlsInspect!.bundledTariffDetected)
+                        IosStatusPill(
+                          label: 'Составной тариф 2BD9 защищён',
+                          color: green,
+                        ),
+                    ],
+                  ),
+                  if (_xlsInspect!.activeCashierOpsCount > 0) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      '⚠️ В периоде уже есть ${_xlsInspect!.activeCashierOpsCount} кассовых операций по ${_xlsInspect!.activeCashierOpsAccounts} ЛС (${_xlsInspect!.activeCashierOpsTotal.toStringAsFixed(2)} ₽). При записи сервер защитит эти ЛС.',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: red,
+                      ),
+                    ),
+                  ],
+                  if (_xlsInspect!.periodConflict != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      '⚠️ ${_xlsInspect!.periodConflict!['message'] ?? 'Конфликт периодов между файлами'}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: red,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _xlsInspect?.recommendedAutoBackfill == true
+                      ? 'Автоматически разложить входящий долг по месяцам (рекомендуется)'
+                      : 'Автоматически разложить входящий долг по месяцам',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Switch.adaptive(
+                key: const ValueKey('xls_auto_backfill_switch'),
+                value: _autoBackfill,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                onChanged: _busy
+                    ? null
+                    : (v) => setState(() {
+                          _autoBackfill = v;
+                          _autoBackfillTouchedByUser = true;
+                          _invalidatePreview();
+                        }),
+              ),
+            ],
+          ),
         ],
       ),
     );
@@ -2363,6 +2724,18 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                     IosStatusPill(
                       label:
                           'Оплаты BD9GISTO: ${res.bd9Imported + res.bd9Updated}',
+                      color: AppTheme.systemIndigo,
+                    ),
+                  if (res.paymentDocsPreservedCashierOps > 0)
+                    IosStatusPill(
+                      label:
+                          'Сохранено ЛС с кассой: ${res.paymentDocsPreservedCashierOps}',
+                      color: green,
+                    ),
+                  if (res.backfillMonthsCreated > 0)
+                    IosStatusPill(
+                      label:
+                          '${res.dryRun ? 'История долга (прогноз)' : 'Разложено месяцев долга'}: ${res.backfillMonthsCreated}',
                       color: AppTheme.systemIndigo,
                     ),
                 ] else ...[

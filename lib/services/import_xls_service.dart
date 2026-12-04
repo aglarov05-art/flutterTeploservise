@@ -45,6 +45,43 @@ class ImportXlsService {
   static const _sendTimeout = Duration(minutes: 5);
   static const _receiveTimeout = Duration(minutes: 10);
 
+  Future<XlsInspectResult?> inspectXls({
+    UploadFile? file,
+    UploadFile? file2,
+    String? selectedPeriod,
+  }) async {
+    if (file == null && file2 == null) return null;
+    try {
+      final formMap = <String, dynamic>{};
+      if (file != null) {
+        formMap['file'] = await file.toMultipartFile();
+      }
+      if (file2 != null) {
+        formMap['file2'] = await file2.toMultipartFile();
+      }
+      if (selectedPeriod != null && selectedPeriod.isNotEmpty) {
+        formMap['selected_period'] = selectedPeriod;
+      }
+      final response = await _dio.post(
+        '/import/xls/inspect',
+        data: FormData.fromMap(formMap),
+        options: Options(
+          contentType: 'multipart/form-data',
+          sendTimeout: const Duration(minutes: 1),
+          receiveTimeout: const Duration(minutes: 1),
+        ),
+      );
+      if (response.data is Map) {
+        return XlsInspectResult.tryFromJson(
+          (response.data as Map).cast<String, dynamic>(),
+        );
+      }
+    } catch (_) {
+      // Инспекция вспомогательная — при сбое не блокируем экран, остаётся локальный парсинг + dry-run.
+    }
+    return null;
+  }
+
   Future<Map<String, dynamic>> importXls({
     required UploadFile file,
     UploadFile? file2,
@@ -57,6 +94,9 @@ class ImportXlsService {
     bool? createMissingHouses,
     bool dryRun = false,
     bool confirmPeriodMismatch = false,
+    bool confirmOverwriteCashierOps = false,
+    bool preserveCashierOpsAccounts = false,
+    bool autoBackfill = false,
     int? previewLimit,
     ProgressCallback? onSendProgress,
   }) async {
@@ -67,6 +107,9 @@ class ImportXlsService {
       'update_mode': updateMode,
       'dry_run': dryRun.toString(),
       if (confirmPeriodMismatch) 'confirm_period_mismatch': 'true',
+      if (confirmOverwriteCashierOps) 'confirm_overwrite_cashier_ops': 'true',
+      if (preserveCashierOpsAccounts) 'preserve_cashier_ops_accounts': 'true',
+      if (autoBackfill) 'auto_backfill': 'true',
     };
     if (previewLimit != null && dryRun) {
       formMap['preview_limit'] = previewLimit.toString();

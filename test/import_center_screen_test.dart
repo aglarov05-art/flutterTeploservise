@@ -302,6 +302,7 @@ void main() {
     // Переназначаем 2-й дом на Котельную №2 Юг через house_boiler_map!
     final dd2 = find.byKey(const ValueKey('created_house_boiler_вторая2'));
     await tester.ensureVisible(dd2);
+    await tester.pumpAndSettle();
     await tester.tap(dd2);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Котельная №2 Юг').last);

@@ -178,6 +178,17 @@ class ImportCenterService {
     return const ImportOverviewStats();
   }
 
+  Future<XlsInspectResult?> inspectXls({
+    UploadFile? file,
+    UploadFile? file2,
+    String? selectedPeriod,
+  }) =>
+      _importXlsService.inspectXls(
+        file: file,
+        file2: file2,
+        selectedPeriod: selectedPeriod,
+      );
+
   /// Выполнить Dry-Run или реальную загрузку для выбранного сценария.
   Future<ImportExecutionResult> execute({
     required ImportScenario scenario,
@@ -204,6 +215,9 @@ class ImportCenterService {
     String tariffService = 'auto',
     String tariffServiceOdn = 'auto',
     bool confirmPeriodMismatch = false,
+    bool confirmOverwriteCashierOps = false,
+    bool preserveCashierOpsAccounts = false,
+    bool autoBackfill = false,
     int? previewLimit,
     ProgressCallback? onSendProgress,
   }) async {
@@ -299,6 +313,9 @@ class ImportCenterService {
           createMissingHouses: policy.missing.createMissingHouses,
           dryRun: dryRun,
           confirmPeriodMismatch: confirmPeriodMismatch,
+          confirmOverwriteCashierOps: confirmOverwriteCashierOps,
+          preserveCashierOpsAccounts: preserveCashierOpsAccounts,
+          autoBackfill: autoBackfill,
           previewLimit: previewLimit,
           onSendProgress: onSendProgress,
         );

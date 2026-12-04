@@ -1766,6 +1766,84 @@ class XlsDiagnosticsSummary {
   }
 }
 
+/// Результат read-only инспекции файлов XLS / 2BD9GISTOODN (`POST /api/v1/import/xls/inspect`).
+class XlsInspectResult {
+  final String? fileKind;
+  final String? file2Kind;
+  final bool swappedFiles;
+  final DateTime? detectedPeriod;
+  final String? detectedPeriodSource;
+  final Map<String, dynamic>? periodConflict;
+  final Map<String, dynamic>? baosna;
+  final Map<String, dynamic>? bd9;
+  final Map<String, dynamic> dbState;
+  final List<Map<String, dynamic>> warnings;
+
+  const XlsInspectResult({
+    this.fileKind,
+    this.file2Kind,
+    this.swappedFiles = false,
+    this.detectedPeriod,
+    this.detectedPeriodSource,
+    this.periodConflict,
+    this.baosna,
+    this.bd9,
+    this.dbState = const {},
+    this.warnings = const [],
+  });
+
+  bool get recommendedAutoBackfill =>
+      dbState['recommended_auto_backfill'] == true;
+  int get activeCashierOpsCount =>
+      (dbState['active_cashier_ops_count'] as num?)?.toInt() ?? 0;
+  int get activeCashierOpsAccounts =>
+      (dbState['active_cashier_ops_accounts'] as num?)?.toInt() ?? 0;
+  double get activeCashierOpsTotal =>
+      (dbState['active_cashier_ops_total'] as num?)?.toDouble() ?? 0.0;
+  bool get bundledTariffDetected => bd9?['bundled_tariff_detected'] == true;
+  String? get bd9Format => bd9?['format']?.toString();
+  List<String> get activeServiceLabels =>
+      ((baosna?['active_service_labels'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .toList();
+
+  String get detectedSourceLabel => switch (detectedPeriodSource) {
+        'baosna_filename' => 'из имени файла baosna',
+        'bd9_payment_dates' => 'из дат оплат 2BD9',
+        'balance_continuity' => 'по преемственности сальдо БД',
+        _ => 'из файла',
+      };
+
+  static XlsInspectResult? tryFromJson(Map<String, dynamic> json) {
+    if (!json.containsKey('file_kind') &&
+        !json.containsKey('swapped_files') &&
+        !json.containsKey('detected_period') &&
+        !json.containsKey('db_state')) {
+      return null;
+    }
+    final detStr = json['detected_period']?.toString();
+    final detDate = detStr != null ? DateTime.tryParse(detStr) : null;
+    Map<String, dynamic>? optMap(dynamic v) =>
+        v is Map ? v.cast<String, dynamic>() : null;
+    return XlsInspectResult(
+      fileKind: json['file_kind']?.toString(),
+      file2Kind: json['file2_kind']?.toString(),
+      swappedFiles: json['swapped_files'] == true,
+      detectedPeriod:
+          detDate != null ? DateTime(detDate.year, detDate.month, 1) : null,
+      detectedPeriodSource: json['detected_period_source']?.toString(),
+      periodConflict: optMap(json['period_conflict']),
+      baosna: optMap(json['baosna']),
+      bd9: optMap(json['bd9']),
+      dbState: optMap(json['db_state']) ?? const {},
+      warnings: ((json['warnings'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => e.cast<String, dynamic>())
+          .toList(),
+    );
+  }
+}
+
 /// Унифицированный итог Dry-Run / Apply для любого из 5 загрузчиков.
 class ImportExecutionResult {
   final bool dryRun;
@@ -1846,12 +1924,22 @@ class ImportExecutionResult {
 
   int get paymentDocsCreated => _statInt(_statsMap, 'payment_docs_created');
   int get paymentDocsUpdated => _statInt(_statsMap, 'payment_docs_updated');
+  int get paymentDocsPreservedCashierOps =>
+      _statInt(_statsMap, 'payment_docs_preserved_cashier_ops');
   int get accountsCreated => _statInt(_statsMap, 'accounts_created');
   int get accountsUpdated => _statInt(_statsMap, 'accounts_updated');
   int get locationsCreated => _statInt(_statsMap, 'locations_created');
   int get bd9Imported => _statInt(_stats2Map, 'imported');
   int get bd9Updated => _statInt(_stats2Map, 'updated');
   int get totalXlsRows => _statInt(_statsMap, 'total_rows');
+
+  Map<String, dynamic> get _backfillMap =>
+      (raw['backfill'] is Map)
+          ? (raw['backfill'] as Map).cast<String, dynamic>()
+          : const {};
+  int get backfillMonthsCreated => _statInt(_backfillMap, 'months_created');
+  int get backfillAccountsProcessed =>
+      _statInt(_backfillMap, 'accounts_processed');
 
   factory ImportExecutionResult.fromJson(
     Map<String, dynamic> json, {

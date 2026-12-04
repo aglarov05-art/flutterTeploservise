@@ -457,5 +457,223 @@ void main() {
         isTrue,
       );
     });
+
+    testWidgets(
+        'Inspect auto-swaps baosna/2BD9 files, auto-detects period from datopl, recommends auto_backfill, and renders inspect badges',
+        (tester) async {
+      tester.view.physicalSize = const Size(1000, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final adapter = _DiagAdapter();
+      _setupBaseHandlers(adapter);
+      adapter.on('POST', '/import/xls/inspect', (_) => {
+            'file_kind': 'bd9',
+            'file2_kind': 'baosna',
+            'swapped_files': true,
+            'detected_period': '2026-11-01',
+            'detected_period_source': 'bd9_payment_dates',
+            'baosna': {
+              'filename': 'export_no_date.xlsx',
+              'rows_count': 165,
+              'active_service_labels': ['Техобслуживание', 'ОДН Эл-во'],
+              'accounts_with_debt_start': 120,
+            },
+            'bd9': {
+              'filename': '2BD9GISTOODN.xlsx',
+              'format': 'bd9gistoodn_17',
+              'has_odn': true,
+              'bundled_tariff_detected': true,
+            },
+            'db_state': {
+              'recommended_auto_backfill': true,
+              'active_cashier_ops_count': 0,
+              'active_cashier_ops_accounts': 0,
+              'active_cashier_ops_total': 0.0,
+            },
+            'warnings': const [],
+          });
+
+      await tester.pumpWidget(
+        _wrapApp(
+          adapter,
+          ImportCenterScreen(
+            initialScenario: ImportScenario.billingXls,
+            initialFiles: [
+              UploadFile(
+                name: '2BD9GISTOODN.xlsx',
+                bytes: Uint8List.fromList([1, 2, 3]),
+              ),
+            ],
+            initialXlsFile2: UploadFile(
+              name: 'export_no_date.xlsx',
+              bytes: Uint8List.fromList([4, 5, 6]),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1) Сработал auto-swap и показан баннер.
+      expect(find.byKey(const ValueKey('xls_auto_swap_notice')), findsOneWidget);
+      // 2) Период автоподставился из datopl -> Ноябрь 2026 + бейдж «Авто из дат оплат 2BD9».
+      expect(find.textContaining('Ноябрь 2026'), findsWidgets);
+      expect(find.textContaining('Авто из дат оплат 2BD9'), findsOneWidget);
+      // 3) Отображены чипы формата 2BD9GISTOODN и защиты составного тарифа.
+      expect(find.byKey(const ValueKey('xls_inspect_summary_box')), findsOneWidget);
+      expect(find.textContaining('2BD9GISTOODN · 17 кол. с ОДН'), findsOneWidget);
+      expect(find.textContaining('Составной тариф 2BD9 защищён'), findsOneWidget);
+      // 4) Тумблер auto_backfill автоматически включён для первого месяца.
+      final sw = tester.widget<Switch>(
+        find.byKey(const ValueKey('xls_auto_backfill_switch')),
+      );
+      expect(sw.value, isTrue);
+    });
+
+    testWidgets(
+        '409 IMPORT_CASHIER_OPS_CONFLICT shows safe dialog and retries with preserve_cashier_ops_accounts=true',
+        (tester) async {
+      tester.view.physicalSize = const Size(1000, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final requests = <RequestOptions>[];
+      final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'));
+      dio.httpClientAdapter = _Cashier409Adapter(requests);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            permissionStateProvider.overrideWith(
+              () => _FixedPermissions(
+                const PermissionSnapshot(
+                  isLoaded: true,
+                  isAdmin: true,
+                  permissions: {
+                    PermissionKey.dataImport: true,
+                    PermissionKey.accountImport: true,
+                    PermissionKey.accountCreate: true,
+                    PermissionKey.accountDelete: true,
+                  },
+                ),
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: ImportCenterScreen(
+              initialScenario: ImportScenario.billingXls,
+              initialFiles: [
+                UploadFile(
+                  name: 'baosna1226.XLS',
+                  bytes: Uint8List.fromList([1, 2, 3]),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final applyBtn = find.byKey(const ValueKey('import_center_apply_btn'));
+      await tester.ensureVisible(applyBtn);
+      await tester.tap(applyBtn);
+      await tester.pumpAndSettle();
+
+      final confirmBtn = find.byKey(const ValueKey('import_apply_confirm_btn'));
+      if (confirmBtn.evaluate().isNotEmpty) {
+        await tester.tap(confirmBtn);
+        await tester.pumpAndSettle();
+      }
+
+      // Должен открыться диалог 409 с кнопкой безопасного сохранения ЛС с кассой.
+      expect(find.byKey(const Key('import_cashier_ops_409_dialog')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('import_409_preserve_cashier_btn')));
+      await tester.pumpAndSettle();
+
+      final xlsPosts = requests.where((r) => r.path == '/import/xls').toList();
+      final lastFd = xlsPosts.last.data as FormData;
+      expect(
+        lastFd.fields.any(
+          (e) => e.key == 'preserve_cashier_ops_accounts' && e.value == 'true',
+        ),
+        isTrue,
+      );
+      expect(find.textContaining('Сохранено ЛС с кассой: 2'), findsOneWidget);
+    });
   });
+}
+
+class _Cashier409Adapter implements HttpClientAdapter {
+  final List<RequestOptions> requests;
+  _Cashier409Adapter(this.requests);
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options);
+    if (requestStream != null) {
+      await requestStream.drain<void>();
+    }
+    if (options.path == '/boiler-houses/') {
+      return _json(200, [
+        {'id': 1, 'address': 'ТСН Тест'},
+      ]);
+    }
+    if (options.path == '/import/xls') {
+      final fd = options.data as FormData;
+      final isDry = fd.fields.any((e) => e.key == 'dry_run' && e.value == 'true');
+      final preserve = fd.fields
+          .any((e) => e.key == 'preserve_cashier_ops_accounts' && e.value == 'true');
+      if (!isDry && !preserve) {
+        return _json(409, {
+          'detail': {
+            'code': 'IMPORT_CASHIER_OPS_CONFLICT',
+            'message': 'За 12.2026 уже проведены кассовые операции.',
+            'affected_accounts_count': 2,
+            'operations_count': 3,
+            'operations_total_amount': 5400.0,
+            'sample_accounts': [
+              {'account_number': '236128В0710'},
+            ],
+          },
+        });
+      }
+      return _json(200, {
+        'status': 'success',
+        'dry_run': isDry,
+        'statistics': {
+          'payment_docs_created': 0,
+          'payment_docs_updated': 163,
+          'payment_docs_preserved_cashier_ops': preserve ? 2 : 0,
+        },
+        'diagnostics': {
+          'has_critical_warnings': false,
+          'critical_count': 0,
+          'warning_count': 0,
+          'info_count': 0,
+          'items': const [],
+        },
+        'warnings': const [],
+      });
+    }
+    return _json(200, <String, dynamic>{});
+  }
+
+  ResponseBody _json(int code, dynamic payload) => ResponseBody.fromBytes(
+        utf8.encode(jsonEncode(payload)),
+        code,
+        headers: {
+          Headers.contentTypeHeader: [Headers.jsonContentType],
+        },
+      );
+
+  @override
+  void close({bool force = false}) {}
 }
