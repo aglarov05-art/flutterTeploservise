@@ -11,6 +11,7 @@ import '../services/receipt_reconcile_service.dart';
 import '../utils/app_theme.dart';
 import 'ios_ui.dart';
 import 'private_document_viewer.dart';
+import 'receipt_file_drop_zone.dart';
 
 /// Выбранный файл скана чека в памяти (строго `Uint8List`, 100% Web-safe).
 class PickedReceiptFile {
@@ -109,6 +110,8 @@ class ReceiptReconcileSheet extends ConsumerStatefulWidget {
 }
 
 class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
+  static const int _maxFilesPerScanRequest = 50;
+
   final List<ReceiptReconcileItemModel> _items = [];
   int _selectedIndex = 0;
 
@@ -118,7 +121,9 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
   bool _applying = false;
   bool _undoing = false;
   double? _uploadProgress;
+  String? _uploadChunkStatus;
   String? _error;
+  String? _dropNotice;
   String? _conflictMessage;
   bool _showUploadCard = true;
 
@@ -363,6 +368,7 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
     if (_isBusy) return;
     setState(() {
       _error = null;
+      _dropNotice = null;
       _conflictMessage = null;
     });
 
@@ -381,32 +387,83 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
       }
     }
 
+    await _scanPickedFiles(picked);
+  }
+
+  Future<void> _onFilesDropped(DroppedReceiptExtractionResult result) async {
+    if (_isBusy || !mounted) return;
+    final notice = result.buildNoticeMessage();
+    if (result.files.isEmpty) {
+      setState(() {
+        _dropNotice = null;
+        _error = notice ??
+            'Не найдено подходящих файлов чеков (JPG, PNG, WEBP, PDF до 25 МБ).';
+      });
+      return;
+    }
+    setState(() {
+      _error = null;
+      _conflictMessage = null;
+      _dropNotice = notice;
+    });
+    await _scanPickedFiles(result.files);
+  }
+
+  Future<void> _scanPickedFiles(List<PickedReceiptFile> picked) async {
+    if (picked.isEmpty || !mounted) return;
+
+    final totalChunks =
+        (picked.length + _maxFilesPerScanRequest - 1) ~/ _maxFilesPerScanRequest;
     setState(() {
       _uploading = true;
       _uploadProgress = 0.0;
+      _uploadChunkStatus = totalChunks > 1
+          ? 'Загрузка пачки 1 из $totalChunks (${picked.length} файлов)...'
+          : null;
       _error = null;
     });
 
+    final scannedItems = <ReceiptReconcileItemModel>[];
     try {
       final service = ref.read(receiptReconcileServiceProvider);
-      final resp = await service.scanReceipts(
-        files: [
-          for (final f in picked) (bytes: f.bytes, filename: f.filename),
-        ],
-        accountId: widget.accountId,
-        note: _noteCtrl.text.trim().isEmpty ? null : _noteCtrl.text.trim(),
-        onSendProgress: (sent, total) {
-          if (!mounted || total <= 0) return;
-          setState(() => _uploadProgress = sent / total);
-        },
-      );
+      final note = _noteCtrl.text.trim().isEmpty ? null : _noteCtrl.text.trim();
+      for (var chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+        final start = chunkIdx * _maxFilesPerScanRequest;
+        final end = (start + _maxFilesPerScanRequest > picked.length)
+            ? picked.length
+            : start + _maxFilesPerScanRequest;
+        final slice = picked.sublist(start, end);
+
+        if (mounted && totalChunks > 1) {
+          setState(() {
+            _uploadProgress = 0.0;
+            _uploadChunkStatus =
+                'Загрузка пачки ${chunkIdx + 1} из $totalChunks (${slice.length} файлов)...';
+          });
+        }
+
+        final resp = await service.scanReceipts(
+          files: [
+            for (final f in slice) (bytes: f.bytes, filename: f.filename),
+          ],
+          accountId: widget.accountId,
+          note: note,
+          onSendProgress: (sent, total) {
+            if (!mounted || total <= 0) return;
+            setState(() => _uploadProgress = sent / total);
+          },
+        );
+        scannedItems.addAll(resp.items);
+      }
+
       if (!mounted) return;
       setState(() {
         _uploading = false;
         _uploadProgress = null;
+        _uploadChunkStatus = null;
         _items
           ..clear()
-          ..addAll(resp.items);
+          ..addAll(scannedItems);
         _selectedIndex = 0;
         _showUploadCard = false;
         if (_currentItem != null) {
@@ -418,6 +475,17 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
       setState(() {
         _uploading = false;
         _uploadProgress = null;
+        _uploadChunkStatus = null;
+        if (scannedItems.isNotEmpty) {
+          _items
+            ..clear()
+            ..addAll(scannedItems);
+          _selectedIndex = 0;
+          _showUploadCard = false;
+          if (_currentItem != null) {
+            _hydrateEditorsFromItem(_currentItem!);
+          }
+        }
         _error = ReceiptReconcileService.extractErrorMessage(e);
       });
     }
@@ -700,6 +768,8 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
                           if (_conflictMessage != null)
                             _buildConflictBanner(context),
                           if (_error != null) _buildErrorBanner(context),
+                          if (_dropNotice != null)
+                            _buildDropNoticeBanner(context),
                           if (_items.length > 1) _buildBatchItemSwitcher(context),
                           if (_showUploadCard || _currentItem == null)
                             _buildStep1UploadCard(context, canScan: canScan),
@@ -886,6 +956,41 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
     );
   }
 
+  Widget _buildDropNoticeBanner(BuildContext context) {
+    final orange = AppTheme.orange(context);
+    return Container(
+      key: const Key('receipt_reconcile_drop_notice'),
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: orange.withAlpha(24),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: orange.withAlpha(110)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.info_outline_rounded, color: orange, size: 20),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              _dropNotice!,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.close_rounded, size: 16),
+            onPressed: () => setState(() => _dropNotice = null),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildBatchItemSwitcher(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -1023,9 +1128,11 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
               LinearProgressIndicator(value: _uploadProgress),
               const SizedBox(height: 8),
               Text(
-                _uploadProgress != null && _uploadProgress! < 1.0
-                    ? 'Загрузка сканов: ${(_uploadProgress! * 100).round()}%...'
-                    : 'Распознавание QR + OCR и построение Diff-превью...',
+                _uploadChunkStatus != null
+                    ? _uploadChunkStatus!
+                    : (_uploadProgress != null && _uploadProgress! < 1.0
+                        ? 'Загрузка сканов: ${(_uploadProgress! * 100).round()}%...'
+                        : 'Распознавание QR + OCR и построение Diff-превью...'),
                 style: TextStyle(
                   fontSize: 12.5,
                   color: AppTheme.accent(context),
@@ -1033,18 +1140,19 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
                 ),
               ),
             ] else
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  key: const Key('receipt_reconcile_upload_btn'),
-                  onPressed: canScan && !_isBusy ? _onPickAndScan : null,
-                  icon: const Icon(Icons.upload_file_rounded, size: 18),
-                  label: Text(
-                    canScan
-                        ? 'Выбрать скан(ы) чеков и распознать'
-                        : 'Нет права «receipt_reconcile.scan»',
-                  ),
-                ),
+              ReceiptFileDropZone(
+                compact: true,
+                enabled: canScan && !_isBusy,
+                isBusy: _isBusy,
+                buttonKey: const Key('receipt_reconcile_upload_btn'),
+                title: canScan
+                    ? 'Перетащите чеки или папку сюда мышкой'
+                    : 'Нет права «receipt_reconcile.scan»',
+                buttonLabel: canScan
+                    ? 'Выбрать скан(ы) чеков и распознать'
+                    : 'Нет права «receipt_reconcile.scan»',
+                onTapPick: _onPickAndScan,
+                onFilesDropped: _onFilesDropped,
               ),
           ],
         ),

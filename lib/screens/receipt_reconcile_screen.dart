@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +12,7 @@ import '../utils/app_theme.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/private_document_viewer.dart';
+import '../widgets/receipt_file_drop_zone.dart';
 import '../widgets/receipt_reconcile_sheet.dart';
 import 'receipt_diagnostics_screen.dart';
 
@@ -40,13 +42,20 @@ class _ReceiptReconcileScreenState
   late final TabController _tabController;
 
   // Вкладка 1: Новая пакетная сверка
+  static const int _maxFilesPerScanRequest = 50;
   final _batchNoteCtrl = TextEditingController();
-  ReceiptReconcileBatchModel? _activeBatch;
+  final List<ReceiptReconcileBatchModel> _activeBatches = [];
+  ReceiptReconcileBatchModel? get _activeBatch =>
+      _activeBatches.isEmpty ? null : _activeBatches.last;
   List<ReceiptReconcileItemModel> _batchItems = [];
   bool _uploadingBatch = false;
   bool _applyingBatch = false;
+  bool _readingDroppedFiles = false;
+  bool _isDraggingOverBatchTab = false;
   double? _uploadProgress;
+  String? _uploadStatusLabel;
   String? _batchError;
+  String? _batchDropNotice;
 
   // Вкладка 2: История сверок
   final _searchCtrl = TextEditingController();
@@ -66,13 +75,24 @@ class _ReceiptReconcileScreenState
       vsync: this,
       initialIndex: widget.initialTabIndex.clamp(0, 1),
     );
+    _tabController.addListener(_onTabChanged);
     _attachRealtime();
     _loadHistory();
+  }
+
+  void _onTabChanged() {
+    if (!mounted) return;
+    if (_tabController.index != 0 && _isDraggingOverBatchTab) {
+      setState(() => _isDraggingOverBatchTab = false);
+    } else {
+      setState(() {});
+    }
   }
 
   @override
   void dispose() {
     _wsSub?.cancel();
+    _tabController.removeListener(_onTabChanged);
     _tabController.dispose();
     _batchNoteCtrl.dispose();
     _searchCtrl.dispose();
@@ -105,16 +125,16 @@ class _ReceiptReconcileScreenState
         fromJson: (json) => parseWithMerge(_historyItems, json),
       );
 
-      // 2) In-place патч текущего открытого пакета (только элементы этого batchId)
+      // 2) In-place патч текущего открытого пакета (элементы всех активных пакетов сессии)
       List<ReceiptReconcileItemModel>? patchedBatch;
-      if (_activeBatch != null) {
-        final batchId = _activeBatch!.id;
+      if (_activeBatches.isNotEmpty) {
+        final activeIds = _activeBatches.map((b) => b.id).toSet();
         patchedBatch = RealtimeListPatcher.apply<ReceiptReconcileItemModel>(
           _batchItems,
           event,
           idOf: (it) => it.id,
           fromJson: (json) => parseWithMerge(_batchItems, json),
-          matchesFilter: (it) => it.batchId == batchId,
+          matchesFilter: (it) => activeIds.contains(it.batchId),
           prependOnCreate: false,
         );
       }
@@ -187,11 +207,62 @@ class _ReceiptReconcileScreenState
   }
 
   Future<void> _uploadBatchFiles() async {
-    if (_uploadingBatch || _applyingBatch) return;
-    setState(() => _batchError = null);
+    if (_uploadingBatch || _applyingBatch || _readingDroppedFiles) return;
+    setState(() {
+      _batchError = null;
+      _batchDropNotice = null;
+    });
 
     final picked = await _pickFiles();
     if (picked == null || picked.isEmpty || !mounted) return;
+    await _scanPickedFiles(picked);
+  }
+
+  Future<void> _handleBatchDrop(DropDoneDetails details) async {
+    if (mounted && _isDraggingOverBatchTab) {
+      setState(() => _isDraggingOverBatchTab = false);
+    }
+    final perms = ref.read(permissionStateProvider);
+    final canScan = perms.hasPermission(PermissionKey.receiptReconcileScan);
+    if (!canScan || _uploadingBatch || _applyingBatch || _readingDroppedFiles) {
+      return;
+    }
+    if (details.files.isEmpty) return;
+
+    setState(() {
+      _readingDroppedFiles = true;
+      _batchError = null;
+      _batchDropNotice = null;
+    });
+
+    try {
+      final extracted = await extractReceiptFilesFromDropItems(details.files);
+      if (!mounted) return;
+      final notice = extracted.buildNoticeMessage();
+      if (extracted.files.isEmpty) {
+        setState(() {
+          _readingDroppedFiles = false;
+          _batchError = notice ??
+              'Не найдено подходящих файлов чеков (JPG, PNG, WEBP, PDF до 25 МБ).';
+        });
+        return;
+      }
+      setState(() {
+        _readingDroppedFiles = false;
+        _batchDropNotice = notice;
+      });
+      await _scanPickedFiles(extracted.files);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _readingDroppedFiles = false;
+        _batchError = 'Ошибка чтения перетащенных файлов: $e';
+      });
+    }
+  }
+
+  Future<void> _scanPickedFiles(List<PickedReceiptFile> picked) async {
+    if (picked.isEmpty || !mounted) return;
 
     for (final f in picked) {
       if (f.bytes.length > kReceiptReconcileMaxFileBytes) {
@@ -204,36 +275,70 @@ class _ReceiptReconcileScreenState
       }
     }
 
+    final totalFiles = picked.length;
+    final totalChunks =
+        (totalFiles + _maxFilesPerScanRequest - 1) ~/ _maxFilesPerScanRequest;
+
     setState(() {
       _uploadingBatch = true;
       _uploadProgress = 0.0;
+      _uploadStatusLabel = totalChunks > 1
+          ? 'Распознавание пачки 1 из $totalChunks ($totalFiles чеков)...'
+          : 'Распознавание пачки чеков ($totalFiles)...';
       _batchError = null;
     });
 
     try {
       final service = ref.read(receiptReconcileServiceProvider);
-      final resp = await service.scanReceipts(
-        files: [
-          for (final f in picked) (bytes: f.bytes, filename: f.filename),
-        ],
-        note: _batchNoteCtrl.text.trim().isEmpty
-            ? null
-            : _batchNoteCtrl.text.trim(),
-        onSendProgress: (sent, total) {
-          if (!mounted || total <= 0) return;
-          setState(() => _uploadProgress = sent / total);
-        },
-      );
+      final noteText = _batchNoteCtrl.text.trim().isEmpty
+          ? null
+          : _batchNoteCtrl.text.trim();
+      final newBatches = <ReceiptReconcileBatchModel>[];
+      final newItems = <ReceiptReconcileItemModel>[];
+
+      for (var chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+        final start = chunkIdx * _maxFilesPerScanRequest;
+        final end = (start + _maxFilesPerScanRequest).clamp(0, totalFiles);
+        final slice = picked.sublist(start, end);
+
+        if (mounted && totalChunks > 1) {
+          setState(() {
+            _uploadStatusLabel =
+                'Распознавание пачки ${chunkIdx + 1} из $totalChunks '
+                '(${start + 1}–$end из $totalFiles чеков)...';
+          });
+        }
+
+        final resp = await service.scanReceipts(
+          files: [
+            for (final f in slice) (bytes: f.bytes, filename: f.filename),
+          ],
+          note: noteText,
+          onSendProgress: (sent, total) {
+            if (!mounted || total <= 0) return;
+            final chunkFrac = sent / total;
+            setState(() {
+              _uploadProgress = (chunkIdx + chunkFrac) / totalChunks;
+            });
+          },
+        );
+        newBatches.add(resp.batch);
+        newItems.addAll(resp.items);
+      }
+
       if (!mounted) return;
       setState(() {
-        _activeBatch = resp.batch;
-        _batchItems = List<ReceiptReconcileItemModel>.from(resp.items);
+        _activeBatches
+          ..clear()
+          ..addAll(newBatches);
+        _batchItems = newItems;
         _uploadingBatch = false;
         _uploadProgress = null;
+        _uploadStatusLabel = null;
         // Добавляем новые элементы наверх истории без дублирования
         final existingIds = _historyItems.map((e) => e.id).toSet();
         final fresh =
-            resp.items.where((it) => !existingIds.contains(it.id)).toList();
+            newItems.where((it) => !existingIds.contains(it.id)).toList();
         _historyItems = [...fresh, ..._historyItems];
       });
     } catch (e) {
@@ -241,14 +346,14 @@ class _ReceiptReconcileScreenState
       setState(() {
         _uploadingBatch = false;
         _uploadProgress = null;
+        _uploadStatusLabel = null;
         _batchError = ReceiptReconcileService.extractErrorMessage(e);
       });
     }
   }
 
   Future<void> _applyAllReadyInBatch() async {
-    final batch = _activeBatch;
-    if (batch == null || _applyingBatch || _uploadingBatch) return;
+    if (_activeBatches.isEmpty || _applyingBatch || _uploadingBatch) return;
 
     setState(() {
       _applyingBatch = true;
@@ -257,23 +362,48 @@ class _ReceiptReconcileScreenState
 
     try {
       final service = ref.read(receiptReconcileServiceProvider);
-      final resp = await service.applyBatch(batch.id);
-      final refreshed = await service.getItems(batchId: batch.id, limit: 200);
+      var totalApplied = 0;
+      var totalSkipped = 0;
+      var totalErrors = 0;
+      final updatedBatches = <ReceiptReconcileBatchModel>[];
+      final refreshedItems = <ReceiptReconcileItemModel>[];
+
+      for (final batch in _activeBatches) {
+        final hasReady =
+            _batchItems.any((it) => it.batchId == batch.id && it.canApply);
+        if (hasReady) {
+          final resp = await service.applyBatch(batch.id);
+          totalApplied += resp.appliedCount;
+          totalSkipped += resp.skippedCount;
+          totalErrors += resp.errorCount;
+          updatedBatches.add(resp.batch);
+        } else {
+          updatedBatches.add(batch);
+        }
+        final refreshed = await service.getItems(batchId: batch.id, limit: 200);
+        refreshedItems.addAll(refreshed.items);
+      }
+
       if (!mounted) return;
       setState(() {
-        _activeBatch = resp.batch;
-        _batchItems = refreshed.items;
+        _activeBatches
+          ..clear()
+          ..addAll(updatedBatches);
+        _batchItems = refreshedItems;
         _applyingBatch = false;
       });
       await _loadHistory(silent: true);
       if (!mounted) return;
+      final label = updatedBatches.length == 1
+          ? 'Пакет #${updatedBatches.first.id}'
+          : 'Пакетов: ${updatedBatches.length}';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Пакет #${batch.id}: применено ${resp.appliedCount}, '
-            'пропущено ${resp.skippedCount}, ошибок ${resp.errorCount}.',
+            '$label: применено $totalApplied, '
+            'пропущено $totalSkipped, ошибок $totalErrors.',
           ),
-          backgroundColor: resp.errorCount > 0
+          backgroundColor: totalErrors > 0
               ? AppTheme.orange(context)
               : AppTheme.green(context),
         ),
@@ -503,149 +633,354 @@ class _ReceiptReconcileScreenState
         _batchItems.where((it) => it.status == ReceiptReconcileStatus.applied).length;
     final dupCount = _batchItems.where((it) => it.isDuplicate).length;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = AppTheme.accent(context);
+    final cs = Theme.of(context).colorScheme;
+    final isRouteCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+    final canDrop = isRouteCurrent &&
+        _tabController.index == 0 &&
+        canScan &&
+        !_uploadingBatch &&
+        !_applyingBatch &&
+        !_readingDroppedFiles;
+    final highlightDrop = _isDraggingOverBatchTab && canDrop;
 
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: isDark ? AppTheme.secondaryDarkBackground : Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: Theme.of(context).colorScheme.onSurface.withAlpha(24),
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return DropTarget(
+      key: const Key('reconcile_batch_drop_target'),
+      enable: canDrop,
+      onDragEntered: (_) {
+        if (!canDrop) return;
+        setState(() => _isDraggingOverBatchTab = true);
+      },
+      onDragExited: (_) {
+        if (_isDraggingOverBatchTab) {
+          setState(() => _isDraggingOverBatchTab = false);
+        }
+      },
+      onDragDone: _handleBatchDrop,
+      child: Stack(
+        children: [
+          ListView(
+            padding: const EdgeInsets.all(16),
             children: [
-              const Text(
-                'Загрузите один или несколько сканов чеков',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Поддерживаются JPG, PNG, WEBP и PDF до 25 МБ (до 50 файлов за раз). '
-                'Каждый чек пройдёт QR/OCR-распознавание, математическую проверку и Diff-превью.',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(165),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _batchNoteCtrl,
-                enabled: canScan && !_uploadingBatch,
-                decoration: const InputDecoration(
-                  labelText: 'Заметка к пакету (необязательно)',
-                  isDense: true,
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 12),
-              if (_uploadingBatch) ...[
-                LinearProgressIndicator(value: _uploadProgress),
-                const SizedBox(height: 8),
-                Text(
-                  'Распознавание пачки чеков...',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: AppTheme.accent(context),
-                    fontWeight: FontWeight.w600,
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: isDark ? AppTheme.secondaryDarkBackground : Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: highlightDrop
+                        ? accent
+                        : cs.onSurface.withAlpha(24),
+                    width: highlightDrop ? 2.0 : 1.0,
                   ),
                 ),
-              ] else
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    key: const Key('reconcile_batch_upload_btn'),
-                    onPressed: canScan && !_applyingBatch ? _uploadBatchFiles : null,
-                    icon: const Icon(Icons.upload_file_rounded, size: 18),
-                    label: Text(
-                      canScan
-                          ? 'Выбрать чеки (фото / PDF)'
-                          : 'Нет права «receipt_reconcile.scan»',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Перетащите чеки мышкой или выберите файлы',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Поддерживаются JPG, PNG, WEBP и PDF до 25 МБ — можно перетащить сразу много файлов или целую папку (macOS / Windows / Web). '
+                      'Каждый чек пройдёт QR/OCR-распознавание, математическую проверку и Diff-превью.',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: cs.onSurface.withAlpha(165),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _batchNoteCtrl,
+                      enabled: canScan && !_uploadingBatch && !_readingDroppedFiles,
+                      decoration: const InputDecoration(
+                        labelText: 'Заметка к пакету (необязательно)',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    if (_uploadingBatch || _readingDroppedFiles) ...[
+                      LinearProgressIndicator(
+                        value: _readingDroppedFiles ? null : _uploadProgress,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        _readingDroppedFiles
+                            ? 'Чтение перетащенных файлов...'
+                            : (_uploadStatusLabel ?? 'Распознавание пачки чеков...'),
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: accent,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ] else if (_batchItems.isNotEmpty)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton.icon(
+                              key: const Key('reconcile_batch_upload_btn'),
+                              onPressed: canDrop ? _uploadBatchFiles : null,
+                              icon: const Icon(Icons.upload_file_rounded, size: 18),
+                              label: Text(
+                                canScan
+                                    ? 'Выбрать или перетащить ещё чеки'
+                                    : 'Нет права «receipt_reconcile.scan»',
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    else
+                      Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          key: const Key('reconcile_batch_drop_area'),
+                          onTap: canDrop ? _uploadBatchFiles : null,
+                          borderRadius: BorderRadius.circular(14),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 160),
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 18,
+                            ),
+                            decoration: BoxDecoration(
+                              color: highlightDrop
+                                  ? accent.withAlpha(isDark ? 48 : 28)
+                                  : (isDark
+                                      ? cs.surfaceContainerHighest.withAlpha(70)
+                                      : accent.withAlpha(10)),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: highlightDrop
+                                    ? accent
+                                    : (canScan
+                                        ? accent.withAlpha(isDark ? 95 : 80)
+                                        : cs.onSurface.withAlpha(35)),
+                                width: highlightDrop ? 2.0 : 1.25,
+                              ),
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  highlightDrop
+                                      ? Icons.file_download_done_rounded
+                                      : Icons.drive_folder_upload_rounded,
+                                  size: 36,
+                                  color: canScan
+                                      ? accent
+                                      : cs.onSurface.withAlpha(110),
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  highlightDrop
+                                      ? 'Отпустите файлы, чтобы загрузить и распознать'
+                                      : 'Перетащите чеки или папку сюда мышкой',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                    color: highlightDrop
+                                        ? accent
+                                        : (canScan
+                                            ? cs.onSurface
+                                            : cs.onSurface.withAlpha(125)),
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Если файлов больше 50 — они автоматически разобьются на пачки',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: cs.onSurface.withAlpha(155),
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                FilledButton.icon(
+                                  key: const Key('reconcile_batch_upload_btn'),
+                                  onPressed: canDrop ? _uploadBatchFiles : null,
+                                  icon: const Icon(Icons.upload_file_rounded, size: 18),
+                                  label: Text(
+                                    canScan
+                                        ? 'Выбрать чеки (фото / PDF)'
+                                        : 'Нет права «receipt_reconcile.scan»',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (_batchDropNotice != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  key: const Key('reconcile_batch_drop_notice'),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppTheme.orange(context).withAlpha(24),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: AppTheme.orange(context).withAlpha(120),
+                    ),
+                  ),
+                  child: Text(
+                    _batchDropNotice!,
+                    style: TextStyle(
+                      color: AppTheme.orange(context),
+                      fontSize: 12.5,
                     ),
                   ),
                 ),
+              ],
+              if (_batchError != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppTheme.red(context).withAlpha(24),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppTheme.red(context).withAlpha(120)),
+                  ),
+                  child: Text(
+                    _batchError!,
+                    style: TextStyle(color: AppTheme.red(context), fontSize: 13),
+                  ),
+                ),
+              ],
+              if (_activeBatch != null) ...[
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Chip(
+                      label: Text(
+                        _activeBatches.length == 1
+                            ? 'Пакет #${_activeBatch!.id}: ${_batchItems.length} чек(ов)'
+                            : 'Пакетов ${_activeBatches.length}: ${_batchItems.length} чек(ов)',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    Chip(
+                      label: Text('Готово: $readyCount'),
+                      backgroundColor: accent.withAlpha(28),
+                    ),
+                    Chip(
+                      label: Text('Применено: $appliedCount'),
+                      backgroundColor: AppTheme.green(context).withAlpha(28),
+                    ),
+                    if (dupCount > 0)
+                      Chip(
+                        label: Text('Дублей: $dupCount'),
+                        backgroundColor: AppTheme.systemPurple.withAlpha(28),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (canApply && readyCount > 0)
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      key: const Key('reconcile_batch_apply_all_btn'),
+                      onPressed: _applyingBatch ? null : _applyAllReadyInBatch,
+                      icon: _applyingBatch
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.done_all_rounded, size: 18),
+                      label: Text('Применить все готовые ($readyCount)'),
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                for (final item in _batchItems)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _buildItemCard(
+                      context,
+                      item,
+                      canUndo: canUndo,
+                    ),
+                  ),
+              ],
             ],
           ),
-        ),
-        if (_batchError != null) ...[
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppTheme.red(context).withAlpha(24),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppTheme.red(context).withAlpha(120)),
-            ),
-            child: Text(
-              _batchError!,
-              style: TextStyle(color: AppTheme.red(context), fontSize: 13),
-            ),
-          ),
-        ],
-        if (_activeBatch != null) ...[
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Chip(
-                label: Text(
-                  'Пакет #${_activeBatch!.id}: ${_batchItems.length} чек(ов)',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+          if (highlightDrop)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Container(
+                  key: const Key('reconcile_batch_drop_overlay'),
+                  margin: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: accent.withAlpha(isDark ? 55 : 35),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: accent, width: 2.5),
+                  ),
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 24,
+                        vertical: 16,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? AppTheme.secondaryDarkBackground.withAlpha(235)
+                            : Colors.white.withAlpha(240),
+                        borderRadius: BorderRadius.circular(16),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withAlpha(30),
+                            blurRadius: 16,
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.file_download_done_rounded,
+                            size: 44,
+                            color: accent,
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            'Отпустите чеки для массового распознавания',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              color: accent,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Поддерживаются фото (JPG, PNG, WEBP), PDF и целые папки',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: cs.onSurface.withAlpha(170),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-              Chip(
-                label: Text('Готово: $readyCount'),
-                backgroundColor: AppTheme.accent(context).withAlpha(28),
-              ),
-              Chip(
-                label: Text('Применено: $appliedCount'),
-                backgroundColor: AppTheme.green(context).withAlpha(28),
-              ),
-              if (dupCount > 0)
-                Chip(
-                  label: Text('Дублей: $dupCount'),
-                  backgroundColor: AppTheme.systemPurple.withAlpha(28),
-                ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          if (canApply && readyCount > 0)
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                key: const Key('reconcile_batch_apply_all_btn'),
-                onPressed: _applyingBatch ? null : _applyAllReadyInBatch,
-                icon: _applyingBatch
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Icon(Icons.done_all_rounded, size: 18),
-                label: Text('Применить все готовые ($readyCount)'),
-              ),
-            ),
-          const SizedBox(height: 12),
-          for (final item in _batchItems)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: _buildItemCard(
-                context,
-                item,
-                canUndo: canUndo,
               ),
             ),
         ],
-      ],
+      ),
     );
   }
 
