@@ -1,0 +1,945 @@
+import 'dart:async';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/permission_key.dart';
+import '../models/receipt_reconcile_models.dart';
+import '../services/permission_service.dart';
+import '../services/realtime_event_bus.dart';
+import '../services/receipt_reconcile_service.dart';
+import '../utils/app_theme.dart';
+import '../utils/realtime_list_patcher.dart';
+import '../widgets/ios_ui.dart';
+import '../widgets/private_document_viewer.dart';
+import '../widgets/receipt_reconcile_sheet.dart';
+import 'receipt_diagnostics_screen.dart';
+
+/// Полноценный экран пакетной сверки по сканам чеков и истории сверок.
+/// 100% Web-safe (`Uint8List`), с live-обновлением списка через `RealtimeListPatcher`.
+class ReceiptReconcileScreen extends ConsumerStatefulWidget {
+  /// Опциональный override выбора файлов для автотестов без нативного FilePicker.
+  final Future<List<PickedReceiptFile>?> Function()? filePickerOverride;
+
+  /// Начальная вкладка: 0 — «Новая пакетная сверка», 1 — «История сверок».
+  final int initialTabIndex;
+
+  const ReceiptReconcileScreen({
+    super.key,
+    this.filePickerOverride,
+    this.initialTabIndex = 0,
+  });
+
+  @override
+  ConsumerState<ReceiptReconcileScreen> createState() =>
+      _ReceiptReconcileScreenState();
+}
+
+class _ReceiptReconcileScreenState
+    extends ConsumerState<ReceiptReconcileScreen>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabController;
+
+  // Вкладка 1: Новая пакетная сверка
+  final _batchNoteCtrl = TextEditingController();
+  ReceiptReconcileBatchModel? _activeBatch;
+  List<ReceiptReconcileItemModel> _batchItems = [];
+  bool _uploadingBatch = false;
+  bool _applyingBatch = false;
+  double? _uploadProgress;
+  String? _batchError;
+
+  // Вкладка 2: История сверок
+  final _searchCtrl = TextEditingController();
+  ReceiptReconcileStatus? _statusFilter;
+  List<ReceiptReconcileItemModel> _historyItems = [];
+  bool _loadingHistory = false;
+  String? _historyError;
+  final Set<int> _undoingIds = {};
+
+  StreamSubscription<RealtimeDomainEvent>? _wsSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController = TabController(
+      length: 2,
+      vsync: this,
+      initialIndex: widget.initialTabIndex.clamp(0, 1),
+    );
+    _attachRealtime();
+    _loadHistory();
+  }
+
+  @override
+  void dispose() {
+    _wsSub?.cancel();
+    _tabController.dispose();
+    _batchNoteCtrl.dispose();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  void _attachRealtime() {
+    final bus = ref.read(realtimeEventBusProvider);
+    _wsSub = bus.onEntity('receipt_reconcile').listen((event) {
+      if (!mounted) return;
+
+      ReceiptReconcileItemModel? parseWithMerge(
+        List<ReceiptReconcileItemModel> list,
+        Map<String, dynamic> json,
+      ) {
+        final incoming = ReceiptReconcileItemModel.fromJson(json);
+        if (incoming.id == 0) return null;
+        final existingIdx = list.indexWhere((e) => e.id == incoming.id);
+        if (existingIdx >= 0) {
+          return list[existingIdx].mergeWsSummary(incoming);
+        }
+        return incoming;
+      }
+
+      // 1) In-place патч истории сверок (не сбрасываем скролл и фильтры!)
+      final patchedHistory = RealtimeListPatcher.apply<ReceiptReconcileItemModel>(
+        _historyItems,
+        event,
+        idOf: (it) => it.id,
+        fromJson: (json) => parseWithMerge(_historyItems, json),
+      );
+
+      // 2) In-place патч текущего открытого пакета (только элементы этого batchId)
+      List<ReceiptReconcileItemModel>? patchedBatch;
+      if (_activeBatch != null) {
+        final batchId = _activeBatch!.id;
+        patchedBatch = RealtimeListPatcher.apply<ReceiptReconcileItemModel>(
+          _batchItems,
+          event,
+          idOf: (it) => it.id,
+          fromJson: (json) => parseWithMerge(_batchItems, json),
+          matchesFilter: (it) => it.batchId == batchId,
+          prependOnCreate: false,
+        );
+      }
+
+      if (patchedHistory == null) {
+        _loadHistory(silent: true);
+      } else {
+        setState(() {
+          _historyItems = patchedHistory;
+          if (patchedBatch != null) {
+            _batchItems = patchedBatch;
+          }
+        });
+      }
+    });
+  }
+
+  Future<void> _loadHistory({bool silent = false}) async {
+    final perms = ref.read(permissionStateProvider);
+    if (!perms.hasPermission(PermissionKey.receiptReconcileRead)) return;
+
+    if (!silent) {
+      setState(() {
+        _loadingHistory = true;
+        _historyError = null;
+      });
+    }
+    try {
+      final service = ref.read(receiptReconcileServiceProvider);
+      final resp = await service.getItems(limit: 100, offset: 0);
+      if (!mounted) return;
+      setState(() {
+        _historyItems = resp.items;
+        _loadingHistory = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingHistory = false;
+        if (!silent) {
+          _historyError = ReceiptReconcileService.extractErrorMessage(e);
+        }
+      });
+    }
+  }
+
+  Future<List<PickedReceiptFile>?> _pickFiles() async {
+    if (widget.filePickerOverride != null) {
+      return widget.filePickerOverride!();
+    }
+    final res = await FilePicker.pickFiles(
+      allowMultiple: true,
+      withData: true,
+      type: FileType.custom,
+      allowedExtensions: kReceiptReconcileAllowedExtensions,
+    );
+    if (res == null || res.files.isEmpty) return null;
+    final picked = <PickedReceiptFile>[];
+    for (final f in res.files) {
+      final bytes = f.bytes;
+      if (bytes == null || bytes.isEmpty) {
+        setState(() {
+          _batchError = 'Не удалось прочитать байты файла «${f.name}».';
+        });
+        return null;
+      }
+      picked.add(PickedReceiptFile(bytes: bytes, filename: f.name));
+    }
+    return picked;
+  }
+
+  Future<void> _uploadBatchFiles() async {
+    if (_uploadingBatch || _applyingBatch) return;
+    setState(() => _batchError = null);
+
+    final picked = await _pickFiles();
+    if (picked == null || picked.isEmpty || !mounted) return;
+
+    for (final f in picked) {
+      if (f.bytes.length > kReceiptReconcileMaxFileBytes) {
+        final mb = (f.bytes.length / (1024 * 1024)).toStringAsFixed(1);
+        setState(() {
+          _batchError =
+              'Файл «${f.filename}» ($mb МБ) превышает максимальный лимит 25 МБ.';
+        });
+        return;
+      }
+    }
+
+    setState(() {
+      _uploadingBatch = true;
+      _uploadProgress = 0.0;
+      _batchError = null;
+    });
+
+    try {
+      final service = ref.read(receiptReconcileServiceProvider);
+      final resp = await service.scanReceipts(
+        files: [
+          for (final f in picked) (bytes: f.bytes, filename: f.filename),
+        ],
+        note: _batchNoteCtrl.text.trim().isEmpty
+            ? null
+            : _batchNoteCtrl.text.trim(),
+        onSendProgress: (sent, total) {
+          if (!mounted || total <= 0) return;
+          setState(() => _uploadProgress = sent / total);
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _activeBatch = resp.batch;
+        _batchItems = List<ReceiptReconcileItemModel>.from(resp.items);
+        _uploadingBatch = false;
+        _uploadProgress = null;
+        // Добавляем новые элементы наверх истории без дублирования
+        final existingIds = _historyItems.map((e) => e.id).toSet();
+        final fresh =
+            resp.items.where((it) => !existingIds.contains(it.id)).toList();
+        _historyItems = [...fresh, ..._historyItems];
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _uploadingBatch = false;
+        _uploadProgress = null;
+        _batchError = ReceiptReconcileService.extractErrorMessage(e);
+      });
+    }
+  }
+
+  Future<void> _applyAllReadyInBatch() async {
+    final batch = _activeBatch;
+    if (batch == null || _applyingBatch || _uploadingBatch) return;
+
+    setState(() {
+      _applyingBatch = true;
+      _batchError = null;
+    });
+
+    try {
+      final service = ref.read(receiptReconcileServiceProvider);
+      final resp = await service.applyBatch(batch.id);
+      final refreshed = await service.getItems(batchId: batch.id, limit: 200);
+      if (!mounted) return;
+      setState(() {
+        _activeBatch = resp.batch;
+        _batchItems = refreshed.items;
+        _applyingBatch = false;
+      });
+      await _loadHistory(silent: true);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Пакет #${batch.id}: применено ${resp.appliedCount}, '
+            'пропущено ${resp.skippedCount}, ошибок ${resp.errorCount}.',
+          ),
+          backgroundColor: resp.errorCount > 0
+              ? AppTheme.orange(context)
+              : AppTheme.green(context),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _applyingBatch = false;
+        _batchError = ReceiptReconcileService.extractErrorMessage(e);
+      });
+    }
+  }
+
+  Future<void> _openItemDetails(ReceiptReconcileItemModel item) async {
+    final updated = await showReceiptReconcileSheet(
+      context,
+      accountId: item.accountId,
+      accountNumber: item.effectiveAccountNumber,
+      fio: item.effectivePayerName,
+      initialItem: item,
+    );
+    if (updated != null && mounted) {
+      setState(() {
+        _replaceInList(_batchItems, updated);
+        _replaceInList(_historyItems, updated);
+      });
+    }
+  }
+
+  void _replaceInList(
+    List<ReceiptReconcileItemModel> list,
+    ReceiptReconcileItemModel updated,
+  ) {
+    final idx = list.indexWhere((e) => e.id == updated.id);
+    if (idx >= 0) {
+      list[idx] = updated;
+    }
+  }
+
+  void _openScanPreview(ReceiptReconcileItemModel item) {
+    final service = ref.read(receiptReconcileServiceProvider);
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PrivateDocumentViewerScreen(
+          title: 'Скан чека #${item.id}',
+          filename: item.fileOriginalName,
+          mimeType: item.fileMimeType,
+          loadBytes: () async {
+            final dl = await service.downloadItemFile(
+              item.id,
+              inline: true,
+              fallbackFilename: item.fileOriginalName,
+              fallbackMimeType: item.fileMimeType,
+            );
+            return dl.bytes;
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _undoFromHistory(ReceiptReconcileItemModel item) async {
+    if (_undoingIds.contains(item.id) || !item.canUndo) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Откатить сверку чека (Undo)?'),
+        content: Text(
+          'Откатить сверку #${item.id} (${item.fileOriginalName})? '
+          'Платёжные документы и кассовые операции будут восстановлены.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            key: const Key('reconcile_history_undo_confirm_btn'),
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Откатить'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _undoingIds.add(item.id));
+    try {
+      final service = ref.read(receiptReconcileServiceProvider);
+      final resp = await service.undoItem(
+        item.id,
+        ifUnmodifiedSince: item.updatedAt,
+      );
+      if (!mounted) return;
+      setState(() {
+        _undoingIds.remove(item.id);
+        _replaceInList(_historyItems, resp.item);
+        _replaceInList(_batchItems, resp.item);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Сверка #${item.id} откачена.'),
+          backgroundColor: AppTheme.orange(context),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _undoingIds.remove(item.id));
+      final msg = ReceiptReconcileService.extractErrorMessage(e);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ReceiptReconcileService.isConflictError(e)
+                ? 'Конфликт (409): $msg'
+                : 'Ошибка отката: $msg',
+          ),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+      if (ReceiptReconcileService.isConflictError(e)) {
+        _loadHistory(silent: true);
+      }
+    }
+  }
+
+  List<ReceiptReconcileItemModel> get _filteredHistory {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    return _historyItems.where((it) {
+      if (_statusFilter != null && it.status != _statusFilter) return false;
+      if (q.isEmpty) return true;
+      final hay = [
+        '#${it.id}',
+        it.fileOriginalName,
+        it.effectiveAccountNumber ?? '',
+        it.effectivePayerName ?? '',
+        it.effectiveNoticeNumber ?? '',
+        it.handwrittenNotes ?? '',
+      ].join(' ').toLowerCase();
+      return hay.contains(q);
+    }).toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final perms = ref.watch(permissionStateProvider);
+    final canRead = perms.hasPermission(PermissionKey.receiptReconcileRead);
+    final canScan = perms.hasPermission(PermissionKey.receiptReconcileScan);
+    final canApply = perms.hasPermission(PermissionKey.receiptReconcileApply);
+    final canUndo = perms.hasPermission(PermissionKey.receiptReconcileUndo);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Сверка по чекам'),
+        actions: [
+          if (canRead)
+            IconButton(
+              key: const Key('reconcile_open_diagnostics_btn'),
+              tooltip: 'Диагностика аномалий базы',
+              icon: const Icon(Icons.health_and_safety_outlined),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const ReceiptDiagnosticsScreen(),
+                ),
+              ),
+            ),
+          IconButton(
+            tooltip: 'Обновить историю',
+            icon: const Icon(Icons.refresh_rounded),
+            onPressed: _loadHistory,
+          ),
+        ],
+        bottom: TabBar(
+          controller: _tabController,
+          tabs: const [
+            Tab(
+              key: Key('reconcile_tab_batch'),
+              icon: Icon(Icons.document_scanner_rounded, size: 18),
+              text: 'Новая пакетная сверка',
+            ),
+            Tab(
+              key: Key('reconcile_tab_history'),
+              icon: Icon(Icons.history_rounded, size: 18),
+              text: 'История сверок',
+            ),
+          ],
+        ),
+      ),
+      body: (!canRead && !canScan)
+          ? IosEmptyState(
+              icon: Icons.lock_outline_rounded,
+              iconColor: AppTheme.orange(context),
+              title: 'Нет доступа к сверке по чекам',
+              subtitle:
+                  'Для работы с разделом требуется право «receipt_reconcile.read» или «receipt_reconcile.scan».',
+            )
+          : TabBarView(
+              controller: _tabController,
+              children: [
+                _buildBatchTab(
+                  context,
+                  canScan: canScan,
+                  canApply: canApply,
+                  canUndo: canUndo,
+                ),
+                _buildHistoryTab(
+                  context,
+                  canRead: canRead,
+                  canUndo: canUndo,
+                ),
+              ],
+            ),
+    );
+  }
+
+  // ── Вкладка 1: Новая пакетная сверка ─────────────────────────────────────
+
+  Widget _buildBatchTab(
+    BuildContext context, {
+    required bool canScan,
+    required bool canApply,
+    required bool canUndo,
+  }) {
+    final readyCount = _batchItems.where((it) => it.canApply).length;
+    final appliedCount =
+        _batchItems.where((it) => it.status == ReceiptReconcileStatus.applied).length;
+    final dupCount = _batchItems.where((it) => it.isDuplicate).length;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: isDark ? AppTheme.secondaryDarkBackground : Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: Theme.of(context).colorScheme.onSurface.withAlpha(24),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Загрузите один или несколько сканов чеков',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Поддерживаются JPG, PNG, WEBP и PDF до 25 МБ (до 50 файлов за раз). '
+                'Каждый чек пройдёт QR/OCR-распознавание, математическую проверку и Diff-превью.',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: Theme.of(context).colorScheme.onSurface.withAlpha(165),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _batchNoteCtrl,
+                enabled: canScan && !_uploadingBatch,
+                decoration: const InputDecoration(
+                  labelText: 'Заметка к пакету (необязательно)',
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (_uploadingBatch) ...[
+                LinearProgressIndicator(value: _uploadProgress),
+                const SizedBox(height: 8),
+                Text(
+                  'Распознавание пачки чеков...',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: AppTheme.accent(context),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ] else
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    key: const Key('reconcile_batch_upload_btn'),
+                    onPressed: canScan && !_applyingBatch ? _uploadBatchFiles : null,
+                    icon: const Icon(Icons.upload_file_rounded, size: 18),
+                    label: Text(
+                      canScan
+                          ? 'Выбрать чеки (фото / PDF)'
+                          : 'Нет права «receipt_reconcile.scan»',
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (_batchError != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppTheme.red(context).withAlpha(24),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppTheme.red(context).withAlpha(120)),
+            ),
+            child: Text(
+              _batchError!,
+              style: TextStyle(color: AppTheme.red(context), fontSize: 13),
+            ),
+          ),
+        ],
+        if (_activeBatch != null) ...[
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Chip(
+                label: Text(
+                  'Пакет #${_activeBatch!.id}: ${_batchItems.length} чек(ов)',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+              Chip(
+                label: Text('Готово: $readyCount'),
+                backgroundColor: AppTheme.accent(context).withAlpha(28),
+              ),
+              Chip(
+                label: Text('Применено: $appliedCount'),
+                backgroundColor: AppTheme.green(context).withAlpha(28),
+              ),
+              if (dupCount > 0)
+                Chip(
+                  label: Text('Дублей: $dupCount'),
+                  backgroundColor: AppTheme.systemPurple.withAlpha(28),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (canApply && readyCount > 0)
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                key: const Key('reconcile_batch_apply_all_btn'),
+                onPressed: _applyingBatch ? null : _applyAllReadyInBatch,
+                icon: _applyingBatch
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.done_all_rounded, size: 18),
+                label: Text('Применить все готовые ($readyCount)'),
+              ),
+            ),
+          const SizedBox(height: 12),
+          for (final item in _batchItems)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _buildItemCard(
+                context,
+                item,
+                canUndo: canUndo,
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+
+  // ── Вкладка 2: История сверок ────────────────────────────────────────────
+
+  Widget _buildHistoryTab(
+    BuildContext context, {
+    required bool canRead,
+    required bool canUndo,
+  }) {
+    if (!canRead) {
+      return IosEmptyState(
+        icon: Icons.lock_outline_rounded,
+        iconColor: AppTheme.orange(context),
+        title: 'Нет доступа к истории сверок',
+        subtitle: 'Требуется право «receipt_reconcile.read».',
+      );
+    }
+
+    final filtered = _filteredHistory;
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          child: TextField(
+            key: const Key('reconcile_history_search'),
+            controller: _searchCtrl,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search_rounded),
+              hintText: 'Поиск по ЛС, ФИО, № извещения, файлу...',
+              isDense: true,
+              border: const OutlineInputBorder(),
+              suffixIcon: _searchCtrl.text.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.clear_rounded),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() {});
+                      },
+                    )
+                  : null,
+            ),
+          ),
+        ),
+        SizedBox(
+          height: 42,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: FilterChip(
+                  key: const Key('reconcile_filter_all'),
+                  selected: _statusFilter == null,
+                  label: Text('Все (${_historyItems.length})'),
+                  onSelected: (_) => setState(() => _statusFilter = null),
+                ),
+              ),
+              for (final st in ReceiptReconcileStatus.values)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: FilterChip(
+                    key: Key('reconcile_filter_${st.name}'),
+                    selected: _statusFilter == st,
+                    label: Text(st.shortLabel),
+                    onSelected: (selected) => setState(
+                      () => _statusFilter = selected ? st : null,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
+        Expanded(
+          child: _loadingHistory
+              ? const Center(child: CircularProgressIndicator())
+              : _historyError != null
+                  ? IosEmptyState(
+                      icon: Icons.error_outline_rounded,
+                      iconColor: AppTheme.red(context),
+                      title: 'Не удалось загрузить историю',
+                      subtitle: _historyError!,
+                      action: FilledButton.icon(
+                        onPressed: _loadHistory,
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        label: const Text('Повторить'),
+                      ),
+                    )
+                  : filtered.isEmpty
+                      ? IosEmptyState(
+                          icon: Icons.receipt_long_outlined,
+                          iconColor: AppTheme.accent(context),
+                          title: 'Сверок не найдено',
+                          subtitle: _historyItems.isEmpty
+                              ? 'Загрузите первый скан на вкладке «Новая пакетная сверка».'
+                              : 'Попробуйте сбросить фильтр или строку поиска.',
+                        )
+                      : RefreshIndicator(
+                          onRefresh: _loadHistory,
+                          child: ListView.separated(
+                            padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+                            itemCount: filtered.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(height: 10),
+                            itemBuilder: (ctx, idx) => _buildItemCard(
+                              ctx,
+                              filtered[idx],
+                              canUndo: canUndo,
+                            ),
+                          ),
+                        ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildItemCard(
+    BuildContext context,
+    ReceiptReconcileItemModel item, {
+    required bool canUndo,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cs = Theme.of(context).colorScheme;
+    final statusColor = item.status.color(context);
+    final isUndoing = _undoingIds.contains(item.id);
+
+    final metaParts = <String>[];
+    if (item.effectiveAccountNumber != null) {
+      metaParts.add('ЛС ${item.effectiveAccountNumber}');
+    } else if (item.accountId != null) {
+      metaParts.add('ID ЛС ${item.accountId}');
+    } else {
+      metaParts.add('ЛС не определён');
+    }
+    if (item.effectiveTotalPaid != null) {
+      metaParts.add('${item.effectiveTotalPaid!.toStringAsFixed(2)} ₽');
+    }
+    if (item.effectivePaymentDate != null) {
+      metaParts.add('от ${item.effectivePaymentDate}');
+    }
+
+    return InkWell(
+      key: Key('reconcile_item_card_${item.id}'),
+      borderRadius: BorderRadius.circular(16),
+      onTap: () => _openItemDetails(item),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: isDark ? AppTheme.secondaryDarkBackground : Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: cs.onSurface.withAlpha(24)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '#${item.id} · ${item.fileOriginalName}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: statusColor.withAlpha(28),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(item.status.icon, size: 13, color: statusColor),
+                      const SizedBox(width: 4),
+                      Text(
+                        item.status.shortLabel,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: statusColor,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              metaParts.join(' · '),
+              style: TextStyle(
+                fontSize: 12.5,
+                color: cs.onSurface.withAlpha(185),
+              ),
+            ),
+            if (item.scenario != null ||
+                (item.handwrittenNotes ?? '').trim().isNotEmpty ||
+                item.allWarnings.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  if (item.scenario != null)
+                    _miniTag(
+                      context,
+                      item.scenario!.shortLabel,
+                      AppTheme.accent(context),
+                    ),
+                  if ((item.handwrittenNotes ?? '').trim().isNotEmpty)
+                    _miniTag(
+                      context,
+                      'Рукопись: ${item.handwrittenNotes!.trim()}',
+                      AppTheme.orange(context),
+                    ),
+                  if (item.allWarnings.isNotEmpty)
+                    _miniTag(
+                      context,
+                      'Предупреждений: ${item.allWarnings.length}',
+                      AppTheme.red(context),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                if (item.hasFile)
+                  TextButton.icon(
+                    onPressed: () => _openScanPreview(item),
+                    icon: const Icon(Icons.visibility_outlined, size: 16),
+                    label: const Text('Скан'),
+                  ),
+                TextButton.icon(
+                  onPressed: () => _openItemDetails(item),
+                  icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                  label: const Text('Детали / Diff'),
+                ),
+                const Spacer(),
+                if (item.canUndo && canUndo)
+                  OutlinedButton.icon(
+                    key: Key('reconcile_history_undo_${item.id}'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppTheme.red(context),
+                      side: BorderSide(
+                        color: AppTheme.red(context).withAlpha(140),
+                      ),
+                    ),
+                    onPressed: isUndoing ? null : () => _undoFromHistory(item),
+                    icon: isUndoing
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.undo_rounded, size: 16),
+                    label: const Text('Откатить'),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _miniTag(BuildContext context, String text, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withAlpha(24),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w600,
+          color: color,
+        ),
+      ),
+    );
+  }
+}

@@ -52,6 +52,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     _EntityOption('Тарифы', 'tariff'),
     _EntityOption('Объявления', 'resident_announcement'),
     _EntityOption('Судебная работа', 'legal_case'),
+    _EntityOption('Сверка по чекам', 'receipt_reconcile'),
   ];
 
   static const List<_EntityOption> _actionOptions = [
@@ -67,6 +68,9 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     _EntityOption('Взыскано (авто)', 'recovered_auto_payment'),
     _EntityOption('Возврат из взысканных', 'reopened_auto_undo'),
     _EntityOption('Новый цикл взыскания', 'new_cycle_started'),
+    _EntityOption('Применение сверки по чеку', 'reconcile_apply'),
+    _EntityOption('Откат сверки по чеку', 'reconcile_undo'),
+    _EntityOption('Сдвиг расчётного периода', 'org_period_shift'),
   ];
 
   static const List<_PeriodOption> _periodOptions = [

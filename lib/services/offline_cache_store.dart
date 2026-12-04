@@ -28,6 +28,7 @@ class OfflineCollections {
   static const gisExecutor = 'gis_executor';
   static const houseDocument = 'house_document';
   static const legalCase = 'legal_case';
+  static const receiptReconcile = 'receipt_reconcile';
 }
 
 /// Запись для [OfflineCacheStore.putRecords].

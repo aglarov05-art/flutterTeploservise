@@ -203,7 +203,7 @@ class DataSyncService {
       return true;
     }
 
-    // Hard deduplication for identical updates within 5s (excluding photos, cashier & legal cases)
+    // Hard deduplication for identical updates within 5s (excluding photos, cashier, legal cases & reconcile)
     const nonDedupEntities = {
       'incident_photo',
       'saved_location_photo',
@@ -212,6 +212,7 @@ class DataSyncService {
       'payment_document',
       'address_matcher_session',
       'legal_case',
+      'receipt_reconcile',
     };
     if (actionType == 'update' &&
         entityData != null &&
@@ -413,6 +414,9 @@ class DataSyncService {
           break;
         case 'legal_case':
           await _handleLegalCase(actionType, entityIdRaw, entityData, domainEvent);
+          break;
+        case 'receipt_reconcile':
+          await _handleReceiptReconcile(actionType, entityIdRaw, entityData, domainEvent);
           break;
         case 'meter_reading':
           await _applyToOfflineRecords(
@@ -720,16 +724,69 @@ class DataSyncService {
     _notifyReload('legal_case', accountId ?? entityIdRaw);
   }
 
+  Future<void> _invalidateReceiptReconcileHttpCaches() async {
+    await _invalidateHttp('/receipt-reconcile');
+    await _invalidateHttp('/payment-documents');
+    await _invalidateHttp('/accounts');
+    await _invalidateHttp('/activity-monitor');
+    await _invalidateHttp('/action-logs');
+    await _invalidateHttp('/legal-cases');
+    await _invalidateHttp('/receipts');
+  }
+
+  /// Обработка WS-события `receipt_reconcile`:
+  /// - сохраняет снимок элемента сверки в `CachedRecords('receipt_reconcile', itemId)`;
+  /// - точечно инвалидирует HTTP-кэш связанных экранов.
+  Future<void> _handleReceiptReconcile(
+    String actionType,
+    dynamic entityIdRaw,
+    Map<String, dynamic>? entityData,
+    RealtimeDomainEvent domainEvent,
+  ) async {
+    final itemId = _parseInt(entityData?['id']) ?? _parseInt(entityIdRaw);
+    final accountId = _parseInt(entityData?['account_id']) ?? domainEvent.parentId;
+
+    try {
+      final store = _ref.read(offlineCacheStoreProvider);
+      if (actionType == 'delete') {
+        if (itemId != null && itemId > 0) {
+          await store.deleteRecord(
+            OfflineCollections.receiptReconcile,
+            itemId.toString(),
+          );
+        }
+      } else if (entityData != null && itemId != null && itemId > 0) {
+        final itemJson = Map<String, dynamic>.from(entityData);
+        itemJson['id'] ??= itemId;
+        if (accountId != null) itemJson['account_id'] ??= accountId;
+        await store.putRecords(OfflineCollections.receiptReconcile, [
+          OfflineRecord(
+            itemId.toString(),
+            itemJson,
+            parentId: accountId,
+          ),
+        ]);
+      }
+    } catch (e) {
+      dev.log('⚠️ [DataSync] receipt_reconcile cache update failed: $e', name: 'SYNC');
+    }
+
+    await _invalidateReceiptReconcileHttpCaches();
+    _notifyReload('receipt_reconcile', itemId ?? entityIdRaw);
+  }
+
   RealtimeDomainEvent _enrichPublishedEvent(
     String entityType,
     dynamic entityIdRaw,
     Map<String, dynamic>? entityData,
     RealtimeDomainEvent base,
   ) {
-    if (entityType != 'legal_case') return base;
+    if (entityType != 'legal_case' && entityType != 'receipt_reconcile') {
+      return base;
+    }
     final accountId = base.parentId ??
         _parseInt(entityData?['account_id']) ??
-        _parseInt(entityIdRaw);
+        (entityType == 'legal_case' ? _parseInt(entityIdRaw) : null);
     if (accountId == null || (base.parentId == accountId && base.parentType == 'account')) {
       return base;
     }
@@ -890,6 +947,10 @@ class DataSyncService {
           await cacheStore.replaceRecords(OfflineCollections.legalCase, const []);
           await _invalidateLegalCaseHttpCaches();
         }
+        if (normalized.contains('receipt_reconcile')) {
+          await cacheStore.replaceRecords(OfflineCollections.receiptReconcile, const []);
+          await _invalidateReceiptReconcileHttpCaches();
+        }
       }
 
       if (isFull || normalized.contains('boiler_house')) {
@@ -991,6 +1052,9 @@ class DataSyncService {
       }
       if (scopes.contains('legal_case')) {
         await _invalidateLegalCaseHttpCaches();
+      }
+      if (scopes.contains('receipt_reconcile')) {
+        await _invalidateReceiptReconcileHttpCaches();
       }
     } catch (e) {
       dev.log('[DataSync] Не удалось перечитать $entityType: $e', name: 'SYNC');

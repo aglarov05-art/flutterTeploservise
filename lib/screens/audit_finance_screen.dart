@@ -28,7 +28,8 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
   static const String _allFinanceEntityTypes =
       'account,payment_document,cashier_operation,tariff,benefit,subsidy,'
       'extra_service,extra_service_subscriber,gis_pd_penalty,gis_pd_debt,'
-      'gis_pd_energy,gis_pd_requisite,debt_notice,meter_reading,legal_case';
+      'gis_pd_energy,gis_pd_requisite,debt_notice,meter_reading,legal_case,'
+      'receipt_reconcile';
 
   int? _selectedUserId;
   String? _selectedCategory; // null = все финансовые сущности
@@ -63,6 +64,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
     ),
     _FilterOption('Уведомления и счётчики', 'debt_notice,meter_reading'),
     _FilterOption('Судебная работа', 'legal_case'),
+    _FilterOption('Сверка по чекам', 'receipt_reconcile'),
   ];
 
   static const List<_FilterOption> _periodOptions = [
@@ -94,6 +96,9 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
     _FilterOption('Взыскано (авто)', 'recovered_auto_payment'),
     _FilterOption('Возврат из взысканных', 'reopened_auto_undo'),
     _FilterOption('Новый цикл взыскания', 'new_cycle_started'),
+    _FilterOption('Применение сверки по чеку', 'reconcile_apply'),
+    _FilterOption('Откат сверки по чеку', 'reconcile_undo'),
+    _FilterOption('Сдвиг расчётного периода', 'org_period_shift'),
   ];
 
   @override
@@ -128,6 +133,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
         'debt_notice',
         'meter_reading',
         'legal_case',
+        'receipt_reconcile',
         'account',
         'system',
       },
@@ -521,6 +527,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
       'debt_notice' => ('Уведомление о долге', AppTheme.red(context)),
       'meter_reading' => ('Счётчик', Colors.cyan),
       'legal_case' => ('Судебная работа', AppTheme.red(context)),
+      'receipt_reconcile' => ('Сверка по чекам', AppTheme.accent(context)),
       _ => (entityType, Colors.blueGrey),
     };
   }

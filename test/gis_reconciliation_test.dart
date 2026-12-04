@@ -1,13 +1,42 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/models/address_matcher_models.dart';
 import 'package:teploservice_flutter/screens/address_compare_screen.dart';
 import 'package:teploservice_flutter/screens/gis_transfer_screen.dart';
 import 'package:teploservice_flutter/services/address_matcher_service.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
+
+class _EmptyJsonAdapter implements HttpClientAdapter {
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    if (requestStream != null) {
+      await requestStream.drain<void>();
+    }
+    final isList = options.path.contains('boiler-houses');
+    return ResponseBody.fromBytes(
+      utf8.encode(isList ? '[]' : '{}'),
+      200,
+      headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
 
 class _MemSecureStorage extends SecureStorageService {
   final bool grantAiConsent;
@@ -301,13 +330,20 @@ void main() {
 
   testWidgets('GisTransferScreen содержит обе кнопки: перенос+сверка и только сверка без изменения БД',
       (tester) async {
+    SharedPreferences.setMockInitialValues({});
     tester.view.physicalSize = const Size(800, 1200);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
+    final mockDio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'))
+      ..httpClientAdapter = _EmptyJsonAdapter();
+
     await tester.pumpWidget(
       ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(mockDio),
+        ],
         child: MaterialApp(
           theme: AppTheme.darkTheme,
           home: const GisTransferScreen(),

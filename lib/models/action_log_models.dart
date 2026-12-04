@@ -98,6 +98,16 @@ class ActionLogEntry {
       case 'recovered_auto_payment': return 'Взыскано (авто по оплате)';
       case 'reopened_auto_undo': return 'Возврат из взысканных';
       case 'new_cycle_started': return 'Новый цикл взыскания';
+      case 'reconcile_scan':
+      case 'scan':
+        return 'Сканирование чека';
+      case 'reconcile_apply':
+      case 'apply':
+        return 'Применение сверки по чеку';
+      case 'reconcile_undo':
+        return 'Откат сверки по чеку';
+      case 'org_period_shift':
+        return 'Сдвиг расчётного периода';
       default: return actionType;
     }
   }
@@ -124,6 +134,7 @@ class ActionLogEntry {
       case 'debt_notice': return 'уведомления о долге';
       case 'meter_reading': return 'показания счётчика';
       case 'legal_case': return 'судебного дела';
+      case 'receipt_reconcile': return 'сверки по чеку';
       case 'incident_photo': return 'фото инцидента';
       case 'saved_location_photo': return 'фото дома';
       case 'boiler_house_photo': return 'фото котельной';
@@ -131,7 +142,7 @@ class ActionLogEntry {
     }
   }
 
-  /// Единая иконка для типа действия / сущности (включая `legal_case`).
+  /// Единая иконка для типа действия / сущности (включая `legal_case` и `receipt_reconcile`).
   IconData get actionIcon {
     switch (actionType) {
       case 'stage_changed':
@@ -147,14 +158,24 @@ class ActionLogEntry {
         return Icons.history_rounded;
       case 'new_cycle_started':
         return Icons.restart_alt_rounded;
+      case 'reconcile_scan':
+      case 'scan':
+        return Icons.document_scanner_rounded;
+      case 'reconcile_apply':
+      case 'apply':
+        return Icons.fact_check_rounded;
+      case 'reconcile_undo':
+        return Icons.undo_rounded;
+      case 'org_period_shift':
+        return Icons.date_range_rounded;
       case 'create':
-        return entityType == 'legal_case'
-            ? Icons.gavel_rounded
-            : Icons.add_circle_outline_rounded;
+        if (entityType == 'legal_case') return Icons.gavel_rounded;
+        if (entityType == 'receipt_reconcile') return Icons.document_scanner_rounded;
+        return Icons.add_circle_outline_rounded;
       case 'update':
-        return entityType == 'legal_case'
-            ? Icons.gavel_rounded
-            : Icons.edit_outlined;
+        if (entityType == 'legal_case') return Icons.gavel_rounded;
+        if (entityType == 'receipt_reconcile') return Icons.fact_check_rounded;
+        return Icons.edit_outlined;
       case 'delete':
       case 'delete_all':
         return Icons.delete_outline_rounded;
@@ -178,13 +199,13 @@ class ActionLogEntry {
       case 'period_close':
         return Icons.calendar_today_rounded;
       default:
-        return entityType == 'legal_case'
-            ? Icons.gavel_rounded
-            : Icons.info_outline_rounded;
+        if (entityType == 'legal_case') return Icons.gavel_rounded;
+        if (entityType == 'receipt_reconcile') return Icons.document_scanner_rounded;
+        return Icons.info_outline_rounded;
     }
   }
 
-  /// Единый цвет для типа действия / сущности (включая `legal_case`).
+  /// Единый цвет для типа действия / сущности (включая `legal_case` и `receipt_reconcile`).
   Color actionColor(BuildContext context) {
     switch (actionType) {
       case 'stage_changed':
@@ -200,14 +221,24 @@ class ActionLogEntry {
         return AppTheme.orange(context);
       case 'new_cycle_started':
         return AppTheme.systemIndigo;
+      case 'reconcile_scan':
+      case 'scan':
+        return AppTheme.accent(context);
+      case 'reconcile_apply':
+      case 'apply':
+        return AppTheme.green(context);
+      case 'reconcile_undo':
+        return AppTheme.orange(context);
+      case 'org_period_shift':
+        return AppTheme.systemIndigo;
       case 'create':
-        return entityType == 'legal_case'
-            ? AppTheme.systemPurple
-            : AppTheme.green(context);
+        if (entityType == 'legal_case') return AppTheme.systemPurple;
+        if (entityType == 'receipt_reconcile') return AppTheme.accent(context);
+        return AppTheme.green(context);
       case 'update':
-        return entityType == 'legal_case'
-            ? AppTheme.systemPurple
-            : AppTheme.accent(context);
+        if (entityType == 'legal_case') return AppTheme.systemPurple;
+        if (entityType == 'receipt_reconcile') return AppTheme.green(context);
+        return AppTheme.accent(context);
       case 'delete':
       case 'delete_all':
         return AppTheme.red(context);
@@ -229,9 +260,9 @@ class ActionLogEntry {
       case 'period_close':
         return Colors.blueGrey;
       default:
-        return entityType == 'legal_case'
-            ? AppTheme.systemPurple
-            : Colors.blueGrey;
+        if (entityType == 'legal_case') return AppTheme.systemPurple;
+        if (entityType == 'receipt_reconcile') return AppTheme.accent(context);
+        return Colors.blueGrey;
     }
   }
 }

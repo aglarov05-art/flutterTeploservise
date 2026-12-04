@@ -203,6 +203,7 @@ class ImportCenterService {
     String? periodDate,
     String tariffService = 'auto',
     String tariffServiceOdn = 'auto',
+    bool confirmPeriodMismatch = false,
     int? previewLimit,
     ProgressCallback? onSendProgress,
   }) async {
@@ -297,6 +298,7 @@ class ImportCenterService {
           updatePolicy: policy,
           createMissingHouses: policy.missing.createMissingHouses,
           dryRun: dryRun,
+          confirmPeriodMismatch: confirmPeriodMismatch,
           previewLimit: previewLimit,
           onSendProgress: onSendProgress,
         );

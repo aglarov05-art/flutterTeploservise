@@ -40,6 +40,8 @@ import '../widgets/resilient_ui.dart';
 import '../widgets/sync_center_sheet.dart';
 import 'cashier_detail_screen.dart';
 import 'cashier_help_screen.dart';
+import 'receipt_diagnostics_screen.dart';
+import 'receipt_reconcile_screen.dart';
 
 /// Очищает текстовое поле перед отправкой в query-параметры экспорта:
 /// удаляет `\r` (`%0D`) и управляющие символы, которые ломают DOCX/URL.
@@ -738,6 +740,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         'gis_pd_penalty',
         'gis_pd_debt',
         'legal_case',
+        'receipt_reconcile',
       },
       window: const Duration(milliseconds: 150),
       onEvents: (events) {
@@ -2238,6 +2241,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final canImportXls = perms.hasPermission(PermissionKey.dataImport) ||
         perms.hasPermission(PermissionKey.accountImport);
     final canExportGis = perms.hasPermission(PermissionKey.dataExport);
+    final canReadReconcile =
+        perms.hasPermission(PermissionKey.receiptReconcileRead);
+    final canScanReconcile =
+        perms.hasPermission(PermissionKey.receiptReconcileScan);
     final screenWidth = MediaQuery.sizeOf(context).width;
     final isWideScreen = screenWidth >= 900;
 
@@ -2260,6 +2267,38 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
               onExport: _exportGisPaymentDocs,
             ),
             const SizedBox(width: 8),
+          ],
+          if ((canScanReconcile || canReadReconcile) && isWideScreen) ...[
+            IosCircleIconButton(
+              key: const Key('payment_docs_reconcile_btn'),
+              icon: Icons.document_scanner_rounded,
+              tooltip: 'Сверка по старым чекам',
+              size: 34,
+              iconSize: 18,
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const ReceiptReconcileScreen(),
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
+          if (canReadReconcile && isWideScreen) ...[
+            IosCircleIconButton(
+              key: const Key('payment_docs_diagnostics_btn'),
+              icon: Icons.health_and_safety_outlined,
+              tooltip: 'Диагностика аномалий базы',
+              size: 34,
+              iconSize: 18,
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const ReceiptDiagnosticsScreen(),
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
           ],
           if (perms.hasPermission(PermissionKey.accountCreate)) ...[
             IosCircleIconButton(
@@ -2411,7 +2450,12 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                 ),
 
                 // ═══ Фильтры ═══
-                _buildFilterChips(horizontalPad),
+                _buildFilterChips(
+                  horizontalPad,
+                  showMobileReconcile: !isWideScreen,
+                  canScanReconcile: canScanReconcile,
+                  canReadReconcile: canReadReconcile,
+                ),
 
                 // ═══ Статистика ═══
                 if (_stats.isNotEmpty) _buildStatsBar(isWide, horizontalPad),
@@ -2477,7 +2521,12 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     );
   }
 
-  Widget _buildFilterChips([double horizontalPad = 12]) {
+  Widget _buildFilterChips(
+    double horizontalPad, {
+    bool showMobileReconcile = false,
+    bool canScanReconcile = false,
+    bool canReadReconcile = false,
+  }) {
     final red = AppTheme.red(context);
     final green = AppTheme.green(context);
     return SingleChildScrollView(
@@ -2532,6 +2581,36 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             isSelected: _minDebt != null || _maxDebt != null,
             onTap: _showDebtRangePicker,
           ),
+          if (showMobileReconcile && (canScanReconcile || canReadReconcile)) ...[
+            const SizedBox(width: 6),
+            ActionChip(
+              key: const Key('payment_docs_reconcile_btn'),
+              label: const Text('Сверка по чекам', style: TextStyle(fontSize: 12.5)),
+              avatar: Icon(Icons.document_scanner_rounded, size: 16, color: AppTheme.accent(context)),
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const ReceiptReconcileScreen(),
+                ),
+              ),
+            ),
+          ],
+          if (showMobileReconcile && canReadReconcile) ...[
+            const SizedBox(width: 6),
+            ActionChip(
+              key: const Key('payment_docs_diagnostics_btn'),
+              label: const Text('Диагностика', style: TextStyle(fontSize: 12.5)),
+              avatar: Icon(Icons.health_and_safety_outlined, size: 16, color: AppTheme.accent(context)),
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const ReceiptDiagnosticsScreen(),
+                ),
+              ),
+            ),
+          ],
           if (_hasActiveFilters()) ...[
             const SizedBox(width: 8),
             ActionChip(
@@ -2771,28 +2850,44 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             const SizedBox(height: 6),
             Row(
               children: [
-                Expanded(
-                  child: Text(
-                    'Сортировка',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w500,
-                      color: cs.onSurface.withAlpha(125),
-                    ),
+                Text(
+                  'Сортировка',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: cs.onSurface.withAlpha(125),
                   ),
                 ),
                 const SizedBox(width: 8),
-                sortControls,
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: sortControls,
+                    ),
+                  ),
+                ),
               ],
             ),
           ] else
             Row(
               children: [
-                Expanded(child: countText),
+                countText,
                 const SizedBox(width: 8),
-                sortControls,
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: sortControls,
+                    ),
+                  ),
+                ),
               ],
             ),
         ],

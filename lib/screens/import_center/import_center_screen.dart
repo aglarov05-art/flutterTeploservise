@@ -25,6 +25,8 @@ import '../../widgets/debt_backfill_dialog.dart';
 import '../../widgets/field_update_policy_card.dart';
 import '../../widgets/import_preview_manager.dart';
 import '../../widgets/ios_ui.dart';
+import '../receipt_diagnostics_screen.dart';
+import '../receipt_reconcile_screen.dart';
 import '../../widgets/missing_house_policy_card.dart';
 import '../../widgets/month_year_picker_dialog.dart';
 import '../address_compare_screen.dart';
@@ -603,6 +605,8 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   Future<ImportExecutionResult?> _run({
     required bool dryRun,
     bool reconcileOnly = false,
+    bool confirmPeriodMismatch = false,
+    bool skipConfirm = false,
     ItemOverrides? overridesOverride,
   }) async {
     if (_files.isEmpty) {
@@ -671,6 +675,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
               periodDate: _periodStr,
               tariffService: _tariffService,
               tariffServiceOdn: _tariffServiceOdn,
+              confirmPeriodMismatch: confirmPeriodMismatch,
               onSendProgress: (sent, total) {
                 if (total > 0 && mounted) {
                   setState(() => _uploadProgress = sent / total);
@@ -753,7 +758,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     final criticalDiagnostics = criticalByCode.values.toList();
 
     // Подтверждение перед реальной записью при overwrite / автосоздании домов / replace / критич. XLS.
-    if (!dryRun && !reconcileOnly) {
+    if (!dryRun && !reconcileOnly && !skipConfirm) {
       final confirmed = await _confirmApplyIfNeeded(
         policy,
         criticalDiagnostics: criticalDiagnostics,
@@ -817,6 +822,25 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         }
         return null;
       }
+      if (_scenario == ImportScenario.billingXls &&
+          e.response?.statusCode == 409 &&
+          data is Map) {
+        final rawDetail = data['detail'];
+        final detailMap = rawDetail is Map
+            ? Map<String, dynamic>.from(rawDetail)
+            : Map<String, dynamic>.from(data);
+        if (detailMap['code']?.toString() == 'IMPORT_PERIOD_MISMATCH') {
+          if (mounted) {
+            setState(() {
+              _busy = false;
+              _busyDryRun = false;
+              _busyReconcileOnly = false;
+            });
+            await _handlePeriodMismatch409(detailMap);
+          }
+          return null;
+        }
+      }
       if (mounted) setState(() => _error = _errorText(e));
       return null;
     } catch (e) {
@@ -830,6 +854,101 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           _busyReconcileOnly = false;
         });
       }
+    }
+  }
+
+  Future<void> _handlePeriodMismatch409(Map<String, dynamic> detail) async {
+    final msg = detail['message']?.toString() ??
+        'Выбранный период загрузки не совпадает с периодом в файле или датами оплат.';
+    final suggestedStr = detail['suggested_period']?.toString();
+    final suggestedDate =
+        suggestedStr != null ? DateTime.tryParse(suggestedStr) : null;
+
+    final choice = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) {
+        final orange = AppTheme.orange(ctx);
+        return AlertDialog(
+          key: const Key('import_period_mismatch_409_dialog'),
+          title: Row(
+            children: [
+              Icon(Icons.event_busy_rounded, color: orange),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text('Несоответствие периода (409)'),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 480,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(msg, style: const TextStyle(fontSize: 13)),
+                const SizedBox(height: 10),
+                Text(
+                  'Выбранный период: ${formatMonthYearRu(_selectedPeriod)}',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (suggestedDate != null)
+                  Text(
+                    'Предложенный сервером период: ${formatMonthYearRu(suggestedDate)} ($suggestedStr)',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.green(ctx),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop('cancel'),
+              child: const Text('Отмена'),
+            ),
+            OutlinedButton(
+              key: const Key('import_409_confirm_mismatch_btn'),
+              onPressed: () => Navigator.of(ctx).pop('confirm_current'),
+              child: const Text('Подтвердить загрузку в текущий период'),
+            ),
+            if (suggestedDate != null)
+              FilledButton(
+                key: const Key('import_409_switch_period_btn'),
+                onPressed: () => Navigator.of(ctx).pop('switch_suggested'),
+                child: Text(
+                  'Переключить на ${formatMonthYearRu(suggestedDate)} и импортировать',
+                ),
+              ),
+          ],
+        );
+      },
+    );
+
+    if (!mounted) return;
+    if (choice == 'switch_suggested' && suggestedDate != null) {
+      setState(() {
+        _selectedPeriod = DateTime(suggestedDate.year, suggestedDate.month, 1);
+        _periodAutoDetected = true;
+        _autoDetectedFromFilename = _files.values.firstOrNull?.name;
+        _invalidatePreview();
+      });
+      await _run(
+        dryRun: false,
+        confirmPeriodMismatch: false,
+        skipConfirm: true,
+      );
+    } else if (choice == 'confirm_current') {
+      await _run(
+        dryRun: false,
+        confirmPeriodMismatch: true,
+        skipConfirm: true,
+      );
     }
   }
 
@@ -1215,11 +1334,14 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
     final red = AppTheme.red(context);
+    final perms = ref.watch(permissionStateProvider);
     final canDelete = _scenario == ImportScenario.accountsTable
-        ? ref
-            .watch(permissionStateProvider)
-            .hasPermission(PermissionKey.accountDelete)
+        ? perms.hasPermission(PermissionKey.accountDelete)
         : false;
+    final canReadReconcile =
+        perms.hasPermission(PermissionKey.receiptReconcileRead);
+    final canScanReconcile =
+        perms.hasPermission(PermissionKey.receiptReconcileScan);
 
     final title = widget.customTitle ?? 'Центр импорта данных';
 
@@ -1227,6 +1349,28 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       appBar: AppBar(
         title: Text(title),
         actions: [
+          if (canScanReconcile || canReadReconcile)
+            IconButton(
+              key: const Key('import_center_reconcile_btn'),
+              tooltip: 'Сверка по чекам',
+              icon: const Icon(Icons.document_scanner_rounded),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const ReceiptReconcileScreen(),
+                ),
+              ),
+            ),
+          if (canReadReconcile)
+            IconButton(
+              key: const Key('import_center_diagnostics_btn'),
+              tooltip: 'Диагностика аномалий базы',
+              icon: const Icon(Icons.health_and_safety_outlined),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const ReceiptDiagnosticsScreen(),
+                ),
+              ),
+            ),
           if (_scenario == ImportScenario.billingXls)
             IconButton(
               tooltip: 'История импортов',

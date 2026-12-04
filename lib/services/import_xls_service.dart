@@ -56,6 +56,7 @@ class ImportXlsService {
     ImportUpdatePolicy? updatePolicy,
     bool? createMissingHouses,
     bool dryRun = false,
+    bool confirmPeriodMismatch = false,
     int? previewLimit,
     ProgressCallback? onSendProgress,
   }) async {
@@ -65,6 +66,7 @@ class ImportXlsService {
       'period_date': periodDate,
       'update_mode': updateMode,
       'dry_run': dryRun.toString(),
+      if (confirmPeriodMismatch) 'confirm_period_mismatch': 'true',
     };
     if (previewLimit != null && dryRun) {
       formMap['preview_limit'] = previewLimit.toString();

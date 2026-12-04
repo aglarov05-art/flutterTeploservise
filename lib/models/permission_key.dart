@@ -89,6 +89,12 @@ class PermissionKey {
   static const legalCaseUpdate = 'legal_case.update';
   static const legalCaseUploadDecision = 'legal_case.upload_decision';
 
+  // ─── Сверка по чекам и диагностика ───
+  static const receiptReconcileRead = 'receipt_reconcile.read';
+  static const receiptReconcileScan = 'receipt_reconcile.scan';
+  static const receiptReconcileApply = 'receipt_reconcile.apply';
+  static const receiptReconcileUndo = 'receipt_reconcile.undo';
+
   // ─── Пользователи ───
   static const userRead = 'user.read';
   static const userCreate = 'user.create';
@@ -122,6 +128,7 @@ class PermissionKey {
     residentDossierRead, residentDossierUpdate, residentDossierVerify, residentDossierDelete,
     announcementRead, announcementCreate, announcementUpdate, announcementDelete,
     legalCaseRead, legalCaseUpdate, legalCaseUploadDecision,
+    receiptReconcileRead, receiptReconcileScan, receiptReconcileApply, receiptReconcileUndo,
     managementCompanyRead, managementCompanyCreate, managementCompanyUpdate,
     managementCompanyDelete, managementCompanyImport, managementCompanyExport,
     reportRead, reportCreate, reportApprove,

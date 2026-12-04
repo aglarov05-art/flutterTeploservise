@@ -28,6 +28,8 @@ class CashierUnifiedHistory extends StatefulWidget {
   final VoidCallback? onLoadMoreOperations;
   final ValueChanged<int> onOpenPeriodDoc;
   final void Function({String? txGroupId, int? operationId}) onOpenReceipt;
+  final bool canReadReceiptScan;
+  final ValueChanged<int>? onOpenReceiptScan;
   final VoidCallback? onBackfillOpeningDebt;
   final bool isolateScroll;
   final bool fillHeight;
@@ -44,6 +46,8 @@ class CashierUnifiedHistory extends StatefulWidget {
     this.onLoadMoreOperations,
     required this.onOpenPeriodDoc,
     required this.onOpenReceipt,
+    this.canReadReceiptScan = false,
+    this.onOpenReceiptScan,
     this.onBackfillOpeningDebt,
     this.isolateScroll = false,
     this.fillHeight = false,
@@ -530,6 +534,7 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                               const SizedBox(height: 2),
                               Text(
                                 e.detail,
+                                softWrap: true,
                                 style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(185)),
                               ),
                             ],
@@ -579,6 +584,51 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                                         fontSize: 11.5,
                                         fontWeight: FontWeight.w700,
                                         color: green,
+                                      ),
+                                    ),
+                                  ),
+                                if (e.hasReceiptScan &&
+                                    e.reconcileItemId != null &&
+                                    widget.canReadReceiptScan &&
+                                    widget.onOpenReceiptScan != null)
+                                  InkWell(
+                                    key: Key(
+                                      'ledger_receipt_scan_btn_${e.reconcileItemId}',
+                                    ),
+                                    onTap: () => widget.onOpenReceiptScan!(
+                                      e.reconcileItemId!,
+                                    ),
+                                    borderRadius: BorderRadius.circular(999),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: accent.withAlpha(24),
+                                        borderRadius: BorderRadius.circular(999),
+                                        border: Border.all(
+                                          color: accent.withAlpha(100),
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.document_scanner_rounded,
+                                            size: 12,
+                                            color: accent,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            'Скан чека',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w700,
+                                              color: accent,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ),
                                   ),
@@ -957,6 +1007,10 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
     final allUndone = grp.every((o) => o.isUndone);
     final totalAmt = grp.fold<double>(0.0, (a, b) => a + b.amount);
     final isPayment = head.operationType == 'payment';
+    final scanItemId = grp
+        .where((o) => o.hasReceiptScan && o.reconcileItemId != null)
+        .map((o) => o.reconcileItemId!)
+        .firstOrNull;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -1018,7 +1072,9 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
               child: Text(
                 '• ${op.serviceLabel}'
                 '${op.fieldName != null ? ' [${op.fieldName}]' : ''}: '
-                '${op.oldValue != null && op.newValue != null ? '${formatRub(op.oldValue!)} → ${formatRub(op.newValue!)}' : formatRub(op.amount)}',
+                '${op.oldValue != null && op.newValue != null ? '${formatRub(op.oldValue!)} → ${formatRub(op.newValue!)}' : formatRub(op.amount)}'
+                '${_formatOpPeriodSuffix(op)}',
+                softWrap: true,
                 style: TextStyle(
                   fontSize: 11.5,
                   color: cs.onSurface.withAlpha(allUndone ? 130 : 200),
@@ -1040,6 +1096,21 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                 style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(140)),
               ),
               const Spacer(),
+              if (scanItemId != null &&
+                  widget.canReadReceiptScan &&
+                  widget.onOpenReceiptScan != null) ...[
+                OutlinedButton.icon(
+                  key: Key('journal_receipt_scan_btn_$scanItemId'),
+                  onPressed: () => widget.onOpenReceiptScan!(scanItemId),
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  ),
+                  icon: const Icon(Icons.document_scanner_rounded, size: 14),
+                  label: const Text('Скан чека', style: TextStyle(fontSize: 11.5)),
+                ),
+                const SizedBox(width: 6),
+              ],
               if (isPayment && !allUndone)
                 FilledButton.tonalIcon(
                   key: Key('journal_receipt_btn_${head.id}'),
@@ -1059,6 +1130,18 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
         ],
       ),
     );
+  }
+
+  String _formatOpPeriodSuffix(CashierOperationItem op) {
+    final pFrom = op.periodFrom?.trim();
+    final pTo = op.periodTo?.trim();
+    if (pFrom != null && pFrom.isNotEmpty && pTo != null && pTo.isNotEmpty) {
+      if (pFrom == pTo) return ' (${formatPeriodRu(pFrom)})';
+      return ' (${formatPeriodRu(pFrom)} — ${formatPeriodRu(pTo)})';
+    }
+    if (pTo != null && pTo.isNotEmpty) return ' (по ${formatPeriodRu(pTo)})';
+    if (pFrom != null && pFrom.isNotEmpty) return ' (с ${formatPeriodRu(pFrom)})';
+    return '';
   }
 
   String _formatXlsDetailPeriod(Map<String, dynamic> row) {

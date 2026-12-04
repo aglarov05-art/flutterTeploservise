@@ -298,6 +298,8 @@ class CashierLedgerEvent {
   final String? source;
   final int? operationId;
   final String? txGroupId;
+  final int? reconcileItemId;
+  final bool hasReceiptScan;
   final bool isPendingLocal;
 
   const CashierLedgerEvent({
@@ -313,24 +315,31 @@ class CashierLedgerEvent {
     this.source,
     this.operationId,
     this.txGroupId,
+    this.reconcileItemId,
+    this.hasReceiptScan = false,
     this.isPendingLocal = false,
   });
 
-  factory CashierLedgerEvent.fromJson(Map<String, dynamic> j) =>
-      CashierLedgerEvent(
-        kind: (j['kind'] ?? '').toString(),
-        date: j['date']?.toString(),
-        label: (j['label'] ?? '').toString(),
-        detail: (j['detail'] ?? '').toString(),
-        amount: _toDouble(j['amount']),
-        balanceAfter: _toDouble(j['balance_after']),
-        docId: j['doc_id'] != null ? _toInt(j['doc_id']) : null,
-        periodDate: j['period_date']?.toString(),
-        periodLabel: j['period_label']?.toString(),
-        source: j['source']?.toString(),
-        operationId: j['operation_id'] != null ? _toInt(j['operation_id']) : null,
-        txGroupId: j['tx_group_id']?.toString(),
-      );
+  factory CashierLedgerEvent.fromJson(Map<String, dynamic> j) {
+    final recId =
+        j['reconcile_item_id'] != null ? _toInt(j['reconcile_item_id']) : null;
+    return CashierLedgerEvent(
+      kind: (j['kind'] ?? '').toString(),
+      date: j['date']?.toString(),
+      label: (j['label'] ?? '').toString(),
+      detail: (j['detail'] ?? '').toString(),
+      amount: _toDouble(j['amount']),
+      balanceAfter: _toDouble(j['balance_after']),
+      docId: j['doc_id'] != null ? _toInt(j['doc_id']) : null,
+      periodDate: j['period_date']?.toString(),
+      periodLabel: j['period_label']?.toString(),
+      source: j['source']?.toString(),
+      operationId: j['operation_id'] != null ? _toInt(j['operation_id']) : null,
+      txGroupId: j['tx_group_id']?.toString(),
+      reconcileItemId: recId,
+      hasReceiptScan: j['has_receipt_scan'] == true || recId != null,
+    );
+  }
 }
 
 class CashierOperationItem {
@@ -355,6 +364,8 @@ class CashierOperationItem {
   final String? periodTo;
   final String? createdAt;
   final String? clientTxId;
+  final int? reconcileItemId;
+  final bool hasReceiptScan;
 
   const CashierOperationItem({
     required this.id,
@@ -378,32 +389,39 @@ class CashierOperationItem {
     this.periodTo,
     this.createdAt,
     this.clientTxId,
+    this.reconcileItemId,
+    this.hasReceiptScan = false,
   });
 
-  factory CashierOperationItem.fromJson(Map<String, dynamic> j) =>
-      CashierOperationItem(
-        id: _toInt(j['id']),
-        operationType: (j['operation_type'] ?? '').toString(),
-        operationLabel: (j['operation_label'] ?? j['operation_type'] ?? '').toString(),
-        service: j['service']?.toString(),
-        serviceLabel: (j['service_label'] ?? j['service'] ?? '—').toString(),
-        fieldName: j['field_name']?.toString(),
-        txGroupId: j['tx_group_id']?.toString(),
-        amount: _toDouble(j['amount']),
-        oldValue: j['old_value'] != null ? _toDouble(j['old_value']) : null,
-        newValue: j['new_value'] != null ? _toDouble(j['new_value']) : null,
-        oldDebtEnd: j['old_debt_end'] != null ? _toDouble(j['old_debt_end']) : null,
-        newDebtEnd: j['new_debt_end'] != null ? _toDouble(j['new_debt_end']) : null,
-        isUndone: j['is_undone'] == true,
-        note: j['note']?.toString(),
-        createdBy: j['created_by'] != null ? _toInt(j['created_by']) : null,
-        createdByName: j['created_by_name']?.toString(),
-        paymentDate: j['payment_date']?.toString(),
-        periodFrom: j['period_from']?.toString(),
-        periodTo: j['period_to']?.toString(),
-        createdAt: j['created_at']?.toString(),
-        clientTxId: j['client_tx_id']?.toString(),
-      );
+  factory CashierOperationItem.fromJson(Map<String, dynamic> j) {
+    final recId =
+        j['reconcile_item_id'] != null ? _toInt(j['reconcile_item_id']) : null;
+    return CashierOperationItem(
+      id: _toInt(j['id']),
+      operationType: (j['operation_type'] ?? '').toString(),
+      operationLabel: (j['operation_label'] ?? j['operation_type'] ?? '').toString(),
+      service: j['service']?.toString(),
+      serviceLabel: (j['service_label'] ?? j['service'] ?? '—').toString(),
+      fieldName: j['field_name']?.toString(),
+      txGroupId: j['tx_group_id']?.toString(),
+      amount: _toDouble(j['amount']),
+      oldValue: j['old_value'] != null ? _toDouble(j['old_value']) : null,
+      newValue: j['new_value'] != null ? _toDouble(j['new_value']) : null,
+      oldDebtEnd: j['old_debt_end'] != null ? _toDouble(j['old_debt_end']) : null,
+      newDebtEnd: j['new_debt_end'] != null ? _toDouble(j['new_debt_end']) : null,
+      isUndone: j['is_undone'] == true,
+      note: j['note']?.toString(),
+      createdBy: j['created_by'] != null ? _toInt(j['created_by']) : null,
+      createdByName: j['created_by_name']?.toString(),
+      paymentDate: j['payment_date']?.toString(),
+      periodFrom: j['period_from']?.toString(),
+      periodTo: j['period_to']?.toString(),
+      createdAt: j['created_at']?.toString(),
+      clientTxId: j['client_tx_id']?.toString(),
+      reconcileItemId: recId,
+      hasReceiptScan: j['has_receipt_scan'] == true || recId != null,
+    );
+  }
 }
 
 class CashierOperationsPage {

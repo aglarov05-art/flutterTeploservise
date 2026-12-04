@@ -16,6 +16,7 @@ import '../../services/legal_case_service.dart';
 import '../../services/outbox_sync_service.dart';
 import '../../services/permission_service.dart';
 import '../../services/realtime_event_bus.dart';
+import '../../services/receipt_reconcile_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/error_message_mapper.dart';
 import '../../utils/money_format.dart';
@@ -26,6 +27,7 @@ import '../../widgets/ios_ui.dart';
 import '../../widgets/isolated_scroll_area.dart';
 import '../../widgets/legal_case_sheet.dart';
 import '../../widgets/private_document_viewer.dart';
+import '../../widgets/receipt_reconcile_sheet.dart';
 import '../../widgets/resilient_ui.dart';
 import '../../widgets/sync_center_sheet.dart';
 import '../announcement_editor_screen.dart';
@@ -138,6 +140,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         'extra_service_subscriber',
         'account',
         'legal_case',
+        'receipt_reconcile',
       },
       window: const Duration(milliseconds: 120),
       where: (e) {
@@ -183,7 +186,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         }
         _loadDetails(silent: true);
         if (_operationsPage != null ||
-            events.any((e) => e.entityType == 'cashier_operation')) {
+            events.any((e) =>
+                e.entityType == 'cashier_operation' ||
+                e.entityType == 'receipt_reconcile')) {
           _loadOperations(
             limit: _operationsPage?.limit ?? 200,
             silent: true,
@@ -662,6 +667,49 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     );
   }
 
+  Future<void> _openReceiptReconcileSheet() async {
+    final d = _details;
+    if (d == null || d.accountId == null) return;
+    final res = await showReceiptReconcileSheet(
+      context,
+      accountId: d.accountId,
+      accountNumber: d.accountNumber,
+      fio: d.fio,
+      address: d.address,
+    );
+    if (res != null && mounted) {
+      await _loadDetails(silent: true);
+      if (_operationsPage != null) {
+        await _loadOperations(
+          limit: _operationsPage!.limit,
+          silent: true,
+        );
+      }
+    }
+  }
+
+  void _openReceiptScanViewer(int reconcileItemId) {
+    final svc = ref.read(receiptReconcileServiceProvider);
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PrivateDocumentViewerScreen(
+          title: 'Скан чека #$reconcileItemId',
+          filename: 'receipt_$reconcileItemId.jpg',
+          mimeType: 'image/jpeg',
+          loadBytes: () async {
+            final dl = await svc.downloadItemFile(
+              reconcileItemId,
+              inline: true,
+              fallbackFilename: 'receipt_$reconcileItemId.jpg',
+              fallbackMimeType: 'image/jpeg',
+            );
+            return dl.bytes;
+          },
+        ),
+      ),
+    );
+  }
+
   double _pendingPaymentSum(List<OfflineOutboxDb> ops) {
     var sum = 0.0;
     for (final op in ops) {
@@ -680,6 +728,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     final canUpdate = perms.hasPermission(PermissionKey.accountUpdate);
     final canDelete = perms.hasPermission(PermissionKey.accountDelete);
     final canReadLegal = perms.hasPermission(PermissionKey.legalCaseRead);
+    final canReadReconcile =
+        perms.hasPermission(PermissionKey.receiptReconcileRead);
+    final canScanReconcile =
+        perms.hasPermission(PermissionKey.receiptReconcileScan);
     final isOffline = ref.watch(isOfflineProvider);
 
     final pendingOps =
@@ -767,6 +819,20 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                 ),
             ],
             if (_details != null && _details!.accountId != null) ...[
+              if (canScanReconcile || canReadReconcile) ...[
+                const SizedBox(width: 6),
+                IosCircleIconButton(
+                  key: const Key('cashier_appbar_reconcile_btn'),
+                  icon: Icons.document_scanner_rounded,
+                  iconColor: isOffline
+                      ? offlineMutedColor
+                      : AppTheme.accent(context),
+                  tooltip: isOffline
+                      ? 'Сверить по чеку (недоступно офлайн)'
+                      : 'Сверить по чеку',
+                  onPressed: isOffline ? null : _openReceiptReconcileSheet,
+                ),
+              ],
               if (canReadLegal) ...[
                 const SizedBox(width: 6),
                 IosCircleIconButton(
@@ -887,6 +953,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                     canCreate: canCreate,
                     canUpdate: canUpdate,
                     canReadLegal: canReadLegal,
+                    canReadReconcile: canReadReconcile,
                   ),
         bottomNavigationBar: (!isSplit &&
                 effectiveDetails != null &&
@@ -913,6 +980,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     required bool canCreate,
     required bool canUpdate,
     required bool canReadLegal,
+    required bool canReadReconcile,
   }) {
     final freshnessCard = _servedFromCache
         ? OfflineFreshnessBadge(cachedAt: _cachedAt, onRefresh: _loadDetails)
@@ -994,6 +1062,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
               : null,
           onOpenPeriodDoc: _openPeriodDoc,
           onOpenReceipt: _openReceiptDialog,
+          canReadReceiptScan: canReadReconcile,
+          onOpenReceiptScan: canReadReconcile ? _openReceiptScanViewer : null,
           onBackfillOpeningDebt: (canCreate &&
                   effectiveDetails.accountId != null &&
                   !ref.watch(isOfflineProvider))
