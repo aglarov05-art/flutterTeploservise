@@ -285,4 +285,145 @@ void main() {
     expect(listRequests.last['sort_by'], 'last_payment');
     expect(listRequests.last['sort_order'], 'asc');
   });
+
+  testWidgets(
+      'PaymentDocumentsScreen: умная пагинация подгружает все >200 документов до конца, дедуплицирует и восстанавливается после ошибки',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    const totalDocs = 250;
+    final allDocs = List<Map<String, dynamic>>.generate(
+      totalDocs,
+      (i) => {
+        'id': i + 1,
+        'account_id': 1000 + i + 1,
+        'account_number': 'LS-${(i + 1).toString().padLeft(4, '0')}',
+        'fio': 'Абонент №${i + 1}',
+        'address': 'ул. Ленина, д. 1, кв. ${i + 1}',
+        'period_date': '2026-12-01',
+        'total_charged': 1000.0,
+        'total_paid': 0.0,
+        'total_debt_start': 500.0,
+        'total_debt_end': 1500.0,
+        'total_recalc': 0.0,
+      },
+    );
+
+    final listRequests = <Map<String, dynamic>>[];
+    var failThirdPageOnce = true;
+    final bus = RealtimeEventBus();
+    addTearDown(bus.dispose);
+
+    final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'));
+    dio.httpClientAdapter = _CapturingAdapter((opts) async {
+      if (opts.path.endsWith('/payment-documents/periods')) {
+        return _jsonBody(['2026-12-01']);
+      }
+      if (opts.path.endsWith('/payment-documents/locations')) {
+        return _jsonBody([]);
+      }
+      if (opts.path.endsWith('/payment-documents/statistics')) {
+        return _jsonBody({
+          'count': totalDocs,
+          'total_debt': totalDocs * 1500.0,
+          'total_charged': totalDocs * 1000.0,
+          'total_paid': 0.0,
+          'debtors_count': totalDocs,
+          'overpaid_count': 0,
+        });
+      }
+      if (opts.path.endsWith('/payment-documents/')) {
+        final q = Map<String, dynamic>.from(opts.queryParameters);
+        listRequests.add(q);
+        final skip = (q['skip'] as num?)?.toInt() ?? 0;
+        final limit = (q['limit'] as num?)?.toInt() ?? 100;
+
+        // Имитируем разовую ошибку сети на 3-й странице (skip == 200)
+        if (skip == 200 && failThirdPageOnce) {
+          failThirdPageOnce = false;
+          return ResponseBody.fromString(
+            jsonEncode({'detail': 'Temporary error'}),
+            500,
+            headers: {
+              Headers.contentTypeHeader: ['application/json; charset=utf-8'],
+            },
+          );
+        }
+
+        final pageItems = allDocs.skip(skip).take(limit).toList();
+        return _jsonBody({
+          'items': pageItems,
+          'total': totalDocs,
+          'skip': skip,
+          'limit': limit,
+        });
+      }
+      return _jsonBody({});
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(dio),
+          realtimeEventBusProvider.overrideWithValue(bus),
+          permissionStateProvider.overrideWith(
+            () => _StaticPermNotifier(
+              const PermissionSnapshot(
+                permissions: {PermissionKey.accountRead: true},
+                isLoaded: true,
+              ),
+            ),
+          ),
+          serverReachabilityProvider.overrideWith(_StaticReachNotifier.new),
+          outboxSummaryProvider.overrideWith((_) => Stream.value(const OutboxSummary())),
+          outboxActiveItemsProvider.overrideWith((_) => Stream.value(const [])),
+          outboxSyncActivityProvider.overrideWith((_) => const Stream.empty()),
+        ],
+        child: const MaterialApp(home: PaymentDocumentsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1) Первая страница: skip=0, limit=100, счётчик «Показано 100 из 250 док.»
+    expect(listRequests.length, 1);
+    expect(listRequests.last['skip'], 0);
+    expect(listRequests.last['limit'], 100);
+    expect(find.text('Показано 100 из 250 док.'), findsOneWidget);
+
+    final listFinder = find.byKey(const Key('payment_docs_list'));
+    final listView = tester.widget<ListView>(listFinder);
+    final ctrl = listView.controller!;
+
+    // 2) Прокрутка к низу 1-й страницы автоматически подгружает 2-ю (skip=100)
+    ctrl.jumpTo(ctrl.position.maxScrollExtent - 200);
+    await tester.pumpAndSettle();
+    expect(listRequests.any((r) => r['skip'] == 100 && r['limit'] == 100), isTrue);
+    expect(find.text('Показано 200 из 250 док.'), findsOneWidget);
+
+    // 3) Прокрутка к низу 2-й страницы пытается подгрузить 3-ю (skip=200),
+    //    получает 500 -> сохраняет 200 строк и показывает кнопку «Повторить»
+    ctrl.jumpTo(ctrl.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('pd_pagination_retry_btn')), findsOneWidget);
+    expect(find.text('Показано 200 из 250 док.'), findsOneWidget);
+
+    // 4) Повтор загружает оставшиеся 50 строк (до Абонент №250) без ограничений!
+    await tester.tap(find.byKey(const Key('pd_pagination_retry_btn')));
+    await tester.pumpAndSettle();
+    ctrl.jumpTo(ctrl.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+
+    expect(find.text('250 док.'), findsOneWidget);
+    expect(find.text('Абонент №250'), findsOneWidget);
+    expect(find.byKey(const Key('pd_pagination_end')), findsOneWidget);
+    expect(find.byKey(const Key('pd_pagination_scroll_top_btn')), findsOneWidget);
+
+    // 5) Смена направления сортировки сбрасывает пагинацию на skip=0
+    await tester.tap(find.byKey(const ValueKey('payment_docs_sort_order_btn')));
+    await tester.pumpAndSettle();
+    expect(listRequests.last['skip'], 0);
+    expect(listRequests.last['limit'], 100);
+  });
 }

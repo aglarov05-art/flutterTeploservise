@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
@@ -392,9 +393,21 @@ class PaymentDocumentsScreen extends ConsumerStatefulWidget {
 
 class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     with RealtimeScreenMixin<PaymentDocumentsScreen> {
+  // Пагинация (умная подгрузка при скролле без жёсткого потолка в 200 строк)
+  static const int _pageSize = 100;
+  static const double _prefetchThresholdPx = 700.0;
+  static const int _maxPreserveReloadLimit = 2000;
+
   // Данные
   List<Map<String, dynamic>> _documents = [];
+  final Set<int> _loadedDocIds = <int>{};
   bool _isLoading = true;
+  bool _isLoadingMore = false;
+  bool _hasMore = false;
+  String? _loadMoreError;
+  int _nextSkip = 0;
+  int _consecutiveEmptyAppends = 0;
+  bool _showScrollToTop = false;
   String? _error;
   bool _isNetworkError = false;
   bool _servedFromCache = false;
@@ -574,7 +587,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final delta = next.length - _documents.length;
     setState(() {
       _documents = next;
+      _syncLoadedDocIds();
       _totalCount = (_totalCount + delta).clamp(0, 1 << 30);
+      _nextSkip = (_nextSkip + delta).clamp(0, _totalCount);
     });
   }
 
@@ -680,14 +695,66 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final delta = current.length - _documents.length;
     setState(() {
       _documents = current;
+      _syncLoadedDocIds();
       _totalCount = (_totalCount + delta).clamp(0, 1 << 30);
+      _nextSkip = (_nextSkip + delta).clamp(0, _totalCount);
     });
     return true;
+  }
+
+  void _syncLoadedDocIds() {
+    _loadedDocIds
+      ..clear()
+      ..addAll(
+        _documents
+            .map((d) => (d['id'] as num?)?.toInt())
+            .whereType<int>(),
+      );
+  }
+
+  void _onListScroll() {
+    if (!_listScrollController.hasClients) return;
+    final pos = _listScrollController.position;
+    final shouldShowTop = pos.pixels > 600;
+    if (shouldShowTop != _showScrollToTop && mounted) {
+      setState(() => _showScrollToTop = shouldShowTop);
+    }
+    if (_hasMore &&
+        !_isLoading &&
+        !_isLoadingMore &&
+        _loadMoreError == null &&
+        pos.maxScrollExtent - pos.pixels <= _prefetchThresholdPx) {
+      _loadMoreDocuments();
+    }
+  }
+
+  void _maybePrefetchIfViewportShort() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_listScrollController.hasClients) return;
+      final pos = _listScrollController.position;
+      if (_hasMore &&
+          !_isLoading &&
+          !_isLoadingMore &&
+          _loadMoreError == null &&
+          pos.maxScrollExtent - pos.pixels <= _prefetchThresholdPx) {
+        _loadMoreDocuments();
+      }
+    });
+  }
+
+  void _scrollToTop() {
+    if (!_listScrollController.hasClients) return;
+    _listScrollController.animateTo(
+      0,
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   @override
   void initState() {
     super.initState();
+    _listScrollController.addListener(_onListScroll);
     _loadPeriods();
     _loadLocations();
     _loadDocuments();
@@ -772,6 +839,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     _searchDebounce?.cancel();
     _statsDebounce?.cancel();
     _searchController.dispose();
+    _listScrollController.removeListener(_onListScroll);
     _listScrollController.dispose();
     super.dispose();
   }
@@ -836,18 +904,30 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final requestId = ++_loadRequestId;
     final savedOffset =
         (preserveScroll && _listScrollController.hasClients) ? _listScrollController.offset : null;
+    final fetchLimit = (preserveScroll && _documents.length > _pageSize)
+        ? _documents.length.clamp(_pageSize, _maxPreserveReloadLimit)
+        : _pageSize;
+
     if (!preserveScroll || _documents.isEmpty) {
       setState(() {
         _isLoading = true;
+        _isLoadingMore = false;
+        _loadMoreError = null;
         _error = null;
         _isNetworkError = false;
+      });
+    } else {
+      setState(() {
+        _isLoadingMore = false;
+        _loadMoreError = null;
       });
     }
 
     try {
       final dio = ref.read(dioProvider);
       final params = _buildQueryParams();
-      params['limit'] = 200;
+      params['skip'] = 0;
+      params['limit'] = fetchLimit;
 
       final response = await dio.get(
         '/payment-documents/',
@@ -862,10 +942,15 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
           (response.data as Map)['items'] is List) {
         final data = Map<String, dynamic>.from(response.data as Map);
         final rawItems = data['items'] as List;
-        final docs = rawItems
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
+        final docs = <Map<String, dynamic>>[];
+        final seenIds = <int>{};
+        for (final raw in rawItems) {
+          if (raw is! Map) continue;
+          final map = Map<String, dynamic>.from(raw);
+          final id = (map['id'] as num?)?.toInt();
+          if (id != null && !seenIds.add(id)) continue;
+          docs.add(map);
+        }
         final fromCache = response.extra[offlineCacheExtraKey] == true;
         final savedAtRaw = response.extra[offlineCacheSavedAtExtraKey]?.toString();
         if (fromCache && docs.isEmpty && _documents.isNotEmpty && !_hasActiveFilters()) {
@@ -875,9 +960,19 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             _isLoading = false;
           });
         } else {
+          final total = (data['total'] as num?)?.toInt() ?? docs.length;
+          final consumed = rawItems.length;
           setState(() {
             _documents = docs;
-            _totalCount = (data['total'] as num?)?.toInt() ?? _documents.length;
+            _loadedDocIds
+              ..clear()
+              ..addAll(seenIds);
+            _totalCount = total;
+            _nextSkip = consumed;
+            _hasMore = consumed > 0 && consumed < total;
+            _consecutiveEmptyAppends = 0;
+            _loadMoreError = null;
+            _isLoadingMore = false;
             _servedFromCache = fromCache;
             _cachedAt = savedAtRaw != null ? DateTime.tryParse(savedAtRaw) : null;
             _isLoading = false;
@@ -890,7 +985,14 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
               _listScrollController.jumpTo(savedOffset.clamp(0.0, maxExtent));
             }
           });
+        } else if (!preserveScroll) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (_listScrollController.hasClients && _listScrollController.offset > 0) {
+              _listScrollController.jumpTo(0.0);
+            }
+          });
         }
+        _maybePrefetchIfViewportShort();
       } else {
         setState(() {
           _error = ErrorMessageMapper.genericFallback;
@@ -908,6 +1010,80 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
     if (mounted && requestId == _loadRequestId) {
       _loadStatistics();
+    }
+  }
+
+  /// Догружает следующую страницу документов по `skip`/`limit` без сброса скролла
+  /// и с защитой от дублей и устаревших запросов.
+  Future<void> _loadMoreDocuments() async {
+    if (_isLoading || _isLoadingMore || !_hasMore) return;
+    final requestId = _loadRequestId;
+    final skip = _nextSkip;
+
+    setState(() {
+      _isLoadingMore = true;
+      _loadMoreError = null;
+    });
+
+    try {
+      final dio = ref.read(dioProvider);
+      final params = _buildQueryParams();
+      params['skip'] = skip;
+      params['limit'] = _pageSize;
+
+      final response = await dio.get(
+        '/payment-documents/',
+        queryParameters: params,
+        options: Options(receiveTimeout: const Duration(minutes: 5)),
+      );
+
+      if (!mounted || requestId != _loadRequestId) return;
+
+      if (response.statusCode == 200 &&
+          response.data is Map &&
+          (response.data as Map)['items'] is List) {
+        final data = Map<String, dynamic>.from(response.data as Map);
+        final rawItems = data['items'] as List;
+        final appended = <Map<String, dynamic>>[];
+        for (final raw in rawItems) {
+          if (raw is! Map) continue;
+          final map = Map<String, dynamic>.from(raw);
+          final id = (map['id'] as num?)?.toInt();
+          if (id != null && !_loadedDocIds.add(id)) continue;
+          appended.add(map);
+        }
+
+        final nextSkip = skip + rawItems.length;
+        final total = (data['total'] as num?)?.toInt() ?? (_documents.length + appended.length);
+        final emptyStreak = appended.isEmpty ? _consecutiveEmptyAppends + 1 : 0;
+        final hasMore = rawItems.isNotEmpty && nextSkip < total && emptyStreak < 2;
+
+        setState(() {
+          if (appended.isNotEmpty) {
+            _documents = [..._documents, ...appended];
+          }
+          _nextSkip = nextSkip;
+          _totalCount = total;
+          _consecutiveEmptyAppends = emptyStreak;
+          _hasMore = hasMore;
+          _isLoadingMore = false;
+          _loadMoreError = null;
+        });
+        if (hasMore) {
+          _maybePrefetchIfViewportShort();
+        }
+      } else {
+        setState(() {
+          _isLoadingMore = false;
+          _loadMoreError = ErrorMessageMapper.genericFallback;
+        });
+      }
+    } catch (e) {
+      if (!mounted || requestId != _loadRequestId) return;
+      setState(() {
+        _isLoadingMore = false;
+        _loadMoreError = ErrorMessageMapper.map(e);
+      });
     }
   }
 
@@ -2505,12 +2681,23 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                                 )
                               : RefreshIndicator(
                                   onRefresh: _loadDocuments,
-                                  child: ListView.separated(
+                                  child: Scrollbar(
                                     controller: _listScrollController,
-                                    padding: EdgeInsets.fromLTRB(horizontalPad, 4, horizontalPad, 24),
-                                    itemCount: _documents.length,
-                                    separatorBuilder: (_, _) => const SizedBox(height: 8),
-                                    itemBuilder: (context, index) => _buildDocumentCard(_documents[index], isWide),
+                                    thumbVisibility: isWide,
+                                    interactive: true,
+                                    child: ListView.separated(
+                                      key: const Key('payment_docs_list'),
+                                      controller: _listScrollController,
+                                      padding: EdgeInsets.fromLTRB(horizontalPad, 4, horizontalPad, 24),
+                                      itemCount: _documents.length + 1,
+                                      separatorBuilder: (_, _) => const SizedBox(height: 8),
+                                      itemBuilder: (context, index) {
+                                        if (index < _documents.length) {
+                                          return _buildDocumentCard(_documents[index], isWide);
+                                        }
+                                        return _buildPaginationFooter(isWide);
+                                      },
+                                    ),
                                   ),
                                 ),
                 ),
@@ -2518,6 +2705,113 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             ),
         );
       }),
+    );
+  }
+
+  Widget _buildPaginationFooter(bool isWide) {
+    final cs = Theme.of(context).colorScheme;
+    if (_isLoadingMore) {
+      return Padding(
+        key: const Key('pd_pagination_loading'),
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            const SizedBox(width: 10),
+            Text(
+              'Загрузка документов (${_documents.length} из $_totalCount)...',
+              style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(155)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_loadMoreError != null) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: IosGlassCard(
+          tintColor: AppTheme.red(context),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              Icon(Icons.error_outline_rounded, size: 18, color: AppTheme.red(context)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Не удалось загрузить следующую страницу: $_loadMoreError',
+                  style: TextStyle(fontSize: 12.5, color: cs.onSurface),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                key: const Key('pd_pagination_retry_btn'),
+                onPressed: _loadMoreDocuments,
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('Повторить'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (_hasMore) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              'Показано ${_documents.length} из $_totalCount',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontFeatures: const [FontFeature.tabularFigures()],
+                color: cs.onSurface.withAlpha(145),
+              ),
+            ),
+            const SizedBox(width: 12),
+            FilledButton.tonalIcon(
+              key: const Key('pd_pagination_load_more_btn'),
+              onPressed: _loadMoreDocuments,
+              icon: const Icon(Icons.expand_more_rounded, size: 18),
+              label: const Text('Загрузить ещё'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Padding(
+      key: const Key('pd_pagination_end'),
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(
+            'Показаны все ${_documents.length} док.',
+            style: TextStyle(
+              fontSize: 12,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              color: cs.onSurface.withAlpha(125),
+            ),
+          ),
+          if (_showScrollToTop) ...[
+            const SizedBox(width: 12),
+            TextButton.icon(
+              key: const Key('pd_pagination_scroll_top_btn'),
+              onPressed: _scrollToTop,
+              icon: const Icon(Icons.arrow_upward_rounded, size: 16),
+              label: const Text('Наверх'),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -2529,10 +2823,20 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }) {
     final red = AppTheme.red(context);
     final green = AppTheme.green(context);
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: EdgeInsets.symmetric(horizontal: horizontalPad, vertical: 4),
-      child: Row(
+    return ScrollConfiguration(
+      behavior: ScrollConfiguration.of(context).copyWith(
+        dragDevices: const {
+          PointerDeviceKind.touch,
+          PointerDeviceKind.mouse,
+          PointerDeviceKind.trackpad,
+          PointerDeviceKind.stylus,
+          PointerDeviceKind.invertedStylus,
+        },
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: EdgeInsets.symmetric(horizontal: horizontalPad, vertical: 4),
+        child: Row(
         children: [
           _buildFilterChip(
             label: _selectedPeriod != null ? _formatPeriod(_selectedPeriod!) : 'Период',
@@ -2620,6 +2924,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             ),
           ],
         ],
+      ),
       ),
     );
   }
@@ -2746,8 +3051,12 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       'address': 'Адрес',
     };
 
+    final countLabel = (_documents.isNotEmpty && _documents.length < _totalCount)
+        ? 'Показано ${_documents.length} из $_totalCount док.'
+        : '$_totalCount док.';
     final countText = Text(
-      '$_totalCount док.',
+      countLabel,
+      key: const ValueKey('payment_docs_count_text'),
       maxLines: 1,
       style: TextStyle(
         fontSize: 12.5,
