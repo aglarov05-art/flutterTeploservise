@@ -1,5 +1,7 @@
 import 'dart:io';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -21,6 +23,7 @@ import '../widgets/ios_ui.dart';
 import '../widgets/legal_case_badge.dart';
 import '../widgets/legal_case_sheet.dart';
 import '../widgets/month_year_picker_dialog.dart';
+import 'announcements_management_screen.dart';
 
 /// Экран уведомлений о задолженности — переработанный.
 /// Разные шаблоны карточек по типам, массовые операции, PDF, WhatsApp.
@@ -105,6 +108,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         'cashier_operation',
         'account',
         'legal_case',
+        'resident_announcement',
       },
       window: const Duration(milliseconds: 150),
       onEvents: (events) {
@@ -325,15 +329,26 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
               // Фильтры
               SizedBox(
                 height: 52,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  children: [
-                    _typeChip(null, 'Все', Icons.grid_view_rounded),
-                    ...typeLabels.entries.map((e) => _typeChip(e.key, e.value, typeIcons[e.key]!)),
-                    const SizedBox(width: 12),
-                    ...statusLabels.entries.map((e) => _statusChip(e.key, e.value)),
-                  ],
+                child: ScrollConfiguration(
+                  behavior: ScrollConfiguration.of(context).copyWith(
+                    dragDevices: const {
+                      PointerDeviceKind.touch,
+                      PointerDeviceKind.mouse,
+                      PointerDeviceKind.trackpad,
+                      PointerDeviceKind.stylus,
+                      PointerDeviceKind.invertedStylus,
+                    },
+                  ),
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    children: [
+                      _typeChip(null, 'Все', Icons.grid_view_rounded),
+                      ...typeLabels.entries.map((e) => _typeChip(e.key, e.value, typeIcons[e.key]!)),
+                      const SizedBox(width: 12),
+                      ...statusLabels.entries.map((e) => _statusChip(e.key, e.value)),
+                    ],
+                  ),
                 ),
               ),
               if (_selectionMode && _selectedIds.isNotEmpty) _buildSelectionSummary(theme),
@@ -346,9 +361,31 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
   }
 
   PreferredSizeWidget _buildNormalAppBar(ThemeData theme) {
+    final canSendAnnouncements = ref
+        .watch(permissionStateProvider)
+        .hasPermission(PermissionKey.announcementCreate);
     return AppBar(
       title: const Text('Уведомления о задолженности'),
       actions: [
+        if (canSendAnnouncements) ...[
+          IosCircleIconButton(
+            key: const Key('debt_notices_mass_send_ann_btn'),
+            icon: Icons.campaign_rounded,
+            iconColor: AppTheme.orange(context),
+            tooltip: 'Массовая отправка жильцам (объявления)',
+            onPressed: () => _openMassSendAnnouncementsDialog(),
+          ),
+          const SizedBox(width: 6),
+        ],
+        if (_notices.isNotEmpty) ...[
+          IosCircleIconButton(
+            key: const Key('debt_notices_select_mode_btn'),
+            icon: Icons.checklist_rounded,
+            tooltip: 'Выбрать несколько',
+            onPressed: () => setState(() => _selectionMode = true),
+          ),
+          const SizedBox(width: 6),
+        ],
         IosCircleIconButton(
           icon: Icons.flash_on_rounded,
           tooltip: 'Массовое формирование',
@@ -366,6 +403,9 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
   }
 
   PreferredSizeWidget _buildSelectionAppBar(ThemeData theme) {
+    final canSendAnnouncements = ref
+        .watch(permissionStateProvider)
+        .hasPermission(PermissionKey.announcementCreate);
     return AppBar(
       leading: Center(
         child: IosCircleIconButton(
@@ -385,6 +425,20 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
               : 'Выбрать все',
           onPressed: _selectAll,
         ),
+        if (canSendAnnouncements) ...[
+          const SizedBox(width: 6),
+          IosCircleIconButton(
+            key: const Key('debt_notices_selected_send_ann_btn'),
+            icon: Icons.campaign_rounded,
+            iconColor: AppTheme.orange(context),
+            tooltip: 'Отправить объявление выбранным жильцам',
+            onPressed: _selectedIds.isEmpty
+                ? null
+                : () => _openMassSendAnnouncementsDialog(
+                      preselectedIds: _selectedIds.toList(),
+                    ),
+          ),
+        ],
         const SizedBox(width: 6),
         IosCircleIconButton(
           icon: Icons.picture_as_pdf_rounded,
@@ -397,11 +451,25 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
           icon: Icons.more_horiz_rounded,
           tooltip: 'Ещё',
           onSelected: (v) {
+            if (v == 'send_announcements') {
+              _openMassSendAnnouncementsDialog(
+                preselectedIds: _selectedIds.toList(),
+              );
+            }
             if (v == 'whatsapp') _shareSelectedWhatsApp();
             if (v == 'share') _shareSelectedPdf();
             if (v == 'delete') _massDelete();
           },
           itemBuilder: (_) => [
+            if (canSendAnnouncements)
+              PopupMenuItem(
+                value: 'send_announcements',
+                child: ListTile(
+                  leading: Icon(Icons.campaign_rounded,
+                      color: AppTheme.orange(context), size: 20),
+                  title: const Text('Отправить объявление жильцам'),
+                ),
+              ),
             PopupMenuItem(
               value: 'whatsapp',
               child: ListTile(
@@ -589,6 +657,13 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     final canReadLegal = ref
         .watch(permissionStateProvider)
         .hasPermission(PermissionKey.legalCaseRead);
+    final canSendAnnouncements = ref
+        .watch(permissionStateProvider)
+        .hasPermission(PermissionKey.announcementCreate);
+    final activeAnn = n['active_announcement'] is Map
+        ? (n['active_announcement'] as Map).cast<String, dynamic>()
+        : null;
+    final annSeen = activeAnn?['seen'] == true;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 12, 8, 0),
@@ -623,19 +698,31 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                   style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(140)),
                   maxLines: 1, overflow: TextOverflow.ellipsis,
                 ),
-                if (hasVisibleLegalBadge) ...[
+                if (hasVisibleLegalBadge || activeAnn != null) ...[
                   const SizedBox(height: 5),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: LegalCaseStatusBadge(
-                      legalCase: legalCase,
-                      hasCourtDecisionFallback: hasCourtDecision,
-                      compact: true,
-                      showRecovered: true,
-                      onTap: canReadLegal && accId != null
-                          ? () => _openLegalCaseForNotice(n)
-                          : null,
-                    ),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (hasVisibleLegalBadge)
+                        LegalCaseStatusBadge(
+                          legalCase: legalCase,
+                          hasCourtDecisionFallback: hasCourtDecision,
+                          compact: true,
+                          showRecovered: true,
+                          onTap: canReadLegal && accId != null
+                              ? () => _openLegalCaseForNotice(n)
+                              : null,
+                        ),
+                      if (activeAnn != null)
+                        IosStatusPill(
+                          label: annSeen ? 'Прочитано жильцом' : 'Объявление активно',
+                          color: annSeen
+                              ? AppTheme.green(context)
+                              : AppTheme.orange(context),
+                        ),
+                    ],
                   ),
                 ],
               ],
@@ -665,6 +752,11 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
               iconSize: 20,
               icon: Icon(Icons.more_horiz_rounded, color: cs.onSurface.withAlpha(150)),
               onSelected: (v) {
+                if (v == 'send_announcement') {
+                  _openMassSendAnnouncementsDialog(
+                    preselectedIds: [n['id'] as int],
+                  );
+                }
                 if (v == 'legal_case') _openLegalCaseForNotice(n);
                 if (v == 'edit') _edit(n);
                 if (v == 'send') _updateStatus(n['id'] as int, 'sent');
@@ -674,6 +766,23 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                 if (v == 'delete') _delete(n['id'] as int);
               },
               itemBuilder: (_) => [
+                if (canSendAnnouncements)
+                  PopupMenuItem(
+                    value: 'send_announcement',
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        Icons.campaign_rounded,
+                        size: 18,
+                        color: AppTheme.orange(context),
+                      ),
+                      title: const Text(
+                        'Объявление жильцу',
+                        style: TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ),
                 if (canReadLegal && accId != null)
                   PopupMenuItem(
                     value: 'legal_case',
@@ -896,6 +1005,12 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     final canReadLegal = ref
         .read(permissionStateProvider)
         .hasPermission(PermissionKey.legalCaseRead);
+    final canSendAnnouncements = ref
+        .read(permissionStateProvider)
+        .hasPermission(PermissionKey.announcementCreate);
+    final activeAnn = n['active_announcement'] is Map
+        ? (n['active_announcement'] as Map).cast<String, dynamic>()
+        : null;
 
     showModalBottomSheet(
       context: context,
@@ -1029,6 +1144,14 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                           _detailRow('Дата формирования', n['issued_date'] ?? '—', theme),
                           if (n['sent_date'] != null) _detailRow('Дата отправки', n['sent_date'], theme),
                           _detailRow('Статус', statusLabels[status] ?? status, theme),
+                          if (activeAnn != null)
+                            _detailRow(
+                              'Объявление жильцу',
+                              activeAnn['seen'] == true
+                                  ? 'Прочитано (просмотров: ${activeAnn['views_count'] ?? 1})'
+                                  : 'Активно («${activeAnn['title'] ?? ''}»)',
+                              theme,
+                            ),
                         ],
                       ),
                     ),
@@ -1071,6 +1194,26 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                         child: Text(n['note'], style: TextStyle(fontSize: 12.5, color: theme.colorScheme.onSurface.withAlpha(175))),
                       ),
                       const SizedBox(height: 14),
+                    ],
+                    if (canSendAnnouncements) ...[
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          key: const Key('debt_notice_detail_send_ann_btn'),
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            _openMassSendAnnouncementsDialog(
+                              preselectedIds: [n['id'] as int],
+                            );
+                          },
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppTheme.orange(ctx),
+                          ),
+                          icon: const Icon(Icons.campaign_rounded, size: 18),
+                          label: const Text('Отправить объявление жильцу'),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
                     ],
                     Row(
                       children: [
@@ -1470,13 +1613,165 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
   }
 
   // ═══════════════════════════════════════════════════════════════════
+  //  МАССОВАЯ ОТПРАВКА ОБЪЯВЛЕНИЙ ЖИЛЬЦАМ (ЧЕРЕЗ RESIDENT ANNOUNCEMENTS)
+  // ═══════════════════════════════════════════════════════════════════
+
+  String _defaultAnnouncementTitleForNotices(List<Map<String, dynamic>> list) {
+    if (list.isEmpty) return 'Досудебное уведомление о задолженности';
+    final types = list.map((n) => (n['notice_type'] as String?) ?? 'warning').toSet();
+    if (types.length == 1) {
+      final only = types.first;
+      if (only == 'pretrial') return 'Досудебное уведомление о задолженности';
+      if (only == 'court') return 'Судебное уведомление о задолженности';
+      return 'Уведомление о задолженности';
+    }
+    if (types.contains('pretrial')) {
+      return 'Досудебное уведомление о задолженности';
+    }
+    return 'Уведомление о задолженности';
+  }
+
+  String _extractDioError(Object e) {
+    if (e is DioException) {
+      final d = e.response?.data;
+      if (d is Map && d['detail'] != null) return '${d['detail']}';
+      return e.message ?? 'Ошибка сети';
+    }
+    return '$e';
+  }
+
+  Future<void> _openMassSendAnnouncementsDialog({
+    List<int>? preselectedIds,
+  }) async {
+    final canSend = ref
+        .read(permissionStateProvider)
+        .hasPermission(PermissionKey.announcementCreate);
+    if (!canSend) {
+      _showSnack(
+        'Нет прав на создание объявлений жильцам',
+        AppTheme.red(context),
+      );
+      return;
+    }
+
+    final isPreselected = preselectedIds != null && preselectedIds.isNotEmpty;
+    if (!isPreselected && _notices.isEmpty) {
+      final goCreate = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          icon: IosSquircleIcon(
+            icon: Icons.campaign_rounded,
+            color: AppTheme.orange(ctx),
+            size: 46,
+          ),
+          title: const Text('Нет уведомлений для отправки'),
+          content: const Text(
+            'Сначала сформируйте уведомления должникам через «Массовое формирование», после чего их можно сразу отправить жильцам как объявления в приложении.',
+            style: TextStyle(fontSize: 13.5),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Закрыть'),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.pop(ctx, true),
+              icon: const Icon(Icons.flash_on_rounded, size: 18),
+              label: const Text('Сформировать сейчас'),
+            ),
+          ],
+        ),
+      );
+      if (goCreate == true && mounted) {
+        await _massCreate(defaultSendAnnouncement: true);
+      }
+      return;
+    }
+
+    final preselectedSet = isPreselected ? preselectedIds.toSet() : const <int>{};
+    final preselectedList = isPreselected
+        ? _notices.where((n) => preselectedSet.contains(n['id'])).toList()
+        : const <Map<String, dynamic>>[];
+    final draftList = _notices.where((n) => n['status'] == 'draft').toList();
+
+    final responseData = await showDialog<Map<String, dynamic>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => _MassSendAnnouncementsDialog(
+        dio: ref.read(dioProvider),
+        allNotices: _notices,
+        draftNotices: draftList,
+        preselectedIds: preselectedIds,
+        preselectedNotices: preselectedList,
+        filterType: _filterType,
+        filterStatus: _filterStatus,
+        defaultTitleFor: _defaultAnnouncementTitleForNotices,
+        extractError: _extractDioError,
+      ),
+    );
+
+    if (responseData == null || !mounted) return;
+    final sentCount = (responseData['sent_count'] as num?)?.toInt() ?? 0;
+    final residentsNotified =
+        (responseData['residents_notified'] as num?)?.toInt() ?? 0;
+    final skippedSent =
+        (responseData['skipped_already_sent'] as num?)?.toInt() ?? 0;
+    final skippedDup =
+        (responseData['skipped_duplicate'] as num?)?.toInt() ?? 0;
+    final totalSkipped = skippedSent + skippedDup;
+
+    if (_selectionMode) {
+      _exitSelectionMode();
+    }
+    _load(silent: true);
+
+    final canReadAnnouncements = ref
+        .read(permissionStateProvider)
+        .hasPermission(PermissionKey.announcementRead);
+    final summaryParts = <String>[
+      if (residentsNotified > 0) 'жильцов уведомлено live: $residentsNotified',
+      if (totalSkipped > 0) 'пропущено: $totalSkipped',
+    ];
+    final msg = sentCount > 0
+        ? '📣 Отправлено объявлений: $sentCount${summaryParts.isNotEmpty ? ' (${summaryParts.join(', ')})' : ''}'
+        : 'Новых объявлений не отправлено${totalSkipped > 0 ? ' (пропущено: $totalSkipped)' : ''}';
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor:
+            sentCount > 0 ? AppTheme.green(context) : AppTheme.orange(context),
+        duration: const Duration(seconds: 5),
+        action: (sentCount > 0 && canReadAnnouncements)
+            ? SnackBarAction(
+                label: 'Объявления',
+                textColor: Colors.white,
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const AnnouncementsManagementScreen(),
+                    ),
+                  );
+                },
+              )
+            : null,
+      ),
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
   //  СУЩЕСТВУЮЩИЕ МЕТОДЫ (обновлённые)
   // ═══════════════════════════════════════════════════════════════════
 
-  Future<void> _massCreate() async {
+  Future<void> _massCreate({bool defaultSendAnnouncement = false}) async {
     DateTime period = DateTime(DateTime.now().year, DateTime.now().month, 1);
-    String noticeType = 'warning';
+    String noticeType = defaultSendAnnouncement ? 'pretrial' : 'warning';
     final minDebtCtrl = TextEditingController(text: '100');
+    final canSendAnnouncements = ref
+        .read(permissionStateProvider)
+        .hasPermission(PermissionKey.announcementCreate);
+    bool sendAfterCreate = canSendAnnouncements && defaultSendAnnouncement;
 
     final result = await showDialog<bool>(
       context: context,
@@ -1518,6 +1813,19 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                 ]))).toList(),
                 onChanged: (v) => ss(() => noticeType = v!),
               ),
+              if (canSendAnnouncements) ...[
+                const SizedBox(height: 8),
+                SwitchListTile.adaptive(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Сразу открыть отправку объявлений жильцам',
+                    style: TextStyle(fontSize: 12.5),
+                  ),
+                  value: sendAfterCreate,
+                  onChanged: (v) => ss(() => sendAfterCreate = v),
+                ),
+              ],
             ]),
           ),
           actions: [
@@ -1540,12 +1848,40 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         'min_debt': double.tryParse(minDebtCtrl.text) ?? 100,
         'notice_type': noticeType,
       });
-      if (mounted) {
-        final created = resp.data?['created'] ?? 0;
-        final total = resp.data?['total_debt'] ?? 0;
-        _showSnack('✅ Создано $created уведомлений на сумму ${total.toStringAsFixed(2)} ₽', AppTheme.green(context));
+      final created = (resp.data?['created'] as num?)?.toInt() ?? 0;
+      final total = (resp.data?['total_debt'] as num?)?.toDouble() ?? 0;
+      final createdIds = (resp.data?['notice_ids'] as List?)
+              ?.whereType<num>()
+              .map((x) => x.toInt())
+              .toList() ??
+          const <int>[];
+      await _load();
+      if (!mounted) return;
+      if (sendAfterCreate && created > 0 && canSendAnnouncements) {
+        await _openMassSendAnnouncementsDialog(
+          preselectedIds: createdIds.isNotEmpty ? createdIds : null,
+        );
+        return;
       }
-      _load();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '✅ Создано $created уведомлений на сумму ${total.toStringAsFixed(2)} ₽',
+          ),
+          backgroundColor: AppTheme.green(context),
+          action: (created > 0 && canSendAnnouncements)
+              ? SnackBarAction(
+                  label: 'Отправить жильцам',
+                  textColor: Colors.white,
+                  onPressed: () {
+                    _openMassSendAnnouncementsDialog(
+                      preselectedIds: createdIds.isNotEmpty ? createdIds : null,
+                    );
+                  },
+                )
+              : null,
+        ),
+      );
     } catch (e) {
       if (mounted) _showSnack('❌ $e', AppTheme.red(context));
     }
@@ -1885,6 +2221,462 @@ class _AccountPickerDialogState extends State<_AccountPickerDialog> {
                     )),
                   ]),
       ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  ДИАЛОГ МАССОВОЙ ОТПРАВКИ ОБЪЯВЛЕНИЙ ЖИЛЬЦАМ
+// ═══════════════════════════════════════════════════════════════════
+
+class _MassSendAnnouncementsDialog extends StatefulWidget {
+  final Dio dio;
+  final List<Map<String, dynamic>> allNotices;
+  final List<Map<String, dynamic>> draftNotices;
+  final List<int>? preselectedIds;
+  final List<Map<String, dynamic>> preselectedNotices;
+  final String? filterType;
+  final String? filterStatus;
+  final String Function(List<Map<String, dynamic>>) defaultTitleFor;
+  final String Function(Object) extractError;
+
+  const _MassSendAnnouncementsDialog({
+    required this.dio,
+    required this.allNotices,
+    required this.draftNotices,
+    required this.preselectedIds,
+    required this.preselectedNotices,
+    required this.filterType,
+    required this.filterStatus,
+    required this.defaultTitleFor,
+    required this.extractError,
+  });
+
+  @override
+  State<_MassSendAnnouncementsDialog> createState() =>
+      _MassSendAnnouncementsDialogState();
+}
+
+class _MassSendAnnouncementsDialogState
+    extends State<_MassSendAnnouncementsDialog> {
+  late String _scope;
+  late TextEditingController _titleCtrl;
+  final TextEditingController _customBodyCtrl = TextEditingController();
+  bool _titleEditedManually = false;
+  bool _usePersonalText = true;
+  String _priority = 'urgent';
+  int _durationHours = 168; // 7 дней
+  bool _forceFullscreen = true;
+  bool _showOnEveryLaunch = true;
+  bool _markAsSent = true;
+  late bool _skipAlreadySent;
+  bool _skipActiveDuplicate = true;
+  bool _sending = false;
+
+  static const _durationOptions = <(int, String)>[
+    (24, '24 ч'),
+    (72, '3 дня'),
+    (168, '7 дней'),
+    (360, '15 дней'),
+    (720, '30 дней'),
+  ];
+
+  bool get _isPreselected =>
+      widget.preselectedIds != null && widget.preselectedIds!.isNotEmpty;
+
+  List<Map<String, dynamic>> _resolveTargets(String sc) {
+    if (sc == 'selected') return widget.preselectedNotices;
+    if (sc == 'drafts') return widget.draftNotices;
+    return widget.allNotices;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _scope = _isPreselected
+        ? 'selected'
+        : (widget.draftNotices.isNotEmpty ? 'drafts' : 'all');
+    final initialTargets = _resolveTargets(_scope);
+    _titleCtrl = TextEditingController(
+      text: widget.defaultTitleFor(initialTargets),
+    );
+    _skipAlreadySent = initialTargets.isEmpty
+        ? true
+        : initialTargets
+            .any((n) => n['status'] != 'sent' && n['status'] != 'delivered');
+  }
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _customBodyCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _doSend(List<Map<String, dynamic>> targets) async {
+    if (_sending) return;
+    if (!_usePersonalText && _customBodyCtrl.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Введите текст объявления или включите персональный текст',
+          ),
+          backgroundColor: AppTheme.orange(context),
+        ),
+      );
+      return;
+    }
+    setState(() => _sending = true);
+    try {
+      final payload = <String, dynamic>{
+        'priority': _priority,
+        'duration_hours': _durationHours,
+        'force_fullscreen': _forceFullscreen,
+        'show_on_every_launch': _showOnEveryLaunch,
+        'mark_as_sent': _markAsSent,
+        'skip_already_sent': _skipAlreadySent,
+        'skip_active_duplicate': _skipActiveDuplicate,
+        if (_titleCtrl.text.trim().isNotEmpty) 'title': _titleCtrl.text.trim(),
+        if (!_usePersonalText && _customBodyCtrl.text.trim().isNotEmpty)
+          'body_template': _customBodyCtrl.text.trim(),
+      };
+      if (_isPreselected) {
+        payload['notice_ids'] = widget.preselectedIds;
+      } else {
+        final ids = targets
+            .map((n) => n['id'])
+            .whereType<num>()
+            .map((x) => x.toInt())
+            .toList();
+        if (ids.isNotEmpty) {
+          payload['notice_ids'] = ids;
+        } else {
+          if (widget.filterType != null) {
+            payload['notice_type'] = widget.filterType;
+          }
+          if (_scope == 'drafts') {
+            payload['status'] = 'draft';
+          } else if (widget.filterStatus != null) {
+            payload['status'] = widget.filterStatus;
+          }
+        }
+      }
+      final resp = await widget.dio.post(
+        '/debt-notices/mass-send-announcements',
+        data: payload,
+      );
+      if (!mounted) return;
+      final data = resp.data is Map
+          ? (resp.data as Map).cast<String, dynamic>()
+          : <String, dynamic>{};
+      Navigator.pop(context, data);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _sending = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('❌ ${widget.extractError(e)}'),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final targets = _resolveTargets(_scope);
+    final uniqueAccIds = targets
+        .map((n) => n['account_id'])
+        .whereType<num>()
+        .map((x) => x.toInt())
+        .toSet();
+    final effectiveCount = _isPreselected
+        ? (targets.isNotEmpty ? targets.length : widget.preselectedIds!.length)
+        : targets.length;
+    final unsentCount = targets
+        .where((n) => n['status'] != 'sent' && n['status'] != 'delivered')
+        .length;
+    final sendableCount =
+        _skipAlreadySent && targets.isNotEmpty ? unsentCount : effectiveCount;
+    final totalDebt = targets.fold<double>(
+      0,
+      (s, n) => s + ((n['debt_amount'] as num?)?.toDouble() ?? 0),
+    );
+
+    return AlertDialog(
+      icon: IosSquircleIcon(
+        icon: Icons.campaign_rounded,
+        color: AppTheme.orange(context),
+        size: 46,
+      ),
+      title: Text(
+        _isPreselected && widget.preselectedIds!.length == 1
+            ? 'Отправить объявление жильцу'
+            : 'Массовая отправка жильцам',
+      ),
+      content: SizedBox(
+        width: 460,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (!_isPreselected) ...[
+                SegmentedButton<String>(
+                  segments: [
+                    ButtonSegment(
+                      value: 'drafts',
+                      label: Text(
+                        'Черновики (${widget.draftNotices.length})',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    ButtonSegment(
+                      value: 'all',
+                      label: Text(
+                        'Все в списке (${widget.allNotices.length})',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                  selected: {_scope},
+                  onSelectionChanged: _sending
+                      ? null
+                      : (s) => setState(() {
+                            _scope = s.first;
+                            final nextTargets = _resolveTargets(_scope);
+                            if (!_titleEditedManually) {
+                              _titleCtrl.text =
+                                  widget.defaultTitleFor(nextTargets);
+                            }
+                            if (_scope == 'drafts') {
+                              _skipAlreadySent = true;
+                            }
+                          }),
+                ),
+                const SizedBox(height: 10),
+              ],
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppTheme.orange(context).withAlpha(22),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: AppTheme.orange(context).withAlpha(90),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Персональные объявления через систему «Объявления жильцам»',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.orange(context),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Уведомлений: $effectiveCount'
+                      '${uniqueAccIds.isNotEmpty ? ' · Уникальных ЛС: ${uniqueAccIds.length}' : ''}'
+                      '${totalDebt > 0 ? ' · Долг: ${totalDebt.toStringAsFixed(2)} ₽' : ''}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('mass_ann_title_field'),
+                controller: _titleCtrl,
+                enabled: !_sending,
+                maxLength: 200,
+                onChanged: (_) => _titleEditedManually = true,
+                decoration: const InputDecoration(
+                  labelText: 'Заголовок объявления у жильца',
+                  hintText: 'Досудебное уведомление о задолженности',
+                  helperText:
+                      'Пусто — подберётся автоматически по типу уведомления',
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                'Срочность объявления',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(
+                    value: 'info',
+                    label: Text('Обычное', style: TextStyle(fontSize: 12)),
+                  ),
+                  ButtonSegment(
+                    value: 'warning',
+                    label: Text('Важное', style: TextStyle(fontSize: 12)),
+                  ),
+                  ButtonSegment(
+                    value: 'urgent',
+                    label: Text('Срочное', style: TextStyle(fontSize: 12)),
+                  ),
+                ],
+                selected: {_priority},
+                onSelectionChanged:
+                    _sending ? null : (s) => setState(() => _priority = s.first),
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                'Срок показа в приложении жильца',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final (hrs, lbl) in _durationOptions)
+                    ChoiceChip(
+                      label: Text(lbl, style: const TextStyle(fontSize: 12)),
+                      selected: _durationHours == hrs,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: _sending
+                          ? null
+                          : (_) => setState(() => _durationHours = hrs),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile.adaptive(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Персональный текст каждого уведомления',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                ),
+                subtitle: const Text(
+                  'Каждый жилец увидит своё досудебное уведомление с суммой долга и разбивкой по услугам',
+                  style: TextStyle(fontSize: 11),
+                ),
+                value: _usePersonalText,
+                onChanged:
+                    _sending ? null : (v) => setState(() => _usePersonalText = v),
+              ),
+              if (!_usePersonalText) ...[
+                const SizedBox(height: 6),
+                TextField(
+                  key: const Key('mass_ann_custom_body_field'),
+                  controller: _customBodyCtrl,
+                  enabled: !_sending,
+                  maxLines: 4,
+                  maxLength: 5000,
+                  decoration: const InputDecoration(
+                    labelText: 'Шаблон текста объявления',
+                    hintText:
+                        'Уважаемый(ая) {fio}! По ЛС {account_number} ({address}) имеется задолженность {debt_amount} за {period}...',
+                    helperText:
+                        'Подстановки: {fio}, {account_number}, {address}, {debt_amount}, {period}',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+              const Divider(height: 12),
+              SwitchListTile.adaptive(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Поднимать на весь экран поверх приложения',
+                  style: TextStyle(fontSize: 12.5),
+                ),
+                value: _forceFullscreen,
+                onChanged:
+                    _sending ? null : (v) => setState(() => _forceFullscreen = v),
+              ),
+              SwitchListTile.adaptive(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Показывать при каждом входе пока действует срок',
+                  style: TextStyle(fontSize: 12.5),
+                ),
+                value: _showOnEveryLaunch,
+                onChanged: _sending
+                    ? null
+                    : (v) => setState(() => _showOnEveryLaunch = v),
+              ),
+              SwitchListTile.adaptive(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Отметить уведомления как «Отправлено»',
+                  style: TextStyle(fontSize: 12.5),
+                ),
+                subtitle: const Text(
+                  'Для досудебных автоматически переведёт воронку на этап «Досудебная отправлена»',
+                  style: TextStyle(fontSize: 11),
+                ),
+                value: _markAsSent,
+                onChanged:
+                    _sending ? null : (v) => setState(() => _markAsSent = v),
+              ),
+              SwitchListTile.adaptive(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Пропускать уже отправленные уведомления',
+                  style: TextStyle(fontSize: 12.5),
+                ),
+                value: _skipAlreadySent,
+                onChanged: _sending
+                    ? null
+                    : (v) => setState(() => _skipAlreadySent = v),
+              ),
+              SwitchListTile.adaptive(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Не дублировать активное объявление по тому же ЛС',
+                  style: TextStyle(fontSize: 12.5),
+                ),
+                value: _skipActiveDuplicate,
+                onChanged: _sending
+                    ? null
+                    : (v) => setState(() => _skipActiveDuplicate = v),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _sending ? null : () => Navigator.pop(context),
+          child: const Text('Отмена'),
+        ),
+        FilledButton.icon(
+          key: const Key('mass_ann_submit_btn'),
+          onPressed:
+              (_sending || sendableCount == 0) ? null : () => _doSend(targets),
+          style: FilledButton.styleFrom(
+            backgroundColor: AppTheme.orange(context),
+          ),
+          icon: _sending
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Icon(Icons.campaign_rounded, size: 18),
+          label: Text(
+            _sending ? 'Отправка...' : 'Отправить ($sendableCount)',
+          ),
+        ),
+      ],
     );
   }
 }

@@ -1050,6 +1050,9 @@ class DataSyncService {
       if (scopes.contains('debt_notice')) {
         await _invalidateHttp('/debt-notices');
       }
+      if (scopes.contains('resident_announcement')) {
+        await _invalidateHttp('/announcements');
+      }
       if (scopes.contains('legal_case')) {
         await _invalidateLegalCaseHttpCaches();
       }

@@ -1,0 +1,291 @@
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
+import 'package:teploservice_flutter/screens/debt_notices_screen.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
+
+class _StaticPermissionNotifier extends PermissionStateNotifier {
+  final PermissionSnapshot _snap;
+  _StaticPermissionNotifier(this._snap);
+
+  @override
+  PermissionSnapshot build() => _snap;
+}
+
+class _FnAdapter implements HttpClientAdapter {
+  final Future<ResponseBody> Function(RequestOptions options) _handler;
+  _FnAdapter(this._handler);
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<List<int>>? requestStream,
+    Future<void>? cancelFuture,
+  ) =>
+      _handler(options);
+
+  @override
+  void close({bool force = false}) {}
+}
+
+ResponseBody _json(Object? data, {int status = 200}) => ResponseBody.fromString(
+      jsonEncode(data),
+      status,
+      headers: {
+        Headers.contentTypeHeader: ['application/json; charset=utf-8'],
+      },
+    );
+
+List<Map<String, dynamic>> _sampleNotices() => [
+      {
+        'id': 101,
+        'account_id': 501,
+        'account_number': '100501',
+        'fio': 'Иванов Иван Иванович',
+        'address': 'ул. Ленина, д. 10, кв. 5',
+        'phone': '+79990001122',
+        'period_to': '2026-10-01',
+        'debt_amount': 4500.0,
+        'notice_type': 'pretrial',
+        'notice_type_label': 'Досудебная претензия',
+        'status': 'draft',
+        'status_label': 'Черновик',
+        'issued_date': '2026-11-01',
+        'text_content': 'ДОСУДЕБНАЯ ПРЕТЕНЗИЯ',
+        'debt_breakdown': {'heating': 4500.0},
+        'active_announcement': null,
+      },
+      {
+        'id': 102,
+        'account_id': 502,
+        'account_number': '100502',
+        'fio': 'Петрова Анна Сергеевна',
+        'address': 'ул. Мира, д. 20, кв. 12',
+        'phone': '+79990003344',
+        'period_to': '2026-10-01',
+        'debt_amount': 3200.0,
+        'notice_type': 'pretrial',
+        'notice_type_label': 'Досудебная претензия',
+        'status': 'sent',
+        'status_label': 'Отправлено',
+        'issued_date': '2026-11-01',
+        'sent_date': '2026-11-02',
+        'text_content': 'ДОСУДЕБНАЯ ПРЕТЕНЗИЯ',
+        'debt_breakdown': {'maintenance': 3200.0},
+        'active_announcement': {
+          'id': 77,
+          'title': 'Досудебное уведомление о задолженности',
+          'priority': 'urgent',
+          'seen': true,
+          'views_count': 2,
+        },
+      },
+    ];
+
+void main() {
+  testWidgets(
+      'DebtNoticesScreen shows seen pill and sends mass pretrial announcements with default title',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final bus = RealtimeEventBus();
+    addTearDown(bus.dispose);
+
+    Map<String, dynamic>? capturedPostBody;
+    final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'));
+    dio.httpClientAdapter = _FnAdapter((options) async {
+      if (options.method == 'GET' && options.path == '/debt-notices/') {
+        return _json(_sampleNotices());
+      }
+      if (options.method == 'POST' &&
+          options.path == '/debt-notices/mass-send-announcements') {
+        capturedPostBody = (options.data as Map).cast<String, dynamic>();
+        return _json({
+          'status': 'ok',
+          'sent_count': 1,
+          'marked_sent_count': 1,
+          'residents_notified': 1,
+          'skipped_already_sent': 0,
+          'skipped_duplicate': 0,
+          'announcement_ids': [88],
+        });
+      }
+      return _json([]);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(dio),
+          realtimeEventBusProvider.overrideWithValue(bus),
+          permissionStateProvider.overrideWith(
+            () => _StaticPermissionNotifier(const PermissionSnapshot(
+              isLoaded: true,
+              permissions: {
+                PermissionKey.accountRead: true,
+                PermissionKey.accountCreate: true,
+                PermissionKey.announcementRead: true,
+                PermissionKey.announcementCreate: true,
+              },
+            )),
+          ),
+        ],
+        child: const MaterialApp(home: DebtNoticesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // На карточке уже прочитанного уведомления показан бейдж «Прочитано жильцом»
+    expect(find.text('Прочитано жильцом'), findsOneWidget);
+    expect(find.byKey(const Key('debt_notices_mass_send_ann_btn')), findsOneWidget);
+
+    // Открываем диалог массовой отправки жильцам
+    await tester.tap(find.byKey(const Key('debt_notices_mass_send_ann_btn')));
+    await tester.pumpAndSettle();
+
+    final titleField = tester.widget<TextField>(
+      find.byKey(const Key('mass_ann_title_field')),
+    );
+    expect(
+      titleField.controller?.text,
+      'Досудебное уведомление о задолженности',
+    );
+
+    // Нажимаем «Отправить»
+    await tester.tap(find.byKey(const Key('mass_ann_submit_btn')));
+    await tester.pumpAndSettle();
+
+    expect(capturedPostBody, isNotNull);
+    expect(capturedPostBody!['notice_ids'], [101]); // По умолчанию выбран охват «Черновики (1)»
+    expect(capturedPostBody!['title'], 'Досудебное уведомление о задолженности');
+    expect(capturedPostBody!['priority'], 'urgent');
+    expect(capturedPostBody!['force_fullscreen'], isTrue);
+    expect(capturedPostBody!['show_on_every_launch'], isTrue);
+    expect(capturedPostBody!['mark_as_sent'], isTrue);
+    expect(capturedPostBody!['duration_hours'], 168);
+
+    expect(find.textContaining('Отправлено объявлений: 1'), findsOneWidget);
+    expect(find.text('Объявления'), findsOneWidget);
+  });
+
+  testWidgets(
+      'DebtNoticesScreen hides mass announcement send controls without announcement.create permission',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final bus = RealtimeEventBus();
+    addTearDown(bus.dispose);
+
+    final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'));
+    dio.httpClientAdapter = _FnAdapter((options) async {
+      if (options.method == 'GET' && options.path == '/debt-notices/') {
+        return _json(_sampleNotices());
+      }
+      return _json([]);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(dio),
+          realtimeEventBusProvider.overrideWithValue(bus),
+          permissionStateProvider.overrideWith(
+            () => _StaticPermissionNotifier(const PermissionSnapshot(
+              isLoaded: true,
+              permissions: {
+                PermissionKey.accountRead: true,
+                PermissionKey.announcementRead: true,
+                PermissionKey.announcementCreate: false,
+              },
+            )),
+          ),
+        ],
+        child: const MaterialApp(home: DebtNoticesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('debt_notices_mass_send_ann_btn')), findsNothing);
+  });
+
+  testWidgets(
+      'DebtNoticesScreen selection mode allows selecting specific notice and sending announcement',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final bus = RealtimeEventBus();
+    addTearDown(bus.dispose);
+
+    Map<String, dynamic>? capturedPostBody;
+    final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'));
+    dio.httpClientAdapter = _FnAdapter((options) async {
+      if (options.method == 'GET' && options.path == '/debt-notices/') {
+        return _json(_sampleNotices());
+      }
+      if (options.method == 'POST' &&
+          options.path == '/debt-notices/mass-send-announcements') {
+        capturedPostBody = (options.data as Map).cast<String, dynamic>();
+        return _json({
+          'status': 'ok',
+          'sent_count': 1,
+          'marked_sent_count': 0,
+          'residents_notified': 1,
+          'skipped_already_sent': 0,
+          'skipped_duplicate': 0,
+          'announcement_ids': [99],
+        });
+      }
+      return _json([]);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(dio),
+          realtimeEventBusProvider.overrideWithValue(bus),
+          permissionStateProvider.overrideWith(
+            () => _StaticPermissionNotifier(const PermissionSnapshot(
+              isLoaded: true,
+              permissions: {
+                PermissionKey.accountRead: true,
+                PermissionKey.accountCreate: true,
+                PermissionKey.announcementRead: true,
+                PermissionKey.announcementCreate: true,
+              },
+            )),
+          ),
+        ],
+        child: const MaterialApp(home: DebtNoticesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Входим в режим множественного выбора через кнопку в AppBar
+    await tester.tap(find.byKey(const Key('debt_notices_select_mode_btn')));
+    await tester.pumpAndSettle();
+
+    // Выбираем конкретно уже отправленную карточку #102 (Петрова)
+    await tester.tap(find.text('Петрова Анна Сергеевна'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('debt_notices_selected_send_ann_btn')));
+    await tester.pumpAndSettle();
+
+    // Так как выбрано только уже отправленное уведомление, skip_already_sent выключен по умолчанию
+    await tester.tap(find.byKey(const Key('mass_ann_submit_btn')));
+    await tester.pumpAndSettle();
+
+    expect(capturedPostBody, isNotNull);
+    expect(capturedPostBody!['notice_ids'], [102]);
+    expect(capturedPostBody!['skip_already_sent'], isFalse);
+  });
+}
