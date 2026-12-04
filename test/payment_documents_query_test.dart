@@ -1,7 +1,77 @@
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
+import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/screens/payment_documents_screen.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/outbox_sync_service.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
+import 'package:teploservice_flutter/services/server_reachability_service.dart';
+
+class _StaticPermNotifier extends PermissionStateNotifier {
+  final PermissionSnapshot _snap;
+  _StaticPermNotifier(this._snap);
+  @override
+  PermissionSnapshot build() => _snap;
+}
+
+class _StaticReachNotifier extends ServerReachabilityNotifier {
+  @override
+  ServerReachability build() => ServerReachability.reachable;
+}
+
+class _CapturingAdapter implements HttpClientAdapter {
+  final Future<ResponseBody> Function(RequestOptions options) onFetch;
+  _CapturingAdapter(this.onFetch);
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) =>
+      onFetch(options);
+
+  @override
+  void close({bool force = false}) {}
+}
+
+ResponseBody _jsonBody(Object data) => ResponseBody.fromString(
+      jsonEncode(data),
+      200,
+      headers: {
+        Headers.contentTypeHeader: ['application/json; charset=utf-8'],
+      },
+    );
 
 void main() {
+  group('defaultPaymentDocumentsSortOrder & formatLastPaymentDateRu', () {
+    test('числовые и датные сортировки по умолчанию desc, текстовые — asc', () {
+      expect(defaultPaymentDocumentsSortOrder('last_payment'), 'desc');
+      expect(defaultPaymentDocumentsSortOrder('total_paid'), 'desc');
+      expect(defaultPaymentDocumentsSortOrder('debt_end'), 'desc');
+      expect(defaultPaymentDocumentsSortOrder('total_charged'), 'desc');
+      expect(defaultPaymentDocumentsSortOrder('period'), 'desc');
+      expect(defaultPaymentDocumentsSortOrder('address'), 'asc');
+      expect(defaultPaymentDocumentsSortOrder('apartment'), 'asc');
+      expect(defaultPaymentDocumentsSortOrder('fio'), 'asc');
+      expect(defaultPaymentDocumentsSortOrder('account_number'), 'asc');
+    });
+
+    test('форматирует ISO-дату последней оплаты в dd.MM.yyyy', () {
+      expect(formatLastPaymentDateRu('2026-12-04'), '04.12.2026');
+      expect(formatLastPaymentDateRu('2026-11-30T10:15:00+00:00'), '30.11.2026');
+      expect(formatLastPaymentDateRu(null), isNull);
+      expect(formatLastPaymentDateRu(''), isNull);
+      expect(formatLastPaymentDateRu('invalid'), isNull);
+    });
+  });
+
   group('buildPaymentDocumentsQueryParams', () {
     test('без поиска передаёт выбранную сортировку', () {
       final params = buildPaymentDocumentsQueryParams(
@@ -67,5 +137,152 @@ void main() {
       expect(params['min_debt'], 100);
       expect(params['max_debt'], 5000);
     });
+
+    test('передаёт sort_by=last_payment и sort_order=desc', () {
+      final params = buildPaymentDocumentsQueryParams(
+        sortBy: 'last_payment',
+        sortOrder: 'desc',
+      );
+      expect(params['sort_by'], 'last_payment');
+      expect(params['sort_order'], 'desc');
+    });
+  });
+
+  testWidgets(
+      'PaymentDocumentsScreen: выбор «Последние оплаты» ставит desc, показывает даты и перезагружает при WS-оплате',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final listRequests = <Map<String, dynamic>>[];
+    final bus = RealtimeEventBus();
+    addTearDown(bus.dispose);
+
+    final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'));
+    dio.httpClientAdapter = _CapturingAdapter((opts) async {
+      if (opts.path.endsWith('/payment-documents/periods')) {
+        return _jsonBody(['2026-12-01']);
+      }
+      if (opts.path.endsWith('/payment-documents/locations')) {
+        return _jsonBody([]);
+      }
+      if (opts.path.endsWith('/payment-documents/statistics')) {
+        return _jsonBody({
+          'count': 2,
+          'total_debt': 5000.0,
+          'total_charged': 6000.0,
+          'total_paid': 5297.8,
+          'debtors_count': 1,
+          'overpaid_count': 0,
+        });
+      }
+      if (opts.path.endsWith('/payment-documents/')) {
+        listRequests.add(Map<String, dynamic>.from(opts.queryParameters));
+        return _jsonBody({
+          'items': [
+            {
+              'id': 101,
+              'account_id': 501,
+              'account_number': '236128B0010',
+              'fio': 'Магомедов Свежий Плательщик',
+              'address': 'ул. Ирчи Казака, д. 128В, кв. 1',
+              'period_date': '2026-12-01',
+              'total_charged': 3000.0,
+              'total_paid': 5297.8,
+              'total_debt_start': 2297.8,
+              'total_debt_end': 0.0,
+              'total_recalc': 0.0,
+              'last_payment_date': '2026-12-04',
+              'last_payment_at': '2026-12-04T10:10:46+00:00',
+            },
+            {
+              'id': 102,
+              'account_id': 502,
+              'account_number': '236128B0020',
+              'fio': 'Алиев Без Оплат',
+              'address': 'ул. Ирчи Казака, д. 128В, кв. 2',
+              'period_date': '2026-12-01',
+              'total_charged': 3000.0,
+              'total_paid': 0.0,
+              'total_debt_start': 2000.0,
+              'total_debt_end': 5000.0,
+              'total_recalc': 0.0,
+              'last_payment_date': null,
+              'last_payment_at': null,
+            },
+          ],
+          'total': 2,
+          'skip': 0,
+          'limit': 100,
+        });
+      }
+      return _jsonBody({});
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(dio),
+          realtimeEventBusProvider.overrideWithValue(bus),
+          permissionStateProvider.overrideWith(
+            () => _StaticPermNotifier(
+              const PermissionSnapshot(
+                permissions: {PermissionKey.accountRead: true},
+                isLoaded: true,
+              ),
+            ),
+          ),
+          serverReachabilityProvider.overrideWith(_StaticReachNotifier.new),
+          outboxSummaryProvider.overrideWith((_) => Stream.value(const OutboxSummary())),
+          outboxActiveItemsProvider.overrideWith((_) => Stream.value(const [])),
+          outboxSyncActivityProvider.overrideWith((_) => const Stream.empty()),
+        ],
+        child: const MaterialApp(home: PaymentDocumentsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Начальная загрузка — по адресу asc, и дата оплаты уже видна на карточке.
+    expect(listRequests.isNotEmpty, isTrue);
+    expect(listRequests.last['sort_by'], 'address');
+    expect(listRequests.last['sort_order'], 'asc');
+    expect(find.text('Опл. 04.12.2026'), findsOneWidget);
+
+    // Открываем Dropdown и выбираем «Последние оплаты» -> автоматически sort_order=desc!
+    await tester.tap(find.byKey(const ValueKey('payment_docs_sort_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Последние оплаты').last);
+    await tester.pumpAndSettle();
+
+    expect(listRequests.last['sort_by'], 'last_payment');
+    expect(listRequests.last['sort_order'], 'desc');
+    expect(find.text('Опл. 04.12.2026'), findsOneWidget);
+
+    // WS-событие новой оплаты в режиме last_payment триггерит перезагрузку списка.
+    final beforeWsCount = listRequests.length;
+    bus.publish(
+      RealtimeDomainEvent(
+        entityType: 'cashier_operation',
+        action: RealtimeAction.create,
+        rawAction: 'create',
+        entityId: '999',
+        parentType: 'payment_document',
+        parentId: 102,
+        receivedAt: DateTime.now(),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pumpAndSettle();
+
+    expect(listRequests.length, greaterThan(beforeWsCount));
+    expect(listRequests.last['sort_by'], 'last_payment');
+    expect(listRequests.last['sort_order'], 'desc');
+
+    // Кнопка стрелки переворачивает направление на asc.
+    await tester.tap(find.byKey(const ValueKey('payment_docs_sort_order_btn')));
+    await tester.pumpAndSettle();
+    expect(listRequests.last['sort_by'], 'last_payment');
+    expect(listRequests.last['sort_order'], 'asc');
   });
 }

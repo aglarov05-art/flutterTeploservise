@@ -839,6 +839,10 @@ class OfflineResolver {
   static void _sortDocs(List<Map<String, dynamic>> rows, Map<String, String> query) {
     final sortBy = query['sort_by'] ?? 'debt_end';
     final desc = (query['sort_order'] ?? 'desc') == 'desc';
+    if (sortBy == 'last_payment' || sortBy == 'last_payment_date') {
+      rows.sort((a, b) => _compareByLastPayment(a, b, desc: desc));
+      return;
+    }
     int cmp(Map<String, dynamic> a, Map<String, dynamic> b) {
       switch (sortBy) {
         case 'total_charged':
@@ -859,6 +863,44 @@ class OfflineResolver {
     }
 
     rows.sort((a, b) => desc ? cmp(b, a) : cmp(a, b));
+  }
+
+  static int _compareByLastPayment(
+    Map<String, dynamic> a,
+    Map<String, dynamic> b, {
+    required bool desc,
+  }) {
+    final dateA = (a['last_payment_date']?.toString() ?? '').trim();
+    final dateB = (b['last_payment_date']?.toString() ?? '').trim();
+    final hasDateA = dateA.isNotEmpty;
+    final hasDateB = dateB.isNotEmpty;
+
+    if (hasDateA != hasDateB) return hasDateA ? -1 : 1; // NULLS LAST всегда
+    if (hasDateA && hasDateB) {
+      final dateCmp = dateA.compareTo(dateB);
+      if (dateCmp != 0) return desc ? -dateCmp : dateCmp;
+
+      final atA = (a['last_payment_at']?.toString() ?? '').trim();
+      final atB = (b['last_payment_at']?.toString() ?? '').trim();
+      if (atA.isNotEmpty != atB.isNotEmpty) return atA.isNotEmpty ? -1 : 1;
+      if (atA.isNotEmpty && atB.isNotEmpty) {
+        final atCmp = atA.compareTo(atB);
+        if (atCmp != 0) return desc ? -atCmp : atCmp;
+      }
+    } else {
+      // Fallback: оплаченные документы без точной даты идут выше неоплаченных.
+      final paidA = _num(a['total_paid']) > 0;
+      final paidB = _num(b['total_paid']) > 0;
+      if (paidA != paidB) return paidA ? -1 : 1;
+      if (paidA && paidB) {
+        final perCmp = '${a['period_date'] ?? ''}'.compareTo('${b['period_date'] ?? ''}');
+        if (perCmp != 0) return desc ? -perCmp : perCmp;
+      }
+    }
+
+    final paidAmtCmp = _num(a['total_paid']).compareTo(_num(b['total_paid']));
+    if (paidAmtCmp != 0) return desc ? -paidAmtCmp : paidAmtCmp;
+    return (_int(a['id']) ?? 0).compareTo(_int(b['id']) ?? 0);
   }
 
   static List<Map<String, dynamic>> _page(

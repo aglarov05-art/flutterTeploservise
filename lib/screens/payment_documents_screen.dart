@@ -302,6 +302,38 @@ String buildOrgRequisitesExportText(Map<String, dynamic> r) {
 /// Вынесено в чистую функцию для unit-тестов: при поиске (напр. `150а`)
 /// выбранная сортировка сохраняется, а для формата `дом,кв` (`25,10`,
 /// `150а,10`) принудительно сортируется по квартире по возрастанию.
+/// Направление сортировки по умолчанию для выбранного поля в списке ПД.
+///
+/// Для сумм, дат и последних оплат — `desc` (самые свежие/крупные сверху),
+/// для адреса, ФИО и номера Л/С — `asc` (А→Я, от меньшей квартиры к большей).
+String defaultPaymentDocumentsSortOrder(String sortBy) {
+  switch (sortBy) {
+    case 'address':
+    case 'apartment':
+    case 'fio':
+    case 'account_number':
+      return 'asc';
+    default:
+      return 'desc';
+  }
+}
+
+/// Форматирует ISO-дату последней оплаты (`YYYY-MM-DD...`) в `dd.MM.yyyy`.
+String? formatLastPaymentDateRu(String? raw) {
+  final s = raw?.trim() ?? '';
+  if (s.length < 10) return null;
+  final datePart = s.substring(0, 10);
+  final parts = datePart.split('-');
+  if (parts.length != 3) return null;
+  final y = int.tryParse(parts[0]);
+  final m = int.tryParse(parts[1]);
+  final d = int.tryParse(parts[2]);
+  if (y == null || m == null || d == null || m < 1 || m > 12 || d < 1 || d > 31) {
+    return null;
+  }
+  return '${d.toString().padLeft(2, '0')}.${m.toString().padLeft(2, '0')}.${y.toString().padLeft(4, '0')}';
+}
+
 Map<String, dynamic> buildPaymentDocumentsQueryParams({
   int? accountId,
   String? periodDate,
@@ -572,6 +604,14 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         events.where((e) => e.entityType == 'payment_document').toList();
     final legalEvents =
         events.where((e) => e.entityType == 'legal_case').toList();
+    final hasCashierOps =
+        events.any((e) => e.entityType == 'cashier_operation');
+
+    // При сортировке «Последние оплаты» новая/отменённая оплата меняет порядок
+    // строк и дату `last_payment_date` — делаем тихую перезагрузку списка.
+    if (_sortBy == 'last_payment' && (pdEvents.isNotEmpty || hasCashierOps)) {
+      return false;
+    }
 
     // Только смена кассира — список строк ПД не менялся, обновляем только статистику.
     if (pdEvents.isEmpty &&
@@ -2617,6 +2657,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
     final sortLabels = {
+      'last_payment': 'Последние оплаты',
       'debt_end': 'Долг',
       'total_charged': 'Начислено',
       'total_paid': 'Оплачено',
@@ -2653,6 +2694,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             borderRadius: BorderRadius.circular(12),
           ),
           child: DropdownButton<String>(
+            key: const ValueKey('payment_docs_sort_dropdown'),
             value: _sortBy,
             underline: const SizedBox.shrink(),
             isDense: true,
@@ -2665,8 +2707,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                 .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value)))
                 .toList(),
             onChanged: (v) {
-              if (v != null) {
-                setState(() => _sortBy = v);
+              if (v != null && v != _sortBy) {
+                setState(() {
+                  _sortBy = v;
+                  _sortOrder = defaultPaymentDocumentsSortOrder(v);
+                });
                 _loadDocuments();
               }
             },
@@ -2674,6 +2719,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         ),
         const SizedBox(width: 6),
         IosCircleIconButton(
+          key: const ValueKey('payment_docs_sort_order_btn'),
           icon: _sortOrder == 'desc'
               ? Icons.arrow_downward_rounded
               : Icons.arrow_upward_rounded,
@@ -2803,6 +2849,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final canReadLegal = ref
         .watch(permissionStateProvider)
         .hasPermission(PermissionKey.legalCaseRead);
+    final lastPayDateFormatted =
+        formatLastPaymentDateRu(doc['last_payment_date']?.toString());
 
     return IosGlassCard(
       onTap: () async {
@@ -2848,6 +2896,32 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                   children: [
                     _miniTag('Начисл.', effectiveCharged, orange),
                     _miniTag('Оплач.', effectivePaid, green),
+                    if (lastPayDateFormatted != null)
+                      _sortBy == 'last_payment'
+                          ? IosStatusPill(
+                              label: 'Опл. $lastPayDateFormatted',
+                              color: green,
+                              showDot: true,
+                            )
+                          : Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.schedule_rounded,
+                                  size: 12,
+                                  color: green.withAlpha(200),
+                                ),
+                                const SizedBox(width: 3),
+                                Text(
+                                  'Опл. $lastPayDateFormatted',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: green,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ],
+                            ),
                     if (pendingDocPaid > 0.001)
                       Text(
                         'в очереди: ${pendingDocPaid.toStringAsFixed(2).replaceAll(RegExp(r'\.?0+$'), '')} ₽',
