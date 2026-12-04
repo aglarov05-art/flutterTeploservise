@@ -2630,7 +2630,7 @@ class ReceiptPdfGenerator {
           : (item.status == 'partial' && item.remaining >= 0.005
               ? ' (остаток ${formatRub(item.remaining)})'
               : (item.status == 'registry'
-                  ? ' (по реестру)'
+                  ? ''
                   : (item.note.isNotEmpty ? ' (${item.note})' : '')));
       return pw.Container(
         padding: pw.EdgeInsets.symmetric(vertical: rowPadV),

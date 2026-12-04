@@ -1310,13 +1310,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                                           ),
                                         )
                                       else if (m.status == 'registry')
-                                        const TextSpan(
-                                          text: ' (по реестру)',
-                                          style: TextStyle(
-                                            fontSize: 11.5,
-                                            color: muted,
-                                          ),
-                                        )
+                                        const TextSpan(text: '')
                                       else if (m.note.isNotEmpty)
                                         TextSpan(
                                           text: ' (${m.note})',
