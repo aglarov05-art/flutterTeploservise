@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -576,6 +577,86 @@ void main() {
       // На Web никогда не вызываем Printing.info() (CDN!) и MethodChannel layoutPdf.
       expect(infoCalled, isFalse);
       expect(layoutCalled, isFalse);
+    });
+
+    test('PrintService passes dynamicLayout=false and finite page format to net.nfet.printing (prevents macOS/iOS main-thread deadlock)', () async {
+      const channel = MethodChannel('net.nfet.printing');
+      final recordedCalls = <Map<String, dynamic>>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'printingInfo') {
+          return <String, dynamic>{
+            'canPrint': true,
+            'directPrint': true,
+            'dynamicLayout': true,
+            'canListPrinters': true,
+            'canShare': true,
+            'canRaster': true,
+          };
+        }
+        if (call.method == 'printPdf') {
+          final args = Map<String, dynamic>.from(call.arguments as Map);
+          recordedCalls.add(args);
+          // Эмулируем завершение задания печати от нативного плагина.
+          final jobId = args['job'] as int;
+          Future<void>.microtask(() async {
+            final codec = const StandardMethodCodec();
+            final encoded = codec.encodeMethodCall(
+              MethodCall('onCompleted', <String, dynamic>{
+                'job': jobId,
+                'completed': true,
+                'error': null,
+              }),
+            );
+            await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+                .handlePlatformMessage('net.nfet.printing', encoded, (_) {});
+          });
+          return 1;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      final svc = PrintService(
+        isWebOverride: false,
+        isDesktopOverride: true,
+      );
+
+      // 1. Системный диалог печати с рулонным чеком (height = double.infinity)
+      final thermalFormat =
+          ReceiptPdfGenerator.pageFormatFor(ReceiptPrintLayout.thermal80);
+      expect(thermalFormat.height, double.infinity);
+
+      final layoutRes = await svc.printPdf(
+        bytes: sampleBytes,
+        jobName: 'Чек_80мм',
+        format: thermalFormat,
+      );
+      expect(layoutRes.outcome, PrintOutcome.printed);
+
+      // 2. Прямая печать на выбранный принтер
+      final directRes = await svc.printPdf(
+        bytes: sampleBytes,
+        jobName: 'Чек_A4',
+        format: PdfPageFormat.a4,
+        printer: const Printer(url: 'Brother_HL', name: 'Brother HL'),
+      );
+      expect(directRes.outcome, PrintOutcome.printed);
+
+      expect(recordedCalls, hasLength(2));
+      for (final args in recordedCalls) {
+        expect(args['dynamic'], isFalse,
+            reason: 'dynamicLayout=true causes main-thread semaphore.wait() deadlock on Flutter macOS/iOS');
+        expect((args['width'] as num).toDouble().isFinite, isTrue);
+        expect((args['height'] as num).toDouble().isFinite, isTrue);
+        expect((args['height'] as num).toDouble(), greaterThan(0));
+      }
+      expect(recordedCalls[0]['printer'], isNull);
+      expect(recordedCalls[1]['printer'], 'Brother_HL');
     });
 
     test('ErrorMessageMapper never leaks raw MissingPluginException or PlatformException', () {

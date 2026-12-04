@@ -334,17 +334,62 @@ class PrintService {
         _webPrinter = webPrinter ?? printPdfOnWeb,
         _fallbackExporter = fallbackExporter ?? FileExportHelper.exportBytes;
 
+  /// Гарантирует конечные размеры страницы для нативного `NSPrintInfo` /
+  /// `UIPrintPaper`: рулонные чеки (`80 мм` / `58 мм`) используют
+  /// `height = double.infinity` для генерации PDF, но передача `Infinity` в
+  /// нативный диалог печати macOS/iOS может приводить к ошибке/зависанию.
+  /// Готовый PDF-байтовый буфер уже содержит точный MediaBox каждой страницы.
+  static PdfPageFormat sanitizeNativeFormat(PdfPageFormat format) {
+    final safeWidth = (format.width.isFinite && format.width > 0)
+        ? format.width
+        : PdfPageFormat.a4.width;
+    final safeHeight = (format.height.isFinite && format.height > 0)
+        ? format.height
+        : 200 * PdfPageFormat.mm;
+    final safeLeft =
+        (format.marginLeft.isFinite && format.marginLeft >= 0) ? format.marginLeft : 0.0;
+    final safeTop =
+        (format.marginTop.isFinite && format.marginTop >= 0) ? format.marginTop : 0.0;
+    final safeRight =
+        (format.marginRight.isFinite && format.marginRight >= 0) ? format.marginRight : 0.0;
+    final safeBottom =
+        (format.marginBottom.isFinite && format.marginBottom >= 0) ? format.marginBottom : 0.0;
+    if (safeWidth == format.width &&
+        safeHeight == format.height &&
+        safeLeft == format.marginLeft &&
+        safeTop == format.marginTop &&
+        safeRight == format.marginRight &&
+        safeBottom == format.marginBottom) {
+      return format;
+    }
+    return PdfPageFormat(
+      safeWidth,
+      safeHeight,
+      marginLeft: safeLeft,
+      marginTop: safeTop,
+      marginRight: safeRight,
+      marginBottom: safeBottom,
+    );
+  }
+
   static Future<bool> _defaultDirectPrint({
     required Printer printer,
     required LayoutCallback onLayout,
     required String name,
     required PdfPageFormat format,
   }) async {
+    // КРИТИЧНО (Flutter 3.29+ / 3.41 с Merged Platform+UI Thread на macOS/iOS):
+    // `dynamicLayout: true` (по умолчанию в printing 5.14.x) вызывает
+    // `semaphore.wait()` на главном потоке в PrintJob.swift в ожидании Dart
+    // `onLayout`, который работает на том же главном потоке -> 100% deadlock.
+    // Поскольку PDF уже сформирован заранее (`bytes`), всегда передаём
+    // `dynamicLayout: false`.
     return await Printing.directPrintPdf(
       printer: printer,
       onLayout: onLayout,
       name: name,
-      format: format,
+      format: sanitizeNativeFormat(format),
+      dynamicLayout: false,
     );
   }
 
@@ -353,10 +398,13 @@ class PrintService {
     required String name,
     required PdfPageFormat format,
   }) {
+    // См. комментарий в `_defaultDirectPrint`: `dynamicLayout: false`
+    // устраняет deadlock на главном потоке macOS и iOS/iPadOS.
     return Printing.layoutPdf(
       onLayout: onLayout,
       name: name,
-      format: format,
+      format: sanitizeNativeFormat(format),
+      dynamicLayout: false,
     );
   }
 
@@ -573,6 +621,8 @@ class PrintService {
       );
     }
 
+    final nativeFormat = sanitizeNativeFormat(format);
+
     // ── 3. Desktop + выбран конкретный принтер → прямая печать ──
     if (_isDesktop && printer != null && info.directPrint) {
       try {
@@ -580,7 +630,7 @@ class PrintService {
           printer: printer,
           onLayout: (_) async => bytes,
           name: jobName,
-          format: format,
+          format: nativeFormat,
         );
         return ok
             ? PrintExecutionResult(
@@ -609,7 +659,7 @@ class PrintService {
       final ok = await _layoutPrinter(
         onLayout: (_) async => bytes,
         name: jobName,
-        format: format,
+        format: nativeFormat,
       );
       return ok
           ? const PrintExecutionResult(

@@ -141,6 +141,7 @@ class _PrivateDocumentViewerScreenState
         await Printing.layoutPdf(
           name: pdfName,
           onLayout: (_) async => pdfBytes,
+          dynamicLayout: false,
         );
       }
     } catch (e) {
