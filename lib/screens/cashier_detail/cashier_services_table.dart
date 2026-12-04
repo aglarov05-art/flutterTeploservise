@@ -11,7 +11,7 @@ import '../../widgets/isolated_scroll_area.dart';
 /// Поддерживает:
 /// - бейдж «Доп.» для дополнительных услуг (`isExtra`);
 /// - явную метку «Переплата» вместо отрицательного долга;
-/// - переключатель «Скрыть нулевые (N)»;
+/// - переключатель «Показать / Скрыть нулевые (N)» (по умолчанию нулевые скрыты);
 /// - клик по строке услуги → выбор услуги в панели операций / BottomSheet;
 /// - независимый изолированный скролл списка строк на Desktop/Web (`isolateScroll`).
 class CashierServicesTable extends StatefulWidget {
@@ -39,7 +39,7 @@ class CashierServicesTable extends StatefulWidget {
 }
 
 class _CashierServicesTableState extends State<CashierServicesTable> {
-  bool _hideZero = false;
+  bool _hideZero = true;
   final ScrollController _rowsScrollCtrl = ScrollController();
 
   @override
@@ -57,7 +57,9 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
     final red = AppTheme.red(context);
 
     final zeroCount = widget.services.where((s) => s.isAllZero).length;
-    final visible = _hideZero
+    final hasNonZero = widget.services.length > zeroCount;
+    final effectiveHideZero = _hideZero && hasNonZero;
+    final visible = effectiveHideZero
         ? widget.services.where((s) => !s.isAllZero).toList()
         : widget.services;
 
@@ -106,17 +108,19 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
                   ),
                 ],
               ),
-              if (zeroCount > 0)
+              if (zeroCount > 0 && hasNonZero)
                 FilterChip(
                   key: const Key('cashier_hide_zero_services_chip'),
-                  selected: _hideZero,
+                  selected: !_hideZero,
                   label: Text(
-                    _hideZero ? 'Показаны активные' : 'Скрыть нулевые ($zeroCount)',
+                    _hideZero
+                        ? 'Показать нулевые ($zeroCount)'
+                        : 'Скрыть нулевые ($zeroCount)',
                     style: const TextStyle(fontSize: 11.5),
                   ),
                   visualDensity: VisualDensity.compact,
                   materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  onSelected: (v) => setState(() => _hideZero = v),
+                  onSelected: (showZero) => setState(() => _hideZero = !showZero),
                 ),
             ],
           ),

@@ -548,16 +548,19 @@ void main() {
     await tester.pump();
     expect(find.textContaining('Сведения ГИС ЖКХ недоступны без интернета'), findsOneWidget);
 
-    // 2. Тумблер «Скрыть нулевые (1)» скрывает пустую доп. услугу «Парковка»
-    expect(find.byKey(const Key('cashier_service_row_parking')), findsOneWidget);
+    // 2. По умолчанию нулевая доп. услуга «Парковка» скрыта;
+    //    тумблер «Показать нулевые (1)» раскрывает её, повторное нажатие скрывает обратно.
+    expect(find.byKey(const Key('cashier_service_row_parking')), findsNothing);
     final hideZeroChip = find.byKey(const Key('cashier_hide_zero_services_chip'));
     expect(hideZeroChip, findsOneWidget);
+    expect(find.text('Показать нулевые (1)'), findsOneWidget);
+    await tester.tap(hideZeroChip);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('cashier_service_row_parking')), findsOneWidget);
+    expect(find.text('Скрыть нулевые (1)'), findsOneWidget);
     await tester.tap(hideZeroChip);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('cashier_service_row_parking')), findsNothing);
-    await tester.tap(hideZeroChip);
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('cashier_service_row_parking')), findsOneWidget);
 
     // 3. Вкладка «По месяцам»: нет двойного минуса в формуле перерасчёта (-200 -> "− 200,00 ₽"),
     //    показано «Нач.: 500,00 ₽», а «Оплач.: 0,00 ₽» не ярко-зелёное.
@@ -581,7 +584,10 @@ void main() {
     expect(formulaText, isNot(contains('+ −')));
     expect(formulaText, isNot(contains('+ -')));
 
-    // 4. Клик по строке услуги открывает вкладку «По услуге» с предвыбранной услугой
+    // 4. Раскрываем нулевые и кликаем по строке услуги — открывается вкладка «По услуге»
+    await tester.ensureVisible(hideZeroChip);
+    await tester.tap(hideZeroChip);
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.byKey(const Key('cashier_service_row_parking')));
     await tester.tap(find.byKey(const Key('cashier_service_row_parking')));
     await tester.pumpAndSettle();
