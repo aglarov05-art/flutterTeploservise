@@ -39,6 +39,15 @@
 	<string>Камера используется для фотофиксации аварий и инцидентов ЖКХ (например, порыв трубы, протечка или показания счётчика) и прикрепления снимков к заявкам и чату.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Геолокация используется во время работы приложения для отображения вашего положения на карте объектов, котельных и аварийных заявок, а также передачи координат выезда диспетчеру.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Доступ к локальной сети требуется для поиска и подключения к принтерам AirPrint при печати чеков и квитанций.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_ipp._tcp</string>
+		<string>_ipps._tcp</string>
+		<string>_print._sub._ipp._tcp</string>
+		<string>_airprint._tcp</string>
+	</array>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Разрешение необходимо для сохранения квитанций, актов и фотографий из карточек инцидентов в фотогалерею устройства.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

@@ -1,5 +1,7 @@
 #include "../Pods/Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"
 #include "Generated.xcconfig"
+OTHER_LDFLAGS = $(inherited) -Wl,-u,_net_nfet_printing_set_document -Wl,-u,_net_nfet_printing_set_error
+STRIP_STYLE = non-global
 
 
 
