@@ -288,4 +288,78 @@ void main() {
     expect(capturedPostBody!['notice_ids'], [102]);
     expect(capturedPostBody!['skip_already_sent'], isFalse);
   });
+
+  testWidgets(
+      'DebtNoticesScreen opens beginner debt recovery guide with interactive checklist',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final bus = RealtimeEventBus();
+    addTearDown(bus.dispose);
+
+    final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'));
+    dio.httpClientAdapter = _FnAdapter((options) async {
+      if (options.method == 'GET' && options.path == '/debt-notices/') {
+        return _json(_sampleNotices());
+      }
+      return _json([]);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(dio),
+          realtimeEventBusProvider.overrideWithValue(bus),
+          permissionStateProvider.overrideWith(
+            () => _StaticPermissionNotifier(const PermissionSnapshot(
+              isLoaded: true,
+              permissions: {
+                PermissionKey.accountRead: true,
+                PermissionKey.announcementRead: true,
+                PermissionKey.announcementCreate: true,
+                PermissionKey.residentDossierRead: true,
+                PermissionKey.reportRead: true,
+              },
+            )),
+          ),
+        ],
+        child: const MaterialApp(home: DebtNoticesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('debt_notices_guide_btn')), findsOneWidget);
+    expect(find.byKey(const Key('debt_notices_guide_banner')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('debt_notices_guide_banner')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Как взыскать долг: инструкция'), findsOneWidget);
+    expect(find.text('Шаг 1. Подготовка данных в приложении'), findsOneWidget);
+
+    final listView = find.byType(Scrollable).last;
+    final step5 = find.text('Шаг 5. Оплата государственной пошлины');
+    await tester.scrollUntilVisible(step5, 250, scrollable: listView);
+    expect(step5, findsOneWidget);
+
+    // Прокручиваем и открываем интерактивный чек-лист документов
+    final checklistHeader = find.text('Чек-лист документов в суд (0/9)');
+    await tester.scrollUntilVisible(checklistHeader, 250, scrollable: listView);
+    await tester.ensureVisible(checklistHeader);
+    await tester.pumpAndSettle();
+    await tester.tap(checklistHeader);
+    await tester.pumpAndSettle();
+
+    final firstItem = find.text(
+      'Заявление о вынесении судебного приказа (подписано, с печатью)',
+    );
+    await tester.scrollUntilVisible(firstItem, 200, scrollable: listView);
+    await tester.ensureVisible(firstItem);
+    await tester.pumpAndSettle();
+    await tester.tap(firstItem);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Чек-лист документов в суд (1/9)'), findsOneWidget);
+  });
 }

@@ -24,6 +24,7 @@ import '../widgets/legal_case_badge.dart';
 import '../widgets/legal_case_sheet.dart';
 import '../widgets/month_year_picker_dialog.dart';
 import 'announcements_management_screen.dart';
+import 'debt_recovery_guide_screen.dart';
 
 /// Экран уведомлений о задолженности — переработанный.
 /// Разные шаблоны карточек по типам, массовые операции, PDF, WhatsApp.
@@ -352,6 +353,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                 ),
               ),
               if (_selectionMode && _selectedIds.isNotEmpty) _buildSelectionSummary(theme),
+              if (!_selectionMode) _buildGuideBanner(theme),
               Expanded(child: _buildBody(theme)),
             ],
           ),
@@ -367,6 +369,14 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     return AppBar(
       title: const Text('Уведомления о задолженности'),
       actions: [
+        IosCircleIconButton(
+          key: const Key('debt_notices_guide_btn'),
+          icon: Icons.menu_book_rounded,
+          iconColor: AppTheme.systemIndigo,
+          tooltip: 'Пошаговая инструкция по взысканию',
+          onPressed: _openDebtRecoveryGuide,
+        ),
+        const SizedBox(width: 6),
         if (canSendAnnouncements) ...[
           IosCircleIconButton(
             key: const Key('debt_notices_mass_send_ann_btn'),
@@ -498,6 +508,66 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         ),
         const SizedBox(width: 12),
       ],
+    );
+  }
+
+  void _openDebtRecoveryGuide() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const DebtRecoveryGuideScreen()),
+    );
+  }
+
+  Widget _buildGuideBanner(ThemeData theme) {
+    final cs = theme.colorScheme;
+    final indigo = AppTheme.systemIndigo;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+      child: IosGlassCard(
+        key: const Key('debt_notices_guide_banner'),
+        tintColor: indigo,
+        onTap: _openDebtRecoveryGuide,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            IosSquircleIcon(
+              icon: Icons.menu_book_rounded,
+              color: indigo,
+              size: 34,
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Инструкция для новичка: от долга до суда и ФССП',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '7 шагов, чек-лист документов, судебная практика и где всё скачать в приложении',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: cs.onSurface.withAlpha(165),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            Icon(
+              Icons.chevron_right_rounded,
+              color: indigo,
+              size: 22,
+            ),
+          ],
+        ),
+      ),
     );
   }
 
