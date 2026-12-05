@@ -379,7 +379,8 @@ Future<void> runGisPaymentDocsExport(
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: const Text(
-            'Файл готов. Загрузите его в личном кабинете ГИС ЖКХ.',
+            'Файл готов. Загрузите его в ГИС ЖКХ, а затем верните '
+            '«…_Результат.xlsx» в раздел «ГИС ЖКХ» (шаг 2 для квитирования).',
           ),
           backgroundColor: AppTheme.green(context),
         ),
@@ -391,8 +392,8 @@ Future<void> runGisPaymentDocsExport(
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Файл готов: ${result.exported} записей. '
-            'Загрузите его в личном кабинете ГИС ЖКХ.',
+            'Файл готов: ${result.exported} записей. Загрузите его в ГИС ЖКХ, '
+            'затем верните «…_Результат.xlsx» в раздел «ГИС ЖКХ» (шаг 2 для квитирования).',
           ),
           backgroundColor: AppTheme.green(context),
         ),
@@ -470,7 +471,10 @@ Future<void> runGisPaymentDocsExport(
                           padding: const EdgeInsets.all(12),
                           child: const Text(
                             'Портал сопоставляет записи по идентификаторам (ЖКУ, тариф, услуги). '
-                            'Документы без них не попали в файл — заполните данные и выгрузите снова.',
+                            'Документы без них не попали в файл — заполните данные и выгрузите снова.\n'
+                            'После загрузки ПД на портал обязательно загрузите файл '
+                            '«…_Результат.xlsx» обратно в приложение (раздел «ГИС ЖКХ») — '
+                            'без этого шага при квитировании возможна ошибка SRV012008.',
                             style: TextStyle(fontSize: 12.5, height: 1.4),
                           ),
                         ),
