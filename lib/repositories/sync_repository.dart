@@ -1034,6 +1034,10 @@ class SyncRepository {
             gisMunicipalProperty: Value(loc.gisMunicipalProperty),
             gisHostelType: Value(loc.gisHostelType),
             gisStatus: Value(loc.gisStatus),
+            isOffBalance: Value(loc.isOffBalance ?? false),
+            offBalanceReason: Value(loc.offBalanceReason),
+            offBalanceManual: Value(loc.offBalanceManual ?? false),
+            offBalanceSince: Value(loc.offBalanceSince),
           );
 
           final existingLocalId = existingIdByBackend[loc.id];
@@ -1905,6 +1909,10 @@ class SyncRepository {
       gisMunicipalProperty: loc.gisMunicipalProperty,
       gisHostelType: loc.gisHostelType,
       gisStatus: loc.gisStatus,
+      isOffBalance: loc.isOffBalance,
+      offBalanceReason: loc.offBalanceReason,
+      offBalanceManual: loc.offBalanceManual,
+      offBalanceSince: loc.offBalanceSince,
       photos: photos?.map((p) {
         final url = p.url ?? '';
         final fullUrl = url.startsWith('http') ? url : '$baseUrlPrefix$url';

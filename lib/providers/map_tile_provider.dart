@@ -20,12 +20,11 @@ enum MapTileSource {
 /// Внутренние варианты, включая тёмные версии (не показываются в UI).
 enum _ResolvedTile {
   openStreetMap,
-  cartoVoyager,
-  cartoDarkMatter,
-  cartoPositron,
+  twoGis,
+  esriLightGray,
+  esriDarkGray,
   esriSatellite,
-  stadiaSmooth,
-  stadiaSmoothDark,
+  esriStreets,
 }
 
 // ─────────────────────────────────────────────────
@@ -36,11 +35,13 @@ class MapTileConfig {
   final String urlTemplate;
   final List<String> subdomains;
   final bool needsDarkFilter;
+  final int maxNativeZoom;
 
   const MapTileConfig({
     required this.urlTemplate,
     this.subdomains = const [],
     this.needsDarkFilter = false,
+    this.maxNativeZoom = 19,
   });
 }
 
@@ -62,10 +63,10 @@ class MapTileDisplayInfo {
 
 const mapTileDisplayOptions = [
   MapTileDisplayInfo(source: MapTileSource.openStreetMap, displayName: 'OpenStreetMap', icon: '🗺️'),
-  MapTileDisplayInfo(source: MapTileSource.cartoVoyager, displayName: 'CARTO Voyager', icon: '🎨'),
-  MapTileDisplayInfo(source: MapTileSource.cartoPositron, displayName: 'CARTO Positron', icon: '⬜'),
+  MapTileDisplayInfo(source: MapTileSource.cartoVoyager, displayName: '2ГИС', icon: '🏢'),
+  MapTileDisplayInfo(source: MapTileSource.cartoPositron, displayName: 'Минимализм', icon: '⬜'),
   MapTileDisplayInfo(source: MapTileSource.esriSatellite, displayName: 'Спутник', icon: '🛰️'),
-  MapTileDisplayInfo(source: MapTileSource.stadiaSmooth, displayName: 'Stadia Smooth', icon: '🌊'),
+  MapTileDisplayInfo(source: MapTileSource.stadiaSmooth, displayName: 'Улицы Esri', icon: '🛣️'),
 ];
 
 // ─────────────────────────────────────────────────
@@ -75,56 +76,67 @@ const mapTileDisplayOptions = [
 MapTileConfig _configFor(_ResolvedTile tile, {required bool isDark}) {
   switch (tile) {
     case _ResolvedTile.openStreetMap:
+      // Проксируем через собственный кэширующий nginx-прокси:
+      // соблюдаем OSM Tile Usage Policy (User-Agent + кэш 14 дней),
+      // гарантируем CORS для Flutter Web и стабильную работу в сетях РФ.
       return MapTileConfig(
-        urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+        urlTemplate: 'https://standart.teploservis05.ru/tiles/osm/{z}/{x}/{y}.png',
         needsDarkFilter: isDark,
+        maxNativeZoom: 19,
       );
-    case _ResolvedTile.cartoVoyager:
-      return const MapTileConfig(
-        urlTemplate: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
-        subdomains: ['a', 'b', 'c', 'd'],
-      );
-    case _ResolvedTile.cartoDarkMatter:
-      return const MapTileConfig(
-        urlTemplate: 'https://{s}.basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}.png',
-        subdomains: ['a', 'b', 'c', 'd'],
-      );
-    case _ResolvedTile.cartoPositron:
+    case _ResolvedTile.twoGis:
       return MapTileConfig(
-        urlTemplate: 'https://{s}.basemaps.cartocdn.com/rastertiles/light_all/{z}/{x}/{y}.png',
-        subdomains: const ['a', 'b', 'c', 'd'],
+        urlTemplate: 'https://tile{s}.maps.2gis.com/tiles?x={x}&y={y}&z={z}&v=1',
+        subdomains: const ['0', '1', '2', '3'],
         needsDarkFilter: isDark,
+        maxNativeZoom: 18,
+      );
+    case _ResolvedTile.esriLightGray:
+      return const MapTileConfig(
+        urlTemplate:
+            'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+        maxNativeZoom: 16,
+      );
+    case _ResolvedTile.esriDarkGray:
+      return const MapTileConfig(
+        urlTemplate:
+            'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+        maxNativeZoom: 16,
       );
     case _ResolvedTile.esriSatellite:
       return const MapTileConfig(
-        urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        urlTemplate:
+            'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        maxNativeZoom: 19,
       );
-    case _ResolvedTile.stadiaSmooth:
-      return const MapTileConfig(
-        urlTemplate: 'https://tiles.stadiamaps.com/tiles/alidade_smooth/{z}/{x}/{y}.png',
-      );
-    case _ResolvedTile.stadiaSmoothDark:
-      return const MapTileConfig(
-        urlTemplate: 'https://tiles.stadiamaps.com/tiles/alidade_smooth_dark/{z}/{x}/{y}.png',
+    case _ResolvedTile.esriStreets:
+      return MapTileConfig(
+        urlTemplate:
+            'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+        needsDarkFilter: isDark,
+        maxNativeZoom: 19,
       );
   }
 }
 
 /// Резолвит пользовательский выбор → конкретный тайл с учётом темы.
-_ResolvedTile _resolve(MapTileSource source, {required bool isDark}) {
+///
+/// Публичный helper для юнит-тестов и провайдера.
+MapTileConfig resolveMapTileConfig(MapTileSource source, {required bool isDark}) {
+  final _ResolvedTile resolved;
   switch (source) {
     case MapTileSource.openStreetMap:
-      // OSM standard is too washed out in light mode; CARTO Voyager shows buildings/streets clearly
-      return isDark ? _ResolvedTile.cartoDarkMatter : _ResolvedTile.cartoVoyager;
+      resolved = _ResolvedTile.openStreetMap;
     case MapTileSource.cartoVoyager:
-      return isDark ? _ResolvedTile.cartoDarkMatter : _ResolvedTile.cartoVoyager;
+      resolved = _ResolvedTile.twoGis;
     case MapTileSource.cartoPositron:
-      return isDark ? _ResolvedTile.cartoDarkMatter : _ResolvedTile.cartoPositron;
+      resolved = isDark ? _ResolvedTile.esriDarkGray : _ResolvedTile.esriLightGray;
     case MapTileSource.esriSatellite:
-      return _ResolvedTile.esriSatellite;
+      resolved = _ResolvedTile.esriSatellite;
     case MapTileSource.stadiaSmooth:
-      return isDark ? _ResolvedTile.stadiaSmoothDark : _ResolvedTile.stadiaSmooth;
+      resolved = _ResolvedTile.esriStreets;
   }
+  return _configFor(resolved, isDark: isDark);
 }
 
 // ─────────────────────────────────────────────────
@@ -179,6 +191,5 @@ class MapTileSourceNotifier extends _$MapTileSourceNotifier {
 MapTileConfig resolvedMapTileSource(Ref ref) {
   final source = ref.watch(mapTileSourceProvider);
   final isDark = ref.watch(isDarkModeProvider);
-  final resolved = _resolve(source, isDark: isDark);
-  return _configFor(resolved, isDark: isDark);
+  return resolveMapTileConfig(source, isDark: isDark);
 }

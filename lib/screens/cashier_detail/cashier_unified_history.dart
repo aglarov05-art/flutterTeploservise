@@ -34,6 +34,8 @@ class CashierUnifiedHistory extends StatefulWidget {
   final bool isolateScroll;
   final bool fillHeight;
   final double maxListHeight;
+  final bool isExpanded;
+  final VoidCallback? onToggleExpand;
 
   const CashierUnifiedHistory({
     super.key,
@@ -52,6 +54,8 @@ class CashierUnifiedHistory extends StatefulWidget {
     this.isolateScroll = false,
     this.fillHeight = false,
     this.maxListHeight = 460.0,
+    this.isExpanded = false,
+    this.onToggleExpand,
   });
 
   @override
@@ -66,6 +70,7 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
   final ScrollController _monthsScrollCtrl = ScrollController();
   final ScrollController _journalScrollCtrl = ScrollController();
   final ScrollController _xlsScrollCtrl = ScrollController();
+  final ScrollController _compactCardScrollCtrl = ScrollController();
   final Set<int> _expandedPeriods = {};
   bool _xlsExpanded = false;
 
@@ -76,6 +81,7 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
     _monthsScrollCtrl.dispose();
     _journalScrollCtrl.dispose();
     _xlsScrollCtrl.dispose();
+    _compactCardScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -84,13 +90,18 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
   Widget _wrapTabScrollBody({
     required Key areaKey,
     required ScrollController controller,
+    bool? isolateOverride,
+    bool? fillHeightOverride,
     required Widget Function(
       BuildContext context,
       ScrollController ctrl,
       ScrollPhysics physics,
     ) listBuilder,
   }) {
-    if (!widget.isolateScroll) {
+    final shouldIsolate = isolateOverride ?? widget.isolateScroll;
+    final shouldFillHeight = fillHeightOverride ?? widget.fillHeight;
+
+    if (!shouldIsolate) {
       return listBuilder(
         context,
         controller,
@@ -108,7 +119,7 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
       builder: listBuilder,
     );
 
-    if (widget.fillHeight) {
+    if (shouldFillHeight) {
       return Expanded(child: area);
     }
     return ConstrainedBox(
@@ -130,99 +141,111 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
     final ledgerReversed = widget.details.ledger.reversed.toList();
     final opsCount = widget.operationsPage?.total ?? 0;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // ── XLS-детализация (сворачиваемый блок с исправленным склонением) ──
-        if (widget.xlsDetails.isNotEmpty) ...[
-          IosGlassCard(
-            key: const Key('cashier_xls_details_card'),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                InkWell(
-                  onTap: () => setState(() => _xlsExpanded = !_xlsExpanded),
-                  child: Row(
-                    children: [
-                      IosSquircleIcon(
-                        icon: Icons.table_chart_rounded,
-                        color: AppTheme.systemTeal,
-                        size: 28,
+    Widget buildColumn({double xlsExpandedMaxHeight = 150.0}) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // ── XLS-детализация (сворачиваемый блок с исправленным склонением) ──
+            if (widget.xlsDetails.isNotEmpty) ...[
+              IosGlassCard(
+                key: const Key('cashier_xls_details_card'),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    InkWell(
+                      onTap: () => setState(() => _xlsExpanded = !_xlsExpanded),
+                      child: Row(
+                        children: [
+                          IosSquircleIcon(
+                            icon: Icons.table_chart_rounded,
+                            color: AppTheme.systemTeal,
+                            size: 28,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Детализация из XLS (${pluralRu(widget.xlsDetails.length, 'запись', 'записи', 'записей')})',
+                              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          Icon(
+                            _xlsExpanded
+                                ? Icons.keyboard_arrow_up_rounded
+                                : Icons.keyboard_arrow_down_rounded,
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'Детализация из XLS (${pluralRu(widget.xlsDetails.length, 'запись', 'записи', 'записей')})',
-                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                      Icon(
-                        _xlsExpanded
-                            ? Icons.keyboard_arrow_up_rounded
-                            : Icons.keyboard_arrow_down_rounded,
-                      ),
+                    ),
+                    if (_xlsExpanded) ...[
+                      const Divider(height: 16),
+                      if (widget.isolateScroll)
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxHeight: xlsExpandedMaxHeight),
+                          child: IsolatedScrollArea(
+                            controller: _xlsScrollCtrl,
+                            isolate: true,
+                            showScrollbar: true,
+                            builder: (ctx, ctrl, physics) => ListView.builder(
+                              controller: ctrl,
+                              primary: false,
+                              shrinkWrap: true,
+                              physics: physics,
+                              padding: const EdgeInsets.only(right: 8),
+                              itemCount: widget.xlsDetails.length > 20
+                                  ? 20
+                                  : widget.xlsDetails.length,
+                              itemBuilder: (_, idx) =>
+                                  _buildXlsDetailRow(widget.xlsDetails[idx]),
+                            ),
+                          ),
+                        )
+                      else
+                        for (final row in widget.xlsDetails.take(20))
+                          _buildXlsDetailRow(row),
                     ],
-                  ),
+                  ],
                 ),
-                if (_xlsExpanded) ...[
-                  const Divider(height: 16),
-                  if (widget.isolateScroll)
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 150),
-                      child: IsolatedScrollArea(
-                        controller: _xlsScrollCtrl,
-                        isolate: true,
-                        showScrollbar: true,
-                        builder: (ctx, ctrl, physics) => ListView.builder(
-                          controller: ctrl,
-                          primary: false,
-                          shrinkWrap: true,
-                          physics: physics,
-                          padding: const EdgeInsets.only(right: 8),
-                          itemCount: widget.xlsDetails.length > 20
-                              ? 20
-                              : widget.xlsDetails.length,
-                          itemBuilder: (_, idx) =>
-                              _buildXlsDetailRow(widget.xlsDetails[idx]),
-                        ),
-                      ),
-                    )
-                  else
-                    for (final row in widget.xlsDetails.take(20))
-                      _buildXlsDetailRow(row),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
+              ),
+              SizedBox(height: widget.fillHeight ? 8 : 12),
+            ],
 
-        // ── Единый блок истории ──
-        if (widget.fillHeight)
-          Expanded(
-            child: _buildHistoryCard(
-              context,
-              ledgerReversed,
-              opsCount,
-              cs,
-              accent,
-              green,
-              orange,
-            ),
-          )
-        else
-          _buildHistoryCard(
-            context,
-            ledgerReversed,
-            opsCount,
-            cs,
-            accent,
-            green,
-            orange,
-          ),
-      ],
-    );
+            // ── Единый блок истории ──
+            if (widget.fillHeight)
+              Expanded(
+                child: _buildHistoryCard(
+                  context,
+                  ledgerReversed,
+                  opsCount,
+                  cs,
+                  accent,
+                  green,
+                  orange,
+                ),
+              )
+            else
+              _buildHistoryCard(
+                context,
+                ledgerReversed,
+                opsCount,
+                cs,
+                accent,
+                green,
+                orange,
+              ),
+          ],
+        );
+
+    if (widget.fillHeight && widget.xlsDetails.isNotEmpty) {
+      return LayoutBuilder(
+        builder: (ctx, box) {
+          final maxH = box.maxHeight.isFinite
+              ? (box.maxHeight * 0.30).clamp(56.0, 150.0)
+              : 150.0;
+          return buildColumn(xlsExpandedMaxHeight: maxH);
+        },
+      );
+    }
+    return buildColumn();
   }
 
   Widget _buildHistoryCard(
@@ -234,75 +257,232 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
     Color green,
     Color orange,
   ) {
-    final tabContent = _activeTab == 'ledger'
-        ? _buildLedgerTab(context, ledgerReversed, cs, accent, green, orange)
-        : (_activeTab == 'months'
-            ? _buildMonthsTab(context, cs, accent, green, orange)
-            : _buildJournalTab(context, cs, accent, green, orange));
+    Widget buildTabContent({
+      required bool expandList,
+      required bool isolateTabScroll,
+    }) =>
+        _activeTab == 'ledger'
+            ? _buildLedgerTab(
+                context,
+                ledgerReversed,
+                cs,
+                accent,
+                green,
+                orange,
+                expandList: expandList,
+                isolateTabScroll: isolateTabScroll,
+              )
+            : (_activeTab == 'months'
+                ? _buildMonthsTab(
+                    context,
+                    cs,
+                    accent,
+                    green,
+                    orange,
+                    expandList: expandList,
+                    isolateTabScroll: isolateTabScroll,
+                  )
+                : _buildJournalTab(
+                    context,
+                    cs,
+                    accent,
+                    green,
+                    orange,
+                    expandList: expandList,
+                    isolateTabScroll: isolateTabScroll,
+                  ));
+
+    final headerRow = Row(
+      children: [
+        IosSquircleIcon(
+          icon: Icons.timeline_rounded,
+          color: AppTheme.systemIndigo,
+          size: 28,
+        ),
+        const SizedBox(width: 10),
+        const Expanded(
+          child: Text(
+            'Финансовая история и журнал',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          ),
+        ),
+        if (widget.onToggleExpand != null) ...[
+          const SizedBox(width: 8),
+          Tooltip(
+            message: widget.isExpanded
+                ? 'Свернуть историю (показать шапку и услуги)'
+                : 'Развернуть историю на всю высоту',
+            child: InkWell(
+              key: const Key('history_expand_toggle_btn'),
+              onTap: widget.onToggleExpand,
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: (widget.isExpanded ? accent : cs.onSurface)
+                      .withAlpha(widget.isExpanded ? 28 : 16),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      widget.isExpanded
+                          ? Icons.close_fullscreen_rounded
+                          : Icons.open_in_full_rounded,
+                      size: 14,
+                      color: widget.isExpanded
+                          ? accent
+                          : cs.onSurface.withAlpha(190),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      widget.isExpanded ? 'Свернуть' : 'Развернуть',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: widget.isExpanded
+                            ? accent
+                            : cs.onSurface.withAlpha(190),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+
+    // Вкладки ReviewFilterPillBar в стиле AddressCompareScreen / ImportCenter
+    final tabsBar = ReviewFilterPillBar(
+      activeKey: _activeTab,
+      tabs: [
+        ReviewFilterTab(
+          keyValue: 'ledger',
+          label: 'События',
+          count: ledgerReversed.length,
+          color: accent,
+          widgetKey: const Key('history_tab_ledger'),
+        ),
+        ReviewFilterTab(
+          keyValue: 'months',
+          label: 'По месяцам',
+          count: widget.details.periodHistory.length,
+          color: green,
+          widgetKey: const Key('history_tab_months'),
+        ),
+        ReviewFilterTab(
+          keyValue: 'journal',
+          label: 'Журнал кассира',
+          count: opsCount,
+          color: orange,
+          widgetKey: const Key('history_tab_journal'),
+        ),
+      ],
+      onSelected: (k) {
+        setState(() => _activeTab = k);
+        if (k == 'journal' &&
+            widget.operationsPage == null &&
+            !widget.operationsLoading) {
+          widget.onLoadOperations();
+        }
+      },
+    );
+
+    if (!widget.fillHeight) {
+      return IosGlassCard(
+        key: const Key('cashier_unified_history_card'),
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            headerRow,
+            const SizedBox(height: 10),
+            tabsBar,
+            const SizedBox(height: 12),
+            buildTabContent(
+              expandList: false,
+              isolateTabScroll: widget.isolateScroll,
+            ),
+          ],
+        ),
+      );
+    }
 
     return IosGlassCard(
       key: const Key('cashier_unified_history_card'),
-      padding: EdgeInsets.all(widget.fillHeight ? 12 : 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+      padding: const EdgeInsets.all(12),
+      child: LayoutBuilder(
+        builder: (ctx, box) {
+          final singleRowFilters = box.maxWidth >= 460;
+          final minInnerHeightForPinned = singleRowFilters ? 192.0 : 232.0;
+          final isUltraTight =
+              box.maxHeight.isFinite && box.maxHeight < minInnerHeightForPinned;
+
+          if (isUltraTight) {
+            // При очень тесной высоте оставляем шапку с кнопкой «Развернуть»
+            // закреплённой сверху, а вкладки и список прокручиваем целиком
+            // внутри карточки — так исключается RenderFlex overflow без
+            // появления внешнего скролла всей левой колонки.
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                headerRow,
+                const SizedBox(height: 8),
+                Expanded(
+                  child: IsolatedScrollArea(
+                    key: const Key('history_compact_scroll_area'),
+                    controller: _compactCardScrollCtrl,
+                    isolate: true,
+                    showScrollbar: true,
+                    showFocusOutline: true,
+                    borderRadius: BorderRadius.circular(12),
+                    builder: (c, ctrl, physics) => SingleChildScrollView(
+                      controller: ctrl,
+                      primary: false,
+                      physics: physics,
+                      padding: const EdgeInsets.only(right: 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          tabsBar,
+                          const SizedBox(height: 8),
+                          buildTabContent(
+                            expandList: false,
+                            isolateTabScroll: false,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          }
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              IosSquircleIcon(
-                icon: Icons.timeline_rounded,
-                color: AppTheme.systemIndigo,
-                size: 28,
-              ),
-              const SizedBox(width: 10),
-              const Expanded(
-                child: Text(
-                  'Финансовая история и журнал',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+              headerRow,
+              const SizedBox(height: 8),
+              tabsBar,
+              const SizedBox(height: 8),
+              Expanded(
+                child: buildTabContent(
+                  expandList: true,
+                  isolateTabScroll: widget.isolateScroll,
                 ),
               ),
             ],
-          ),
-          SizedBox(height: widget.fillHeight ? 8 : 10),
-
-          // Вкладки ReviewFilterPillBar в стиле AddressCompareScreen / ImportCenter
-          ReviewFilterPillBar(
-            activeKey: _activeTab,
-            tabs: [
-              ReviewFilterTab(
-                keyValue: 'ledger',
-                label: 'События',
-                count: ledgerReversed.length,
-                color: accent,
-                widgetKey: const Key('history_tab_ledger'),
-              ),
-              ReviewFilterTab(
-                keyValue: 'months',
-                label: 'По месяцам',
-                count: widget.details.periodHistory.length,
-                color: green,
-                widgetKey: const Key('history_tab_months'),
-              ),
-              ReviewFilterTab(
-                keyValue: 'journal',
-                label: 'Журнал кассира',
-                count: opsCount,
-                color: orange,
-                widgetKey: const Key('history_tab_journal'),
-              ),
-            ],
-            onSelected: (k) {
-              setState(() => _activeTab = k);
-              if (k == 'journal' &&
-                  widget.operationsPage == null &&
-                  !widget.operationsLoading) {
-                widget.onLoadOperations();
-              }
-            },
-          ),
-          SizedBox(height: widget.fillHeight ? 8 : 12),
-
-          if (widget.fillHeight) Expanded(child: tabContent) else tabContent,
-        ],
+          );
+        },
       ),
     );
   }
@@ -313,8 +493,10 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
     ColorScheme cs,
     Color accent,
     Color green,
-    Color orange,
-  ) {
+    Color orange, {
+    required bool expandList,
+    required bool isolateTabScroll,
+  }) {
     final red = AppTheme.red(context);
     final query = _searchCtrl.text.trim().toLowerCase();
     final filtered = events.where((e) {
@@ -395,12 +577,15 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
         if (widget.fillHeight)
           LayoutBuilder(
             builder: (ctx, box) {
-              if (box.maxWidth >= 560) {
+              if (box.maxWidth >= 460) {
                 return Row(
                   children: [
                     Expanded(child: chipsRow),
                     const SizedBox(width: 8),
-                    SizedBox(width: 220, child: searchField),
+                    SizedBox(
+                      width: box.maxWidth >= 560 ? 220 : 160,
+                      child: searchField,
+                    ),
                   ],
                 );
               }
@@ -436,11 +621,13 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
           _wrapTabScrollBody(
             areaKey: const Key('history_ledger_scroll_area'),
             controller: _ledgerScrollCtrl,
+            isolateOverride: isolateTabScroll,
+            fillHeightOverride: expandList,
             listBuilder: (ctx, ctrl, physics) => ListView(
               key: const Key('history_ledger_list'),
               controller: ctrl,
               primary: false,
-              shrinkWrap: !widget.fillHeight,
+              shrinkWrap: !expandList,
               physics: physics,
               children: [
                 Padding(
@@ -459,13 +646,15 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
           _wrapTabScrollBody(
             areaKey: const Key('history_ledger_scroll_area'),
             controller: _ledgerScrollCtrl,
+            isolateOverride: isolateTabScroll,
+            fillHeightOverride: expandList,
             listBuilder: (ctx, ctrl, physics) => ListView.separated(
               key: const Key('history_ledger_list'),
               controller: ctrl,
               primary: false,
-              shrinkWrap: !widget.fillHeight,
+              shrinkWrap: !expandList,
               physics: physics,
-              padding: EdgeInsets.only(right: widget.isolateScroll ? 10 : 0),
+              padding: EdgeInsets.only(right: isolateTabScroll ? 10 : 0),
               itemCount: filtered.length,
               separatorBuilder: (_, _) => const Divider(height: 1),
               itemBuilder: (ctx, i) {
@@ -673,8 +862,10 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
     ColorScheme cs,
     Color accent,
     Color green,
-    Color orange,
-  ) {
+    Color orange, {
+    required bool expandList,
+    required bool isolateTabScroll,
+  }) {
     final red = AppTheme.red(context);
     final rows = widget.details.periodHistory;
     Widget content;
@@ -682,11 +873,13 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
       content = _wrapTabScrollBody(
         areaKey: const Key('history_months_scroll_area'),
         controller: _monthsScrollCtrl,
+        isolateOverride: isolateTabScroll,
+        fillHeightOverride: expandList,
         listBuilder: (ctx, ctrl, physics) => ListView(
           key: const Key('history_months_list'),
           controller: ctrl,
           primary: false,
-          shrinkWrap: !widget.fillHeight,
+          shrinkWrap: !expandList,
           physics: physics,
           children: [
             Padding(
@@ -705,20 +898,22 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
       content = _wrapTabScrollBody(
         areaKey: const Key('history_months_scroll_area'),
         controller: _monthsScrollCtrl,
+        isolateOverride: isolateTabScroll,
+        fillHeightOverride: expandList,
         listBuilder: (ctx, ctrl, physics) => ListView.builder(
           key: const Key('history_months_list'),
           controller: ctrl,
           primary: false,
-          shrinkWrap: !widget.fillHeight,
+          shrinkWrap: !expandList,
           physics: physics,
-          padding: EdgeInsets.only(right: widget.isolateScroll ? 10 : 0),
+          padding: EdgeInsets.only(right: isolateTabScroll ? 10 : 0),
           itemCount: rows.length,
           itemBuilder: (c, idx) =>
               _periodMonthCard(c, rows[idx], cs, accent, green, orange, red),
         ),
       );
     }
-    return widget.fillHeight
+    return expandList
         ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [content])
         : content;
   }
@@ -761,6 +956,7 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           InkWell(
+            borderRadius: BorderRadius.circular(10),
             onTap: () {
               setState(() {
                 if (isExpanded) {
@@ -770,41 +966,92 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                 }
               });
             },
-            child: Row(
-              children: [
-                Expanded(
-                  child: Row(
-                    children: [
-                      Text(
-                        formatPeriodRu(r.periodDate),
-                        style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
-                      ),
-                      if (r.isCurrent) ...[
-                        const SizedBox(width: 6),
-                        ReviewStatusBadge(
-                          label: 'Текущий',
-                          icon: Icons.radio_button_checked_rounded,
-                          color: accent,
-                          compact: true,
+            child: LayoutBuilder(
+              builder: (ctx, box) {
+                final stackOverpayment = r.isOverpayment && box.maxWidth < 400;
+                final balanceWidget = stackOverpayment
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'Переплата',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: endColor.withAlpha(220),
+                              height: 1.1,
+                            ),
+                          ),
+                          Text(
+                            formatRub(r.balance.abs()),
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                              color: endColor,
+                              height: 1.2,
+                            ),
+                          ),
+                        ],
+                      )
+                    : Text(
+                        r.isOverpayment
+                            ? 'Переплата ${formatRub(r.balance.abs())}'
+                            : formatRub(r.balance),
+                        textAlign: TextAlign.end,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: endColor,
                         ),
-                      ],
-                    ],
-                  ),
-                ),
-                Text(
-                  r.isOverpayment
-                      ? 'Переплата ${formatRub(r.balance.abs())}'
-                      : formatRub(r.balance),
-                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: endColor),
-                ),
-                const SizedBox(width: 4),
-                Icon(
-                  isExpanded
-                      ? Icons.keyboard_arrow_up_rounded
-                      : Icons.keyboard_arrow_down_rounded,
-                  size: 18,
-                ),
-              ],
+                      );
+
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            formatPeriodRu(r.periodDate),
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (r.isCurrent)
+                            ReviewStatusBadge(
+                              label: 'Текущий',
+                              icon: Icons.radio_button_checked_rounded,
+                              color: accent,
+                              compact: true,
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      flex: 0,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          balanceWidget,
+                          const SizedBox(width: 4),
+                          Icon(
+                            isExpanded
+                                ? Icons.keyboard_arrow_up_rounded
+                                : Icons.keyboard_arrow_down_rounded,
+                            size: 18,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
           const SizedBox(height: 4),
@@ -868,22 +1115,26 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
     ColorScheme cs,
     Color accent,
     Color green,
-    Color orange,
-  ) {
+    Color orange, {
+    required bool expandList,
+    required bool isolateTabScroll,
+  }) {
     Widget wrapPlaceholder(Widget placeholder) {
       final body = _wrapTabScrollBody(
         areaKey: const Key('history_journal_scroll_area'),
         controller: _journalScrollCtrl,
+        isolateOverride: isolateTabScroll,
+        fillHeightOverride: expandList,
         listBuilder: (ctx, ctrl, physics) => ListView(
           key: const Key('history_journal_list'),
           controller: ctrl,
           primary: false,
-          shrinkWrap: !widget.fillHeight,
+          shrinkWrap: !expandList,
           physics: physics,
           children: [placeholder],
         ),
       );
-      return widget.fillHeight
+      return expandList
           ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [body])
           : body;
     }
@@ -979,13 +1230,15 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
         _wrapTabScrollBody(
           areaKey: const Key('history_journal_scroll_area'),
           controller: _journalScrollCtrl,
+          isolateOverride: isolateTabScroll,
+          fillHeightOverride: expandList,
           listBuilder: (ctx, ctrl, physics) => ListView.builder(
             key: const Key('history_journal_list'),
             controller: ctrl,
             primary: false,
-            shrinkWrap: !widget.fillHeight,
+            shrinkWrap: !expandList,
             physics: physics,
-            padding: EdgeInsets.only(right: widget.isolateScroll ? 10 : 0),
+            padding: EdgeInsets.only(right: isolateTabScroll ? 10 : 0),
             itemCount: groups.length,
             itemBuilder: (c, idx) =>
                 _journalGroupCard(c, groups[idx], cs, accent, green, orange),
@@ -1054,6 +1307,7 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                   ],
                 ),
               ),
+              const SizedBox(width: 8),
               Text(
                 formatRub(totalAmt, showSign: !isPayment),
                 style: TextStyle(
@@ -1089,43 +1343,58 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
             ),
           ],
           const SizedBox(height: 6),
-          Row(
-            children: [
-              Text(
-                formatDateTimeRu(head.createdAt ?? head.paymentDate),
-                style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(140)),
-              ),
-              const Spacer(),
-              if (scanItemId != null &&
-                  widget.canReadReceiptScan &&
-                  widget.onOpenReceiptScan != null) ...[
-                OutlinedButton.icon(
-                  key: Key('journal_receipt_scan_btn_$scanItemId'),
-                  onPressed: () => widget.onOpenReceiptScan!(scanItemId),
-                  style: OutlinedButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                  ),
-                  icon: const Icon(Icons.document_scanner_rounded, size: 14),
-                  label: const Text('Скан чека', style: TextStyle(fontSize: 11.5)),
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  formatDateTimeRu(head.createdAt ?? head.paymentDate),
+                  style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(140)),
                 ),
-                const SizedBox(width: 6),
+                if ((scanItemId != null &&
+                        widget.canReadReceiptScan &&
+                        widget.onOpenReceiptScan != null) ||
+                    (isPayment && !allUndone))
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (scanItemId != null &&
+                          widget.canReadReceiptScan &&
+                          widget.onOpenReceiptScan != null) ...[
+                        OutlinedButton.icon(
+                          key: Key('journal_receipt_scan_btn_$scanItemId'),
+                          onPressed: () => widget.onOpenReceiptScan!(scanItemId),
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                          ),
+                          icon: const Icon(Icons.document_scanner_rounded, size: 14),
+                          label: const Text('Скан чека', style: TextStyle(fontSize: 11.5)),
+                        ),
+                        if (isPayment && !allUndone) const SizedBox(width: 6),
+                      ],
+                      if (isPayment && !allUndone)
+                        FilledButton.tonalIcon(
+                          key: Key('journal_receipt_btn_${head.id}'),
+                          onPressed: () => widget.onOpenReceipt(
+                            txGroupId: head.txGroupId,
+                            operationId: head.id,
+                          ),
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          ),
+                          icon: const Icon(Icons.receipt_long_rounded, size: 15),
+                          label: const Text('Чек', style: TextStyle(fontSize: 12)),
+                        ),
+                    ],
+                  ),
               ],
-              if (isPayment && !allUndone)
-                FilledButton.tonalIcon(
-                  key: Key('journal_receipt_btn_${head.id}'),
-                  onPressed: () => widget.onOpenReceipt(
-                    txGroupId: head.txGroupId,
-                    operationId: head.id,
-                  ),
-                  style: FilledButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  ),
-                  icon: const Icon(Icons.receipt_long_rounded, size: 15),
-                  label: const Text('Чек', style: TextStyle(fontSize: 12)),
-                ),
-            ],
+            ),
           ),
         ],
       ),

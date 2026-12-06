@@ -150,6 +150,12 @@ class HouseInfoCard extends StatelessWidget {
                   spacing: 6,
                   runSpacing: 6,
                   children: [
+                    if (location.isOffBalance == true)
+                      IosStatusPill(
+                        label: 'Снят с баланса',
+                        color: orange,
+                        icon: Icons.domain_disabled_rounded,
+                      ),
                     if (hasHotWater)
                       IosStatusPill(
                         label: 'ГВС',

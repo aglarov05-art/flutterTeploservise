@@ -42,6 +42,7 @@ import 'action_log_list_screen.dart';
 import 'permission_editor_screen.dart';
 import 'profile_screen.dart';
 import 'payment_documents_screen.dart';
+import 'off_balance_screen.dart';
 import 'data_import_screen.dart';
 import 'import_center/import_center_screen.dart';
 import 'import_xls_screen.dart';
@@ -73,6 +74,7 @@ import 'legal_info_screen.dart';
 import 'management_company_list_screen.dart';
 import '../widgets/logout_confirm.dart';
 import '../providers/pending_count_provider.dart';
+import '../providers/resident_registration_providers.dart';
 import 'sync_queue_screen.dart';
 import '../widgets/offline_guard.dart';
 import 'settings/settings_catalog.dart';
@@ -818,6 +820,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     final canDataImport = perms.hasPermission(PermissionKey.dataImport);
     final canUserRead = perms.hasPermission(PermissionKey.userRead);
     final canResidentRead = perms.hasPermission(PermissionKey.residentRead);
+    final pendingResidentRegistrationsCount = canResidentRead
+        ? (r.watch(pendingResidentRegistrationsCountProvider).value ?? 0)
+        : 0;
     final canDossierRead = perms.hasPermission(PermissionKey.residentDossierRead);
     final pendingDossiersCount = canDossierRead
         ? (r.watch(pendingDossiersCountProvider).value ?? 0)
@@ -982,6 +987,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                   'платежные документы', 'пд', 'долги', 'оплаты', 'касса', 'л/с', 'сальдо', 'деньги',
                 ],
                 onTap: () => _pushScreen(hostContext, const PaymentDocumentsScreen()),
+              ),
+              SettingsEntry(
+                id: 'off_balance',
+                title: 'Снятые с баланса',
+                subtitle: 'Отдельный список снятых домов, их лицевых счетов и старых долгов',
+                icon: Icons.domain_disabled_rounded,
+                iconColor: Colors.blueGrey,
+                keywords: const [
+                  'снятые с баланса', 'снят с баланса', 'снесен', 'снесенные', 'выбывшие', 'архив домов', 'долги',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const OfflineGuard(
+                    feature: 'Снятые с баланса',
+                    child: OffBalanceScreen(),
+                  ),
+                ),
               ),
               SettingsEntry(
                 id: 'activity_monitor',
@@ -1342,11 +1364,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                     SettingsEntry(
                       id: 'residents_management',
                       title: 'Управление жильцами',
-                      subtitle: 'Добавление, редактирование и блокировка жильцов',
+                      subtitle: pendingResidentRegistrationsCount > 0
+                          ? 'Заявки на регистрацию: $pendingResidentRegistrationsCount · жильцы и доступ'
+                          : 'Заявки на регистрацию, добавление и блокировка жильцов',
                       icon: Icons.groups_rounded,
                       iconColor: Colors.amber.shade700,
+                      badgeCount: pendingResidentRegistrationsCount,
                       keywords: const [
-                        'жильцы', 'собственники', 'квартиранты', 'абоненты', 'личный кабинет',
+                        'жильцы', 'собственники', 'квартиранты', 'абоненты', 'личный кабинет', 'заявки', 'регистрация',
                       ],
                       onTap: () => _pushScreen(hostContext, const ResidentsManagementScreen()),
                     ),

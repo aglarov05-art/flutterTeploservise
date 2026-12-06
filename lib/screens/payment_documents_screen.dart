@@ -41,6 +41,7 @@ import '../widgets/resilient_ui.dart';
 import '../widgets/sync_center_sheet.dart';
 import 'cashier_detail_screen.dart';
 import 'cashier_help_screen.dart';
+import 'off_balance_screen.dart';
 import 'receipt_diagnostics_screen.dart';
 import 'receipt_reconcile_screen.dart';
 
@@ -2516,6 +2517,23 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
               PopupMenuItem(value: 'baosna-json', child: ListTile(leading: IosSquircleIcon(icon: Icons.data_object_rounded, color: AppTheme.systemIndigo, size: 28), title: const Text('БАОСНА (JSON)'))),
               PopupMenuItem(value: 'baosna-xls', child: ListTile(leading: IosSquircleIcon(icon: Icons.grid_on_rounded, color: AppTheme.green(context), size: 28), title: const Text('БАОСНА (XLS)'))),
             ],
+          ),
+          const SizedBox(width: 6),
+          IosCircleIconButton(
+            key: const Key('payment_docs_off_balance_btn'),
+            icon: Icons.domain_disabled_rounded,
+            tooltip: 'Снятые с баланса',
+            size: 34,
+            iconSize: 18,
+            onPressed: () async {
+              await Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const OffBalanceScreen(initialTab: 'documents'),
+                ),
+              );
+              if (mounted) _loadDocuments();
+            },
           ),
           const SizedBox(width: 6),
           IosCircleIconButton(

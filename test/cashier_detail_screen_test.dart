@@ -18,6 +18,8 @@ import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/utils/app_theme.dart';
+import 'package:teploservice_flutter/widgets/review_common_widgets.dart';
 
 class _StubPermNotifier extends PermissionStateNotifier {
   final PermissionSnapshot _snap;
@@ -653,7 +655,11 @@ void main() {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     addTearDown(db.close);
 
-    Future<void> pumpAtSize(Size size, {bool isLatestPeriod = true}) async {
+    Future<void> pumpAtSize(
+      Size size, {
+      bool isLatestPeriod = true,
+      bool manyServices = false,
+    }) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1.0;
 
@@ -661,6 +667,50 @@ void main() {
       adapter.handlers['GET /payment-documents/77/details'] = (_) {
         final d = detailsWithManyEvents();
         d['is_latest_period'] = isLatestPeriod;
+        if (manyServices) {
+          d['services'] = [
+            {
+              'key': 'maint',
+              'label': 'Техобслуживание',
+              'debt_start': 129162.11,
+              'charged': 0.0,
+              'recalc': 0.0,
+              'paid': 0.0,
+              'debt_end': 129162.11,
+              'is_extra': false,
+            },
+            {
+              'key': 'odn_elec',
+              'label': 'ОДН Электричество',
+              'debt_start': -4160.64,
+              'charged': 0.0,
+              'recalc': 0.0,
+              'paid': 0.0,
+              'debt_end': -4160.64,
+              'is_extra': false,
+            },
+            {
+              'key': 'odn_water',
+              'label': 'ОДН Вода',
+              'debt_start': -1569.41,
+              'charged': 0.0,
+              'recalc': 0.0,
+              'paid': 0.0,
+              'debt_end': -1569.41,
+              'is_extra': false,
+            },
+            {
+              'key': 'heating',
+              'label': 'Отопление',
+              'debt_start': 3500.0,
+              'charged': 1200.0,
+              'recalc': 0.0,
+              'paid': 0.0,
+              'debt_end': 4700.0,
+              'is_extra': false,
+            },
+          ];
+        }
         return d;
       };
       adapter.handlers['GET /import/xls-details/12'] = (_) => [];
@@ -741,14 +791,80 @@ void main() {
       closeTo(initialServicesTop, 0.1),
     );
 
-    // ── Кейс A2: граница 1280×720 — 0 RenderFlex overflow (и с обычной шапкой, и с архивным баннером) ──
+    // ── Кейс A2: Web/ноутбук 1280×720, 1080×760 (карточки услуг <620px),
+    // 1024×780 (архивный баннер) и 1280×640 — ВНЕШНЕГО СКРОЛЛА НЕТ,
+    // карточки услуг ограничены по высоте и прокручиваются внутри себя,
+    // а «Финансовая история и журнал» + «Развернуть» видны на экране без overflow! ──
     await pumpAtSize(const Size(1280, 720), isLatestPeriod: true);
     expect(find.byKey(const Key('cashier_fixed_left_column')), findsOneWidget);
-    await pumpAtSize(const Size(1280, 720), isLatestPeriod: false);
-    expect(find.byKey(const Key('cashier_archived_period_banner')), findsOneWidget);
+    expect(find.byKey(const Key('cashier_left_outer_scroll')), findsNothing);
+    expect(
+      tester.getTopLeft(find.byKey(const Key('history_expand_toggle_btn'))).dy,
+      lessThan(720.0),
+    );
 
-    // ── Кейс B: низкое окно 1280×640 (внешний SingleChildScrollView левой колонки есть!) ──
-    await pumpAtSize(const Size(1280, 640));
+    await pumpAtSize(const Size(1080, 760), isLatestPeriod: true, manyServices: true);
+    expect(find.byKey(const Key('cashier_fixed_left_column')), findsOneWidget);
+    expect(find.byKey(const Key('cashier_left_outer_scroll')), findsNothing);
+    expect(find.byKey(const Key('cashier_services_scroll_area')), findsOneWidget);
+    expect(
+      tester.getSize(find.byKey(const Key('cashier_services_scroll_area'))).height,
+      lessThanOrEqualTo(136.0),
+    );
+    expect(
+      tester.getBottomLeft(find.byKey(const Key('history_expand_toggle_btn'))).dy,
+      lessThan(760.0),
+    );
+
+    await pumpAtSize(const Size(1024, 780), isLatestPeriod: false, manyServices: true);
+    expect(find.byKey(const Key('cashier_fixed_left_column')), findsOneWidget);
+    expect(find.byKey(const Key('cashier_left_outer_scroll')), findsNothing);
+    expect(find.byKey(const Key('cashier_archived_period_banner')), findsOneWidget);
+    expect(
+      tester.getBottomLeft(find.byKey(const Key('history_expand_toggle_btn'))).dy,
+      lessThan(780.0),
+    );
+
+    // ── Кейс A3: кнопка «Развернуть» / «Свернуть» историю на всю высоту ──
+    final expandBtn = find.byKey(const Key('history_expand_toggle_btn'));
+    expect(expandBtn, findsOneWidget);
+    await tester.tap(expandBtn);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('cashier_expanded_history_column')), findsOneWidget);
+    expect(
+      tester.getSize(find.byKey(const Key('history_ledger_list'))).height,
+      greaterThanOrEqualTo(420.0),
+    );
+    await tester.tap(find.byKey(const Key('history_expand_toggle_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('cashier_expanded_history_column')), findsNothing);
+    expect(find.byKey(const Key('cashier_fixed_left_column')), findsOneWidget);
+
+    // Компактное Desktop-окно 1280×640 также остаётся без внешнего скролла и без overflow
+    await pumpAtSize(const Size(1280, 640), isLatestPeriod: true);
+    expect(find.byKey(const Key('cashier_fixed_left_column')), findsOneWidget);
+    expect(find.byKey(const Key('cashier_left_outer_scroll')), findsNothing);
+    expect(
+      tester.getBottomLeft(find.byKey(const Key('history_expand_toggle_btn'))).dy,
+      lessThan(640.0),
+    );
+
+    // ── Кейс A4: Телефон (390×844 < 960px) — естественный общий вертикальный скролл СОХРАНЁН ──
+    await pumpAtSize(const Size(390, 844), manyServices: true);
+    expect(find.byKey(const Key('cashier_split_view')), findsNothing);
+    expect(find.byKey(const Key('history_expand_toggle_btn')), findsNothing);
+    expect(find.byType(RefreshIndicator), findsOneWidget);
+    final mobileScrollFinder = find.descendant(
+      of: find.byType(RefreshIndicator),
+      matching: find.byType(SingleChildScrollView),
+    ).first;
+    expect(mobileScrollFinder, findsOneWidget);
+    await tester.drag(mobileScrollFinder, const Offset(0, -400));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('cashier_unified_history_card')), findsOneWidget);
+
+    // ── Кейс B: экстремально низкое окно 1280×480 (аварийный fallback-скролл левой колонки) ──
+    await pumpAtSize(const Size(1280, 480));
     final outerScrollFinder = find.byKey(const Key('cashier_left_outer_scroll'));
     expect(outerScrollFinder, findsOneWidget);
     final outerCtrl =
@@ -756,9 +872,10 @@ void main() {
     expect(outerCtrl.offset, equals(0.0));
     expect(outerCtrl.position.maxScrollExtent, greaterThan(220.0));
 
-    // Прокручиваем родительский скролл в середину (200.0), чтобы история вошла
-    // в видимую область И у родителя был свободный ход как вверх, так и вниз.
-    const pinnedOuterOffset = 200.0;
+    // Прокручиваем родительский скролл так, чтобы список событий истории вошёл
+    // в видимую область 480px-окна И у родителя остался свободный ход вверх и вниз.
+    final pinnedOuterOffset = (outerCtrl.position.maxScrollExtent * 0.7)
+        .clamp(240.0, outerCtrl.position.maxScrollExtent - 30.0);
     outerCtrl.jumpTo(pinnedOuterOffset);
     await tester.pumpAndSettle();
     expect(outerCtrl.offset, closeTo(pinnedOuterOffset, 0.1));
@@ -767,11 +884,12 @@ void main() {
     final lowLedgerFinder = find.byKey(const Key('history_ledger_list'));
     final lowLedgerCtrl = tester.widget<ListView>(lowLedgerFinder).controller!;
     final lowLedgerRect = tester.getRect(lowLedgerFinder);
+    expect(lowLedgerRect.top, lessThan(440));
     final visiblePointInHistory = Offset(
       lowLedgerRect.center.dx,
-      (lowLedgerRect.top + 24).clamp(60.0, 620.0),
+      (lowLedgerRect.top + 24).clamp(60.0, 460.0),
     );
-    expect(visiblePointInHistory.dy, lessThan(640));
+    expect(visiblePointInHistory.dy, lessThan(480));
 
     final lowPointer = TestPointer(2, PointerDeviceKind.mouse);
     await tester.sendEventToBinding(lowPointer.hover(visiblePointInHistory));
@@ -814,7 +932,7 @@ void main() {
     final emptyJournalRect = tester.getRect(emptyJournalFinder);
     final emptyPoint = Offset(
       emptyJournalRect.center.dx,
-      (emptyJournalRect.top + 16).clamp(60.0, 620.0),
+      (emptyJournalRect.top + 16).clamp(60.0, 460.0),
     );
     await tester.sendEventToBinding(lowPointer.hover(emptyPoint));
     await tester.pump();
@@ -1062,6 +1180,168 @@ void main() {
       find.byKey(const Key('cashier_undo_redo_target_toggle')),
       findsOneWidget,
     );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
+
+  testWidgets(
+      'Mobile (375px, all permissions, dark theme): AppBar has no back-button overlap, '
+      'overflow menu contains all secondary actions, period card has no text overlap '
+      'and active filter chip checkmark matches accent color', (tester) async {
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+
+    final details = _sampleDetails(isLatestPeriod: true, debtEnd: -2692.79);
+    details['period_date'] = '2026-12-01';
+    details['period_history'] = [
+      {
+        'id': 77,
+        'period_date': '2026-12-01',
+        'charged': 0.0,
+        'paid': 0.0,
+        'recalc': 0.0,
+        'prev_balance': -2692.79,
+        'balance': -2692.79,
+        'computed_balance': -2692.79,
+        'is_debt': false,
+        'is_overpayment': true,
+        'is_current': true,
+        'is_first': false,
+      },
+    ];
+
+    final adapter = _MockAdapter();
+    adapter.handlers['GET /payment-documents/77/details'] = (_) => details;
+    adapter.handlers['GET /import/xls-details/12'] = (_) => [];
+    final dio = Dio(BaseOptions(baseUrl: ''))..httpClientAdapter = adapter;
+
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        databaseProvider.overrideWithValue(db),
+        dioProvider.overrideWithValue(dio),
+        isOfflineProvider.overrideWithValue(false),
+        outboxActorScopeProvider.overrideWithValue(
+          const OutboxActorScope(organizationId: 1, userId: 1),
+        ),
+        outboxSyncActivityProvider.overrideWith(
+          (_) => const Stream<OutboxSyncActivity>.empty(),
+        ),
+        permissionStateProvider.overrideWith(
+          () => _StubPermNotifier(const PermissionSnapshot(
+            isLoaded: true,
+            permissions: {
+              PermissionKey.accountRead: true,
+              PermissionKey.accountCreate: true,
+              PermissionKey.accountUpdate: true,
+              PermissionKey.accountDelete: true,
+              PermissionKey.legalCaseRead: true,
+              PermissionKey.receiptReconcileRead: true,
+              PermissionKey.receiptReconcileScan: true,
+            },
+          )),
+        ),
+      ],
+      child: MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: Builder(
+          builder: (ctx) => Scaffold(
+            body: Center(
+              child: ElevatedButton(
+                onPressed: () => Navigator.push(
+                  ctx,
+                  MaterialPageRoute(
+                    builder: (_) => const CashierDetailScreen(docId: 77),
+                  ),
+                ),
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+
+    // 1. AppBar: кнопка «Назад», заголовок и кнопки действий не пересекаются.
+    final backBtn = find.byType(BackButton);
+    final titleFinder = find.text('Карточка документа');
+    final pdfBtn = find.byKey(const Key('cashier_appbar_pdf_btn'));
+    final moreBtn = find.byKey(const Key('cashier_appbar_more_btn'));
+
+    expect(backBtn, findsOneWidget);
+    expect(titleFinder, findsOneWidget);
+    expect(pdfBtn, findsOneWidget);
+    expect(moreBtn, findsOneWidget);
+
+    final backRect = tester.getRect(backBtn);
+    final titleRect = tester.getRect(titleFinder);
+    final pdfRect = tester.getRect(pdfBtn);
+    final moreRect = tester.getRect(moreBtn);
+
+    expect(backRect.overlaps(pdfRect), isFalse);
+    expect(backRect.overlaps(titleRect), isFalse);
+    expect(titleRect.overlaps(pdfRect), isFalse);
+    expect(titleRect.width, greaterThan(100));
+    expect(moreRect.right, lessThanOrEqualTo(375.0));
+
+    // Открываем меню «Ещё» и проверяем наличие всех перенесённых действий.
+    await tester.tap(moreBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('Выдать чек'), findsOneWidget);
+    expect(find.text('Сведения для ГИС ЖКХ'), findsOneWidget);
+    expect(find.text('Сверить по чеку'), findsOneWidget);
+    expect(find.text('Судебно-претензионная работа'), findsOneWidget);
+    expect(find.text('Досье и документы жильца'), findsOneWidget);
+    expect(find.text('Отправить объявление жильцу'), findsOneWidget);
+    expect(find.text('Инструкция'), findsOneWidget);
+    expect(find.text('Удалить документ'), findsOneWidget);
+
+    // Закрываем popup menu.
+    await tester.tapAt(const Offset(10, 400));
+    await tester.pumpAndSettle();
+
+    // 2. Вкладка «По месяцам»: контрастная галочка на выбранном чипе и нет наложения
+    //    бейджа «Текущий» с «Переплата 2 692,79 ₽».
+    final monthsTab = find.byKey(const Key('history_tab_months'));
+    await tester.ensureVisible(monthsTab);
+    await tester.tap(monthsTab);
+    await tester.pumpAndSettle();
+
+    final monthsChoiceChip = tester.widget<ChoiceChip>(
+      find.descendant(of: monthsTab, matching: find.byType(ChoiceChip)),
+    );
+    expect(monthsChoiceChip.checkmarkColor, AppTheme.successGreen);
+
+    final badgeFinder = find.descendant(
+      of: find.byKey(const Key('history_months_list')),
+      matching: find.byType(ReviewStatusBadge),
+    );
+    final overpayLabelFinder = find.descendant(
+      of: find.byKey(const Key('history_months_list')),
+      matching: find.text('Переплата'),
+    );
+    final overpayAmountFinder = find.descendant(
+      of: find.byKey(const Key('history_months_list')),
+      matching: find.text('2 692,79 ₽'),
+    );
+
+    expect(badgeFinder, findsOneWidget);
+    expect(overpayLabelFinder, findsOneWidget);
+    expect(overpayAmountFinder, findsOneWidget);
+
+    final badgeRect = tester.getRect(badgeFinder);
+    final overpayLabelRect = tester.getRect(overpayLabelFinder);
+    final overpayAmountRect = tester.getRect(overpayAmountFinder);
+
+    expect(badgeRect.overlaps(overpayLabelRect), isFalse);
+    expect(badgeRect.overlaps(overpayAmountRect), isFalse);
+    expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(Duration.zero);

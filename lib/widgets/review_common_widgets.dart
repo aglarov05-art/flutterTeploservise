@@ -98,6 +98,7 @@ class ReviewFilterPillChip extends StatelessWidget {
       child: ChoiceChip(
         selected: active,
         selectedColor: color.withAlpha(38),
+        checkmarkColor: color,
         side: BorderSide(
           color: active ? color.withAlpha(140) : AppTheme.glassBorder(context),
           width: active ? 1.1 : 0.75,

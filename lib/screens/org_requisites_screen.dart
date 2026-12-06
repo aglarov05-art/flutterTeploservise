@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
@@ -152,6 +153,24 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
     _showSnackBar('Реквизиты скопированы в буфер обмена');
   }
 
+  Future<void> _openExternalUrl(String rawUrl) async {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      _showSnackBar('Некорректная ссылка', isError: true);
+      return;
+    }
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && mounted) {
+        _showSnackBar('Не удалось открыть ссылку', isError: true);
+      }
+    } catch (_) {
+      if (mounted) {
+        _showSnackBar('Не удалось открыть ссылку', isError: true);
+      }
+    }
+  }
+
   String _buildClipboardText(Map<String, dynamic> item) {
     final lines = <String>[];
     void addLine(String label, String value) {
@@ -175,8 +194,12 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
     }
 
     addLine('Телефон', _str(item['phone']));
+    addLine('АДС', _str(item['emergency_phone']));
+    addLine('E-mail', _str(item['public_email']));
+    addLine('Режим работы', _str(item['working_hours']));
     addLine('Город', _str(item['city']));
     addLine('Юр. адрес', _str(item['address']));
+    addLine('Страница организации', _str(item['public_requisites_url']));
     return lines.join('\n');
   }
 
@@ -348,6 +371,18 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
     final city = _str(item['city']);
     final phone = _str(item['phone']);
     final address = _str(item['address']);
+    final channelName = _str(item['channel_name']);
+    final channelUrl = _str(item['channel_url']);
+    final publicSlug = _str(item['public_slug']);
+    final publicDescription = _strMultiline(item['public_description']);
+    final workingHours = _str(item['working_hours']);
+    final emergencyPhone = _str(item['emergency_phone']);
+    final publicEmail = _str(item['public_email']);
+    final publicRequisitesUrl = _str(item['public_requisites_url']).isNotEmpty
+        ? _str(item['public_requisites_url'])
+        : (publicSlug.isNotEmpty
+            ? 'https://standart.teploservis05.ru/$publicSlug'
+            : '');
 
     final idChips = <(String, String)>[
       if (inn.isNotEmpty) ('ИНН', inn),
@@ -377,8 +412,37 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
       if (cashierName.isNotEmpty)
         (Icons.badge_outlined, 'Кассир', 'Кассир (для чеков) · $cashierName'),
       if (phone.isNotEmpty) (Icons.phone_outlined, 'Телефон', phone),
+      if (emergencyPhone.isNotEmpty)
+        (Icons.emergency_outlined, 'АДС', 'АДС: $emergencyPhone'),
+      if (publicEmail.isNotEmpty)
+        (Icons.email_outlined, 'E-mail', publicEmail),
+      if (workingHours.isNotEmpty)
+        (Icons.schedule_outlined, 'Режим работы', workingHours),
       if (locationDisplay.isNotEmpty)
         (Icons.location_on_outlined, 'Адрес', locationDisplay),
+      if (publicDescription.isNotEmpty)
+        (
+          Icons.info_outline_rounded,
+          'О компании',
+          publicDescription.replaceAll('\n', ' '),
+        ),
+    ];
+
+    final qrLinkRows = <(IconData, String, String, String?)>[
+      if (channelUrl.isNotEmpty)
+        (
+          Icons.campaign_outlined,
+          channelName.isNotEmpty ? channelName : 'Канал УК',
+          channelUrl,
+          channelUrl,
+        ),
+      if (publicRequisitesUrl.isNotEmpty)
+        (
+          Icons.qr_code_2_rounded,
+          'Визитка и реквизиты УК',
+          publicRequisitesUrl,
+          publicRequisitesUrl,
+        ),
     ];
 
     return IosGlassCard(
@@ -587,6 +651,83 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
               ],
             ),
           ],
+
+          // QR-ссылки в чеках (канал организации и публичная страница реквизитов)
+          if (qrLinkRows.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+              decoration: BoxDecoration(
+                color: accent.withAlpha(14),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: accent.withAlpha(55),
+                  width: 0.7,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (int i = 0; i < qrLinkRows.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Icon(qrLinkRows[i].$1, size: 15, color: accent),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                qrLinkRows[i].$2,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: cs.onSurfaceVariant,
+                                ),
+                              ),
+                              Text(
+                                qrLinkRows[i].$3,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: accent,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (qrLinkRows[i].$4 != null) ...[
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            iconSize: 16,
+                            tooltip: 'Открыть ссылку',
+                            icon: Icon(Icons.open_in_new_rounded, color: accent),
+                            onPressed: () => _openExternalUrl(qrLinkRows[i].$4!),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            iconSize: 16,
+                            tooltip: 'Копировать ссылку',
+                            icon: Icon(Icons.copy_rounded, color: accent),
+                            onPressed: () async {
+                              await Clipboard.setData(
+                                ClipboardData(text: qrLinkRows[i].$4!),
+                              );
+                              _showSnackBar('Ссылка скопирована');
+                            },
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -728,6 +869,13 @@ class _OrgRequisitesFormDialogState
   late final TextEditingController _cityCtrl;
   late final TextEditingController _phoneCtrl;
   late final TextEditingController _addressCtrl;
+  late final TextEditingController _channelNameCtrl;
+  late final TextEditingController _channelUrlCtrl;
+  late final TextEditingController _publicSlugCtrl;
+  late final TextEditingController _publicDescriptionCtrl;
+  late final TextEditingController _workingHoursCtrl;
+  late final TextEditingController _emergencyPhoneCtrl;
+  late final TextEditingController _publicEmailCtrl;
 
   late final List<TextEditingController> _allControllers;
   late String _initialSnapshot;
@@ -767,6 +915,15 @@ class _OrgRequisitesFormDialogState
     );
     _phoneCtrl = TextEditingController(text: _str(e?['phone']));
     _addressCtrl = TextEditingController(text: _str(e?['address']));
+    _channelNameCtrl = TextEditingController(text: _str(e?['channel_name']));
+    _channelUrlCtrl = TextEditingController(text: _str(e?['channel_url']));
+    _publicSlugCtrl = TextEditingController(text: _str(e?['public_slug']));
+    _publicDescriptionCtrl =
+        TextEditingController(text: _strMultiline(e?['public_description']));
+    _workingHoursCtrl = TextEditingController(text: _str(e?['working_hours']));
+    _emergencyPhoneCtrl =
+        TextEditingController(text: _str(e?['emergency_phone']));
+    _publicEmailCtrl = TextEditingController(text: _str(e?['public_email']));
 
     _fieldControllers = {
       'org_name': _orgNameCtrl,
@@ -783,6 +940,13 @@ class _OrgRequisitesFormDialogState
       'city': _cityCtrl,
       'phone': _phoneCtrl,
       'address': _addressCtrl,
+      'channel_name': _channelNameCtrl,
+      'channel_url': _channelUrlCtrl,
+      'public_slug': _publicSlugCtrl,
+      'public_description': _publicDescriptionCtrl,
+      'working_hours': _workingHoursCtrl,
+      'emergency_phone': _emergencyPhoneCtrl,
+      'public_email': _publicEmailCtrl,
     };
 
     _allControllers = _fieldControllers.values.toList();
@@ -822,7 +986,9 @@ class _OrgRequisitesFormDialogState
     if (ctrl == null || !mounted) return;
     _suppressDirty = true;
     try {
-      ctrl.text = _str(value);
+      ctrl.text = field == 'public_description'
+          ? _strMultiline(value)
+          : _str(value);
       _initialSnapshot = _snapshot();
     } finally {
       _suppressDirty = false;
@@ -836,7 +1002,9 @@ class _OrgRequisitesFormDialogState
       for (final entry in data.entries) {
         final ctrl = _fieldControllers[entry.key];
         if (ctrl != null) {
-          ctrl.text = _str(entry.value);
+          ctrl.text = entry.key == 'public_description'
+              ? _strMultiline(entry.value)
+              : _str(entry.value);
         }
       }
       _initialSnapshot = _snapshot();
@@ -895,6 +1063,15 @@ class _OrgRequisitesFormDialogState
       _submitError = null;
     });
 
+    final rawChannelUrl = _channelUrlCtrl.text.trim();
+    final normalizedChannelUrl = rawChannelUrl.isEmpty
+        ? ''
+        : (RegExp(r'^https?://', caseSensitive: false).hasMatch(rawChannelUrl)
+            ? rawChannelUrl
+            : 'https://$rawChannelUrl');
+    final normalizedSlug =
+        _publicSlugCtrl.text.trim().toLowerCase().replaceAll('_', '-');
+
     final body = <String, dynamic>{
       'org_name': _orgNameCtrl.text.trim(),
       'bik': _bikCtrl.text.trim(),
@@ -910,6 +1087,13 @@ class _OrgRequisitesFormDialogState
       'city': _cityCtrl.text.trim(),
       'phone': _phoneCtrl.text.trim(),
       'address': _addressCtrl.text.trim(),
+      'channel_name': _channelNameCtrl.text.trim(),
+      'channel_url': normalizedChannelUrl,
+      'public_slug': normalizedSlug,
+      'public_description': _strMultiline(_publicDescriptionCtrl.text),
+      'working_hours': _workingHoursCtrl.text.trim(),
+      'emergency_phone': _emergencyPhoneCtrl.text.trim(),
+      'public_email': _publicEmailCtrl.text.trim(),
     };
 
     try {
@@ -950,6 +1134,89 @@ class _OrgRequisitesFormDialogState
     final v = (value ?? '').trim();
     if (v.isEmpty) return 'Укажите название организации';
     if (v.length < 2) return 'Минимум 2 символа';
+    return null;
+  }
+
+  static const Set<String> _reservedPublicSlugs = {
+    'api',
+    'jkh',
+    'privacy',
+    'support',
+    'terms',
+    'health',
+    'aglarov',
+    'tiles',
+    'uploads',
+    'canvaskit',
+    'assets',
+    'icons',
+    'org',
+    'ws',
+    'static',
+    'docs',
+    'redoc',
+    'openapi',
+    'admin',
+    'login',
+    'register',
+    'manifest',
+    'version',
+    'favicon',
+    'robots',
+    'sitemap',
+  };
+
+  String? _validateChannelUrl(String? value) {
+    final v = (value ?? '').trim();
+    if (v.isEmpty) return null;
+    if (v.length > 512) return 'Ссылка слишком длинная (максимум 512 символов)';
+    if (RegExp(r'\s').hasMatch(v)) {
+      return 'Ссылка не должна содержать пробелы';
+    }
+    final lower = v.toLowerCase();
+    if (lower.startsWith('javascript:') ||
+        lower.startsWith('data:') ||
+        lower.startsWith('vbscript:')) {
+      return 'Недопустимая схема ссылки. Используйте https://';
+    }
+    final hasScheme = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(v);
+    if (hasScheme && !RegExp(r'^https?://', caseSensitive: false).hasMatch(v)) {
+      return 'Поддерживаются только ссылки http:// или https://';
+    }
+    final normalized = hasScheme ? v : 'https://$v';
+    final uri = Uri.tryParse(normalized);
+    if (uri == null ||
+        uri.host.isEmpty ||
+        !uri.host.contains('.') ||
+        uri.host.startsWith('.') ||
+        uri.host.endsWith('.')) {
+      return 'Укажите корректную ссылку (например https://max.ru/...)';
+    }
+    return null;
+  }
+
+  String? _validatePublicSlug(String? value) {
+    final v = (value ?? '').trim().toLowerCase().replaceAll('_', '-');
+    if (v.isEmpty) return null;
+    if (_reservedPublicSlugs.contains(v)) {
+      return 'Адрес «$v» зарезервирован системой. Выберите другое имя.';
+    }
+    if (!RegExp(r'^[a-z0-9][a-z0-9-]{0,118}[a-z0-9]$').hasMatch(v)) {
+      return 'От 2 до 120 символов: латиница, цифры и дефис «-»';
+    }
+    return null;
+  }
+
+  String? _validatePublicEmail(String? value) {
+    final v = (value ?? '').trim();
+    if (v.isEmpty) return null;
+    if (v.length > 120) return 'Максимум 120 символов';
+    final emailRe = RegExp(
+      r'^[a-zA-Z0-9а-яА-ЯёЁ._%+-]+@(?:[a-zA-Z0-9а-яА-ЯёЁ](?:[a-zA-Z0-9а-яА-ЯёЁ-]{0,61}[a-zA-Z0-9а-яА-ЯёЁ])?\.)+(?:[a-zA-Zа-яА-ЯёЁ]{2,24}|xn--[a-zA-Z0-9]{2,59})$',
+    );
+    if (!emailRe.hasMatch(v)) {
+      return 'Укажите корректный адрес электронной почты';
+    }
     return null;
   }
 
@@ -1413,7 +1680,181 @@ class _OrgRequisitesFormDialogState
                                   icon: Icons.location_on_outlined,
                                   minLines: 1,
                                   maxLines: 2,
+                                  textInputAction: TextInputAction.next,
+                                ),
+                              ],
+                            ),
+                          ),
+
+                          const SizedBox(height: 16),
+
+                          // Секция 4 — QR-коды в чеках и публичная страница реквизитов
+                          const IosSectionHeader(
+                            'QR-коды в чеках и канал организации',
+                          ),
+                          IosGlassCard(
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _responsivePair(
+                                  isWide: isWideForm,
+                                  firstFlex: 2,
+                                  secondFlex: 3,
+                                  first: _buildInputField(
+                                    controller: _channelNameCtrl,
+                                    label: 'Название канала',
+                                    hint: 'Например: Канал УК / Telegram',
+                                    helperText:
+                                        'Подпись под вторым QR-кодом в чеках',
+                                    icon: Icons.campaign_outlined,
+                                    textInputAction: TextInputAction.next,
+                                  ),
+                                  second: _buildInputField(
+                                    controller: _channelUrlCtrl,
+                                    label: 'Ссылка на канал',
+                                    hint: 'https://max.ru/id500048586_biz',
+                                    helperText:
+                                        'Telegram, MAX или сайт — откроется по QR',
+                                    icon: Icons.link_rounded,
+                                    keyboardType: TextInputType.url,
+                                    textInputAction: TextInputAction.next,
+                                    validator: _validateChannelUrl,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                _buildInputField(
+                                  controller: _publicSlugCtrl,
+                                  label:
+                                      'Адрес страницы полных реквизитов (slug)',
+                                  hint: 'Оставьте пустым для автогенерации',
+                                  helperText:
+                                      'Третий QR-код откроет страницу с полными реквизитами вашей УК',
+                                  icon: Icons.qr_code_2_rounded,
                                   textInputAction: TextInputAction.done,
+                                  validator: _validatePublicSlug,
+                                ),
+                                const SizedBox(height: 10),
+                                AnimatedBuilder(
+                                  animation: _publicSlugCtrl,
+                                  builder: (ctx, _) {
+                                    final slug = _publicSlugCtrl.text
+                                        .trim()
+                                        .toLowerCase()
+                                        .replaceAll('_', '-');
+                                    final previewUrl = slug.isNotEmpty
+                                        ? 'https://standart.teploservis05.ru/$slug'
+                                        : (_str(widget.existing?[
+                                                    'public_requisites_url'])
+                                                .isNotEmpty
+                                            ? _str(widget.existing![
+                                                'public_requisites_url'])
+                                            : 'https://standart.teploservis05.ru/<авто-адрес>');
+                                    final accent = AppTheme.accent(ctx);
+                                    return Container(
+                                      width: double.infinity,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 11,
+                                        vertical: 9,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: AppTheme.subtleFill(ctx),
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                          color: AppTheme.glassBorder(ctx),
+                                          width: 0.7,
+                                        ),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'В каждом чеке автоматически печатаются 3 QR-кода (даже без долга):',
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: cs.onSurfaceVariant,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            '1. Кабинет жильца (персональный QR Л/С): https://standart.teploservis05.ru/jkh/?r=<токен>\n'
+                                            '2. Канал организации (если указана ссылка выше)\n'
+                                            '3. Визитка и реквизиты УК: $previewUrl',
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              color: accent,
+                                              height: 1.4,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+
+                          const SizedBox(height: 16),
+
+                          // Секция 5 — Публичная страница-визитка организации
+                          const IosSectionHeader(
+                            'Публичная визитка организации (веб-страница)',
+                          ),
+                          IosGlassCard(
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _responsivePair(
+                                  isWide: isWideForm,
+                                  first: _buildInputField(
+                                    controller: _emergencyPhoneCtrl,
+                                    label: 'Телефон АДС (аварийная служба)',
+                                    hint: '+7 (8722) 91-12-12',
+                                    helperText:
+                                        'Выделяется на визитке в блоке экстренной связи',
+                                    icon: Icons.emergency_outlined,
+                                    keyboardType: TextInputType.phone,
+                                    textInputAction: TextInputAction.next,
+                                  ),
+                                  second: _buildInputField(
+                                    controller: _publicEmailCtrl,
+                                    label: 'Официальная почта для обращений',
+                                    hint: 'info@uk18.ru',
+                                    helperText:
+                                        'Отображается кликабельной ссылкой на странице УК',
+                                    icon: Icons.email_outlined,
+                                    keyboardType: TextInputType.emailAddress,
+                                    textInputAction: TextInputAction.next,
+                                    validator: _validatePublicEmail,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                _buildInputField(
+                                  controller: _workingHoursCtrl,
+                                  label: 'Режим работы и часы приёма',
+                                  hint: 'Пн–Пт 09:00–18:00, перерыв 13:00–14:00',
+                                  helperText:
+                                      'График работы офиса и приёма жильцов',
+                                  icon: Icons.schedule_outlined,
+                                  textInputAction: TextInputAction.next,
+                                ),
+                                const SizedBox(height: 12),
+                                _buildInputField(
+                                  controller: _publicDescriptionCtrl,
+                                  label: 'О компании (описание для визитки)',
+                                  hint:
+                                      'Кратко расскажите о вашей УК/ТСН, опыте и услугах…',
+                                  helperText:
+                                      'Если оставить пустым — на странице отобразится аккуратный текст по умолчанию',
+                                  icon: Icons.description_outlined,
+                                  minLines: 2,
+                                  maxLines: 5,
+                                  keyboardType: TextInputType.multiline,
+                                  textInputAction: TextInputAction.newline,
                                 ),
                               ],
                             ),
@@ -1557,6 +1998,19 @@ String _str(dynamic value) {
       .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+'), '')
       .replaceAll(RegExp(r'[\t\n]+'), ' ')
       .trim();
+}
+
+String _strMultiline(dynamic value) {
+  if (value == null) return '';
+  final normalized = '$value'
+      .replaceAll('\r\n', '\n')
+      .replaceAll('\r', '\n')
+      .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+'), '');
+  final lines = normalized
+      .split('\n')
+      .map((ln) => ln.replaceAll(RegExp(r'[ \t]+'), ' ').trim())
+      .toList();
+  return lines.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
 }
 
 String _formatApiError(Object error) {

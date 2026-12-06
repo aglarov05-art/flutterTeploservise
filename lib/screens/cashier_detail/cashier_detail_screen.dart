@@ -76,6 +76,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   String? _selectedServiceKey;
   CashierPanelMode _desktopPanelMode = CashierPanelMode.pay;
   CashierPaySubMode _desktopPaySubMode = CashierPaySubMode.smart;
+  bool _historyExpanded = false;
 
   final ScrollController _leftOuterScrollCtrl = ScrollController();
   final ScrollController _rightPanelScrollCtrl = ScrollController();
@@ -746,185 +747,27 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
 
       return Scaffold(
         appBar: AppBar(
-          title: const Text('Карточка документа'),
-          actions: [
-            const CashierOutboxHeaderChip(),
-            if (_downloadingServerPdf)
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 10),
-                child: SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              )
-            else
-              IosCircleIconButton(
-                key: const Key('cashier_appbar_pdf_btn'),
-                icon: isOffline
-                    ? Icons.cloud_off_rounded
-                    : Icons.picture_as_pdf_rounded,
-                iconColor: isOffline ? offlineMutedColor : null,
-                tooltip: isOffline
-                    ? 'Квитанция PDF (недоступно офлайн)'
-                    : 'Квитанция PDF',
-                onPressed: _details == null ? null : _downloadServerReceiptPreview,
-              ),
-            const SizedBox(width: 6),
-            IosCircleIconButton(
-              key: const Key('cashier_appbar_receipt_btn'),
-              icon: Icons.receipt_long_rounded,
-              tooltip: 'Выдать чек',
-              onPressed: _details == null ? null : () => _openReceiptDialog(),
-            ),
-            const SizedBox(width: 6),
-            IosCircleIconButton(
-              key: const Key('cashier_appbar_gis_btn'),
-              icon: Icons.playlist_add_rounded,
-              iconColor: isOffline ? offlineMutedColor : null,
-              tooltip: isOffline
-                  ? 'Сведения для ГИС ЖКХ (недоступно офлайн)'
-                  : 'Сведения для ГИС ЖКХ',
-              onPressed: _details == null ? null : _openGisExtras,
-            ),
-            const SizedBox(width: 6),
-            IosCircleIconButton(
-              icon: Icons.help_outline_rounded,
-              tooltip: 'Инструкция',
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const CashierHelpScreen()),
-              ),
-            ),
-            if (canDelete) ...[
-              const SizedBox(width: 6),
-              if (_deletingDocument)
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 10),
-                  child: SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                )
-              else
-                IosCircleIconButton(
-                  key: const Key('cashier_appbar_delete_btn'),
-                  icon: Icons.delete_outline_rounded,
-                  iconColor: isOffline ? offlineMutedColor : AppTheme.red(context),
-                  tooltip: isOffline
-                      ? 'Удалить документ (недоступно офлайн)'
-                      : 'Удалить документ',
-                  onPressed: _details == null ? null : _deleteDocument,
-                ),
-            ],
-            if (_details != null && _details!.accountId != null) ...[
-              if (canScanReconcile || canReadReconcile) ...[
-                const SizedBox(width: 6),
-                IosCircleIconButton(
-                  key: const Key('cashier_appbar_reconcile_btn'),
-                  icon: Icons.document_scanner_rounded,
-                  iconColor: isOffline
-                      ? offlineMutedColor
-                      : AppTheme.accent(context),
-                  tooltip: isOffline
-                      ? 'Сверить по чеку (недоступно офлайн)'
-                      : 'Сверить по чеку',
-                  onPressed: isOffline ? null : _openReceiptReconcileSheet,
-                ),
-              ],
-              if (canReadLegal) ...[
-                const SizedBox(width: 6),
-                IosCircleIconButton(
-                  key: const Key('cashier_appbar_legal_btn'),
-                  icon: Icons.gavel_rounded,
-                  iconColor: effectiveDetails?.isActiveCourtDecision == true
-                      ? AppTheme.red(context)
-                      : AppTheme.systemPurple,
-                  tooltip: 'Судебно-претензионная работа',
-                  onPressed: _openLegalCaseSheet,
-                ),
-              ],
-              const SizedBox(width: 6),
-              IosCircleIconButton(
-                icon: Icons.badge_rounded,
-                iconColor: AppTheme.accent(context),
-                tooltip: 'Досье и документы жильца',
-                onPressed: () {
-                  final d = _details!;
-                  final accId = d.accountId!;
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => ResidentDossierScreen(
-                        accountId: accId,
-                        accountTitle: d.accountNumber != null
-                            ? 'ЛС ${d.accountNumber}'
-                            : null,
-                      ),
-                    ),
-                  );
-                },
-              ),
-              const SizedBox(width: 6),
-              IosCircleIconButton(
-                icon: Icons.campaign_rounded,
-                iconColor: AppTheme.orange(context),
-                tooltip: 'Отправить объявление жильцу',
-                onPressed: () {
-                  final d = _details!;
-                  final accId = d.accountId!;
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => AnnouncementEditorScreen(
-                        initialTargetType: 'account',
-                        initialAccountId: accId,
-                        initialAccountLabel:
-                            'ЛС ${d.accountNumber ?? accId}${d.fio != null ? ' · ${d.fio}' : ''}',
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ],
-            const SizedBox(width: 6),
-            if (_remoteUpdateBanner != null)
-              Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: Tooltip(
-                  message: _remoteUpdateBanner!,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: AppTheme.accent(context).withAlpha(28),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.bolt_rounded, size: 15, color: AppTheme.accent(context)),
-                        const SizedBox(width: 4),
-                        Text(
-                          'Обновлено',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: AppTheme.accent(context),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            IosCircleIconButton(
-              icon: Icons.refresh_rounded,
-              tooltip: 'Обновить',
-              onPressed: () => _loadDetails(),
-            ),
-            const SizedBox(width: 12),
-          ],
+          centerTitle: isWideHeader,
+          titleSpacing: isWideHeader ? null : 0,
+          title: Text(
+            'Карточка документа',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: isWideHeader
+                ? null
+                : const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+          actions: _buildAppBarActions(
+            context,
+            isWideHeader: isWideHeader,
+            isOffline: isOffline,
+            offlineMutedColor: offlineMutedColor,
+            canDelete: canDelete,
+            canReadLegal: canReadLegal,
+            canReadReconcile: canReadReconcile,
+            canScanReconcile: canScanReconcile,
+            effectiveDetails: effectiveDetails,
+          ),
         ),
         body: _isLoading
             ? const Center(child: CircularProgressIndicator())
@@ -949,6 +792,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                     pendingPaidSum,
                     isSplit: isSplit,
                     isWideHeader: isWideHeader,
+                    viewportWidth: constraints.maxWidth,
                     viewportHeight: constraints.maxHeight,
                     canCreate: canCreate,
                     canUpdate: canUpdate,
@@ -969,6 +813,417 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     });
   }
 
+  void _openResidentDossier() {
+    final d = _details;
+    final accId = d?.accountId;
+    if (d == null || accId == null) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ResidentDossierScreen(
+          accountId: accId,
+          accountTitle: d.accountNumber != null ? 'ЛС ${d.accountNumber}' : null,
+        ),
+      ),
+    );
+  }
+
+  void _openResidentAnnouncement() {
+    final d = _details;
+    final accId = d?.accountId;
+    if (d == null || accId == null) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AnnouncementEditorScreen(
+          initialTargetType: 'account',
+          initialAccountId: accId,
+          initialAccountLabel:
+              'ЛС ${d.accountNumber ?? accId}${d.fio != null ? ' · ${d.fio}' : ''}',
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildAppBarActions(
+    BuildContext context, {
+    required bool isWideHeader,
+    required bool isOffline,
+    required Color offlineMutedColor,
+    required bool canDelete,
+    required bool canReadLegal,
+    required bool canReadReconcile,
+    required bool canScanReconcile,
+    required CashierDocumentDetails? effectiveDetails,
+  }) {
+    final pdfButton = _downloadingServerPdf
+        ? const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 8),
+            child: SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          )
+        : IosCircleIconButton(
+            key: const Key('cashier_appbar_pdf_btn'),
+            icon: isOffline
+                ? Icons.cloud_off_rounded
+                : Icons.picture_as_pdf_rounded,
+            iconColor: isOffline ? offlineMutedColor : null,
+            size: 34,
+            iconSize: 18,
+            tooltip: isOffline
+                ? 'Квитанция PDF (недоступно офлайн)'
+                : 'Квитанция PDF',
+            onPressed: _details == null ? null : _downloadServerReceiptPreview,
+          );
+
+    if (!isWideHeader) {
+      return [
+        const CashierOutboxHeaderChip(),
+        pdfButton,
+        const SizedBox(width: 6),
+        IosCircleIconButton(
+          icon: Icons.refresh_rounded,
+          size: 34,
+          iconSize: 18,
+          tooltip: 'Обновить',
+          onPressed: () => _loadDetails(),
+        ),
+        const SizedBox(width: 6),
+        _buildMobileOverflowMenu(
+          context,
+          isOffline: isOffline,
+          offlineMutedColor: offlineMutedColor,
+          canDelete: canDelete,
+          canReadLegal: canReadLegal,
+          canReadReconcile: canReadReconcile,
+          canScanReconcile: canScanReconcile,
+          effectiveDetails: effectiveDetails,
+        ),
+        const SizedBox(width: 12),
+      ];
+    }
+
+    return [
+      const CashierOutboxHeaderChip(),
+      pdfButton,
+      const SizedBox(width: 5),
+      IosCircleIconButton(
+        key: const Key('cashier_appbar_receipt_btn'),
+        icon: Icons.receipt_long_rounded,
+        size: 34,
+        iconSize: 18,
+        tooltip: 'Выдать чек',
+        onPressed: _details == null ? null : () => _openReceiptDialog(),
+      ),
+      const SizedBox(width: 5),
+      IosCircleIconButton(
+        key: const Key('cashier_appbar_gis_btn'),
+        icon: Icons.playlist_add_rounded,
+        iconColor: isOffline ? offlineMutedColor : null,
+        size: 34,
+        iconSize: 18,
+        tooltip: isOffline
+            ? 'Сведения для ГИС ЖКХ (недоступно офлайн)'
+            : 'Сведения для ГИС ЖКХ',
+        onPressed: _details == null ? null : _openGisExtras,
+      ),
+      const SizedBox(width: 5),
+      IosCircleIconButton(
+        icon: Icons.help_outline_rounded,
+        size: 34,
+        iconSize: 18,
+        tooltip: 'Инструкция',
+        onPressed: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const CashierHelpScreen()),
+        ),
+      ),
+      if (canDelete) ...[
+        const SizedBox(width: 5),
+        if (_deletingDocument)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 8),
+            child: SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          )
+        else
+          IosCircleIconButton(
+            key: const Key('cashier_appbar_delete_btn'),
+            icon: Icons.delete_outline_rounded,
+            iconColor: isOffline ? offlineMutedColor : AppTheme.red(context),
+            size: 34,
+            iconSize: 18,
+            tooltip: isOffline
+                ? 'Удалить документ (недоступно офлайн)'
+                : 'Удалить документ',
+            onPressed: _details == null ? null : _deleteDocument,
+          ),
+      ],
+      if (_details != null && _details!.accountId != null) ...[
+        if (canScanReconcile || canReadReconcile) ...[
+          const SizedBox(width: 5),
+          IosCircleIconButton(
+            key: const Key('cashier_appbar_reconcile_btn'),
+            icon: Icons.document_scanner_rounded,
+            iconColor:
+                isOffline ? offlineMutedColor : AppTheme.accent(context),
+            size: 34,
+            iconSize: 18,
+            tooltip: isOffline
+                ? 'Сверить по чеку (недоступно офлайн)'
+                : 'Сверить по чеку',
+            onPressed: isOffline ? null : _openReceiptReconcileSheet,
+          ),
+        ],
+        if (canReadLegal) ...[
+          const SizedBox(width: 5),
+          IosCircleIconButton(
+            key: const Key('cashier_appbar_legal_btn'),
+            icon: Icons.gavel_rounded,
+            iconColor: effectiveDetails?.isActiveCourtDecision == true
+                ? AppTheme.red(context)
+                : AppTheme.systemPurple,
+            size: 34,
+            iconSize: 18,
+            tooltip: 'Судебно-претензионная работа',
+            onPressed: _openLegalCaseSheet,
+          ),
+        ],
+        const SizedBox(width: 5),
+        IosCircleIconButton(
+          icon: Icons.badge_rounded,
+          iconColor: AppTheme.accent(context),
+          size: 34,
+          iconSize: 18,
+          tooltip: 'Досье и документы жильца',
+          onPressed: _openResidentDossier,
+        ),
+        const SizedBox(width: 5),
+        IosCircleIconButton(
+          icon: Icons.campaign_rounded,
+          iconColor: AppTheme.orange(context),
+          size: 34,
+          iconSize: 18,
+          tooltip: 'Отправить объявление жильцу',
+          onPressed: _openResidentAnnouncement,
+        ),
+      ],
+      const SizedBox(width: 5),
+      if (_remoteUpdateBanner != null)
+        Padding(
+          padding: const EdgeInsets.only(right: 5),
+          child: Tooltip(
+            message: _remoteUpdateBanner!,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: AppTheme.accent(context).withAlpha(28),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.bolt_rounded,
+                      size: 15, color: AppTheme.accent(context)),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Обновлено',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.accent(context),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      IosCircleIconButton(
+        icon: Icons.refresh_rounded,
+        size: 34,
+        iconSize: 18,
+        tooltip: 'Обновить',
+        onPressed: () => _loadDetails(),
+      ),
+      const SizedBox(width: 12),
+    ];
+  }
+
+  Widget _buildMobileOverflowMenu(
+    BuildContext context, {
+    required bool isOffline,
+    required Color offlineMutedColor,
+    required bool canDelete,
+    required bool canReadLegal,
+    required bool canReadReconcile,
+    required bool canScanReconcile,
+    required CashierDocumentDetails? effectiveDetails,
+  }) {
+    final hasAccount = _details != null && _details!.accountId != null;
+    final cs = Theme.of(context).colorScheme;
+
+    Widget menuRow({
+      required IconData icon,
+      required Color iconColor,
+      required String label,
+      Color? textColor,
+      bool muted = false,
+    }) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IosSquircleIcon(
+            icon: icon,
+            color: muted ? offlineMutedColor : iconColor,
+            size: 28,
+          ),
+          const SizedBox(width: 10),
+          Flexible(
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+                color: muted ? cs.onSurface.withAlpha(120) : textColor,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return IosCirclePopupMenuButton<String>(
+      key: const Key('cashier_appbar_more_btn'),
+      icon: Icons.more_horiz_rounded,
+      tooltip: 'Ещё',
+      size: 34,
+      iconSize: 18,
+      isLoading: _deletingDocument,
+      onSelected: (action) {
+        switch (action) {
+          case 'receipt':
+            if (_details != null) _openReceiptDialog();
+          case 'gis':
+            if (_details != null) _openGisExtras();
+          case 'reconcile':
+            if (!isOffline) _openReceiptReconcileSheet();
+          case 'legal':
+            _openLegalCaseSheet();
+          case 'dossier':
+            _openResidentDossier();
+          case 'announcement':
+            _openResidentAnnouncement();
+          case 'help':
+            Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const CashierHelpScreen()),
+            );
+          case 'delete':
+            if (_details != null) _deleteDocument();
+        }
+      },
+      itemBuilder: (ctx) => [
+        PopupMenuItem<String>(
+          value: 'receipt',
+          enabled: _details != null,
+          child: menuRow(
+            icon: Icons.receipt_long_rounded,
+            iconColor: AppTheme.green(ctx),
+            label: 'Выдать чек',
+          ),
+        ),
+        PopupMenuItem<String>(
+          value: 'gis',
+          enabled: _details != null,
+          child: menuRow(
+            icon: Icons.playlist_add_rounded,
+            iconColor: AppTheme.systemIndigo,
+            label: isOffline
+                ? 'Сведения для ГИС ЖКХ (офлайн)'
+                : 'Сведения для ГИС ЖКХ',
+            muted: isOffline,
+          ),
+        ),
+        if (hasAccount) ...[
+          const PopupMenuDivider(),
+          if (canScanReconcile || canReadReconcile)
+            PopupMenuItem<String>(
+              value: 'reconcile',
+              enabled: !isOffline,
+              child: menuRow(
+                icon: Icons.document_scanner_rounded,
+                iconColor: AppTheme.accent(ctx),
+                label: isOffline
+                    ? 'Сверить по чеку (офлайн)'
+                    : 'Сверить по чеку',
+                muted: isOffline,
+              ),
+            ),
+          if (canReadLegal)
+            PopupMenuItem<String>(
+              value: 'legal',
+              child: menuRow(
+                icon: Icons.gavel_rounded,
+                iconColor: effectiveDetails?.isActiveCourtDecision == true
+                    ? AppTheme.red(ctx)
+                    : AppTheme.systemPurple,
+                label: 'Судебно-претензионная работа',
+              ),
+            ),
+          PopupMenuItem<String>(
+            value: 'dossier',
+            child: menuRow(
+              icon: Icons.badge_rounded,
+              iconColor: AppTheme.accent(ctx),
+              label: 'Досье и документы жильца',
+            ),
+          ),
+          PopupMenuItem<String>(
+            value: 'announcement',
+            child: menuRow(
+              icon: Icons.campaign_rounded,
+              iconColor: AppTheme.orange(ctx),
+              label: 'Отправить объявление жильцу',
+            ),
+          ),
+        ],
+        const PopupMenuDivider(),
+        PopupMenuItem<String>(
+          value: 'help',
+          child: menuRow(
+            icon: Icons.help_outline_rounded,
+            iconColor: AppTheme.systemTeal,
+            label: 'Инструкция',
+          ),
+        ),
+        if (canDelete) ...[
+          const PopupMenuDivider(),
+          PopupMenuItem<String>(
+            value: 'delete',
+            enabled: _details != null && !_deletingDocument,
+            child: menuRow(
+              icon: Icons.delete_outline_rounded,
+              iconColor: AppTheme.red(ctx),
+              textColor: AppTheme.red(ctx),
+              label: isOffline
+                  ? 'Удалить документ (офлайн)'
+                  : 'Удалить документ',
+              muted: isOffline,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _buildLoadedBody(
     BuildContext context,
     CashierDocumentDetails effectiveDetails,
@@ -976,6 +1231,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     double pendingPaidSum, {
     required bool isSplit,
     required bool isWideHeader,
+    required double viewportWidth,
     required double viewportHeight,
     required bool canCreate,
     required bool canUpdate,
@@ -1054,6 +1310,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           isolateScroll: isolateScroll,
           fillHeight: fillHeight,
           maxListHeight: maxListHeight,
+          isExpanded: isSplit && _historyExpanded,
+          onToggleExpand: isSplit
+              ? () => setState(() => _historyExpanded = !_historyExpanded)
+              : null,
           onLoadOperations: () => _loadOperations(),
           onLoadMoreOperations: (_operationsPage?.truncated == true)
               ? () => _loadOperations(
@@ -1100,24 +1360,65 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         );
 
     if (isSplit) {
-      // На стандартных экранах (height >= 720px) убираем общий внешний скролл
-      // левой колонки: верх (шапка/KPI + ограниченная таблица услуг) фиксирован,
-      // а «Финансовая история и журнал» занимает Expanded со своим ListView.
-      // На низких окнах (< 720px) остаётся внешний скролл левой колонки, но оба
-      // внутренних блока изолированы через IsolatedScrollArea и не отдают скролл.
-      final hasTopBanners = freshnessCard != null ||
-          pendingCard != null ||
-          !effectiveDetails.isLatestPeriod;
-      final useFixedLeftSplit = viewportHeight >= (hasTopBanners ? 780.0 : 720.0);
-      final sectionGap = viewportHeight >= 820 ? 12.0 : 8.0;
-      final servicesMaxRowsHeight = viewportHeight >= 860
-          ? 220.0
-          : (viewportHeight >= 780
-              ? 165.0
-              : 120.0);
+      // На Desktop / Web левая колонка всегда фиксирована без внешнего скролла:
+      // блок услуг и блок «Финансовая история и журнал» прокручиваются
+      // независимо внутри собственных IsolatedScrollArea, а при необходимости
+      // историю можно развернуть на всю высоту кнопкой «Развернуть».
+      // Аварийный внешний скролл включается только при экстремально низкой
+      // высоте окна, когда верхние карточки физически не помещаются по высоте,
+      // чтобы исключить RenderFlex overflow. На телефонах (< 960px) сохраняется
+      // обычный вертикальный скролл всей страницы.
+      final hasHeaderChips = effectiveDetails.penaltiesSummary.count > 0 ||
+          effectiveDetails.advance.available > 0.005 ||
+          effectiveDetails.advance.appliedNow > 0.005 ||
+          effectiveDetails.legalCase?.hasDecisionFile == true;
+      final extraBannersH = (freshnessCard != null ? 56.0 : 0.0) +
+          (pendingCard != null ? 72.0 : 0.0) +
+          (!effectiveDetails.isLatestPeriod ? 52.0 : 0.0) +
+          (effectiveDetails.isOffBalance ? 52.0 : 0.0) +
+          (effectiveDetails.resident != null ? 76.0 : 0.0) +
+          (hasHeaderChips ? 34.0 : 0.0);
+
+      final effectiveHeight = viewportHeight - extraBannersH;
+      final sectionGap = viewportHeight >= 860 ? 12.0 : 8.0;
+      final servicesMaxRowsHeight = effectiveHeight >= 900
+          ? 190.0
+          : (effectiveHeight >= 760
+              ? 135.0
+              : (effectiveHeight >= 660 ? 100.0 : 76.0));
+
+      final leftPaneWidth = (viewportWidth - 440.0 - 44.0).clamp(320.0, 2000.0);
+      final servicesInnerWidth = leftPaneWidth - 28.0;
+      final servicesChromeH = servicesInnerWidth >= 620.0 ? 116.0 : 58.0;
+      final xlsCardH = _xlsDetails.isNotEmpty ? 60.0 : 0.0;
+      final bodyAvailH =
+          viewportHeight - 56.0 - (viewportHeight >= 820 ? 28.0 : 20.0);
+      final minFixedColumnH = 160.0 +
+          extraBannersH +
+          servicesChromeH +
+          servicesMaxRowsHeight +
+          (sectionGap * 2) +
+          xlsCardH +
+          100.0;
+      final useFixedLeftSplit = bodyAvailH >= minFixedColumnH;
+      final scrollableHistoryMaxHeight =
+          (viewportHeight - 220.0).clamp(280.0, 520.0);
 
       final Widget leftPane;
-      if (useFixedLeftSplit) {
+      if (_historyExpanded) {
+        leftPane = Column(
+          key: const Key('cashier_expanded_history_column'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: buildUnifiedHistory(
+                isolateScroll: true,
+                fillHeight: true,
+              ),
+            ),
+          ],
+        );
+      } else if (useFixedLeftSplit) {
         leftPane = Column(
           key: const Key('cashier_fixed_left_column'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1179,7 +1480,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                 buildUnifiedHistory(
                   isolateScroll: true,
                   fillHeight: false,
-                  maxListHeight: 340.0,
+                  maxListHeight: scrollableHistoryMaxHeight,
                 ),
               ],
             ),
@@ -1289,6 +1590,33 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (!isWideHeader && _remoteUpdateBanner != null) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: AppTheme.accent(context).withAlpha(24),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppTheme.accent(context).withAlpha(90)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.bolt_rounded, size: 16, color: AppTheme.accent(context)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _remoteUpdateBanner!,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppTheme.accent(context),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
             if (freshnessCard != null) ...[
               freshnessCard,
               const SizedBox(height: 10),

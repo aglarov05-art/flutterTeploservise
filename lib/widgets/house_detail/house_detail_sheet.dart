@@ -12,10 +12,13 @@ import '../../providers/map_providers.dart';
 import '../../screens/accounts_list_screen.dart';
 import '../../screens/announcement_editor_screen.dart';
 import '../../screens/house_structure_screen.dart';
+import '../../screens/off_balance_screen.dart';
+import '../../services/location_service.dart';
 import '../../services/permission_service.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../services/user_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/error_message_mapper.dart';
 import '../house_incident_form_dialog.dart';
 import '../ios_ui.dart';
 import 'house_boiler_card.dart';
@@ -78,6 +81,7 @@ class _HouseDetailSheet extends ConsumerStatefulWidget {
 
 class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
   bool _closedOnDelete = false;
+  bool _togglingOffBalance = false;
   StreamSubscription<RealtimeDomainEvent>? _rtDeleteSub;
 
   SavedLocationResponse get initialLocation => widget.initialLocation;
@@ -97,6 +101,10 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
         .listen((event) {
       if (event.action == RealtimeAction.delete) {
         _closeDeletedHouse();
+      } else if (event.action == RealtimeAction.update &&
+          event.entityData?['is_off_balance'] == true &&
+          widget.initialLocation.isOffBalance != true) {
+        _closeMovedOffBalance();
       }
     });
   }
@@ -117,6 +125,137 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
     messenger?.showSnackBar(
       const SnackBar(content: Text('Дом был удалён на другом устройстве')),
     );
+  }
+
+  void _closeMovedOffBalance() {
+    if (_closedOnDelete || !mounted) return;
+    _closedOnDelete = true;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+    messenger?.showSnackBar(
+      const SnackBar(content: Text('Дом перенесён в «Снятые с баланса»')),
+    );
+  }
+
+  Future<void> _confirmAndToggleOffBalance(
+    BuildContext sheetCtx,
+    SavedLocationResponse loc,
+  ) async {
+    if (_togglingOffBalance) return;
+    final currentlyOff = loc.isOffBalance == true;
+    final targetOff = !currentlyOff;
+    final reasonCtrl = TextEditingController();
+
+    final confirmed = await showDialog<bool>(
+      context: sheetCtx,
+      builder: (dlgCtx) => AlertDialog(
+        title: Text(targetOff ? 'Снять дом с баланса?' : 'Вернуть дом на баланс?'),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                targetOff
+                    ? 'Дом «${loc.name}» будет перенесён в раздел «Снятые с баланса» и исключён из:\n'
+                        '• главного экрана и карты;\n'
+                        '• обычных платёжных документов, ЛС и автоначислений;\n'
+                        '• всех отчётов, реестров, аналитики и конструктора отчётов;\n'
+                        '• интеграции и выгрузок ГИС ЖКХ.\n\n'
+                        'Просмотр и приём оплаты по старым долгам останутся доступны в разделе «Снятые с баланса».'
+                    : 'Дом «${loc.name}» снова появится на главном экране, в обычных платёжных документах, лицевых счетах, начислениях, отчётах и выгрузках ГИС ЖКХ.',
+              ),
+              if (targetOff) ...[
+                const SizedBox(height: 14),
+                TextField(
+                  controller: reasonCtrl,
+                  maxLength: 60,
+                  decoration: const InputDecoration(
+                    labelText: 'Причина (необязательно)',
+                    hintText: 'Например: дом снесён или передан в другую УК',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dlgCtx, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: targetOff
+                  ? AppTheme.orange(dlgCtx)
+                  : AppTheme.green(dlgCtx),
+            ),
+            onPressed: () => Navigator.pop(dlgCtx, true),
+            child: Text(targetOff ? 'Снять с баланса' : 'Вернуть на баланс'),
+          ),
+        ],
+      ),
+    );
+
+    final reason = reasonCtrl.text.trim();
+    reasonCtrl.dispose();
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _togglingOffBalance = true);
+    // Предотвращаем ложное уведомление «Дом был удалён» при удалении из mapDataProvider
+    _closedOnDelete = true;
+
+    final navigator = Navigator.of(context);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      await ref.read(locationServiceProvider).setOffBalance(
+            loc.id,
+            isOffBalance: targetOff,
+            reason: targetOff && reason.isNotEmpty ? reason : null,
+          );
+      if (!mounted) return;
+      if (navigator.canPop()) {
+        navigator.pop();
+      }
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(
+            targetOff
+                ? 'Дом «${loc.name}» снят с баланса и исключён из отчётов и ГИС ЖКХ'
+                : 'Дом «${loc.name}» возвращён на баланс',
+          ),
+          duration: const Duration(seconds: 5),
+          action: targetOff
+              ? SnackBarAction(
+                  label: 'Открыть',
+                  onPressed: () {
+                    navigator.push(
+                      MaterialPageRoute(
+                        builder: (_) => const OffBalanceScreen(),
+                      ),
+                    );
+                  },
+                )
+              : null,
+        ),
+      );
+    } catch (e) {
+      _closedOnDelete = false;
+      if (!mounted) return;
+      setState(() => _togglingOffBalance = false);
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text('Не удалось изменить статус: ${ErrorMessageMapper.map(e)}'),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+    }
   }
 
   String _buildSubtitle(SavedLocationResponse loc) {
@@ -174,7 +313,10 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
         break;
       }
     }
-    if (liveLoc == null && !data.isLoading && !_closedOnDelete) {
+    if (liveLoc == null &&
+        initialLocation.isOffBalance != true &&
+        !data.isLoading &&
+        !_closedOnDelete) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _closeDeletedHouse();
       });
@@ -230,9 +372,12 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
     };
 
     final accountsCount = loc.accountsCount ?? loc.accounts?.length ?? 0;
-    final canCreateAnnouncement = ref
-        .watch(permissionStateProvider)
-        .hasPermission(PermissionKey.announcementCreate);
+    final perms = ref.watch(permissionStateProvider);
+    final canCreateAnnouncement =
+        perms.hasPermission(PermissionKey.announcementCreate);
+    final canUpdateLocation =
+        perms.hasPermission(PermissionKey.savedLocationUpdate);
+    final isOffBalance = loc.isOffBalance == true;
 
     return DraggableScrollableSheet(
       initialChildSize: 0.9,
@@ -275,6 +420,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
           houseActiveIncidentsCount: houseActiveIncidents.length,
           houseTotalIncidentsCount: houseAllIncidents.length,
           canCreateAnnouncement: canCreateAnnouncement,
+          canUpdateLocation: canUpdateLocation,
         );
 
         final boilerCard = linkedBH != null
@@ -355,6 +501,9 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
                             userNames: userNamesMap,
                           );
                           break;
+                        case 'toggle_off_balance':
+                          _confirmAndToggleOffBalance(sheetCtx, loc);
+                          break;
                         case 'delete':
                           Navigator.pop(sheetCtx);
                           onDeleteLocation(loc);
@@ -404,6 +553,34 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
                           ),
                         ),
                       const PopupMenuDivider(),
+                      if (canUpdateLocation)
+                        PopupMenuItem(
+                          value: 'toggle_off_balance',
+                          child: Row(
+                            children: [
+                              Icon(
+                                isOffBalance
+                                    ? Icons.unarchive_outlined
+                                    : Icons.domain_disabled_rounded,
+                                size: 19,
+                                color: isOffBalance
+                                    ? AppTheme.green(menuCtx)
+                                    : AppTheme.orange(menuCtx),
+                              ),
+                              const SizedBox(width: 10),
+                              Text(
+                                isOffBalance
+                                    ? 'Вернуть на баланс'
+                                    : 'Снять с баланса',
+                                style: TextStyle(
+                                  color: isOffBalance
+                                      ? AppTheme.green(menuCtx)
+                                      : AppTheme.orange(menuCtx),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       PopupMenuItem(
                         value: 'delete',
                         child: Row(
@@ -502,10 +679,13 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
     required int houseActiveIncidentsCount,
     required int houseTotalIncidentsCount,
     required bool canCreateAnnouncement,
+    required bool canUpdateLocation,
   }) {
     final accent = AppTheme.accent(sheetCtx);
+    final green = AppTheme.green(sheetCtx);
     final orange = AppTheme.orange(sheetCtx);
     final red = AppTheme.red(sheetCtx);
+    final isOffBalance = loc.isOffBalance == true;
 
     return IosGroupedSection(
       header: 'Разделы',
@@ -604,6 +784,27 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
             onOpenLocationIncidents(loc);
           },
         ),
+        if (canUpdateLocation)
+          IosNavTile(
+            icon: isOffBalance
+                ? Icons.unarchive_outlined
+                : Icons.domain_disabled_rounded,
+            iconColor: isOffBalance ? green : orange,
+            title: isOffBalance ? 'Вернуть дом на баланс' : 'Снять дом с баланса',
+            subtitle: isOffBalance
+                ? 'Восстановить в отчётах, ПД, ЛС и ГИС ЖКХ'
+                : 'Исключить из отчётов, ПД, ЛС и ГИС ЖКХ',
+            trailing: _togglingOffBalance
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : null,
+            onTap: _togglingOffBalance
+                ? null
+                : () => _confirmAndToggleOffBalance(sheetCtx, loc),
+          ),
       ],
     );
   }

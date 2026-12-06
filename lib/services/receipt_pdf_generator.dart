@@ -194,7 +194,7 @@ class ReceiptPdfGenerator {
               child: pw.SizedBox(
                 width: contentW,
                 height: halfH - 8,
-                child: _styledReceiptBlock(data, style: style, compact: false, qrSize: 82),
+                child: _styledReceiptBlock(data, style: style, compact: false, qrSize: 66),
               ),
             ),
           ],
@@ -303,7 +303,7 @@ class ReceiptPdfGenerator {
                   data,
                   style: style,
                   compact: false,
-                  qrSize: 78,
+                  qrSize: 64,
                   copyBadge: 'ЭКЗЕМПЛЯР АБОНЕНТА',
                 ),
               ),
@@ -318,7 +318,7 @@ class ReceiptPdfGenerator {
                   data,
                   style: style,
                   compact: false,
-                  qrSize: 78,
+                  qrSize: 64,
                   copyBadge: 'ЭКЗЕМПЛЯР КАССИРА',
                 ),
               ),
@@ -772,6 +772,17 @@ class ReceiptPdfGenerator {
             if (hasDebt) ...[
               pw.SizedBox(height: 5),
               _qrSection(data, qrPt, fs - 0.8),
+            ],
+
+            if (data.effectiveInfoQrs.isNotEmpty) ...[
+              pw.SizedBox(height: 5),
+              _infoQrStripPdf(
+                data,
+                qrSize: narrow ? 34.0 : 46.0,
+                fs: fs - 1.1,
+                thermal: true,
+                showHeading: !narrow,
+              ),
             ],
 
             if (isPd4Style) ...[
@@ -1269,6 +1280,17 @@ class ReceiptPdfGenerator {
             ),
           ),
 
+          // ── 5b. 3 информационных QR-кода (всегда, даже без долга) ──
+          if (data.effectiveInfoQrs.isNotEmpty) ...[
+            pw.SizedBox(height: compact ? 2.5 : (fullPage ? 6 : 3.5)),
+            _infoQrStripPdf(
+              data,
+              qrSize: fullPage ? 52.0 : (compact ? 25.0 : 28.0),
+              fs: fullPage ? 7.2 : (compact ? 4.8 : 5.4),
+              showHeading: fullPage,
+            ),
+          ],
+
           // ── 6. Линия подписи на подробных листах (Полный А4 / 1/2 А4 / 2 копии А4) ──
           if (!compact) ...[
             pw.SizedBox(height: fullPage ? 8 : 3),
@@ -1557,6 +1579,16 @@ class ReceiptPdfGenerator {
               ],
             ),
           ),
+
+          if (data.effectiveInfoQrs.isNotEmpty) ...[
+            pw.SizedBox(height: compact ? 2.5 : (fullPage ? 6 : 3.5)),
+            _infoQrStripPdf(
+              data,
+              qrSize: fullPage ? 52.0 : (compact ? 25.0 : 28.0),
+              fs: fullPage ? 7.2 : (compact ? 4.8 : 5.4),
+              showHeading: fullPage,
+            ),
+          ],
 
           if (bankShort.isNotEmpty) ...[
             pw.SizedBox(height: 3),
@@ -1935,6 +1967,16 @@ class ReceiptPdfGenerator {
             ),
           ),
 
+          if (data.effectiveInfoQrs.isNotEmpty) ...[
+            pw.SizedBox(height: compact ? 2.0 : (fullPage ? 5 : 3.0)),
+            _infoQrStripPdf(
+              data,
+              qrSize: fullPage ? 50.0 : (compact ? 24.0 : 28.0),
+              fs: fullPage ? 7.0 : (compact ? 4.6 : 5.4),
+              showHeading: fullPage,
+            ),
+          ],
+
           if (!compact) ...[
             pw.SizedBox(height: fullPage ? 6 : 2.5),
             pw.Row(
@@ -2304,6 +2346,17 @@ class ReceiptPdfGenerator {
                     ),
                   ),
 
+                  if (data.effectiveInfoQrs.isNotEmpty) ...[
+                    pw.SizedBox(height: compact ? 2.0 : (fullPage ? 5 : 3.0)),
+                    _infoQrStripPdf(
+                      data,
+                      qrSize: fullPage ? 48.0 : (compact ? 25.0 : 34.0),
+                      fs: fullPage ? 6.8 : (compact ? 4.5 : 5.6),
+                      showHeading: fullPage,
+                    ),
+                    pw.SizedBox(height: compact ? 1.5 : 3.0),
+                  ],
+
                   // Подпись плательщика по стандарту ПД-4
                   if (!compact)
                     pw.Padding(
@@ -2587,6 +2640,17 @@ class ReceiptPdfGenerator {
               ],
             ),
           ),
+
+          if (data.effectiveInfoQrs.isNotEmpty) ...[
+            pw.SizedBox(height: compact ? 2.0 : (fullPage ? 5 : 3.0)),
+            _infoQrStripPdf(
+              data,
+              qrSize: fullPage ? 50.0 : (compact ? 24.0 : 28.0),
+              fs: fullPage ? 7.0 : (compact ? 4.6 : 5.4),
+              showHeading: fullPage,
+            ),
+            pw.SizedBox(height: 2),
+          ],
 
           _dashedHorizontal(dashWidth),
           pw.SizedBox(height: 2),
@@ -2875,34 +2939,71 @@ class ReceiptPdfGenerator {
   }
 
   static pw.Widget _qrSection(ReceiptDataModel data, double size, double fs) {
-    if (data.totalDebt >= 0.005 &&
-        data.qrBytesBase64 != null &&
-        data.qrBytesBase64!.isNotEmpty) {
-      try {
-        final bytes = base64Decode(data.qrBytesBase64!);
-        return pw.Column(
-          mainAxisSize: pw.MainAxisSize.min,
-          children: [
-            pw.Container(
-              padding: const pw.EdgeInsets.all(2.5),
-              decoration: pw.BoxDecoration(
-                border: pw.Border.all(color: _border, width: 0.4),
-                borderRadius: pw.BorderRadius.circular(2),
+    if (data.totalDebt >= 0.005) {
+      Uint8List? qrBytes;
+      if (data.qrBytesBase64 != null && data.qrBytesBase64!.trim().isNotEmpty) {
+        try {
+          final decoded = base64Decode(data.qrBytesBase64!.trim());
+          if (decoded.isNotEmpty) qrBytes = decoded;
+        } catch (_) {}
+      }
+      if (qrBytes == null &&
+          data.qrString != null &&
+          data.qrString!.trim().isNotEmpty &&
+          !data.qrString!.startsWith('ST00011')) {
+        qrBytes = Uint8List.fromList(utf8.encode(data.qrString!.trim()));
+      }
+      if (qrBytes != null && qrBytes.isNotEmpty) {
+        try {
+          return pw.Column(
+            mainAxisSize: pw.MainAxisSize.min,
+            children: [
+              pw.Container(
+                padding: const pw.EdgeInsets.all(2.5),
+                decoration: pw.BoxDecoration(
+                  border: pw.Border.all(color: _border, width: 0.4),
+                  borderRadius: pw.BorderRadius.circular(2),
+                ),
+                child: pdfQrCode(qrBytes, size: size),
               ),
-              child: pdfQrCode(bytes, size: size),
-            ),
-            pw.SizedBox(height: 2.5),
-            pw.Text(
-              '${data.totalPaid >= 0.005 ? 'Остаток' : 'К оплате'}: ${formatRub(data.totalDebt)}',
-              style: pw.TextStyle(
-                fontSize: fs,
-                fontWeight: pw.FontWeight.bold,
-                color: _ink,
+              pw.SizedBox(height: 2.5),
+              pw.Text(
+                '${data.totalPaid >= 0.005 ? 'Остаток' : 'К оплате'}: ${formatRub(data.totalDebt)}',
+                style: pw.TextStyle(
+                  fontSize: fs,
+                  fontWeight: pw.FontWeight.bold,
+                  color: _ink,
+                ),
               ),
-            ),
-          ],
-        );
-      } catch (_) {}
+            ],
+          );
+        } catch (_) {}
+      } else if (data.qrString != null && data.qrString!.trim().isNotEmpty) {
+        try {
+          return pw.Column(
+            mainAxisSize: pw.MainAxisSize.min,
+            children: [
+              pw.Container(
+                padding: const pw.EdgeInsets.all(2.5),
+                decoration: pw.BoxDecoration(
+                  border: pw.Border.all(color: _border, width: 0.4),
+                  borderRadius: pw.BorderRadius.circular(2),
+                ),
+                child: pdfUrlQrCode(data.qrString!.trim(), size: size),
+              ),
+              pw.SizedBox(height: 2.5),
+              pw.Text(
+                '${data.totalPaid >= 0.005 ? 'Остаток' : 'К оплате'}: ${formatRub(data.totalDebt)}',
+                style: pw.TextStyle(
+                  fontSize: fs,
+                  fontWeight: pw.FontWeight.bold,
+                  color: _ink,
+                ),
+              ),
+            ],
+          );
+        } catch (_) {}
+      }
     }
     final note = data.totalDebt < 0.005
         ? (data.totalPaid >= 0.005 ? 'ОПЛАЧЕНО\nДолга нет' : 'ЗАДОЛЖЕННОСТИ\nНЕТ')
@@ -2917,6 +3018,92 @@ class ReceiptPdfGenerator {
         note,
         textAlign: pw.TextAlign.center,
         style: pw.TextStyle(fontSize: fs, color: _muted),
+      ),
+    );
+  }
+
+  /// Полоса из до 3 информационных QR-кодов (Кабинет жильца, Канал УК, Реквизиты УК).
+  /// Отображается ВСЕГДА — независимо от наличия задолженности.
+  static pw.Widget _infoQrStripPdf(
+    ReceiptDataModel data, {
+    required double qrSize,
+    required double fs,
+    bool thermal = false,
+    bool showHeading = false,
+  }) {
+    final items = data.effectiveInfoQrs
+        .where((e) => e.url.trim().isNotEmpty)
+        .take(3)
+        .toList();
+    if (items.isEmpty) return pw.SizedBox.shrink();
+
+    final compactQr = qrSize <= 42.0;
+    final labelFs = fs.clamp(4.4, 8.0);
+
+    return pw.Container(
+      padding: pw.EdgeInsets.symmetric(
+        horizontal: thermal ? 1.5 : 3.0,
+        vertical: thermal ? 2.5 : 2.0,
+      ),
+      decoration: const pw.BoxDecoration(
+        border: pw.Border(
+          top: pw.BorderSide(color: _hairline, width: 0.5),
+        ),
+      ),
+      child: pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+        mainAxisSize: pw.MainAxisSize.min,
+        children: [
+          if (showHeading) ...[
+            pw.Text(
+              'Полезные сервисы (отсканируйте камерой телефона):',
+              textAlign: pw.TextAlign.center,
+              style: pw.TextStyle(
+                fontSize: labelFs + 0.3,
+                fontWeight: pw.FontWeight.bold,
+                color: _muted,
+              ),
+            ),
+            pw.SizedBox(height: 3),
+          ],
+          pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              for (final item in items)
+                pw.Expanded(
+                  child: pw.Column(
+                    mainAxisSize: pw.MainAxisSize.min,
+                    crossAxisAlignment: pw.CrossAxisAlignment.center,
+                    children: [
+                      pw.Container(
+                        padding: const pw.EdgeInsets.all(1.0),
+                        decoration: pw.BoxDecoration(
+                          border: pw.Border.all(color: _hairline, width: 0.4),
+                          borderRadius: pw.BorderRadius.circular(1.5),
+                        ),
+                        child: pdfUrlQrCode(
+                          item.url,
+                          size: qrSize,
+                          compact: compactQr,
+                        ),
+                      ),
+                      pw.SizedBox(height: 1.5),
+                      pw.Text(
+                        item.title,
+                        textAlign: pw.TextAlign.center,
+                        maxLines: 2,
+                        style: pw.TextStyle(
+                          fontSize: labelFs,
+                          fontWeight: pw.FontWeight.bold,
+                          color: _ink,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }

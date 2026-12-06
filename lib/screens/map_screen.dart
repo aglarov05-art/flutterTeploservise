@@ -32,6 +32,7 @@ import '../utils/app_theme.dart';
 import '../providers/map_tile_provider.dart';
 import '../services/chat_read_service.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/map_trackpad_zoom_wrapper.dart';
 import '../widgets/boiler_house_form_dialog.dart';
 import '../widgets/house_form_dialog.dart';
 import '../widgets/house_detail/house_detail_sheet.dart';
@@ -163,8 +164,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   /// Контроллер плавного приближения. Храним, чтобы прервать предыдущую
-  /// анимацию, если пользователь сразу зажал другой объект.
+  /// анимацию, если пользователь сразу зажал другой объект или начал зум жестом.
   AnimationController? _zoomAnimation;
+
+  void _stopZoomAnimation() {
+    _zoomAnimation?.stop();
+    _zoomAnimation?.dispose();
+    _zoomAnimation = null;
+  }
 
   /// Плавно приближает камеру к точке в стиле Apple Maps.
   void _animateCameraTo(
@@ -172,9 +179,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     double targetZoom, {
     Duration duration = const Duration(milliseconds: 620),
   }) {
-    _zoomAnimation?.stop();
-    _zoomAnimation?.dispose();
-    _zoomAnimation = null;
+    _stopZoomAnimation();
 
     final camera = _mapController.camera;
     final startCenter = camera.center;
@@ -727,20 +732,26 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 _cachedLocColorStatuses = Map.of(mapData.locationColorStatuses);
               }
               return RepaintBoundary(
-                child: FlutterMap(
-                  key: const ValueKey('main_map'),
+                child: MapTrackpadZoomWrapper(
                   mapController: _mapController,
-                  options: MapOptions(
-                    initialCenter: const LatLng(42.9849, 47.5047),
-                    initialZoom: 13,
-                    maxZoom: 20,
-                    // Разрешаем свободное вращение, панорамирование и зум карты
-                    interactionOptions: const InteractionOptions(
-                      flags: InteractiveFlag.all,
+                  minZoom: 3,
+                  maxZoom: 20,
+                  onZoomStart: _stopZoomAnimation,
+                  child: FlutterMap(
+                    key: const ValueKey('main_map'),
+                    mapController: _mapController,
+                    options: MapOptions(
+                      initialCenter: const LatLng(42.9849, 47.5047),
+                      initialZoom: 13,
+                      minZoom: 3,
+                      maxZoom: 20,
+                      // Разрешаем свободное вращение, панорамирование и зум карты
+                      interactionOptions: const InteractionOptions(
+                        flags: InteractiveFlag.all,
+                      ),
+                      onTap: (_, _) => _onMapTap(),
+                      onLongPress: _onMapLongPress,
                     ),
-                    onTap: (_, _) => _onMapTap(),
-                    onLongPress: _onMapLongPress,
-                  ),
                   children: [
                     TileLayer(
                       // НЕ используем ValueKey(urlTemplate) — при смене темы
@@ -756,6 +767,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       keepBuffer: 4,
                       panBuffer: 2,
                       maxZoom: 20,
+                      maxNativeZoom: tileConfig.maxNativeZoom,
                       evictErrorTileStrategy: EvictErrorTileStrategy.dispose,
                       tileDisplay: const TileDisplay.instantaneous(),
                       tileBuilder: tileConfig.needsDarkFilter
@@ -795,15 +807,16 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       ),
                     // Изолированный слой сотрудников: обновления GPS/presence
                     // не перестраивают карту, тайлы и шторку.
-                    Consumer(
-                      builder: (ctx, ref, _) {
-                        final usersState = ref.watch(usersWithPresenceProvider);
-                        final markers = _buildUserMarkers(usersState);
-                        if (markers.isEmpty) return const SizedBox.shrink();
-                        return MarkerLayer(markers: markers, rotate: true);
-                      },
-                    ),
-                  ],
+                      Consumer(
+                        builder: (ctx, ref, _) {
+                          final usersState = ref.watch(usersWithPresenceProvider);
+                          final markers = _buildUserMarkers(usersState);
+                          if (markers.isEmpty) return const SizedBox.shrink();
+                          return MarkerLayer(markers: markers, rotate: true);
+                        },
+                      ),
+                    ],
+                  ),
                 ),
               );
             }),
@@ -4329,7 +4342,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
     final urls = <String>[];
     for (final targetZoom in [currentZoom + 1, currentZoom - 1]) {
-      if (targetZoom < 3 || targetZoom > 20) continue;
+      if (targetZoom < 3 || targetZoom > tileConfig.maxNativeZoom) continue;
 
       final minX = _lngToTileX(bounds.west, targetZoom);
       final maxX = _lngToTileX(bounds.east, targetZoom);

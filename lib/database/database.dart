@@ -448,6 +448,12 @@ class SavedLocations extends Table {
   TextColumn get gisHostelType => text().nullable()();
   TextColumn get gisStatus => text().nullable()();
 
+  // Снятые с баланса дома
+  BoolColumn get isOffBalance => boolean().withDefault(const Constant(false))();
+  TextColumn get offBalanceReason => text().nullable()();
+  BoolColumn get offBalanceManual => boolean().withDefault(const Constant(false))();
+  TextColumn get offBalanceSince => text().nullable()();
+
   // Relationships
   IntColumn get boilerHouseId => integer().nullable().references(BoilerHouses, #backendId)();
   TextColumn get managementCompanyRefId => text().nullable().references(ManagementCompanies, #id)();
@@ -625,7 +631,8 @@ class AppDatabase extends _$AppDatabase {
   // очереди кассовых операций.
   // 22: RESILIENT CHAT: client_message_id и поля вложений в incident_comments.
   // 23: REALTIME: уникальный индекс saved_locations_backend_id для атомарного upsert без DELETE+INSERT.
-  int get schemaVersion => 23;
+  // 24: OFF-BALANCE: поля is_off_balance, off_balance_reason, off_balance_manual, off_balance_since в saved_locations.
+  int get schemaVersion => 24;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(

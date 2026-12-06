@@ -399,91 +399,152 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
     Color orange,
     Color red,
   ) {
-    return Column(
-      children: [
-        for (final s in rows)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: InkWell(
-              key: Key('cashier_service_row_${s.key}'),
-              onTap: widget.onServiceTap == null ? null : () => widget.onServiceTap!(s),
-              borderRadius: BorderRadius.circular(14),
-              child: Container(
-                padding: const EdgeInsets.all(11),
-                decoration: BoxDecoration(
-                  color: widget.selectedServiceKey == s.key
-                      ? accent.withAlpha(22)
-                      : AppTheme.subtleFill(context),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: widget.selectedServiceKey == s.key
-                        ? accent.withAlpha(120)
-                        : AppTheme.glassBorder(context),
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Row(
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  s.label,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
-                                ),
-                              ),
-                              if (s.isExtra) ...[
-                                const SizedBox(width: 6),
-                                _extraChip(),
-                              ],
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          s.isOverpaid
-                              ? 'Переплата ${formatRub(s.debtEnd.abs())}'
-                              : formatRub(s.debtEnd),
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w800,
-                            color: s.hasDebt
-                                ? red
-                                : (s.isOverpaid ? AppTheme.systemMint : green),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 12,
-                      runSpacing: 4,
-                      children: [
-                        _mobileMetric(cs, 'Нач.', formatRub(s.debtStart)),
-                        _mobileMetric(cs, 'Начис.', formatRub(s.charged)),
-                        if (s.recalc.abs() >= 0.005)
-                          _mobileMetric(cs, 'Перер.', formatRub(s.recalc, showSign: true)),
-                        if (s.paid >= 0.005)
-                          _mobileMetric(cs, 'Опл.', formatRub(s.paid), color: green),
-                      ],
-                    ),
-                    if (s.gisStatus != null && s.gisStatus!.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        'ГИС: ${s.gisStatus}',
-                        style: TextStyle(fontSize: 11, color: orange),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+    if (widget.isolateScroll && widget.maxRowsHeight != null) {
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: widget.maxRowsHeight!),
+        child: IsolatedScrollArea(
+          key: const Key('cashier_services_scroll_area'),
+          controller: _rowsScrollCtrl,
+          isolate: true,
+          showScrollbar: true,
+          showFocusOutline: true,
+          borderRadius: BorderRadius.circular(12),
+          builder: (ctx, ctrl, physics) => ListView.builder(
+            key: const Key('cashier_services_list_view'),
+            controller: ctrl,
+            primary: false,
+            shrinkWrap: true,
+            physics: physics,
+            padding: const EdgeInsets.only(right: 8),
+            itemCount: rows.length,
+            itemBuilder: (c, i) => _mobileCard(
+              c,
+              rows[i],
+              cs,
+              accent,
+              green,
+              orange,
+              red,
+              isLast: i == rows.length - 1,
             ),
           ),
+        ),
+      );
+    }
+
+    return Column(
+      children: [
+        for (int i = 0; i < rows.length; i++)
+          _mobileCard(
+            context,
+            rows[i],
+            cs,
+            accent,
+            green,
+            orange,
+            red,
+            isLast: i == rows.length - 1,
+          ),
       ],
+    );
+  }
+
+  Widget _mobileCard(
+    BuildContext context,
+    CashierServiceRow s,
+    ColorScheme cs,
+    Color accent,
+    Color green,
+    Color orange,
+    Color red, {
+    required bool isLast,
+  }) {
+    final compact = widget.compact;
+    return Padding(
+      padding: EdgeInsets.only(bottom: isLast ? 0 : (compact ? 6 : 8)),
+      child: InkWell(
+        key: Key('cashier_service_row_${s.key}'),
+        onTap: widget.onServiceTap == null ? null : () => widget.onServiceTap!(s),
+        borderRadius: BorderRadius.circular(compact ? 12 : 14),
+        child: Container(
+          padding: compact
+              ? const EdgeInsets.symmetric(horizontal: 10, vertical: 7)
+              : const EdgeInsets.all(11),
+          decoration: BoxDecoration(
+            color: widget.selectedServiceKey == s.key
+                ? accent.withAlpha(22)
+                : AppTheme.subtleFill(context),
+            borderRadius: BorderRadius.circular(compact ? 12 : 14),
+            border: Border.all(
+              color: widget.selectedServiceKey == s.key
+                  ? accent.withAlpha(120)
+                  : AppTheme.glassBorder(context),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            s.label,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: compact ? 13 : 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        if (s.isExtra) ...[
+                          const SizedBox(width: 6),
+                          _extraChip(),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    s.isOverpaid
+                        ? 'Переплата ${formatRub(s.debtEnd.abs())}'
+                        : formatRub(s.debtEnd),
+                    style: TextStyle(
+                      fontSize: compact ? 13 : 13.5,
+                      fontWeight: FontWeight.w800,
+                      color: s.hasDebt
+                          ? red
+                          : (s.isOverpaid ? AppTheme.systemMint : green),
+                    ),
+                  ),
+                ],
+              ),
+              SizedBox(height: compact ? 3 : 6),
+              Wrap(
+                spacing: 12,
+                runSpacing: compact ? 2 : 4,
+                children: [
+                  _mobileMetric(cs, 'Нач.', formatRub(s.debtStart)),
+                  _mobileMetric(cs, 'Начис.', formatRub(s.charged)),
+                  if (s.recalc.abs() >= 0.005)
+                    _mobileMetric(cs, 'Перер.', formatRub(s.recalc, showSign: true)),
+                  if (s.paid >= 0.005)
+                    _mobileMetric(cs, 'Опл.', formatRub(s.paid), color: green),
+                ],
+              ),
+              if (s.gisStatus != null && s.gisStatus!.isNotEmpty) ...[
+                SizedBox(height: compact ? 2 : 4),
+                Text(
+                  'ГИС: ${s.gisStatus}',
+                  style: TextStyle(fontSize: 11, color: orange),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 

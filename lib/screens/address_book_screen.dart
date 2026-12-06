@@ -3,8 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:dio/dio.dart';
 import '../models/location_models.dart';
+import '../models/permission_key.dart';
 import '../services/base_api_service.dart';
 import '../services/location_service.dart';
+import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/gis_dictionaries.dart';
 import '../widgets/bulk_fields_sheet.dart';
@@ -42,6 +44,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   final TextEditingController _searchController = TextEditingController();
 
   bool _matchesLocationSearch(SavedLocationResponse loc) {
+    if (loc.isOffBalance == true) return false;
     final q = _searchQuery.trim().toLowerCase();
     if (q.isEmpty) return true;
     final hay =
@@ -692,8 +695,85 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     );
   }
 
+  Future<void> _moveToOffBalance(SavedLocationResponse loc) async {
+    final reasonCtrl = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Снять дом с баланса?'),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Дом «${loc.name}» будет перенесён в «Снятые с баланса» и исключён из главного экрана, ПД, ЛС, отчётов и ГИС ЖКХ.',
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: reasonCtrl,
+                maxLength: 60,
+                decoration: const InputDecoration(
+                  labelText: 'Причина (необязательно)',
+                  hintText: 'Например: дом снесён или передан в другую УК',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.orange(ctx)),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Снять с баланса'),
+          ),
+        ],
+      ),
+    );
+    final reason = reasonCtrl.text.trim();
+    reasonCtrl.dispose();
+    if (confirmed != true || !mounted) return;
+
+    try {
+      await ref.read(locationServiceProvider).setOffBalance(
+            loc.id,
+            isOffBalance: true,
+            reason: reason.isNotEmpty ? reason : null,
+          );
+      if (!mounted) return;
+      setState(() {
+        _locations.removeWhere((l) => l.id == loc.id);
+        _selectedIds.remove(loc.id);
+        if (_selectedIds.isEmpty) _selectionMode = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Дом «${loc.name}» снят с баланса и исключён из отчётов и ГИС ЖКХ'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Ошибка: $e'),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+    }
+  }
+
   Widget _buildLocationTile(SavedLocationResponse loc, ThemeData theme) {
     final isSelected = _selectedIds.contains(loc.id);
+    final canUpdate = ref
+        .watch(permissionStateProvider)
+        .hasPermission(PermissionKey.savedLocationUpdate);
     final canDel = loc.canDelete ?? true;
     final accCount = loc.accountsCount ?? 0;
     final tarCount = loc.tariffsCount ?? 0;
@@ -741,6 +821,9 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
                     case 'edit':
                       _openEditDialog(loc);
                       break;
+                    case 'off_balance':
+                      _moveToOffBalance(loc);
+                      break;
                     case 'delete':
                       _deleteSingle(loc);
                       break;
@@ -754,6 +837,14 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
                 },
                 itemBuilder: (_) => [
                   const PopupMenuItem(value: 'edit', child: Text('Изменить')),
+                  if (canUpdate)
+                    PopupMenuItem(
+                      value: 'off_balance',
+                      child: Text(
+                        'Снять с баланса',
+                        style: TextStyle(color: AppTheme.orange(context)),
+                      ),
+                    ),
                   PopupMenuItem(value: 'delete', child: Text('Удалить', style: TextStyle(color: AppTheme.red(context)))),
                   const PopupMenuItem(value: 'select', child: Text('Выбрать')),
                 ],

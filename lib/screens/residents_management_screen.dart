@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/legal_case_models.dart';
 import '../models/permission_key.dart';
+import '../providers/resident_registration_providers.dart';
 import '../services/base_api_service.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
@@ -15,7 +16,12 @@ import '../widgets/resident_form_sheet.dart';
 
 /// Экран управления жильцами — список, создание, редактирование, блокировка
 class ResidentsManagementScreen extends ConsumerStatefulWidget {
-  const ResidentsManagementScreen({super.key});
+  final String initialStatusFilter;
+
+  const ResidentsManagementScreen({
+    super.key,
+    this.initialStatusFilter = 'all',
+  });
 
   @override
   ConsumerState<ResidentsManagementScreen> createState() =>
@@ -31,12 +37,14 @@ class _ResidentsManagementScreenState
   final _searchCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   Timer? _debounce;
-  String _statusFilter = 'all'; // all, ACTIVE, BLOCKED
+  late String _statusFilter; // all, PENDING, ACTIVE, BLOCKED, REJECTED
   bool _onlyCourtDecision = false;
+  final Set<int> _approvingIds = <int>{};
 
   @override
   void initState() {
     super.initState();
+    _statusFilter = widget.initialStatusFilter;
     _load();
     subscribeRealtime(
       {'resident', 'resident_profile', 'payment_promise', 'account', 'legal_case'},
@@ -119,6 +127,8 @@ class _ResidentsManagementScreenState
     final canDelete =
         !perms.isLoaded || perms.hasPermission(PermissionKey.residentDelete);
     final canReadLegal = perms.hasPermission(PermissionKey.legalCaseRead);
+    final pendingCount =
+        ref.watch(pendingResidentRegistrationsCountProvider).value ?? 0;
 
     return Scaffold(
       appBar: AppBar(
@@ -158,6 +168,60 @@ class _ResidentsManagementScreenState
                   onClear: _load,
                 ),
               ),
+              // Баннер новых заявок на регистрацию
+              if (pendingCount > 0 && _statusFilter != 'PENDING')
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: IosGlassCard(
+                    tintColor: AppTheme.orange(context),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    onTap: () {
+                      setState(() => _statusFilter = 'PENDING');
+                      _load();
+                    },
+                    child: Row(
+                      children: [
+                        IosSquircleIcon(
+                          icon: Icons.how_to_reg_rounded,
+                          color: AppTheme.orange(context),
+                          size: 34,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Новых заявок на регистрацию: $pendingCount',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                              Text(
+                                'Нажмите, чтобы подтвердить или отклонить доступ жильцов',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurface
+                                      .withAlpha(155),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          color: AppTheme.orange(context),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               // Фильтры
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -167,20 +231,56 @@ class _ResidentsManagementScreenState
                     Row(
                       children: [
                         Expanded(
-                          child: IosSegmentedControl<String>(
-                            segments: const {
-                              'all': 'Все',
-                              'ACTIVE': 'Активные',
-                              'BLOCKED': 'Блок.',
-                            },
-                            selected: _statusFilter,
-                            onChanged: (v) {
-                              setState(() => _statusFilter = v);
-                              _load();
-                            },
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                for (final entry in <(String, String)>[
+                                  ('all', 'Все'),
+                                  (
+                                    'PENDING',
+                                    pendingCount > 0
+                                        ? 'Заявки ($pendingCount)'
+                                        : 'Заявки'
+                                  ),
+                                  ('ACTIVE', 'Активные'),
+                                  ('BLOCKED', 'Блок.'),
+                                  ('REJECTED', 'Откл.'),
+                                ])
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: ChoiceChip(
+                                      key: ValueKey(
+                                          'residents_filter_${entry.$1}'),
+                                      label: Text(
+                                        entry.$2,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: _statusFilter == entry.$1
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                        ),
+                                      ),
+                                      selected: _statusFilter == entry.$1,
+                                      selectedColor: entry.$1 == 'PENDING'
+                                          ? AppTheme.orange(context)
+                                              .withAlpha(55)
+                                          : AppTheme.accent(context)
+                                              .withAlpha(45),
+                                      visualDensity: VisualDensity.compact,
+                                      onSelected: (_) {
+                                        if (_statusFilter == entry.$1) return;
+                                        setState(
+                                            () => _statusFilter = entry.$1);
+                                        _load();
+                                      },
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
                         IosStatusPill(
                           label: '${_residents.length} чел.',
                           color: AppTheme.accent(context),
@@ -276,6 +376,11 @@ class _ResidentsManagementScreenState
     final username = (r['username'] ?? '').toString();
     final isBlocked = r['is_blocked'] == true;
     final isActive = r['is_active'] == true;
+    final approvalStatus =
+        (r['approval_status'] ?? 'APPROVED').toString().toUpperCase();
+    final isPending = approvalStatus == 'PENDING';
+    final isRejected = approvalStatus == 'REJECTED';
+    final rejectionReason = (r['rejection_reason'] ?? '').toString().trim();
     final address = (r['address'] ?? '').toString();
     final apartment = (r['apartment'] ?? '').toString();
     final phone = (r['phone_number'] ?? '').toString();
@@ -311,24 +416,49 @@ class _ResidentsManagementScreenState
       if (email.isNotEmpty) email,
     ];
 
-    final statusColor = isBlocked
-        ? AppTheme.red(context)
-        : !isActive
-            ? cs.onSurface.withAlpha(110)
-            : AppTheme.green(context);
+    final statusColor = isPending
+        ? AppTheme.orange(context)
+        : isRejected || isBlocked
+            ? AppTheme.red(context)
+            : !isActive
+                ? cs.onSurface.withAlpha(110)
+                : AppTheme.green(context);
 
-    final hasMenuActions = canUpdate || canDelete || (canReadLegal && hasAnyAccountRef);
+    final statusLabel = isPending
+        ? 'На проверке'
+        : isRejected
+            ? 'Отклонена'
+            : isBlocked
+                ? 'Заблокирован'
+                : isActive
+                    ? 'Активен'
+                    : 'Неактивен';
+
+    final hasMenuActions =
+        canUpdate || canDelete || (canReadLegal && hasAnyAccountRef);
+
+    final residentId = (r['id'] as num?)?.toInt();
+    final isApproving = residentId != null && _approvingIds.contains(residentId);
+    final hasQrBoundAccount = isPending && account.trim().isNotEmpty;
 
     return IosGlassCard(
       margin: const EdgeInsets.symmetric(vertical: 4),
-      tintColor: isBlocked ? AppTheme.red(context) : null,
-      onTap: canUpdate ? () => _editResident(r) : null,
+      tintColor: isPending
+          ? AppTheme.orange(context)
+          : (isBlocked || isRejected ? AppTheme.red(context) : null),
+      onTap: canUpdate
+          ? () => isPending ? _approveResident(r) : _editResident(r)
+          : null,
       padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           IosSquircleIcon(
-            icon: isBlocked ? Icons.block_rounded : Icons.person_rounded,
+            icon: isPending
+                ? Icons.how_to_reg_rounded
+                : (isRejected || isBlocked
+                    ? Icons.block_rounded
+                    : Icons.person_rounded),
             color: statusColor,
             size: 38,
           ),
@@ -352,11 +482,7 @@ class _ResidentsManagementScreenState
                     ),
                     const SizedBox(width: 8),
                     IosStatusPill(
-                      label: isBlocked
-                          ? 'Заблокирован'
-                          : isActive
-                              ? 'Активен'
-                              : 'Неактивен',
+                      label: statusLabel,
                       color: statusColor,
                     ),
                   ],
@@ -479,6 +605,144 @@ class _ResidentsManagementScreenState
                     ],
                   ),
                 ],
+                if (hasQrBoundAccount) ...[
+                  const SizedBox(height: 5),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.green(context).withAlpha(22),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: AppTheme.green(context).withAlpha(90),
+                        width: 0.7,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.qr_code_2_rounded,
+                          size: 13.5,
+                          color: AppTheme.green(context),
+                        ),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            'Привязан по QR чека · Л/С $account',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: AppTheme.green(context),
+                              fontWeight: FontWeight.w700,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ] else if (isPending && (r['notes'] ?? '').toString().trim().isNotEmpty) ...[
+                  const SizedBox(height: 5),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.auto_awesome_rounded,
+                        size: 13.5,
+                        color: AppTheme.accent(context),
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          (r['notes'] ?? '').toString().trim(),
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: AppTheme.accent(context),
+                            fontWeight: FontWeight.w600,
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                if (isRejected && rejectionReason.isNotEmpty) ...[
+                  const SizedBox(height: 5),
+                  Text(
+                    'Причина отклонения: $rejectionReason',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: AppTheme.red(context),
+                      fontWeight: FontWeight.w500,
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+                if (canUpdate && (isPending || isRejected)) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      FilledButton.icon(
+                        key: ValueKey('approve_resident_${r['id']}'),
+                        onPressed: isApproving
+                            ? null
+                            : () => hasQrBoundAccount
+                                ? _quickApproveResident(r)
+                                : _approveResident(r),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppTheme.green(context),
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                        ),
+                        icon: isApproving
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.check_rounded, size: 16),
+                        label: Text(
+                          isRejected ? 'Одобрить' : 'Подтвердить',
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                      if (isPending)
+                        OutlinedButton.icon(
+                          key: ValueKey('reject_resident_${r['id']}'),
+                          onPressed: isApproving ? null : () => _rejectResident(r),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppTheme.red(context),
+                            side: BorderSide(
+                              color: AppTheme.red(context).withAlpha(150),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                          ),
+                          icon: const Icon(Icons.close_rounded, size: 16),
+                          label: const Text(
+                            'Отклонить',
+                            style: TextStyle(fontSize: 12.5),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
@@ -506,6 +770,32 @@ class _ResidentsManagementScreenState
                     ),
                   ),
                 if (canUpdate) ...[
+                  if (isPending || isRejected)
+                    PopupMenuItem(
+                      value: 'approve',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          Icons.check_circle_rounded,
+                          color: AppTheme.green(menuCtx),
+                        ),
+                        title: const Text('Подтвердить регистрацию'),
+                      ),
+                    ),
+                  if (isPending)
+                    PopupMenuItem(
+                      value: 'reject',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          Icons.cancel_rounded,
+                          color: AppTheme.red(menuCtx),
+                        ),
+                        title: const Text('Отклонить заявку'),
+                      ),
+                    ),
                   const PopupMenuItem(
                     value: 'edit',
                     child: ListTile(
@@ -578,6 +868,12 @@ class _ResidentsManagementScreenState
     final id = r['id'] as int;
     final name = (r['full_name'] ?? r['username'] ?? '').toString();
     switch (action) {
+      case 'approve':
+        _approveResident(r);
+        break;
+      case 'reject':
+        _rejectResident(r);
+        break;
       case 'legal_case':
         _openLegalCaseForResident(r);
         break;
@@ -815,6 +1111,284 @@ class _ResidentsManagementScreenState
           backgroundColor: AppTheme.green(context),
         ),
       );
+    }
+  }
+
+  /// Подтверждение QR-заявки в 1 клик (когда Л/С уже точно привязан по токену чека).
+  Future<void> _quickApproveResident(Map<String, dynamic> r) async {
+    final id = (r['id'] as num?)?.toInt();
+    if (id == null || _approvingIds.contains(id)) return;
+    final fullName = (r['full_name'] ?? r['username'] ?? '').toString();
+    final accNum = (r['account_number'] ?? '').toString().trim();
+
+    setState(() => _approvingIds.add(id));
+    try {
+      final dio = ref.read(dioProvider);
+      await dio.post('/residents/$id/approve');
+      ref.invalidate(pendingResidentRegistrationsCountProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              accNum.isNotEmpty
+                  ? 'Регистрация «$fullName» подтверждена (Л/С $accNum)'
+                  : 'Регистрация «$fullName» подтверждена',
+            ),
+            backgroundColor: AppTheme.green(context),
+          ),
+        );
+      }
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(formatRegisterError(e)),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _approvingIds.remove(id));
+      }
+    }
+  }
+
+  Future<void> _approveResident(Map<String, dynamic> r) async {
+    final id = r['id'] as int;
+    final fullName = (r['full_name'] ?? r['username'] ?? '').toString();
+    final email = (r['email'] ?? '').toString();
+    final phone = (r['phone_number'] ?? '').toString();
+    final notesText = (r['notes'] ?? '').toString().trim();
+    final suggestedAccMatch =
+        RegExp(r'Л/С\s+([^\s,;()]+)').firstMatch(notesText);
+    final suggestedAcc = suggestedAccMatch?.group(1)?.trim() ?? '';
+    final accCtrl =
+        TextEditingController(text: (r['account_number'] ?? '').toString());
+    final addrCtrl =
+        TextEditingController(text: (r['address'] ?? '').toString());
+    final aptCtrl =
+        TextEditingController(text: (r['apartment'] ?? '').toString());
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.how_to_reg_rounded, color: Colors.green),
+            SizedBox(width: 8),
+            Expanded(child: Text('Подтвердить регистрацию')),
+          ],
+        ),
+        content: SizedBox(
+          width: 420,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  fullName,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 15,
+                  ),
+                ),
+                if (email.isNotEmpty || phone.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    [if (email.isNotEmpty) email, if (phone.isNotEmpty) phone]
+                        .join(' · '),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                if (suggestedAcc.isNotEmpty && accCtrl.text.trim().isEmpty) ...[
+                  const SizedBox(height: 10),
+                  ActionChip(
+                    avatar: Icon(
+                      Icons.auto_awesome_rounded,
+                      size: 16,
+                      color: AppTheme.accent(ctx),
+                    ),
+                    label: Text('Подставить найденный Л/С $suggestedAcc'),
+                    onPressed: () {
+                      accCtrl.text = suggestedAcc;
+                    },
+                  ),
+                ],
+                const SizedBox(height: 14),
+                TextField(
+                  controller: accCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Лицевой счёт (можно указать или уточнить)',
+                    hintText: 'Например: 100234',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: addrCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Адрес дома',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: aptCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Квартира',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: AppTheme.green(ctx),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            icon: const Icon(Icons.check_rounded, size: 18),
+            label: const Text('Подтвердить доступ'),
+          ),
+        ],
+      ),
+    );
+
+    final accVal = accCtrl.text.trim();
+    final addrVal = addrCtrl.text.trim();
+    final aptVal = aptCtrl.text.trim();
+    accCtrl.dispose();
+    addrCtrl.dispose();
+    aptCtrl.dispose();
+
+    if (confirmed != true || !mounted) return;
+    try {
+      final dio = ref.read(dioProvider);
+      await dio.post(
+        '/residents/$id/approve',
+        data: {
+          if (accVal.isNotEmpty) 'account_number': accVal,
+          if (addrVal.isNotEmpty) 'address': addrVal,
+          if (aptVal.isNotEmpty) 'apartment': aptVal,
+        },
+      );
+      ref.invalidate(pendingResidentRegistrationsCountProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Регистрация «$fullName» подтверждена'),
+            backgroundColor: AppTheme.green(context),
+          ),
+        );
+      }
+      _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(formatRegisterError(e)),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _rejectResident(Map<String, dynamic> r) async {
+    final id = r['id'] as int;
+    final fullName = (r['full_name'] ?? r['username'] ?? '').toString();
+    final reasonCtrl = TextEditingController();
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(Icons.cancel_rounded, color: AppTheme.red(ctx)),
+            const SizedBox(width: 8),
+            const Expanded(child: Text('Отклонить заявку')),
+          ],
+        ),
+        content: SizedBox(
+          width: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Отклонить заявку жильца «$fullName»?'),
+              const SizedBox(height: 12),
+              TextField(
+                controller: reasonCtrl,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Причина отклонения (необязательно)',
+                  hintText: 'Например: неверный номер квартиры или лицевой счёт',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: AppTheme.red(ctx),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Отклонить'),
+          ),
+        ],
+      ),
+    );
+
+    final reason = reasonCtrl.text.trim();
+    reasonCtrl.dispose();
+
+    if (confirmed != true || !mounted) return;
+    try {
+      final dio = ref.read(dioProvider);
+      await dio.post(
+        '/residents/$id/reject',
+        data: {if (reason.isNotEmpty) 'reason': reason},
+      );
+      ref.invalidate(pendingResidentRegistrationsCountProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Заявка «$fullName» отклонена'),
+            backgroundColor: AppTheme.orange(context),
+          ),
+        );
+      }
+      _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(formatRegisterError(e)),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
     }
   }
 

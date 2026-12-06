@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/incident_models.dart';
+import '../models/permission_key.dart';
 import '../providers/incident_providers.dart';
+import '../providers/resident_registration_providers.dart';
 import '../services/chat_read_service.dart';
+import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 import 'incident_list_screen.dart';
@@ -47,7 +50,13 @@ class _MainTabsScreenState extends ConsumerState<MainTabsScreen> {
     final hasUnread = activeIds != null
         ? unreadCounts.entries.any((e) => e.value > 0 && activeIds.contains(e.key))
         : unreadCounts.values.any((c) => c > 0);
+    final perms = ref.watch(permissionStateProvider);
+    final canResidentRead = perms.hasPermission(PermissionKey.residentRead);
+    final pendingRegistrations = canResidentRead
+        ? (ref.watch(pendingResidentRegistrationsCountProvider).value ?? 0)
+        : 0;
     final accent = AppTheme.accent(context);
+    final red = AppTheme.red(context);
 
     return Scaffold(
       body: IndexedStack(
@@ -85,9 +94,19 @@ class _MainTabsScreenState extends ConsumerState<MainTabsScreen> {
               ),
               label: 'Журнал',
             ),
-            const NavigationDestination(
-              icon: Icon(Icons.settings_outlined),
-              selectedIcon: Icon(Icons.settings_rounded),
+            NavigationDestination(
+              icon: Badge(
+                isLabelVisible: pendingRegistrations > 0,
+                backgroundColor: red,
+                label: Text('$pendingRegistrations'),
+                child: const Icon(Icons.settings_outlined),
+              ),
+              selectedIcon: Badge(
+                isLabelVisible: pendingRegistrations > 0,
+                backgroundColor: red,
+                label: Text('$pendingRegistrations'),
+                child: const Icon(Icons.settings_rounded),
+              ),
               label: 'Настройки',
             ),
           ],

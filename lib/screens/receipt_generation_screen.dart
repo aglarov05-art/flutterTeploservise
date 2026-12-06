@@ -8,6 +8,7 @@ import 'package:pdf/pdf.dart';
 import 'package:printing/printing.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../models/cashier_detail_models.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
 import '../services/print_service.dart';
@@ -19,6 +20,55 @@ import '../widgets/ios_ui.dart';
 import '../widgets/print_preview_pane.dart';
 import '../widgets/printer_selector_bar.dart';
 import '../widgets/review_common_widgets.dart';
+
+/// Возвращает список информационных QR-кодов для конкретного Л/С в пакетном предпросмотре.
+///
+/// Если сервер уже положил персональные `info_qrs`/`info_qr_codes` внутрь `item`,
+/// использует их (в них QR 1 уже содержит персональную ссылку `/jkh/?r={token}`).
+/// Иначе подставляет персональный `jkh_portal_url` / `account_qr_invite_token`
+/// поверх общего списка `batchFallback`.
+List<Map<String, dynamic>> resolveBatchReceiptItemInfoQrs(
+  Map<String, dynamic> item,
+  List<Map<String, dynamic>> batchFallback,
+) {
+  final rawItemQrs = item['info_qrs'] ?? item['info_qr_codes'];
+  if (rawItemQrs is List && rawItemQrs.isNotEmpty) {
+    final parsed = rawItemQrs
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .where((e) => (e['url'] ?? '').toString().trim().isNotEmpty)
+        .toList();
+    if (parsed.isNotEmpty) return parsed;
+  }
+
+  final itemJkhUrl = (item['jkh_portal_url'] ?? '').toString().trim();
+  final itemToken = (item['account_qr_invite_token'] ?? '').toString().trim();
+  final personalJkhUrl = itemJkhUrl.contains('?r=')
+      ? itemJkhUrl
+      : (itemToken.isNotEmpty
+          ? ReceiptDataModel.buildJkhPortalUrl(itemToken)
+          : itemJkhUrl);
+
+  if (batchFallback.isEmpty) {
+    if (personalJkhUrl.isEmpty) return const [];
+    return [
+      {
+        'key': 'jkh_portal',
+        'title': 'Кабинет жильца',
+        'label': 'Кабинет жильца',
+        'url': personalJkhUrl,
+      },
+    ];
+  }
+
+  return batchFallback.map((qr) {
+    final copy = Map<String, dynamic>.from(qr);
+    if (copy['key'] == 'jkh_portal' && personalJkhUrl.isNotEmpty) {
+      copy['url'] = personalJkhUrl;
+    }
+    return copy;
+  }).toList();
+}
 
 /// Экран «Настройки → Биллинг и начисления → Квитанции».
 ///
@@ -69,6 +119,7 @@ class _ReceiptGenerationScreenState
   bool _batchLoading = false;
   String? _batchError;
   List<Map<String, dynamic>> _batchItems = const [];
+  List<Map<String, dynamic>> _batchInfoQrs = const [];
   bool _qrReady = true;
   String? _qrError;
   int _previewPage = 1;
@@ -281,10 +332,17 @@ class _ReceiptGenerationScreenState
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
+      final infoQrs = (((data['info_qrs'] ?? data['info_qr_codes']) as List?) ??
+              const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .where((e) => (e['url'] ?? '').toString().trim().isNotEmpty)
+          .toList();
       final totalPages =
           items.isEmpty ? 1 : (items.length / _effectivePerPage).ceil();
       setState(() {
         _batchItems = items;
+        _batchInfoQrs = infoQrs;
         _qrReady = data['qr_ready'] != false && data['qr_valid'] != false;
         _qrError = data['qr_error']?.toString();
         _previewPage = 1;
@@ -1144,6 +1202,7 @@ class _ReceiptGenerationScreenState
     final pen = (item['penalties_total'] as num?)?.toDouble() ?? 0.0;
     final qrStr = item['qr_string']?.toString();
     final svcs = ((item['services'] as List?) ?? const []).whereType<Map>().toList();
+    final itemInfoQrs = resolveBatchReceiptItemInfoQrs(item, _batchInfoQrs);
 
     return Container(
       margin: const EdgeInsets.all(2.5),
@@ -1152,138 +1211,197 @@ class _ReceiptGenerationScreenState
         border: Border.all(color: Colors.grey.shade400, width: 0.6),
         borderRadius: BorderRadius.circular(2.5),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(
-            child: Column(
+            child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '${item['period_label'] ?? ''} · Л/С ${item['account_number'] ?? '—'}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: fs + 0.6, fontWeight: FontWeight.w800),
-                ),
-                Text(
-                  '${item['fio'] ?? '—'}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: fs, fontWeight: FontWeight.w600),
-                ),
-                Text(
-                  '${item['address'] ?? ''}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: fs - 0.5, color: Colors.black54),
-                ),
-                const SizedBox(height: 2),
-                if (_selectedTemplate == 'bank') ...[
-                  Text(
-                    'Получатель: ${_selectedOrg?['org_name'] ?? 'УК'}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: fs - 0.4, fontWeight: FontWeight.w700),
-                  ),
-                  Text(
-                    'ИНН ${_selectedOrg?['inn'] ?? '—'} · БИК ${_selectedOrg?['bik'] ?? '—'}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: fs - 0.7, color: Colors.black87),
-                  ),
-                  Text(
-                    'Подпись плательщика __________',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: fs - 0.8, color: Colors.black54),
-                  ),
-                ] else if (_selectedTemplate == 'epd43') ...[
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
-                    color: const Color(0xFFEEF4FB),
-                    child: Text(
-                      'ЕПД · Минстрой РФ № 43/пр (разделы 1–2)',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: fs - 0.6,
-                        fontWeight: FontWeight.w700,
-                        color: const Color(0xFF1D4ED8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: ClipRect(
+                          child: SingleChildScrollView(
+                            physics: const NeverScrollableScrollPhysics(),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '${item['period_label'] ?? ''} · Л/С ${item['account_number'] ?? '—'}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: fs + 0.6, fontWeight: FontWeight.w800),
+                                ),
+                                Text(
+                                  '${item['fio'] ?? '—'}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: fs, fontWeight: FontWeight.w600),
+                                ),
+                                Text(
+                                  '${item['address'] ?? ''}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: fs - 0.5, color: Colors.black54),
+                                ),
+                                const SizedBox(height: 2),
+                                if (_selectedTemplate == 'bank') ...[
+                                  Text(
+                                    'Получатель: ${_selectedOrg?['org_name'] ?? 'УК'}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: fs - 0.4, fontWeight: FontWeight.w700),
+                                  ),
+                                  Text(
+                                    'ИНН ${_selectedOrg?['inn'] ?? '—'} · БИК ${_selectedOrg?['bik'] ?? '—'}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: fs - 0.7, color: Colors.black87),
+                                  ),
+                                  Text(
+                                    'Подпись плательщика __________',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: fs - 0.8, color: Colors.black54),
+                                  ),
+                                ] else if (_selectedTemplate == 'epd43') ...[
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                                    color: const Color(0xFFEEF4FB),
+                                    child: Text(
+                                      'ЕПД · Минстрой РФ № 43/пр (разделы 1–2)',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: fs - 0.6,
+                                        fontWeight: FontWeight.w700,
+                                        color: const Color(0xFF1D4ED8),
+                                      ),
+                                    ),
+                                  ),
+                                  for (final s in svcs.take(micro ? 2 : (compact ? 4 : 7)))
+                                    Text(
+                                      '${s['label']}: ${formatMoneyNumber((s['debt_end'] as num?) ?? 0)}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: fs - 0.6),
+                                    ),
+                                ] else if (_selectedTemplate == 'compact') ...[
+                                  Text(
+                                    'Сводка сальдо (без таблицы услуг)',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: fs - 0.6, color: Colors.black54),
+                                  ),
+                                ] else ...[
+                                  for (final s in svcs.take(micro ? 3 : (compact ? 5 : 8)))
+                                    Text(
+                                      '${s['label']}: ${formatMoneyNumber((s['debt_end'] as num?) ?? 0)}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: fs - 0.6),
+                                    ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                  for (final s in svcs.take(micro ? 2 : (compact ? 4 : 7)))
-                    Text(
-                      '${s['label']}: ${formatMoneyNumber((s['debt_end'] as num?) ?? 0)}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: fs - 0.6),
-                    ),
-                ] else if (_selectedTemplate == 'compact') ...[
-                  Text(
-                    'Сводка сальдо (без таблицы услуг)',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: fs - 0.6, color: Colors.black54),
-                  ),
-                ] else ...[
-                  for (final s in svcs.take(micro ? 3 : (compact ? 5 : 8)))
-                    Text(
-                      '${s['label']}: ${formatMoneyNumber((s['debt_end'] as num?) ?? 0)}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: fs - 0.6),
-                    ),
-                ],
-                const Spacer(),
-                Text(
-                  overpay >= 0.005
-                      ? (() {
-                          final ppd = item['payment_period_display'];
-                          if (ppd is Map) {
-                            final hdr = (ppd['header'] ?? '').toString().trim();
-                            final ovt = (ppd['overpayment_text'] ?? '').toString().trim();
-                            if (hdr.isNotEmpty && ovt.isNotEmpty) return '$hdr · $ovt';
-                            if (hdr.isNotEmpty) return hdr;
-                            if (ovt.isNotEmpty) return ovt;
-                          }
-                          final adv = item['advance_breakdown'];
-                          if (adv is Map && (adv['remainder_text'] ?? '').toString().isNotEmpty) {
-                            return adv['remainder_text'].toString();
-                          }
-                          if (adv is Map && (adv['months_label'] ?? '').toString().isNotEmpty) {
-                            return 'Переплата (${adv['months_label']}): ${formatRub(overpay)}';
-                          }
-                          return 'Переплата: ${formatRub(overpay)}';
-                        })()
-                      : (debt >= 0.005
-                          ? 'К ОПЛАТЕ: ${formatRub(debt)}'
-                          : 'ЗАДОЛЖЕННОСТИ НЕТ'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: fs + 0.8,
-                    fontWeight: FontWeight.w800,
-                    color: debt >= 0.005 ? Colors.red.shade800 : Colors.green.shade800,
+                      Text(
+                        overpay >= 0.005
+                            ? (() {
+                                final ppd = item['payment_period_display'];
+                                if (ppd is Map) {
+                                  final hdr = (ppd['header'] ?? '').toString().trim();
+                                  final ovt = (ppd['overpayment_text'] ?? '').toString().trim();
+                                  if (hdr.isNotEmpty && ovt.isNotEmpty) return '$hdr · $ovt';
+                                  if (hdr.isNotEmpty) return hdr;
+                                  if (ovt.isNotEmpty) return ovt;
+                                }
+                                final adv = item['advance_breakdown'];
+                                if (adv is Map && (adv['remainder_text'] ?? '').toString().isNotEmpty) {
+                                  return adv['remainder_text'].toString();
+                                }
+                                if (adv is Map && (adv['months_label'] ?? '').toString().isNotEmpty) {
+                                  return 'Переплата (${adv['months_label']}): ${formatRub(overpay)}';
+                                }
+                                return 'Переплата: ${formatRub(overpay)}';
+                              })()
+                            : (debt >= 0.005
+                                ? 'К ОПЛАТЕ: ${formatRub(debt)}'
+                                : 'ЗАДОЛЖЕННОСТИ НЕТ'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: fs + 0.8,
+                          fontWeight: FontWeight.w800,
+                          color: debt >= 0.005 ? Colors.red.shade800 : Colors.green.shade800,
+                        ),
+                      ),
+                      if (pen >= 0.005)
+                        Text(
+                          'Пени: ${formatRub(pen)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: fs - 0.8, color: Colors.orange.shade900),
+                        ),
+                    ],
                   ),
                 ),
-                if (pen >= 0.005)
-                  Text(
-                    'Пени: ${formatRub(pen)}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: fs - 0.8, color: Colors.orange.shade900),
+                if (debt >= 0.005 && qrStr != null && qrStr.isNotEmpty) ...[
+                  const SizedBox(width: 3),
+                  QrImageView(
+                    data: qrStr,
+                    size: micro ? 28 : (compact ? 40 : 64),
+                    padding: const EdgeInsets.all(1),
+                    backgroundColor: Colors.white,
                   ),
+                ],
               ],
             ),
           ),
-          if (debt >= 0.005 && qrStr != null && qrStr.isNotEmpty) ...[
-            const SizedBox(width: 3),
-            QrImageView(
-              data: qrStr,
-              size: micro ? 30 : (compact ? 42 : 66),
-              padding: const EdgeInsets.all(1),
-              backgroundColor: Colors.white,
+          if (itemInfoQrs.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Container(
+              padding: const EdgeInsets.only(top: 2),
+              decoration: BoxDecoration(
+                border: Border(
+                  top: BorderSide(color: Colors.grey.shade300, width: 0.5),
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final qr in itemInfoQrs.take(3))
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          QrImageView(
+                            data: (qr['url'] ?? '').toString(),
+                            size: micro ? 16 : (compact ? 24 : 40),
+                            padding: const EdgeInsets.all(1),
+                            backgroundColor: Colors.white,
+                          ),
+                          Text(
+                            (qr['title'] ?? qr['label'] ?? '').toString(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: (fs - 1.8).clamp(4.2, 7.5),
+                              fontWeight: FontWeight.w600,
+                              color: Colors.black87,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
             ),
           ],
         ],

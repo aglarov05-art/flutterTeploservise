@@ -141,6 +141,32 @@ class LocationService {
     return result;
   }
 
+  /// Переносит дом в «Снятые с баланса» или возвращает на баланс (ручной режим).
+  ///
+  /// Сразу обновляет локальную БД (Drift) и сбрасывает кэш списка домов, чтобы
+  /// главный экран, карта и все списки обновились мгновенно без перезапуска.
+  Future<SavedLocationResponse> setOffBalance(
+    int id, {
+    required bool isOffBalance,
+    String? reason,
+  }) async {
+    final trimmedReason = reason?.trim();
+    final response = await _dio.post(
+      '/locations/$id/off-balance',
+      data: {
+        'is_off_balance': isOffBalance,
+        if (trimmedReason != null && trimmedReason.isNotEmpty)
+          'reason': trimmedReason.length > 60
+              ? trimmedReason.substring(0, 60)
+              : trimmedReason,
+      },
+    );
+    final result = SavedLocationResponse.fromJson(response.data);
+    await _syncRepository.upsertSavedLocations([result]);
+    invalidateAllLocationsCache();
+    return result;
+  }
+
   Future<void> deleteSavedLocation(
     int id, {
     bool force = false,

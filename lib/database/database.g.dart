@@ -5686,6 +5686,58 @@ class $SavedLocationsTable extends SavedLocations
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _isOffBalanceMeta = const VerificationMeta(
+    'isOffBalance',
+  );
+  @override
+  late final GeneratedColumn<bool> isOffBalance = GeneratedColumn<bool>(
+    'is_off_balance',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("is_off_balance" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _offBalanceReasonMeta = const VerificationMeta(
+    'offBalanceReason',
+  );
+  @override
+  late final GeneratedColumn<String> offBalanceReason = GeneratedColumn<String>(
+    'off_balance_reason',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _offBalanceManualMeta = const VerificationMeta(
+    'offBalanceManual',
+  );
+  @override
+  late final GeneratedColumn<bool> offBalanceManual = GeneratedColumn<bool>(
+    'off_balance_manual',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("off_balance_manual" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _offBalanceSinceMeta = const VerificationMeta(
+    'offBalanceSince',
+  );
+  @override
+  late final GeneratedColumn<String> offBalanceSince = GeneratedColumn<String>(
+    'off_balance_since',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _boilerHouseIdMeta = const VerificationMeta(
     'boilerHouseId',
   );
@@ -5766,6 +5818,10 @@ class $SavedLocationsTable extends SavedLocations
     gisMunicipalProperty,
     gisHostelType,
     gisStatus,
+    isOffBalance,
+    offBalanceReason,
+    offBalanceManual,
+    offBalanceSince,
     boilerHouseId,
     managementCompanyRefId,
     id,
@@ -6067,6 +6123,42 @@ class $SavedLocationsTable extends SavedLocations
         gisStatus.isAcceptableOrUnknown(data['gis_status']!, _gisStatusMeta),
       );
     }
+    if (data.containsKey('is_off_balance')) {
+      context.handle(
+        _isOffBalanceMeta,
+        isOffBalance.isAcceptableOrUnknown(
+          data['is_off_balance']!,
+          _isOffBalanceMeta,
+        ),
+      );
+    }
+    if (data.containsKey('off_balance_reason')) {
+      context.handle(
+        _offBalanceReasonMeta,
+        offBalanceReason.isAcceptableOrUnknown(
+          data['off_balance_reason']!,
+          _offBalanceReasonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('off_balance_manual')) {
+      context.handle(
+        _offBalanceManualMeta,
+        offBalanceManual.isAcceptableOrUnknown(
+          data['off_balance_manual']!,
+          _offBalanceManualMeta,
+        ),
+      );
+    }
+    if (data.containsKey('off_balance_since')) {
+      context.handle(
+        _offBalanceSinceMeta,
+        offBalanceSince.isAcceptableOrUnknown(
+          data['off_balance_since']!,
+          _offBalanceSinceMeta,
+        ),
+      );
+    }
     if (data.containsKey('boiler_house_id')) {
       context.handle(
         _boilerHouseIdMeta,
@@ -6245,6 +6337,22 @@ class $SavedLocationsTable extends SavedLocations
         DriftSqlType.string,
         data['${effectivePrefix}gis_status'],
       ),
+      isOffBalance: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}is_off_balance'],
+      )!,
+      offBalanceReason: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}off_balance_reason'],
+      ),
+      offBalanceManual: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}off_balance_manual'],
+      )!,
+      offBalanceSince: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}off_balance_since'],
+      ),
       boilerHouseId: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}boiler_house_id'],
@@ -6304,6 +6412,10 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
   final bool? gisMunicipalProperty;
   final String? gisHostelType;
   final String? gisStatus;
+  final bool isOffBalance;
+  final String? offBalanceReason;
+  final bool offBalanceManual;
+  final String? offBalanceSince;
   final int? boilerHouseId;
   final String? managementCompanyRefId;
   final int id;
@@ -6345,6 +6457,10 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     this.gisMunicipalProperty,
     this.gisHostelType,
     this.gisStatus,
+    required this.isOffBalance,
+    this.offBalanceReason,
+    required this.offBalanceManual,
+    this.offBalanceSince,
     this.boilerHouseId,
     this.managementCompanyRefId,
     required this.id,
@@ -6460,6 +6576,14 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     }
     if (!nullToAbsent || gisStatus != null) {
       map['gis_status'] = Variable<String>(gisStatus);
+    }
+    map['is_off_balance'] = Variable<bool>(isOffBalance);
+    if (!nullToAbsent || offBalanceReason != null) {
+      map['off_balance_reason'] = Variable<String>(offBalanceReason);
+    }
+    map['off_balance_manual'] = Variable<bool>(offBalanceManual);
+    if (!nullToAbsent || offBalanceSince != null) {
+      map['off_balance_since'] = Variable<String>(offBalanceSince);
     }
     if (!nullToAbsent || boilerHouseId != null) {
       map['boiler_house_id'] = Variable<int>(boilerHouseId);
@@ -6582,6 +6706,14 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
       gisStatus: gisStatus == null && nullToAbsent
           ? const Value.absent()
           : Value(gisStatus),
+      isOffBalance: Value(isOffBalance),
+      offBalanceReason: offBalanceReason == null && nullToAbsent
+          ? const Value.absent()
+          : Value(offBalanceReason),
+      offBalanceManual: Value(offBalanceManual),
+      offBalanceSince: offBalanceSince == null && nullToAbsent
+          ? const Value.absent()
+          : Value(offBalanceSince),
       boilerHouseId: boilerHouseId == null && nullToAbsent
           ? const Value.absent()
           : Value(boilerHouseId),
@@ -6649,6 +6781,10 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
       ),
       gisHostelType: serializer.fromJson<String?>(json['gisHostelType']),
       gisStatus: serializer.fromJson<String?>(json['gisStatus']),
+      isOffBalance: serializer.fromJson<bool>(json['isOffBalance']),
+      offBalanceReason: serializer.fromJson<String?>(json['offBalanceReason']),
+      offBalanceManual: serializer.fromJson<bool>(json['offBalanceManual']),
+      offBalanceSince: serializer.fromJson<String?>(json['offBalanceSince']),
       boilerHouseId: serializer.fromJson<int?>(json['boilerHouseId']),
       managementCompanyRefId: serializer.fromJson<String?>(
         json['managementCompanyRefId'],
@@ -6699,6 +6835,10 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
       'gisMunicipalProperty': serializer.toJson<bool?>(gisMunicipalProperty),
       'gisHostelType': serializer.toJson<String?>(gisHostelType),
       'gisStatus': serializer.toJson<String?>(gisStatus),
+      'isOffBalance': serializer.toJson<bool>(isOffBalance),
+      'offBalanceReason': serializer.toJson<String?>(offBalanceReason),
+      'offBalanceManual': serializer.toJson<bool>(offBalanceManual),
+      'offBalanceSince': serializer.toJson<String?>(offBalanceSince),
       'boilerHouseId': serializer.toJson<int?>(boilerHouseId),
       'managementCompanyRefId': serializer.toJson<String?>(
         managementCompanyRefId,
@@ -6745,6 +6885,10 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     Value<bool?> gisMunicipalProperty = const Value.absent(),
     Value<String?> gisHostelType = const Value.absent(),
     Value<String?> gisStatus = const Value.absent(),
+    bool? isOffBalance,
+    Value<String?> offBalanceReason = const Value.absent(),
+    bool? offBalanceManual,
+    Value<String?> offBalanceSince = const Value.absent(),
     Value<int?> boilerHouseId = const Value.absent(),
     Value<String?> managementCompanyRefId = const Value.absent(),
     int? id,
@@ -6820,6 +6964,14 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
         ? gisHostelType.value
         : this.gisHostelType,
     gisStatus: gisStatus.present ? gisStatus.value : this.gisStatus,
+    isOffBalance: isOffBalance ?? this.isOffBalance,
+    offBalanceReason: offBalanceReason.present
+        ? offBalanceReason.value
+        : this.offBalanceReason,
+    offBalanceManual: offBalanceManual ?? this.offBalanceManual,
+    offBalanceSince: offBalanceSince.present
+        ? offBalanceSince.value
+        : this.offBalanceSince,
     boilerHouseId: boilerHouseId.present
         ? boilerHouseId.value
         : this.boilerHouseId,
@@ -6909,6 +7061,18 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
           ? data.gisHostelType.value
           : this.gisHostelType,
       gisStatus: data.gisStatus.present ? data.gisStatus.value : this.gisStatus,
+      isOffBalance: data.isOffBalance.present
+          ? data.isOffBalance.value
+          : this.isOffBalance,
+      offBalanceReason: data.offBalanceReason.present
+          ? data.offBalanceReason.value
+          : this.offBalanceReason,
+      offBalanceManual: data.offBalanceManual.present
+          ? data.offBalanceManual.value
+          : this.offBalanceManual,
+      offBalanceSince: data.offBalanceSince.present
+          ? data.offBalanceSince.value
+          : this.offBalanceSince,
       boilerHouseId: data.boilerHouseId.present
           ? data.boilerHouseId.value
           : this.boilerHouseId,
@@ -6959,6 +7123,10 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
           ..write('gisMunicipalProperty: $gisMunicipalProperty, ')
           ..write('gisHostelType: $gisHostelType, ')
           ..write('gisStatus: $gisStatus, ')
+          ..write('isOffBalance: $isOffBalance, ')
+          ..write('offBalanceReason: $offBalanceReason, ')
+          ..write('offBalanceManual: $offBalanceManual, ')
+          ..write('offBalanceSince: $offBalanceSince, ')
           ..write('boilerHouseId: $boilerHouseId, ')
           ..write('managementCompanyRefId: $managementCompanyRefId, ')
           ..write('id: $id')
@@ -7005,6 +7173,10 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     gisMunicipalProperty,
     gisHostelType,
     gisStatus,
+    isOffBalance,
+    offBalanceReason,
+    offBalanceManual,
+    offBalanceSince,
     boilerHouseId,
     managementCompanyRefId,
     id,
@@ -7050,6 +7222,10 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
           other.gisMunicipalProperty == this.gisMunicipalProperty &&
           other.gisHostelType == this.gisHostelType &&
           other.gisStatus == this.gisStatus &&
+          other.isOffBalance == this.isOffBalance &&
+          other.offBalanceReason == this.offBalanceReason &&
+          other.offBalanceManual == this.offBalanceManual &&
+          other.offBalanceSince == this.offBalanceSince &&
           other.boilerHouseId == this.boilerHouseId &&
           other.managementCompanyRefId == this.managementCompanyRefId &&
           other.id == this.id);
@@ -7093,6 +7269,10 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
   final Value<bool?> gisMunicipalProperty;
   final Value<String?> gisHostelType;
   final Value<String?> gisStatus;
+  final Value<bool> isOffBalance;
+  final Value<String?> offBalanceReason;
+  final Value<bool> offBalanceManual;
+  final Value<String?> offBalanceSince;
   final Value<int?> boilerHouseId;
   final Value<String?> managementCompanyRefId;
   final Value<int> id;
@@ -7134,6 +7314,10 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     this.gisMunicipalProperty = const Value.absent(),
     this.gisHostelType = const Value.absent(),
     this.gisStatus = const Value.absent(),
+    this.isOffBalance = const Value.absent(),
+    this.offBalanceReason = const Value.absent(),
+    this.offBalanceManual = const Value.absent(),
+    this.offBalanceSince = const Value.absent(),
     this.boilerHouseId = const Value.absent(),
     this.managementCompanyRefId = const Value.absent(),
     this.id = const Value.absent(),
@@ -7176,6 +7360,10 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     this.gisMunicipalProperty = const Value.absent(),
     this.gisHostelType = const Value.absent(),
     this.gisStatus = const Value.absent(),
+    this.isOffBalance = const Value.absent(),
+    this.offBalanceReason = const Value.absent(),
+    this.offBalanceManual = const Value.absent(),
+    this.offBalanceSince = const Value.absent(),
     this.boilerHouseId = const Value.absent(),
     this.managementCompanyRefId = const Value.absent(),
     this.id = const Value.absent(),
@@ -7218,6 +7406,10 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     Expression<bool>? gisMunicipalProperty,
     Expression<String>? gisHostelType,
     Expression<String>? gisStatus,
+    Expression<bool>? isOffBalance,
+    Expression<String>? offBalanceReason,
+    Expression<bool>? offBalanceManual,
+    Expression<String>? offBalanceSince,
     Expression<int>? boilerHouseId,
     Expression<String>? managementCompanyRefId,
     Expression<int>? id,
@@ -7264,6 +7456,10 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
         'gis_municipal_property': gisMunicipalProperty,
       if (gisHostelType != null) 'gis_hostel_type': gisHostelType,
       if (gisStatus != null) 'gis_status': gisStatus,
+      if (isOffBalance != null) 'is_off_balance': isOffBalance,
+      if (offBalanceReason != null) 'off_balance_reason': offBalanceReason,
+      if (offBalanceManual != null) 'off_balance_manual': offBalanceManual,
+      if (offBalanceSince != null) 'off_balance_since': offBalanceSince,
       if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
       if (managementCompanyRefId != null)
         'management_company_ref_id': managementCompanyRefId,
@@ -7309,6 +7505,10 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     Value<bool?>? gisMunicipalProperty,
     Value<String?>? gisHostelType,
     Value<String?>? gisStatus,
+    Value<bool>? isOffBalance,
+    Value<String?>? offBalanceReason,
+    Value<bool>? offBalanceManual,
+    Value<String?>? offBalanceSince,
     Value<int?>? boilerHouseId,
     Value<String?>? managementCompanyRefId,
     Value<int>? id,
@@ -7352,6 +7552,10 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
       gisMunicipalProperty: gisMunicipalProperty ?? this.gisMunicipalProperty,
       gisHostelType: gisHostelType ?? this.gisHostelType,
       gisStatus: gisStatus ?? this.gisStatus,
+      isOffBalance: isOffBalance ?? this.isOffBalance,
+      offBalanceReason: offBalanceReason ?? this.offBalanceReason,
+      offBalanceManual: offBalanceManual ?? this.offBalanceManual,
+      offBalanceSince: offBalanceSince ?? this.offBalanceSince,
       boilerHouseId: boilerHouseId ?? this.boilerHouseId,
       managementCompanyRefId:
           managementCompanyRefId ?? this.managementCompanyRefId,
@@ -7477,6 +7681,18 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     if (gisStatus.present) {
       map['gis_status'] = Variable<String>(gisStatus.value);
     }
+    if (isOffBalance.present) {
+      map['is_off_balance'] = Variable<bool>(isOffBalance.value);
+    }
+    if (offBalanceReason.present) {
+      map['off_balance_reason'] = Variable<String>(offBalanceReason.value);
+    }
+    if (offBalanceManual.present) {
+      map['off_balance_manual'] = Variable<bool>(offBalanceManual.value);
+    }
+    if (offBalanceSince.present) {
+      map['off_balance_since'] = Variable<String>(offBalanceSince.value);
+    }
     if (boilerHouseId.present) {
       map['boiler_house_id'] = Variable<int>(boilerHouseId.value);
     }
@@ -7531,6 +7747,10 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
           ..write('gisMunicipalProperty: $gisMunicipalProperty, ')
           ..write('gisHostelType: $gisHostelType, ')
           ..write('gisStatus: $gisStatus, ')
+          ..write('isOffBalance: $isOffBalance, ')
+          ..write('offBalanceReason: $offBalanceReason, ')
+          ..write('offBalanceManual: $offBalanceManual, ')
+          ..write('offBalanceSince: $offBalanceSince, ')
           ..write('boilerHouseId: $boilerHouseId, ')
           ..write('managementCompanyRefId: $managementCompanyRefId, ')
           ..write('id: $id')
@@ -23642,6 +23862,10 @@ typedef $$SavedLocationsTableCreateCompanionBuilder =
       Value<bool?> gisMunicipalProperty,
       Value<String?> gisHostelType,
       Value<String?> gisStatus,
+      Value<bool> isOffBalance,
+      Value<String?> offBalanceReason,
+      Value<bool> offBalanceManual,
+      Value<String?> offBalanceSince,
       Value<int?> boilerHouseId,
       Value<String?> managementCompanyRefId,
       Value<int> id,
@@ -23685,6 +23909,10 @@ typedef $$SavedLocationsTableUpdateCompanionBuilder =
       Value<bool?> gisMunicipalProperty,
       Value<String?> gisHostelType,
       Value<String?> gisStatus,
+      Value<bool> isOffBalance,
+      Value<String?> offBalanceReason,
+      Value<bool> offBalanceManual,
+      Value<String?> offBalanceSince,
       Value<int?> boilerHouseId,
       Value<String?> managementCompanyRefId,
       Value<int> id,
@@ -23985,6 +24213,26 @@ class $$SavedLocationsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnFilters<bool> get isOffBalance => $composableBuilder(
+    column: $table.isOffBalance,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get offBalanceReason => $composableBuilder(
+    column: $table.offBalanceReason,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get offBalanceManual => $composableBuilder(
+    column: $table.offBalanceManual,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get offBalanceSince => $composableBuilder(
+    column: $table.offBalanceSince,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnFilters(column),
@@ -24281,6 +24529,26 @@ class $$SavedLocationsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<bool> get isOffBalance => $composableBuilder(
+    column: $table.isOffBalance,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get offBalanceReason => $composableBuilder(
+    column: $table.offBalanceReason,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get offBalanceManual => $composableBuilder(
+    column: $table.offBalanceManual,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get offBalanceSince => $composableBuilder(
+    column: $table.offBalanceSince,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -24496,6 +24764,26 @@ class $$SavedLocationsTableAnnotationComposer
   GeneratedColumn<String> get gisStatus =>
       $composableBuilder(column: $table.gisStatus, builder: (column) => column);
 
+  GeneratedColumn<bool> get isOffBalance => $composableBuilder(
+    column: $table.isOffBalance,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get offBalanceReason => $composableBuilder(
+    column: $table.offBalanceReason,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get offBalanceManual => $composableBuilder(
+    column: $table.offBalanceManual,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get offBalanceSince => $composableBuilder(
+    column: $table.offBalanceSince,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
@@ -24669,6 +24957,10 @@ class $$SavedLocationsTableTableManager
                 Value<bool?> gisMunicipalProperty = const Value.absent(),
                 Value<String?> gisHostelType = const Value.absent(),
                 Value<String?> gisStatus = const Value.absent(),
+                Value<bool> isOffBalance = const Value.absent(),
+                Value<String?> offBalanceReason = const Value.absent(),
+                Value<bool> offBalanceManual = const Value.absent(),
+                Value<String?> offBalanceSince = const Value.absent(),
                 Value<int?> boilerHouseId = const Value.absent(),
                 Value<String?> managementCompanyRefId = const Value.absent(),
                 Value<int> id = const Value.absent(),
@@ -24710,6 +25002,10 @@ class $$SavedLocationsTableTableManager
                 gisMunicipalProperty: gisMunicipalProperty,
                 gisHostelType: gisHostelType,
                 gisStatus: gisStatus,
+                isOffBalance: isOffBalance,
+                offBalanceReason: offBalanceReason,
+                offBalanceManual: offBalanceManual,
+                offBalanceSince: offBalanceSince,
                 boilerHouseId: boilerHouseId,
                 managementCompanyRefId: managementCompanyRefId,
                 id: id,
@@ -24753,6 +25049,10 @@ class $$SavedLocationsTableTableManager
                 Value<bool?> gisMunicipalProperty = const Value.absent(),
                 Value<String?> gisHostelType = const Value.absent(),
                 Value<String?> gisStatus = const Value.absent(),
+                Value<bool> isOffBalance = const Value.absent(),
+                Value<String?> offBalanceReason = const Value.absent(),
+                Value<bool> offBalanceManual = const Value.absent(),
+                Value<String?> offBalanceSince = const Value.absent(),
                 Value<int?> boilerHouseId = const Value.absent(),
                 Value<String?> managementCompanyRefId = const Value.absent(),
                 Value<int> id = const Value.absent(),
@@ -24794,6 +25094,10 @@ class $$SavedLocationsTableTableManager
                 gisMunicipalProperty: gisMunicipalProperty,
                 gisHostelType: gisHostelType,
                 gisStatus: gisStatus,
+                isOffBalance: isOffBalance,
+                offBalanceReason: offBalanceReason,
+                offBalanceManual: offBalanceManual,
+                offBalanceSince: offBalanceSince,
                 boilerHouseId: boilerHouseId,
                 managementCompanyRefId: managementCompanyRefId,
                 id: id,

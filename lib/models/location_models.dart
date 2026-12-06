@@ -46,6 +46,10 @@ class SavedLocationResponse {
   final bool? gisMunicipalProperty;
   final String? gisHostelType;
   final String? gisStatus;
+  final bool? isOffBalance;
+  final String? offBalanceReason;
+  final bool? offBalanceManual;
+  final String? offBalanceSince;
   final String createdAt;
   final String? updatedAt;
   final List<PhotoInfo>? photos;
@@ -90,6 +94,10 @@ class SavedLocationResponse {
     this.gisMunicipalProperty,
     this.gisHostelType,
     this.gisStatus,
+    this.isOffBalance,
+    this.offBalanceReason,
+    this.offBalanceManual,
+    this.offBalanceSince,
     required this.createdAt,
     this.updatedAt,
     this.photos,
@@ -137,6 +145,10 @@ class SavedLocationCreate {
   final bool? gisMunicipalProperty;
   final String? gisHostelType;
   final String? gisStatus;
+  final bool? isOffBalance;
+  final String? offBalanceReason;
+  final bool? offBalanceManual;
+  final String? offBalanceSince;
 
   SavedLocationCreate({
     required this.name,
@@ -171,6 +183,10 @@ class SavedLocationCreate {
     this.gisMunicipalProperty,
     this.gisHostelType,
     this.gisStatus,
+    this.isOffBalance,
+    this.offBalanceReason,
+    this.offBalanceManual,
+    this.offBalanceSince,
   });
 
   factory SavedLocationCreate.fromJson(Map<String, dynamic> json) => _$SavedLocationCreateFromJson(json);
@@ -216,6 +232,10 @@ class SavedLocationUpdate {
   final bool? gisMunicipalProperty;
   final String? gisHostelType;
   final String? gisStatus;
+  final bool? isOffBalance;
+  final String? offBalanceReason;
+  final bool? offBalanceManual;
+  final String? offBalanceSince;
 
   SavedLocationUpdate({
     this.name,
@@ -250,6 +270,10 @@ class SavedLocationUpdate {
     this.gisMunicipalProperty,
     this.gisHostelType,
     this.gisStatus,
+    this.isOffBalance,
+    this.offBalanceReason,
+    this.offBalanceManual,
+    this.offBalanceSince,
   });
 
   factory SavedLocationUpdate.fromJson(Map<String, dynamic> json) => _$SavedLocationUpdateFromJson(json);

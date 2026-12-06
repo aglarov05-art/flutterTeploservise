@@ -118,7 +118,7 @@ final class SingleIncidentProvider
   }
 }
 
-String _$singleIncidentHash() => r'cc9ff780c7668d79af1155b515f4173febf52de4';
+String _$singleIncidentHash() => r'3343462c3461bdd14979a0d1956cdbf865967edc';
 
 final class SingleIncidentFamily extends $Family
     with $FunctionalFamilyOverride<Stream<IncidentResponse?>, int> {

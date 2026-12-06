@@ -295,6 +295,7 @@ class AppTheme {
       chipTheme: ChipThemeData(
         backgroundColor: fieldFill,
         selectedColor: primaryBlue.withAlpha(55),
+        checkmarkColor: Colors.white,
         side: BorderSide(color: border, width: 0.75),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         labelStyle: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
@@ -542,6 +543,7 @@ class AppTheme {
       chipTheme: ChipThemeData(
         backgroundColor: surfaceColor,
         selectedColor: primaryBlueLight.withAlpha(32),
+        checkmarkColor: primaryBlueLight,
         side: const BorderSide(color: borderColor, width: 0.75),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         labelStyle: const TextStyle(color: labelColor, fontSize: 13, fontWeight: FontWeight.w500),

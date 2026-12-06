@@ -81,6 +81,118 @@
         setTimeout(function () { el.remove(); }, 260);
       }
     });
+
+    // Поддержка трекпадного зума щипком (pinch-to-zoom) в Safari (macOS) и
+    // защита от случайного зума всей страницы браузером при зуме карты.
+    (function () {
+      var lastGestureScale = 1.0;
+      var lastTrustedCtrlWheelTs = 0;
+      var lastPointerX = 0;
+      var lastPointerY = 0;
+      var activeTouches = 0;
+
+      window.addEventListener('pointermove', function (e) {
+        if (e.pointerType !== 'touch') {
+          lastPointerX = e.clientX;
+          lastPointerY = e.clientY;
+        }
+      }, { passive: true, capture: true });
+
+      window.addEventListener('touchstart', function (e) {
+        activeTouches = e.touches ? e.touches.length : 1;
+      }, { passive: true, capture: true });
+
+      window.addEventListener('touchend', function (e) {
+        activeTouches = e.touches ? e.touches.length : 0;
+      }, { passive: true, capture: true });
+
+      window.addEventListener('touchcancel', function (e) {
+        activeTouches = e.touches ? e.touches.length : 0;
+      }, { passive: true, capture: true });
+
+      window.addEventListener('wheel', function (e) {
+        if (e.isTrusted && e.ctrlKey) {
+          lastTrustedCtrlWheelTs = performance.now();
+          e.preventDefault();
+        }
+      }, { passive: false, capture: true });
+
+      function getDispatchTarget(e) {
+        var view = document.querySelector('flutter-view') ||
+            document.querySelector('flt-glass-pane');
+        if (view) {
+          // Диспатчим на дочерний элемент внутри <flutter-view>, чтобы
+          // event.target !== rootElement и Flutter Web вычислил координаты
+          // точно из clientX/clientY (а не из нулевых offsetX/offsetY
+          // синтетического WheelEvent в Safari).
+          if (e.target && e.target !== view && view.contains(e.target)) {
+            return e.target;
+          }
+          return view.firstElementChild || view;
+        }
+        return e.target || document.body;
+      }
+
+      window.addEventListener('gesturestart', function (e) {
+        if (activeTouches > 0) return;
+        e.preventDefault();
+        lastGestureScale =
+            (typeof e.scale === 'number' && e.scale > 0) ? e.scale : 1.0;
+      }, { passive: false });
+
+      window.addEventListener('gesturechange', function (e) {
+        if (activeTouches > 0) return;
+        e.preventDefault();
+        var scale =
+            (typeof e.scale === 'number' && e.scale > 0) ? e.scale : 1.0;
+        var ratio = scale / (lastGestureScale || 1.0);
+        lastGestureScale = scale;
+
+        if (!isFinite(ratio) || Math.abs(ratio - 1.0) < 0.0005) {
+          return;
+        }
+        // Если Safari/браузер уже прислал нативный wheel(ctrlKey: true),
+        // не дублируем событие.
+        if (performance.now() - lastTrustedCtrlWheelTs < 120) {
+          return;
+        }
+
+        var hasCoords =
+            typeof e.clientX === 'number' &&
+            typeof e.clientY === 'number' &&
+            (e.clientX !== 0 || e.clientY !== 0);
+        var clientX = hasCoords ? e.clientX : lastPointerX;
+        var clientY = hasCoords ? e.clientY : lastPointerY;
+
+        // Flutter Web на macOS умножает deltaY на devicePixelRatio и считает
+        // scale = exp(-deltaY_effective / 200). Подбираем deltaY так, чтобы
+        // PointerScaleEvent.scale совпадал с ratio.
+        var isMacDesktop = /Mac/i.test(navigator.platform || '') &&
+            (navigator.maxTouchPoints || 0) <= 1;
+        var dpr = isMacDesktop ? (window.devicePixelRatio || 1) : 1;
+        var deltaY = (-200.0 * Math.log(ratio)) / dpr;
+        var target = getDispatchTarget(e);
+        if (!target) return;
+
+        var syntheticWheel = new WheelEvent('wheel', {
+          bubbles: true,
+          cancelable: true,
+          ctrlKey: true,
+          deltaMode: 0,
+          deltaX: 0,
+          deltaY: deltaY,
+          clientX: clientX,
+          clientY: clientY
+        });
+        target.dispatchEvent(syntheticWheel);
+      }, { passive: false });
+
+      window.addEventListener('gestureend', function (e) {
+        if (activeTouches > 0) return;
+        e.preventDefault();
+        lastGestureScale = 1.0;
+      }, { passive: false });
+    })();
   </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>

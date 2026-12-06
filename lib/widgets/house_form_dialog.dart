@@ -94,6 +94,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   
   bool _providesHeating = false;
   bool _providesHotWater = false;
+  bool _isOffBalance = false;
   bool _isSaving = false;
   int _activeTab = 0; // 0 = Основное, 1 = ГИС ЖКХ, 2 = Файлы и работы
   String? _selectedSiteManager;
@@ -194,6 +195,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     }
     _providesHeating = initial?.providesHeating ?? false;
     _providesHotWater = initial?.providesHotWater ?? false;
+    _isOffBalance = initial?.isOffBalance ?? false;
     _selectedManagementCompanyId = initial?.managementCompanyId;
     _selectedManagementCompanyName = initial?.managementCompanyName;
     // Снимок всех полей сразу после заполнения — с ним сравниваем при
@@ -270,6 +272,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         'housing_type': _housingType,
         'provides_heating': _providesHeating,
         'provides_hot_water': _providesHotWater,
+        'is_off_balance': _isOffBalance,
         'management_company_id': _selectedManagementCompanyId,
       };
 
@@ -388,6 +391,9 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           break;
         case 'provides_hot_water':
           if (val is bool) _providesHotWater = val;
+          break;
+        case 'is_off_balance':
+          if (val is bool) _isOffBalance = val;
           break;
         case 'management_company_id':
           _selectedManagementCompanyId = val?.toString();
@@ -889,6 +895,9 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           gisMunicipalProperty: _gisMunicipalProperty,
           gisHostelType: _textOrNull(_gisHostelTypeController),
           gisStatus: _gisStatus,
+          isOffBalance: _isOffBalance != (widget.initialLocation?.isOffBalance ?? false)
+              ? _isOffBalance
+              : null,
         );
         final outcome = await offlineAwareWrite(
           isOffline: ref.read(isOfflineProvider),
@@ -982,6 +991,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           gisMunicipalProperty: _gisMunicipalProperty,
           gisHostelType: _textOrNull(_gisHostelTypeController),
           gisStatus: _gisStatus,
+          isOffBalance: _isOffBalance ? true : null,
         );
         result = await ref.read(locationServiceProvider).createSavedLocation(location);
       }
@@ -1074,6 +1084,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       _residentsController.text = result.residentsCount?.toString() ?? '';
       _providesHeating = result.providesHeating ?? false;
       _providesHotWater = result.providesHotWater ?? false;
+      _isOffBalance = result.isOffBalance ?? false;
       _selectedManagementCompanyId = result.managementCompanyId;
       _selectedManagementCompanyName = result.managementCompanyName;
       _entrancesController.text = result.entrancesCount?.toString() ?? '';
@@ -1168,6 +1179,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         '$_housingType',
         '$_providesHeating',
         '$_providesHotWater',
+        '$_isOffBalance',
         '$_selectedManagementCompanyId',
       ].join('\u0001');
 
@@ -1312,6 +1324,15 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                           _buildSwitchRow(Icons.water_drop_rounded, accent, 'Поставляется ГВС', _providesHotWater, (v) => setState(() => _providesHotWater = v)),
                           _buildDivider(),
                           _buildSwitchRow(Icons.local_fire_department_rounded, orange, 'Поставляется отопление', _providesHeating, (v) => setState(() => _providesHeating = v)),
+                          _buildDivider(),
+                          _buildSwitchRow(
+                            Icons.domain_disabled_rounded,
+                            orange,
+                            'Дом снят с баланса',
+                            _isOffBalance,
+                            (v) => setState(() => _isOffBalance = v),
+                            subtitle: 'Исключить из главного экрана, ПД, ЛС, отчётов и ГИС ЖКХ',
+                          ),
                           _buildDivider(),
                           _buildActionRow(
                             Icons.business_center_rounded,
@@ -2721,7 +2742,15 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     );
   }
 
-  Widget _buildSwitchRow(IconData icon, Color iconColor, String label, bool value, ValueChanged<bool> onChanged) {
+  Widget _buildSwitchRow(
+    IconData icon,
+    Color iconColor,
+    String label,
+    bool value,
+    ValueChanged<bool> onChanged, {
+    String? subtitle,
+  }) {
+    final cs = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       child: Row(
@@ -2729,9 +2758,24 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           IosSquircleIcon(icon: icon, color: iconColor, size: 28),
           const SizedBox(width: 12),
           Expanded(
-            child: Text(
-              label,
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 15.5),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(color: cs.onSurface, fontSize: 15.5),
+                ),
+                if (subtitle != null && subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      color: cs.onSurfaceVariant,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
           Switch.adaptive(

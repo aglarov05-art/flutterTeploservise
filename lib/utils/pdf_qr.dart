@@ -22,22 +22,66 @@ import 'package:qr_flutter/qr_flutter.dart';
 /// [bytes] — те же CP1251-байты, что в приложении (см. маркер ST00011):
 /// код строится из байтов тем же пакетом `qr`, без перекодирования в UTF-8.
 pw.Widget pdfQrCode(Uint8List bytes, {double size = 120}) {
-  final modules = QrCode.fromUint8List(
-    data: bytes,
-    errorCorrectLevel: QrErrorCorrectLevel.M,
-  ).moduleCount;
-  return pw.Container(
-    color: PdfColors.white,
-    padding: pw.EdgeInsets.all(size * 4 / modules),
-    child: pw.BarcodeWidget.fromBytes(
-      barcode: pw.Barcode.qrCode(
-        errorCorrectLevel: pw.BarcodeQRCorrectionLevel.medium,
-      ),
+  if (bytes.isEmpty) {
+    return pw.SizedBox(width: size, height: size);
+  }
+  try {
+    final modules = QrCode.fromUint8List(
       data: bytes,
-      width: size,
-      height: size,
-      drawText: false,
-      color: PdfColors.black,
-    ),
-  );
+      errorCorrectLevel: QrErrorCorrectLevel.M,
+    ).moduleCount;
+    return pw.Container(
+      color: PdfColors.white,
+      padding: pw.EdgeInsets.all(size * 4 / modules),
+      child: pw.BarcodeWidget.fromBytes(
+        barcode: pw.Barcode.qrCode(
+          errorCorrectLevel: pw.BarcodeQRCorrectionLevel.medium,
+        ),
+        data: bytes,
+        width: size,
+        height: size,
+        drawText: false,
+        color: PdfColors.black,
+      ),
+    );
+  } catch (_) {
+    return pw.SizedBox(width: size, height: size);
+  }
+}
+
+/// Векторный QR-код для URL (кабинет жильца, канал УК, публичная страница реквизитов).
+pw.Widget pdfUrlQrCode(
+  String url, {
+  double size = 54,
+  bool compact = false,
+}) {
+  final trimmed = url.trim();
+  if (trimmed.isEmpty) {
+    return pw.SizedBox(width: size, height: size);
+  }
+  try {
+    final modules = QrCode.fromData(
+      data: trimmed,
+      errorCorrectLevel: compact ? QrErrorCorrectLevel.L : QrErrorCorrectLevel.M,
+    ).moduleCount;
+    final quietPad = (size * (compact ? 2.5 : 3.2) / modules).clamp(1.5, 6.0);
+    return pw.Container(
+      color: PdfColors.white,
+      padding: pw.EdgeInsets.all(quietPad),
+      child: pw.BarcodeWidget(
+        barcode: pw.Barcode.qrCode(
+          errorCorrectLevel: compact
+              ? pw.BarcodeQRCorrectionLevel.low
+              : pw.BarcodeQRCorrectionLevel.medium,
+        ),
+        data: trimmed,
+        width: size,
+        height: size,
+        drawText: false,
+        color: PdfColors.black,
+      ),
+    );
+  } catch (_) {
+    return pw.SizedBox(width: size, height: size);
+  }
 }

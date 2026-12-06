@@ -1,0 +1,1048 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/permission_key.dart';
+import '../services/base_api_service.dart';
+import '../services/location_service.dart';
+import '../services/permission_service.dart';
+import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
+import '../utils/money_format.dart';
+import '../utils/realtime_screen_mixin.dart';
+import '../widgets/ios_ui.dart';
+import '../widgets/review_common_widgets.dart';
+import 'account_details_screen.dart';
+import 'cashier_detail_screen.dart';
+
+/// Отдельный раздел «Снятые с баланса».
+///
+/// Содержит 3 вкладки:
+/// - **Дома** — список снятых домов с причиной, долгом, кнопкой «Вернуть на баланс»
+///   и ручным добавлением дома в снятые;
+/// - **Лицевые счета** — все ЛС снятых домов (`GET /accounts/?off_balance=only`);
+/// - **Платёжные документы** — ПД снятых домов (`GET /payment-documents/?off_balance=only`)
+///   с открытием карточки кассира и приёмом оплаты старого долга.
+class OffBalanceScreen extends ConsumerStatefulWidget {
+  final String initialTab;
+
+  const OffBalanceScreen({
+    super.key,
+    this.initialTab = 'houses',
+  });
+
+  @override
+  ConsumerState<OffBalanceScreen> createState() => _OffBalanceScreenState();
+}
+
+class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
+    with RealtimeScreenMixin<OffBalanceScreen> {
+  late String _activeTab;
+  bool _loadingSummary = true;
+  bool _detecting = false;
+  String? _error;
+
+  Map<String, dynamic> _summary = {};
+  List<Map<String, dynamic>> _houses = [];
+
+  // Вкладка «Лицевые счета»
+  bool _loadingAccounts = false;
+  bool _accountsLoaded = false;
+  List<Map<String, dynamic>> _accounts = [];
+
+  // Вкладка «Платёжные документы»
+  bool _loadingDocs = false;
+  bool _docsLoaded = false;
+  List<Map<String, dynamic>> _docs = [];
+  int _docsTotal = 0;
+  bool _onlyDebtors = false;
+
+  // Фильтры
+  int? _selectedLocationId;
+  String? _selectedLocationName;
+  final TextEditingController _searchCtrl = TextEditingController();
+  Timer? _searchDebounce;
+
+  @override
+  void initState() {
+    super.initState();
+    _activeTab = const {'houses', 'accounts', 'documents'}.contains(widget.initialTab)
+        ? widget.initialTab
+        : 'houses';
+    _loadAll();
+    subscribeRealtime(
+      const {'saved_location', 'account', 'payment_document', 'cashier_operation'},
+      window: const Duration(milliseconds: 350),
+      onEvents: (_) => _loadAll(silent: true),
+    );
+  }
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadAll({bool silent = false}) async {
+    await _loadSummary(silent: silent);
+    if (_activeTab == 'accounts' || _accountsLoaded) {
+      await _loadAccounts(silent: silent);
+    }
+    if (_activeTab == 'documents' || _docsLoaded) {
+      await _loadDocuments(silent: silent);
+    }
+  }
+
+  Future<void> _loadSummary({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loadingSummary = true;
+        _error = null;
+      });
+    }
+    try {
+      final dio = ref.read(dioProvider);
+      final resp = await dio.get('/locations/off-balance/summary');
+      final data = resp.data is Map ? Map<String, dynamic>.from(resp.data as Map) : <String, dynamic>{};
+      final rawHouses = (data['houses'] as List?) ?? const [];
+      final parsedHouses = rawHouses
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      if (!mounted) return;
+      setState(() {
+        _summary = data;
+        _houses = parsedHouses;
+        if (_selectedLocationId != null &&
+            !parsedHouses.any((h) => h['id'] == _selectedLocationId)) {
+          _selectedLocationId = null;
+          _selectedLocationName = null;
+        }
+        _loadingSummary = false;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingSummary = false;
+        if (!silent || _houses.isEmpty) {
+          _error = ErrorMessageMapper.map(e);
+        }
+      });
+    }
+  }
+
+  Future<void> _loadAccounts({bool silent = false}) async {
+    if (!silent) {
+      setState(() => _loadingAccounts = true);
+    }
+    try {
+      final dio = ref.read(dioProvider);
+      final params = <String, dynamic>{
+        'off_balance': 'only',
+        'limit': 10000,
+        if (_selectedLocationId != null) 'location_id': _selectedLocationId,
+      };
+      final resp = await dio.get('/accounts/', queryParameters: params);
+      final rawList = resp.data is List ? resp.data as List : const [];
+      final parsed = rawList
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      if (!mounted) return;
+      setState(() {
+        _accounts = parsed;
+        _accountsLoaded = true;
+        _loadingAccounts = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadingAccounts = false);
+      if (!silent) {
+        _toast('Ошибка загрузки ЛС: ${ErrorMessageMapper.map(e)}', AppTheme.red(context));
+      }
+    }
+  }
+
+  Future<void> _loadDocuments({bool silent = false}) async {
+    if (!silent) {
+      setState(() => _loadingDocs = true);
+    }
+    try {
+      final dio = ref.read(dioProvider);
+      final q = _searchCtrl.text.trim();
+      final params = <String, dynamic>{
+        'off_balance': 'only',
+        'latest_only': true,
+        'limit': 500,
+        if (_selectedLocationId != null) 'location_id': _selectedLocationId,
+        if (_onlyDebtors) 'has_debt': true,
+        if (q.isNotEmpty) 'search': q,
+      };
+      final resp = await dio.get('/payment-documents/', queryParameters: params);
+      final body = resp.data is Map ? Map<String, dynamic>.from(resp.data as Map) : <String, dynamic>{};
+      final rawItems = (body['items'] as List?) ?? const [];
+      final parsed = rawItems
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      if (!mounted) return;
+      setState(() {
+        _docs = parsed;
+        _docsTotal = (body['total'] as num?)?.toInt() ?? parsed.length;
+        _docsLoaded = true;
+        _loadingDocs = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadingDocs = false);
+      if (!silent) {
+        _toast('Ошибка загрузки ПД: ${ErrorMessageMapper.map(e)}', AppTheme.red(context));
+      }
+    }
+  }
+
+  Future<void> _runAutoDetect() async {
+    if (_detecting) return;
+    setState(() => _detecting = true);
+    try {
+      final dio = ref.read(dioProvider);
+      final resp = await dio.post(
+        '/locations/off-balance/detect',
+        data: {'dry_run': false},
+      );
+      final body = resp.data is Map ? Map<String, dynamic>.from(resp.data as Map) : <String, dynamic>{};
+      final marked = (body['marked_off_balance'] as num?)?.toInt() ?? 0;
+      final restored = (body['restored_active'] as num?)?.toInt() ?? 0;
+      final totalOff = (body['total_off_balance'] as num?)?.toInt() ?? 0;
+      if (!mounted) return;
+      _refreshMainScreenLocationsCache();
+      await _loadAll();
+      if (!mounted) return;
+      final msg = marked == 0 && restored == 0
+          ? 'Проверка завершена: снятых домов — $totalOff (изменений нет)'
+          : 'Найдено снятых: +$marked, возвращено на баланс: $restored (всего снято: $totalOff)';
+      _toast(msg, AppTheme.green(context));
+    } catch (e) {
+      if (!mounted) return;
+      _toast('Ошибка авто-проверки: ${ErrorMessageMapper.map(e)}', AppTheme.red(context));
+    } finally {
+      if (mounted) {
+        setState(() => _detecting = false);
+      }
+    }
+  }
+
+  Future<void> _toggleHouseOffBalance({
+    required int locationId,
+    required String name,
+    required bool targetOffBalance,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(targetOffBalance ? 'Снять дом с баланса?' : 'Вернуть дом на баланс?'),
+        content: Text(
+          targetOffBalance
+              ? 'Дом «$name» и все его ЛС/платёжки будут скрыты из обычных списков, автоначислений и отчётов и перенесены в «Снятые с баланса».'
+              : 'Дом «$name» снова появится в обычных платёжных документах, лицевых счетах, расчётах и отчётах.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(targetOffBalance ? 'Снять с баланса' : 'Вернуть на баланс'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    try {
+      final dio = ref.read(dioProvider);
+      await dio.post(
+        '/locations/$locationId/off-balance',
+        data: {'is_off_balance': targetOffBalance},
+      );
+      if (!mounted) return;
+      _toast(
+        targetOffBalance
+            ? 'Дом «$name» перенесён в снятые с баланса'
+            : 'Дом «$name» возвращён на баланс',
+        AppTheme.green(context),
+      );
+      _refreshMainScreenLocationsCache();
+      await _loadAll();
+    } catch (e) {
+      if (!mounted) return;
+      _toast('Ошибка: ${ErrorMessageMapper.map(e)}', AppTheme.red(context));
+    }
+  }
+
+  /// Обновляет локальный кэш активных домов, чтобы на главном экране и карте
+  /// снятый дом исчез (или возвращённый появился) мгновенно без перезапуска.
+  void _refreshMainScreenLocationsCache() {
+    final locService = ref.read(locationServiceProvider);
+    locService.invalidateAllLocationsCache();
+    unawaited(
+      locService.getAllSavedLocations(forceRefresh: true).then<void>((_) {}, onError: (_) {}),
+    );
+  }
+
+  Future<void> _pickHouseToMarkOffBalance() async {
+    try {
+      final dio = ref.read(dioProvider);
+      final resp = await dio.get(
+        '/locations/',
+        queryParameters: {'off_balance': 'exclude', 'limit': 1000},
+      );
+      final activeHouses = (resp.data is List ? resp.data as List : const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .where((e) => e['id'] is int)
+          .toList();
+      if (!mounted) return;
+      if (activeHouses.isEmpty) {
+        _toast('Нет активных домов для переноса', AppTheme.orange(context));
+        return;
+      }
+
+      String filter = '';
+      final picked = await showModalBottomSheet<Map<String, dynamic>>(
+        context: context,
+        isScrollControlled: true,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setModalState) {
+            final q = filter.trim().toLowerCase();
+            final list = q.isEmpty
+                ? activeHouses
+                : activeHouses
+                    .where((h) => (h['name'] ?? '').toString().toLowerCase().contains(q))
+                    .toList();
+            return SafeArea(
+              child: SizedBox(
+                height: MediaQuery.of(ctx).size.height * 0.72,
+                child: Column(
+                  children: [
+                    IosSheetHeader(
+                      title: 'Снять дом с баланса',
+                      icon: Icons.domain_disabled_rounded,
+                      iconColor: AppTheme.orange(ctx),
+                      onClose: () => Navigator.pop(ctx),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                      child: TextField(
+                        decoration: InputDecoration(
+                          hintText: 'Поиск дома по адресу…',
+                          prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                          isDense: true,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onChanged: (v) => setModalState(() => filter = v),
+                      ),
+                    ),
+                    Expanded(
+                      child: ListView.separated(
+                        itemCount: list.length,
+                        separatorBuilder: (_, _) => const Divider(height: 1),
+                        itemBuilder: (_, i) {
+                          final h = list[i];
+                          final name = (h['name'] ?? '').toString().replaceAll('\r', '').trim();
+                          final accs = (h['accounts_count'] as num?)?.toInt() ?? 0;
+                          return ListTile(
+                            leading: IosSquircleIcon(
+                              icon: Icons.apartment_rounded,
+                              color: AppTheme.accent(ctx),
+                              size: 32,
+                            ),
+                            title: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis),
+                            subtitle: Text('Лицевых счетов: $accs'),
+                            trailing: const Icon(Icons.chevron_right_rounded),
+                            onTap: () => Navigator.pop(ctx, h),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      );
+      if (picked != null && mounted) {
+        await _toggleHouseOffBalance(
+          locationId: (picked['id'] as num).toInt(),
+          name: (picked['name'] ?? '').toString().replaceAll('\r', '').trim(),
+          targetOffBalance: true,
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _toast('Ошибка загрузки домов: ${ErrorMessageMapper.map(e)}', AppTheme.red(context));
+    }
+  }
+
+  void _selectTab(String tab) {
+    setState(() => _activeTab = tab);
+    if (tab == 'accounts' && !_accountsLoaded && !_loadingAccounts) {
+      _loadAccounts();
+    } else if (tab == 'documents' && !_docsLoaded && !_loadingDocs) {
+      _loadDocuments();
+    }
+  }
+
+  void _openHouseInTab(Map<String, dynamic> house, String tab) {
+    setState(() {
+      _selectedLocationId = (house['id'] as num?)?.toInt();
+      _selectedLocationName = (house['name'] ?? '').toString().replaceAll('\r', '').trim();
+      _activeTab = tab;
+    });
+    if (tab == 'accounts') {
+      _loadAccounts();
+    } else if (tab == 'documents') {
+      _loadDocuments();
+    }
+  }
+
+  void _clearHouseFilter() {
+    setState(() {
+      _selectedLocationId = null;
+      _selectedLocationName = null;
+    });
+    if (_activeTab == 'accounts') {
+      _loadAccounts();
+    } else if (_activeTab == 'documents') {
+      _loadDocuments();
+    }
+  }
+
+  void _onSearchChanged(String _) {
+    setState(() {});
+    if (_activeTab == 'documents') {
+      _searchDebounce?.cancel();
+      _searchDebounce = Timer(const Duration(milliseconds: 300), () {
+        if (mounted) _loadDocuments();
+      });
+    }
+  }
+
+  void _toast(String msg, Color bg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), backgroundColor: bg),
+    );
+  }
+
+  String _reasonLabel(String? reason, bool manual) {
+    final trimmed = reason?.trim() ?? '';
+    if (trimmed == 'auto_name') return 'Авто: по названию';
+    if (trimmed == 'auto_zero_charges') return 'Авто: 0 ₽ начислений';
+    if (trimmed.isNotEmpty && trimmed != 'manual') {
+      return manual ? 'Вручную: $trimmed' : trimmed;
+    }
+    if (manual || trimmed == 'manual') return 'Вручную';
+    return 'Снят с баланса';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final accent = AppTheme.accent(context);
+    final red = AppTheme.red(context);
+    final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
+    final perms = ref.watch(permissionStateProvider);
+    final canManage = perms.hasPermission(PermissionKey.savedLocationUpdate);
+
+    final housesCount = (_summary['houses_count'] as num?)?.toInt() ?? _houses.length;
+    final accountsCount = (_summary['accounts_count'] as num?)?.toInt() ?? _accounts.length;
+    final docsCount = _docsLoaded
+        ? _docsTotal
+        : ((_summary['docs_count'] as num?)?.toInt() ?? 0);
+    final grossDebt = (_summary['gross_debt'] as num?)?.toDouble() ?? 0.0;
+    final totalOverpay = (_summary['total_overpayment'] as num?)?.toDouble() ?? 0.0;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Снятые с баланса'),
+        actions: [
+          if (canManage) ...[
+            IosCircleIconButton(
+              key: const Key('off_balance_add_manual_btn'),
+              icon: Icons.add_home_outlined,
+              tooltip: 'Снять дом с баланса вручную',
+              size: 34,
+              iconSize: 18,
+              onPressed: _pickHouseToMarkOffBalance,
+            ),
+            const SizedBox(width: 6),
+            IosCircleIconButton(
+              key: const Key('off_balance_detect_btn'),
+              icon: _detecting ? Icons.hourglass_top_rounded : Icons.auto_fix_high_rounded,
+              iconColor: orange,
+              tooltip: 'Вычислить снятые с баланса дома автоматически',
+              size: 34,
+              iconSize: 18,
+              onPressed: _detecting ? null : _runAutoDetect,
+            ),
+            const SizedBox(width: 6),
+          ],
+          IosCircleIconButton(
+            icon: Icons.refresh_rounded,
+            tooltip: 'Обновить',
+            size: 34,
+            iconSize: 18,
+            onPressed: _loadAll,
+          ),
+          const SizedBox(width: 12),
+        ],
+      ),
+      body: _loadingSummary && _houses.isEmpty
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null && _houses.isEmpty
+              ? IosEmptyState(
+                  icon: Icons.error_outline_rounded,
+                  iconColor: red,
+                  title: 'Не удалось загрузить данные',
+                  subtitle: _error!,
+                  action: FilledButton.tonal(
+                    onPressed: _loadAll,
+                    child: const Text('Повторить'),
+                  ),
+                )
+              : Column(
+                  children: [
+                    // ── Сводка KPI ──
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: _kpiTile(
+                              context,
+                              'Домов',
+                              '$housesCount',
+                              Colors.blueGrey,
+                              Icons.domain_disabled_rounded,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _kpiTile(
+                              context,
+                              'Лицевых счетов',
+                              '$accountsCount',
+                              accent,
+                              Icons.people_outline_rounded,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _kpiTile(
+                              context,
+                              'Остаток долга',
+                              formatRub(grossDebt, trimZeroCents: true),
+                              red,
+                              Icons.account_balance_wallet_outlined,
+                            ),
+                          ),
+                          if (MediaQuery.sizeOf(context).width >= 700) ...[
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: _kpiTile(
+                                context,
+                                'Переплата',
+                                formatRub(totalOverpay, trimZeroCents: true),
+                                green,
+                                Icons.savings_outlined,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+
+                    // ── Вкладки: Дома / Лицевые счета / Платёжные документы ──
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      child: ReviewFilterPillBar(
+                        activeKey: _activeTab,
+                        tabs: [
+                          ReviewFilterTab(
+                            keyValue: 'houses',
+                            label: 'Дома',
+                            count: housesCount,
+                            color: Colors.blueGrey,
+                            widgetKey: const Key('off_balance_tab_houses'),
+                          ),
+                          ReviewFilterTab(
+                            keyValue: 'accounts',
+                            label: 'Лицевые счета',
+                            count: accountsCount,
+                            color: accent,
+                            widgetKey: const Key('off_balance_tab_accounts'),
+                          ),
+                          ReviewFilterTab(
+                            keyValue: 'documents',
+                            label: 'Платёжные документы',
+                            count: docsCount,
+                            color: orange,
+                            widgetKey: const Key('off_balance_tab_documents'),
+                          ),
+                        ],
+                        onSelected: _selectTab,
+                      ),
+                    ),
+
+                    // ── Поиск и фильтр по выбранному дому ──
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _searchCtrl,
+                              style: const TextStyle(fontSize: 13.5),
+                              decoration: InputDecoration(
+                                hintText: _activeTab == 'houses'
+                                    ? 'Поиск дома по адресу…'
+                                    : 'Поиск по ФИО, Л/С, адресу…',
+                                prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                                suffixIcon: _searchCtrl.text.isNotEmpty
+                                    ? IconButton(
+                                        icon: const Icon(Icons.clear_rounded, size: 17),
+                                        onPressed: () {
+                                          _searchCtrl.clear();
+                                          _onSearchChanged('');
+                                        },
+                                      )
+                                    : null,
+                                isDense: true,
+                                contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              onChanged: _onSearchChanged,
+                            ),
+                          ),
+                          if (_activeTab == 'documents') ...[
+                            const SizedBox(width: 8),
+                            FilterChip(
+                              label: const Text('С долгом', style: TextStyle(fontSize: 12)),
+                              selected: _onlyDebtors,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (v) {
+                                setState(() => _onlyDebtors = v);
+                                _loadDocuments();
+                              },
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+
+                    if (_selectedLocationId != null && _activeTab != 'houses')
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                        child: Row(
+                          children: [
+                            InputChip(
+                              avatar: Icon(Icons.apartment_rounded, size: 16, color: accent),
+                              label: Text(
+                                _selectedLocationName ?? 'Дом #$_selectedLocationId',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              onDeleted: _clearHouseFilter,
+                            ),
+                          ],
+                        ),
+                      ),
+
+                    // ── Контент активной вкладки ──
+                    Expanded(
+                      child: switch (_activeTab) {
+                        'accounts' => _buildAccountsTab(cs, accent),
+                        'documents' => _buildDocumentsTab(cs, red, green, orange),
+                        _ => _buildHousesTab(cs, accent, red, orange, canManage),
+                      },
+                    ),
+                  ],
+                ),
+    );
+  }
+
+  Widget _kpiTile(
+    BuildContext context,
+    String title,
+    String value,
+    Color color,
+    IconData icon,
+  ) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withAlpha(90),
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: AppTheme.glassBorder(context)),
+      ),
+      child: Row(
+        children: [
+          IosSquircleIcon(icon: icon, color: color, size: 28),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                ),
+                Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: cs.onSurface,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHousesTab(
+    ColorScheme cs,
+    Color accent,
+    Color red,
+    Color orange,
+    bool canManage,
+  ) {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? _houses
+        : _houses
+            .where((h) => (h['name'] ?? '').toString().toLowerCase().contains(q))
+            .toList();
+
+    if (filtered.isEmpty) {
+      return IosEmptyState(
+        icon: Icons.domain_disabled_rounded,
+        title: _houses.isEmpty ? 'Нет снятых с баланса домов' : 'Ничего не найдено',
+        subtitle: _houses.isEmpty
+            ? 'Нажмите кнопку авто-проверки вверху, чтобы программа вычислила дома без начислений, либо добавьте дом вручную.'
+            : 'Измените поисковый запрос.',
+        action: _houses.isEmpty && canManage
+            ? FilledButton.tonal(
+                onPressed: _runAutoDetect,
+                child: const Text('Вычислить автоматически'),
+              )
+            : null,
+      );
+    }
+
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
+      itemCount: filtered.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      itemBuilder: (ctx, i) {
+        final h = filtered[i];
+        final locId = (h['id'] as num).toInt();
+        final name = (h['name'] ?? '').toString().replaceAll('\r', '').trim();
+        final accs = (h['accounts_count'] as num?)?.toInt() ?? 0;
+        final debtors = (h['debtors_count'] as num?)?.toInt() ?? 0;
+        final grossDebt = (h['gross_debt'] as num?)?.toDouble() ?? 0.0;
+        final reason = h['off_balance_reason']?.toString();
+        final manual = h['off_balance_manual'] == true;
+        final since = h['off_balance_since']?.toString();
+        final lastChg = h['last_charged_period']?.toString();
+
+        return Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerHighest.withAlpha(80),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppTheme.glassBorder(ctx)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  IosSquircleIcon(
+                    icon: Icons.domain_disabled_rounded,
+                    color: Colors.blueGrey,
+                    size: 34,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          name,
+                          style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            IosStatusPill(
+                              label: _reasonLabel(reason, manual),
+                              color: manual ? orange : Colors.blueGrey,
+                            ),
+                            if (since != null && since.isNotEmpty)
+                              IosStatusPill(
+                                label: 'с ${formatShortPeriodRu(since)}',
+                                color: accent,
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        formatRub(grossDebt),
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                          color: grossDebt > 0.01 ? red : cs.onSurface,
+                        ),
+                      ),
+                      Text(
+                        'долг ($debtors из $accs ЛС)',
+                        style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              if (lastChg != null && lastChg.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  'Последнее начисление в базе: ${formatPeriodRu(lastChg)}',
+                  style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () => _openHouseInTab(h, 'accounts'),
+                    icon: const Icon(Icons.people_outline_rounded, size: 16),
+                    label: Text('Лицевые счета ($accs)'),
+                    style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _openHouseInTab(h, 'documents'),
+                    icon: const Icon(Icons.receipt_long_outlined, size: 16),
+                    label: const Text('Платёжные документы'),
+                    style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+                  ),
+                  if (canManage)
+                    TextButton.icon(
+                      onPressed: () => _toggleHouseOffBalance(
+                        locationId: locId,
+                        name: name,
+                        targetOffBalance: false,
+                      ),
+                      icon: const Icon(Icons.restore_rounded, size: 16),
+                      label: const Text('Вернуть на баланс'),
+                      style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildAccountsTab(ColorScheme cs, Color accent) {
+    if (_loadingAccounts && _accounts.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? _accounts
+        : _accounts.where((a) {
+            final hay = '${a['account_number'] ?? ''} ${a['fio'] ?? ''} ${a['address'] ?? ''}'
+                .toLowerCase();
+            return hay.contains(q);
+          }).toList();
+
+    if (filtered.isEmpty) {
+      return const IosEmptyState(
+        icon: Icons.people_outline_rounded,
+        title: 'Лицевых счетов нет',
+        subtitle: 'В снятых с баланса домах не найдено подходящих лицевых счетов.',
+      );
+    }
+
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
+      itemCount: filtered.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 6),
+      itemBuilder: (ctx, i) {
+        final a = filtered[i];
+        final accId = (a['id'] as num?)?.toInt();
+        final accNum = (a['account_number'] ?? '—').toString();
+        final fio = (a['fio'] ?? 'Без ФИО').toString();
+        final addr = (a['address'] ?? '').toString();
+        final area = (a['area'] as num?)?.toDouble();
+
+        return ListTile(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(13),
+            side: BorderSide(color: AppTheme.glassBorder(ctx)),
+          ),
+          tileColor: cs.surfaceContainerHighest.withAlpha(70),
+          leading: IosSquircleIcon(
+            icon: Icons.person_outline_rounded,
+            color: accent,
+            size: 32,
+          ),
+          title: Text(
+            addr.isNotEmpty ? addr : 'Л/С $accNum',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+          ),
+          subtitle: Text(
+            'Л/С $accNum · $fio${area != null ? ' · ${area.toStringAsFixed(1)} м²' : ''}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+          ),
+          trailing: const Icon(Icons.chevron_right_rounded, size: 18),
+          onTap: accId == null
+              ? null
+              : () => Navigator.of(ctx).push(
+                    MaterialPageRoute(
+                      builder: (_) => AccountDetailsScreen(
+                        accountId: accId,
+                        accountTitle: addr.isNotEmpty ? addr : 'Л/С $accNum',
+                        premisesType: a['gis_premises_type']?.toString(),
+                      ),
+                    ),
+                  ),
+        );
+      },
+    );
+  }
+
+  Widget _buildDocumentsTab(
+    ColorScheme cs,
+    Color red,
+    Color green,
+    Color orange,
+  ) {
+    if (_loadingDocs && _docs.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_docs.isEmpty) {
+      return const IosEmptyState(
+        icon: Icons.receipt_long_outlined,
+        title: 'Платёжных документов нет',
+        subtitle: 'В снятых с баланса домах не найдено документов по заданным фильтрам.',
+      );
+    }
+
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
+      itemCount: _docs.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 6),
+      itemBuilder: (ctx, i) {
+        final d = _docs[i];
+        final docId = (d['id'] as num?)?.toInt();
+        final addr = (d['address'] ?? '').toString();
+        final fio = (d['fio'] ?? '—').toString();
+        final accNum = (d['account_number'] ?? '').toString();
+        final period = d['period_date']?.toString();
+        final debtEnd = (d['total_debt_end'] as num?)?.toDouble() ?? 0.0;
+        final paid = (d['total_paid'] as num?)?.toDouble() ?? 0.0;
+
+        final amountColor = debtEnd >= 0.01
+            ? red
+            : (debtEnd <= -0.01 ? green : cs.onSurfaceVariant);
+
+        return ListTile(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(13),
+            side: BorderSide(color: AppTheme.glassBorder(ctx)),
+          ),
+          tileColor: cs.surfaceContainerHighest.withAlpha(70),
+          leading: IosSquircleIcon(
+            icon: Icons.receipt_long_rounded,
+            color: debtEnd >= 0.01 ? orange : Colors.blueGrey,
+            size: 32,
+          ),
+          title: Text(
+            addr.isNotEmpty ? addr : 'Л/С $accNum',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+          ),
+          subtitle: Text(
+            '$fio · Л/С $accNum · ${formatShortPeriodRu(period)}${paid > 0.01 ? ' · опл. ${formatRub(paid)}' : ''}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+          ),
+          trailing: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                formatRub(debtEnd),
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: amountColor,
+                ),
+              ),
+              Text(
+                debtEnd >= 0.01 ? 'долг' : (debtEnd <= -0.01 ? 'переплата' : 'закрыт'),
+                style: TextStyle(fontSize: 10.5, color: amountColor),
+              ),
+            ],
+          ),
+          onTap: docId == null
+              ? null
+              : () async {
+                  await Navigator.of(ctx).push(
+                    MaterialPageRoute(
+                      builder: (_) => CashierDetailScreen(docId: docId),
+                    ),
+                  );
+                  if (mounted) _loadAll(silent: true);
+                },
+        );
+      },
+    );
+  }
+}

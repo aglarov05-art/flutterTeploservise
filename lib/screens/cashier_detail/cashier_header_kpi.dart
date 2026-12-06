@@ -72,6 +72,53 @@ class CashierHeaderKpi extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        // ── Баннер дома, снятого с баланса ──
+        if (details.isOffBalance) ...[
+          Container(
+            key: const Key('cashier_off_balance_banner'),
+            margin: EdgeInsets.only(bottom: compact ? 6 : 10),
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 12 : 14,
+              vertical: compact ? 7 : 10,
+            ),
+            decoration: BoxDecoration(
+              color: Colors.blueGrey.withAlpha(28),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.blueGrey.withAlpha(120)),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.domain_disabled_rounded,
+                  color: Colors.blueGrey.shade300,
+                  size: compact ? 18 : 20,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Дом снят с баланса',
+                        style: TextStyle(
+                          fontSize: compact ? 12.5 : 13,
+                          fontWeight: FontWeight.w700,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                      Text(
+                        'Начисления остановлены. Доступны просмотр истории и приём оплаты старого долга.',
+                        maxLines: compact ? 1 : 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(200)),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         // ── Баннер архивного периода (P0-5) ──
         if (!details.isLatestPeriod) ...[
           Container(
@@ -158,7 +205,7 @@ class CashierHeaderKpi extends StatelessWidget {
 
               // ── 4 KPI-плитки ──
               LayoutBuilder(builder: (ctx, box) {
-                final cols = box.maxWidth >= 540 ? 4 : 2;
+                final cols = box.maxWidth >= (compact ? 420 : 540) ? 4 : 2;
                 final tileWidth = (box.maxWidth - (cols - 1) * 8) / cols;
                 return Wrap(
                   spacing: 8,

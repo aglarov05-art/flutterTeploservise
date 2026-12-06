@@ -33,6 +33,7 @@ import '../widgets/resilient_ui.dart';
 import 'account_form_screen.dart';
 import 'accounts_bulk_screen.dart';
 import 'account_gis_screen.dart';
+import 'off_balance_screen.dart';
 import 'announcement_editor_screen.dart';
 import 'dossier_review_queue_screen.dart';
 import 'payment_documents_screen.dart';
@@ -683,6 +684,22 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                   ),
                   const SizedBox(width: 6),
                 ],
+                if (widget.locationId == null) ...[
+                  IosCircleIconButton(
+                    key: const Key('accounts_off_balance_btn'),
+                    icon: Icons.domain_disabled_rounded,
+                    tooltip: 'Снятые с баланса',
+                    onPressed: () async {
+                      await Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const OffBalanceScreen(initialTab: 'accounts'),
+                        ),
+                      );
+                      if (mounted) _loadAccounts();
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 if (ref
                     .watch(permissionStateProvider)
                     .hasPermission(PermissionKey.accountUpdate)) ...[
@@ -1282,7 +1299,10 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
 
   Future<(int, String)?> _pickLocationForNewAccount() async {
     try {
-      final resp = await ref.read(dioProvider).get('/locations/', queryParameters: {'limit': 5000});
+      final resp = await ref.read(dioProvider).get(
+        '/locations/',
+        queryParameters: {'limit': 5000, 'off_balance': 'exclude'},
+      );
       final houses = (resp.data is List ? resp.data as List : const [])
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))

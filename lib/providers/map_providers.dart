@@ -139,7 +139,10 @@ class MapData extends _$MapData {
     });
     
     final locSub = syncRepo.watchAllLocations().listen((locs) {
-      _applyBatchUpdate((s) => s.copyWith(locations: locs, isLoading: false));
+      // Дома, снятые с баланса, не показываем на главном экране и карте —
+      // они перенесены в отдельный раздел «Снятые с баланса».
+      final activeLocs = locs.where((l) => l.isOffBalance != true).toList();
+      _applyBatchUpdate((s) => s.copyWith(locations: activeLocs, isLoading: false));
     }, onError: (e) {
       state = state.copyWith(error: e.toString(), isLoading: false);
     });

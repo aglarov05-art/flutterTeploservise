@@ -47,6 +47,10 @@ SavedLocationResponse _$SavedLocationResponseFromJson(
   gisMunicipalProperty: json['gis_municipal_property'] as bool?,
   gisHostelType: json['gis_hostel_type'] as String?,
   gisStatus: json['gis_status'] as String?,
+  isOffBalance: json['is_off_balance'] as bool?,
+  offBalanceReason: json['off_balance_reason'] as String?,
+  offBalanceManual: json['off_balance_manual'] as bool?,
+  offBalanceSince: json['off_balance_since'] as String?,
   createdAt: json['created_at'] as String,
   updatedAt: json['updated_at'] as String?,
   photos: (json['photos'] as List<dynamic>?)
@@ -98,6 +102,10 @@ Map<String, dynamic> _$SavedLocationResponseToJson(
   'gis_municipal_property': instance.gisMunicipalProperty,
   'gis_hostel_type': instance.gisHostelType,
   'gis_status': instance.gisStatus,
+  'is_off_balance': instance.isOffBalance,
+  'off_balance_reason': instance.offBalanceReason,
+  'off_balance_manual': instance.offBalanceManual,
+  'off_balance_since': instance.offBalanceSince,
   'created_at': instance.createdAt,
   'updated_at': instance.updatedAt,
   'photos': instance.photos,
@@ -138,6 +146,10 @@ SavedLocationCreate _$SavedLocationCreateFromJson(Map<String, dynamic> json) =>
       gisMunicipalProperty: json['gis_municipal_property'] as bool?,
       gisHostelType: json['gis_hostel_type'] as String?,
       gisStatus: json['gis_status'] as String?,
+      isOffBalance: json['is_off_balance'] as bool?,
+      offBalanceReason: json['off_balance_reason'] as String?,
+      offBalanceManual: json['off_balance_manual'] as bool?,
+      offBalanceSince: json['off_balance_since'] as String?,
     );
 
 Map<String, dynamic> _$SavedLocationCreateToJson(
@@ -175,6 +187,10 @@ Map<String, dynamic> _$SavedLocationCreateToJson(
   'gis_municipal_property': instance.gisMunicipalProperty,
   'gis_hostel_type': instance.gisHostelType,
   'gis_status': instance.gisStatus,
+  'is_off_balance': instance.isOffBalance,
+  'off_balance_reason': instance.offBalanceReason,
+  'off_balance_manual': instance.offBalanceManual,
+  'off_balance_since': instance.offBalanceSince,
 };
 
 SavedLocationUpdate _$SavedLocationUpdateFromJson(Map<String, dynamic> json) =>
@@ -211,6 +227,10 @@ SavedLocationUpdate _$SavedLocationUpdateFromJson(Map<String, dynamic> json) =>
       gisMunicipalProperty: json['gis_municipal_property'] as bool?,
       gisHostelType: json['gis_hostel_type'] as String?,
       gisStatus: json['gis_status'] as String?,
+      isOffBalance: json['is_off_balance'] as bool?,
+      offBalanceReason: json['off_balance_reason'] as String?,
+      offBalanceManual: json['off_balance_manual'] as bool?,
+      offBalanceSince: json['off_balance_since'] as String?,
     );
 
 Map<String, dynamic> _$SavedLocationUpdateToJson(
@@ -248,6 +268,10 @@ Map<String, dynamic> _$SavedLocationUpdateToJson(
   'gis_municipal_property': ?instance.gisMunicipalProperty,
   'gis_hostel_type': ?instance.gisHostelType,
   'gis_status': ?instance.gisStatus,
+  'is_off_balance': ?instance.isOffBalance,
+  'off_balance_reason': ?instance.offBalanceReason,
+  'off_balance_manual': ?instance.offBalanceManual,
+  'off_balance_since': ?instance.offBalanceSince,
 };
 
 AccountResponse _$AccountResponseFromJson(Map<String, dynamic> json) =>
