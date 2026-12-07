@@ -100,6 +100,23 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
     super.dispose();
   }
 
+  static String? _latestServerTimestamp(Iterable<GisParamValue> rows) {
+    DateTime? bestDt;
+    String? bestRaw;
+    for (final r in rows) {
+      final raw = r.updatedAt;
+      if (raw == null || raw.isEmpty) continue;
+      final dt = DateTime.tryParse(raw)?.toUtc();
+      if (dt != null && (bestDt == null || dt.isAfter(bestDt))) {
+        bestDt = dt;
+        bestRaw = raw;
+      } else {
+        bestRaw ??= raw;
+      }
+    }
+    return bestRaw;
+  }
+
   Future<void> _load({bool silent = false}) async {
     if (!silent) {
       setState(() {
@@ -122,7 +139,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
         ..clear()
         ..addAll(loaded);
       _initial = Map.of(loaded);
-      _conflictCtrl.resetDirty(newBaseVersion: DateTime.now().toUtc().toIso8601String());
+      _conflictCtrl.resetDirty(newBaseVersion: _latestServerTimestamp(saved));
     } on DioException catch (e) {
       _error = _message(e);
     } catch (e) {
@@ -158,7 +175,9 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
         for (final e in result.params)
           if ((e.value ?? '').isNotEmpty) e.paramName: e.value!,
       };
-      _conflictCtrl.resetDirty(newBaseVersion: DateTime.now().toUtc().toIso8601String());
+      _conflictCtrl.resetDirty(
+        newBaseVersion: result.updatedAt ?? _latestServerTimestamp(result.params),
+      );
       setState(() {
         _values
           ..clear()

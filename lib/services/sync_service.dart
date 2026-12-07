@@ -6,6 +6,7 @@ import '../repositories/sync_repository.dart';
 import 'base_api_service.dart';
 import 'data_sync_service.dart';
 import 'device_id_service.dart';
+import 'offline_cache_interceptor.dart';
 import 'realtime_service.dart';
 
 final syncServiceProvider = Provider<SyncService>((ref) {
@@ -86,8 +87,15 @@ class SyncService {
           queryParams['last_sync_action_id'] = cursor;
         }
 
-        final response = await _dio.get('/sync/incremental', queryParameters: queryParams);
-        final data = response.data as Map<String, dynamic>;
+        final response = await _dio.get(
+          '/sync/incremental',
+          queryParameters: queryParams,
+          options: Options(extra: const {offlineBypassExtraKey: true}),
+        );
+        if (response.data is! Map) {
+          break;
+        }
+        final data = Map<String, dynamic>.from(response.data as Map);
 
         final actions = data['actions'] as List<dynamic>? ?? [];
         hasMore = data['has_more'] as bool? ?? false;
@@ -99,8 +107,10 @@ class SyncService {
         _dataSyncService.enterBatchMode();
         try {
           for (final action in actions) {
-            if (action is Map<String, dynamic>) {
-              await _dataSyncService.processAction(action);
+            if (action is Map) {
+              await _dataSyncService.processAction(
+                Map<String, dynamic>.from(action),
+              );
               totalProcessed++;
             }
           }
@@ -108,12 +118,25 @@ class SyncService {
           _dataSyncService.exitBatchMode();
         }
 
-        // Update cursor
+        // Update cursor & guard against infinite loop if cursor fails to advance
         final newCursor = _parseInt(nextSyncId);
         if (newCursor != null && newCursor > 0) {
+          if (cursor != null && newCursor <= cursor && hasMore) {
+            dev.log(
+              '⚠️ [SyncService] next_sync_id=$newCursor did not advance past cursor=$cursor while hasMore=true; stopping loop',
+              name: 'SYNC',
+            );
+            break;
+          }
           cursor = newCursor;
           await _syncRepo.updateSyncCursor(_cursorKey, newCursor);
           _dataSyncService.syncCursorFromHttp(newCursor);
+        } else if (hasMore) {
+          dev.log(
+            '⚠️ [SyncService] Missing next_sync_id while hasMore=true; stopping loop',
+            name: 'SYNC',
+          );
+          break;
         }
       }
 

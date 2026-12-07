@@ -147,16 +147,45 @@ class ErrorMessageMapper {
     return fallback ?? genericFallback;
   }
 
+  static String? _cleanValidationMsg(String raw) {
+    var msg = raw.trim();
+    for (final prefix in const ['Value error, ', 'Assertion failed, ']) {
+      if (msg.startsWith(prefix)) {
+        msg = msg.substring(prefix.length).trim();
+      }
+    }
+    return msg.isNotEmpty ? msg : null;
+  }
+
   static String? _extractServerDetail(Object? data) {
     if (data is Map) {
+      // Кастомный RequestValidationError бэкенда: {"detail": "Validation Error", "errors": [{"msg": "..."}]}
+      final errors = data['errors'];
+      if (errors is List && errors.isNotEmpty) {
+        final first = errors.first;
+        if (first is Map && first['msg'] != null) {
+          final cleaned = _cleanValidationMsg(first['msg'].toString());
+          if (cleaned != null && !_looksTechnical(cleaned)) {
+            return cleaned;
+          }
+        }
+      }
+
       final detail = data['detail'] ?? data['message'] ?? data['error'];
       if (detail is String && detail.trim().isNotEmpty) {
         return detail.trim();
       }
+      if (detail is Map) {
+        final nestedMsg = detail['message'] ?? detail['detail'] ?? detail['error'];
+        if (nestedMsg is String && nestedMsg.trim().isNotEmpty) {
+          return nestedMsg.trim();
+        }
+      }
       if (detail is List && detail.isNotEmpty) {
         final first = detail.first;
         if (first is Map && first['msg'] != null) {
-          return first['msg'].toString().trim();
+          return _cleanValidationMsg(first['msg'].toString()) ??
+              first['msg'].toString().trim();
         }
         return first.toString().trim();
       }
@@ -166,9 +195,14 @@ class ErrorMessageMapper {
 
   static bool _looksTechnical(String text) {
     if (_rawExceptionPattern.hasMatch(text)) return true;
-    // Односложный «Сбой» или сырые стектрейсы
+    // Односложный «Сбой», англоязычный заголовок валидации или сырые стектрейсы
     final lower = text.toLowerCase().trim();
-    if (lower == 'сбой' || lower == 'error' || lower == 'null') return true;
+    if (lower == 'сбой' ||
+        lower == 'error' ||
+        lower == 'null' ||
+        lower == 'validation error') {
+      return true;
+    }
     return false;
   }
 }

@@ -172,7 +172,12 @@ class RetryInterceptor extends Interceptor {
         ..[retrySkipExtraKey] = true
         ..[offlineSkipFallbackExtraKey] = true;
 
+      final retryData = options.data is FormData
+          ? (options.data as FormData).clone()
+          : options.data;
+
       final retryOptions = options.copyWith(
+        data: retryData,
         extra: retryExtra,
         headers: Map<String, dynamic>.from(options.headers),
       );

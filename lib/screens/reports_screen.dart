@@ -174,6 +174,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         }
       }
 
+      if (!mounted) return;
       setState(() {
         _periods = periods;
         _periodMeta = metaMap;
@@ -189,9 +190,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
       });
     } catch (e) {
       debugPrint('❌ Ошибка загрузки периодов: $e');
-      setState(() => _periodsError = 'Не удалось загрузить периоды');
+      if (mounted) {
+        setState(() => _periodsError = 'Не удалось загрузить периоды');
+      }
     }
-    setState(() => _loadingPeriods = false);
+    if (mounted) setState(() => _loadingPeriods = false);
   }
 
   @override
@@ -795,6 +798,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         }
       }
 
+      if (!mounted) return;
       setState(() {
         _reportData = {
           'docs': docsList,
@@ -805,9 +809,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         };
       });
     } catch (e) {
-      setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = e.toString());
     }
-    setState(() => _isLoading = false);
+    if (mounted) setState(() => _isLoading = false);
   }
 
   Future<void> _loadBenefitStats() async {
@@ -820,6 +824,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         'period_date': ?targetPeriod,
       };
       final resp = await dio.get('/benefits/summary', queryParameters: params);
+      if (!mounted) return;
       final data = resp.data is Map ? Map<String, dynamic>.from(resp.data as Map) : <String, dynamic>{};
       setState(() {
         _reportData = {
@@ -830,9 +835,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         };
       });
     } catch (e) {
-      setState(() => _error = '$e');
+      if (mounted) setState(() => _error = '$e');
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -849,13 +854,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
       }
       if (_selectedLocationId != null) params['location_id'] = _selectedLocationId;
       final resp = await dio.get('/payment-documents/reports/monthly-dynamics', queryParameters: params);
+      if (!mounted) return;
       setState(() {
         _reportData = {'periods': resp.data, 'type': 'monthly'};
       });
     } catch (e) {
-      setState(() => _error = '$e');
+      if (mounted) setState(() => _error = '$e');
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -872,13 +878,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         'only_overdue': _debtorsOnlyOverdue,
       };
       final resp = await dio.get('/payment-documents/reports/debt-aging', queryParameters: params);
+      if (!mounted) return;
       setState(() {
         _reportData = {'aging': resp.data, 'type': 'debt_aging'};
       });
     } catch (e) {
-      setState(() => _error = '$e');
+      if (mounted) setState(() => _error = '$e');
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -898,6 +905,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         'limit': 2000,
       };
       final resp = await dio.get('/payment-documents/reports/debtors', queryParameters: params);
+      if (!mounted) return;
       final data = resp.data as Map<String, dynamic>? ?? {};
       setState(() {
         _reportData = {
@@ -909,9 +917,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         };
       });
     } catch (e) {
-      setState(() => _error = '$e');
+      if (mounted) setState(() => _error = '$e');
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -932,6 +940,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
       if (_selectedLocationId != null) params['location_id'] = _selectedLocationId;
 
       final resp = await dio.get('/payment-documents/collection-analytics', queryParameters: params);
+      if (!mounted) return;
       final data = resp.data as Map<String, dynamic>? ?? {};
       final houses = (data['houses'] as List?)?.cast<Map<String, dynamic>>() ?? [];
       final totals = data['totals'] as Map<String, dynamic>? ?? {};
@@ -940,9 +949,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         _reportData = {'houses': houses, 'totals': totals, 'type': 'house_summary'};
       });
     } catch (e) {
-      setState(() => _error = '$e');
+      if (mounted) setState(() => _error = '$e');
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -3139,7 +3148,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         );
       }
     }
-    setState(() => _isExporting = false);
+    if (mounted) setState(() => _isExporting = false);
   }
 
   List<pw.Page> _buildPdfPages(String type, String title, pw.Font ttf) {
@@ -3833,7 +3842,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         );
       }
     }
-    setState(() => _isExporting = false);
+    if (mounted) setState(() => _isExporting = false);
   }
 
   void _showPeriodPicker({String target = 'single'}) {

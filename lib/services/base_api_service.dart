@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'secure_storage_service.dart';
@@ -39,22 +40,19 @@ final dioProvider = Provider<Dio>((ref) {
   // read, а не watch: Dio не должен пересоздаваться при каждой смене
   // доступности сервера — нужен только канал для отчёта.
   final reachability = ref.read(serverReachabilityProvider.notifier);
+  final refreshCoordinator = ref.watch(tokenRefreshCoordinatorProvider);
 
   // Порядок важен:
   // 1. AuthInterceptor — добавляет токен/device_id и обрабатывает 401 refresh.
   // 2. RetryInterceptor — тихие ретраи (до 3 попыток) для GET и запросов с Idempotency-Key.
   // 3. ReachabilityInterceptor — фиксирует подтверждённый успех/сбой после ретраев.
   // 4. OfflineCacheInterceptor — кэширует GET и отдаёт кэш при confirmed offline / финальном сбое.
-  final offlineVault = ref.read(offlineAuthVaultProvider);
   dio.interceptors.add(
     AuthInterceptor(
       storageService,
       eventBus,
       deviceIdService,
-      onTokensRefreshed: (access, refresh) => offlineVault.updateTokens(
-        accessToken: access,
-        refreshToken: refresh,
-      ),
+      refreshCoordinator: refreshCoordinator,
     ),
   );
   dio.interceptors.add(
@@ -117,7 +115,7 @@ class ReachabilityInterceptor extends Interceptor {
 }
 
 /// Итог попытки обновить токен.
-enum _RefreshResult {
+enum TokenRefreshResult {
   success,
 
   /// Сервер подтвердил 401 (refresh-токен истёк/отозван) — сессия закончена.
@@ -127,17 +125,169 @@ enum _RefreshResult {
   networkError,
 }
 
+/// Единый координатор обновления пары JWT-токенов для всего клиента
+/// (`AuthInterceptor`, `RealtimeService`, `Auth._checkAuth`).
+///
+/// Сервер ротирует `refresh_token_jti` при каждом `POST /auth/refresh` и
+/// отклоняет повторный запрос со старым `refresh_token` кодом `401`.
+/// Сериализация всех refresh-запросов через общий `Completer` и сверка
+/// `failedAccessToken` с уже обновлённым токеном в хранилище полностью
+/// исключают гонки HTTP ↔ WebSocket и ложные разлогины.
+final tokenRefreshCoordinatorProvider = Provider<TokenRefreshCoordinator>((ref) {
+  final storageService = ref.watch(secureStorageServiceProvider);
+  final offlineVault = ref.watch(offlineAuthVaultProvider);
+  return TokenRefreshCoordinator(
+    storageService,
+    onTokensRefreshed: (access, refresh) => offlineVault.updateTokens(
+      accessToken: access,
+      refreshToken: refresh,
+    ),
+  );
+});
+
+class TokenRefreshCoordinator {
+  final SecureStorageService _storageService;
+  final Dio? _refreshDio;
+  final Future<void> Function(String accessToken, String? refreshToken)?
+      _onTokensRefreshed;
+
+  Completer<TokenRefreshResult>? _refreshCompleter;
+
+  TokenRefreshCoordinator(
+    this._storageService, {
+    Dio? refreshDio,
+    Future<void> Function(String accessToken, String? refreshToken)?
+        onTokensRefreshed,
+  })  : _refreshDio = refreshDio,
+        _onTokensRefreshed = onTokensRefreshed;
+
+  /// Проверяет, истёк ли JWT `accessToken` (или истечёт в ближайшие [leeway]).
+  static bool isAccessTokenExpiringSoon(
+    String? token, {
+    Duration leeway = const Duration(seconds: 60),
+  }) {
+    if (token == null || token.isEmpty) return true;
+    try {
+      final parts = token.split('.');
+      if (parts.length != 3) return false;
+      var payload = parts[1];
+      switch (payload.length % 4) {
+        case 2:
+          payload += '==';
+          break;
+        case 3:
+          payload += '=';
+          break;
+      }
+      final decoded = utf8.decode(base64Url.decode(payload));
+      final json = jsonDecode(decoded);
+      if (json is! Map) return false;
+      final expRaw = json['exp'];
+      final expSeconds = expRaw is num ? expRaw.toInt() : int.tryParse('$expRaw');
+      if (expSeconds == null) return false;
+      final expiresAt =
+          DateTime.fromMillisecondsSinceEpoch(expSeconds * 1000, isUtc: true);
+      return DateTime.now().toUtc().add(leeway).isAfter(expiresAt);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<TokenRefreshResult> refreshToken({
+    required String baseUrl,
+    String? failedAccessToken,
+  }) async {
+    if (_refreshCompleter != null) {
+      return _refreshCompleter!.future;
+    }
+
+    // Если другой поток только что обновил access_token до нашего входа в мьютекс,
+    // повторно ротировать refresh_token не нужно.
+    if (failedAccessToken != null && failedAccessToken.isNotEmpty) {
+      final currentAccess = await _storageService.getAccessToken();
+      if (currentAccess != null &&
+          currentAccess.isNotEmpty &&
+          currentAccess != failedAccessToken &&
+          !isAccessTokenExpiringSoon(
+            currentAccess,
+            leeway: const Duration(seconds: 5),
+          )) {
+        return TokenRefreshResult.success;
+      }
+    }
+
+    final completer = Completer<TokenRefreshResult>();
+    _refreshCompleter = completer;
+    var result = TokenRefreshResult.networkError;
+
+    try {
+      final refreshToken = await _storageService.getRefreshToken();
+      if (refreshToken == null || refreshToken.isEmpty) {
+        result = TokenRefreshResult.rejected;
+        return result;
+      }
+
+      logDebug('🔄 [TokenRefresh] Refreshing at: $baseUrl${AppConstants.refresh}');
+
+      final dio = _refreshDio ??
+          Dio(BaseOptions(
+            baseUrl: baseUrl,
+            connectTimeout: const Duration(seconds: 8),
+            sendTimeout: const Duration(seconds: 15),
+            receiveTimeout: const Duration(seconds: 15),
+          ));
+
+      final response = await dio.post(
+        AppConstants.refresh,
+        data: {'refresh_token': refreshToken},
+      );
+
+      if (response.statusCode == 200 && response.data is Map) {
+        final data = response.data as Map;
+        final newAccessToken = data['access_token'] as String?;
+        final newRefreshToken = data['refresh_token'] as String?;
+
+        if (newAccessToken != null) {
+          await _storageService.saveAccessToken(newAccessToken);
+        }
+        if (newRefreshToken != null) {
+          await _storageService.saveRefreshToken(newRefreshToken);
+        }
+        if (newAccessToken != null && _onTokensRefreshed != null) {
+          unawaited(_onTokensRefreshed(newAccessToken, newRefreshToken));
+        }
+
+        logDebug('🔄 [TokenRefresh] Token refreshed successfully');
+        result = TokenRefreshResult.success;
+        return result;
+      }
+
+      result = response.statusCode == 401
+          ? TokenRefreshResult.rejected
+          : TokenRefreshResult.networkError;
+      return result;
+    } catch (e) {
+      logDebug('❌ [TokenRefresh] Token refresh failed: $e');
+      final status = e is DioException ? e.response?.statusCode : null;
+      // Разлогинивать ТОЛЬКО при подтверждённом ответе сервера 401 Unauthorized.
+      // Любая сетевая ошибка, таймаут или 5xx сохраняет сессию!
+      result = (status == 401)
+          ? TokenRefreshResult.rejected
+          : TokenRefreshResult.networkError;
+      return result;
+    } finally {
+      completer.complete(result);
+      _refreshCompleter = null;
+    }
+  }
+}
+
 class AuthInterceptor extends Interceptor {
   final SecureStorageService _storageService;
   final RealtimeEventBus _eventBus;
   final DeviceIdService _deviceIdService;
-  final Dio? _refreshDio;
   final Dio? _retryDio;
-  final Future<void> Function(String accessToken, String? refreshToken)?
-      _onTokensRefreshed;
-
-  /// Mutex: if a refresh is already in progress, other 401 handlers wait for it.
-  Completer<_RefreshResult>? _refreshCompleter;
+  final TokenRefreshCoordinator _refreshCoordinator;
 
   AuthInterceptor(
     this._storageService,
@@ -145,11 +295,16 @@ class AuthInterceptor extends Interceptor {
     this._deviceIdService, {
     Dio? refreshDio,
     Dio? retryDio,
+    TokenRefreshCoordinator? refreshCoordinator,
     Future<void> Function(String accessToken, String? refreshToken)?
         onTokensRefreshed,
-  })  : _refreshDio = refreshDio,
-        _retryDio = retryDio,
-        _onTokensRefreshed = onTokensRefreshed;
+  })  : _retryDio = retryDio,
+        _refreshCoordinator = refreshCoordinator ??
+            TokenRefreshCoordinator(
+              _storageService,
+              refreshDio: refreshDio,
+              onTokensRefreshed: onTokensRefreshed,
+            );
 
   @override
   Future<void> onRequest(
@@ -184,12 +339,13 @@ class AuthInterceptor extends Interceptor {
     // 403 permission_denied — сервер отказал по правам. Перечитываем права.
     if (err.response?.statusCode == 403) {
       final detail = err.response?.data;
-      final isPermissionDenied = detail is Map &&
-          detail['detail'] is String &&
-          (detail['detail'] as String).startsWith('permission_denied');
+      final rawDetail = detail is Map ? detail['detail'] : null;
+      final isPermissionDenied =
+          (rawDetail is String && rawDetail.startsWith('permission_denied')) ||
+              (rawDetail is Map && rawDetail['code'] == 'permission_denied');
       if (isPermissionDenied) {
         logDebug(
-          '🔐 [AuthInterceptor] 403 ${detail['detail']} — refreshing permissions',
+          '🔐 [AuthInterceptor] 403 $rawDetail — refreshing permissions',
         );
         _eventBus.fireAppEvent(AppEvent.permissionsStale);
       }
@@ -210,12 +366,19 @@ class AuthInterceptor extends Interceptor {
         return handler.next(err);
       }
 
-      // Try silent refresh (единая очередь через Completer)
+      final sentBearer = sentToken.toString().startsWith('Bearer ')
+          ? sentToken.toString().substring(7).trim()
+          : null;
+
+      // Try silent refresh (единая очередь через TokenRefreshCoordinator)
       final baseUrl = err.requestOptions.baseUrl.isNotEmpty
           ? err.requestOptions.baseUrl
           : AppConstants.baseUrl;
-      final refreshResult = await _tryRefreshToken(baseUrl);
-      if (refreshResult == _RefreshResult.success) {
+      final refreshResult = await _refreshCoordinator.refreshToken(
+        baseUrl: baseUrl,
+        failedAccessToken: sentBearer,
+      );
+      if (refreshResult == TokenRefreshResult.success) {
         // Retry the original request with the NEW token, сохраняя ВСЕ заголовки
         // (включая Idempotency-Key и If-Unmodified-Since!).
         try {
@@ -242,9 +405,15 @@ class AuthInterceptor extends Interceptor {
           retryHeaders['Authorization'] = 'Bearer $newToken';
           retryHeaders['X-Device-Id'] = deviceId;
 
+          // Dio 5 FormData одноразовая: при повторной отправке после 401
+          // клонируем её, иначе бросается StateError ("already been finalized").
+          final retryData = opts.data is FormData
+              ? (opts.data as FormData).clone()
+              : opts.data;
+
           final response = await retryDio.request(
             opts.path,
-            data: opts.data,
+            data: retryData,
             queryParameters: queryParams,
             options: Options(
               method: opts.method,
@@ -266,7 +435,7 @@ class AuthInterceptor extends Interceptor {
           }
           return handler.next(err);
         }
-      } else if (refreshResult == _RefreshResult.networkError) {
+      } else if (refreshResult == TokenRefreshResult.networkError) {
         // КРИТИЧНО: пропадание сети / таймаут / 5xx при refresh НЕ разлогинивает!
         // Токены остаются, сессия продолжает работать в офлайн-режиме.
         logDebug('⚠️ [AuthInterceptor] Refresh unreachable — keeping session');
@@ -279,76 +448,5 @@ class AuthInterceptor extends Interceptor {
       }
     }
     return handler.next(err);
-  }
-
-  /// Attempts to refresh the access token using the stored refresh token.
-  /// Uses a Completer mutex so concurrent 401s trigger only one refresh call.
-  Future<_RefreshResult> _tryRefreshToken(String baseUrl) async {
-    if (_refreshCompleter != null) {
-      return _refreshCompleter!.future;
-    }
-
-    final completer = Completer<_RefreshResult>();
-    _refreshCompleter = completer;
-    var result = _RefreshResult.networkError;
-
-    try {
-      final refreshToken = await _storageService.getRefreshToken();
-      if (refreshToken == null || refreshToken.isEmpty) {
-        result = _RefreshResult.rejected;
-        return result;
-      }
-
-      logDebug('🔄 [AuthInterceptor] Refreshing at: $baseUrl${AppConstants.refresh}');
-
-      final dio = _refreshDio ??
-          Dio(BaseOptions(
-            baseUrl: baseUrl,
-            connectTimeout: const Duration(seconds: 8),
-            sendTimeout: const Duration(seconds: 15),
-            receiveTimeout: const Duration(seconds: 15),
-          ));
-
-      final response = await dio.post(
-        AppConstants.refresh,
-        data: {'refresh_token': refreshToken},
-      );
-
-      if (response.statusCode == 200 && response.data != null) {
-        final newAccessToken = response.data['access_token'] as String?;
-        final newRefreshToken = response.data['refresh_token'] as String?;
-
-        if (newAccessToken != null) {
-          await _storageService.saveAccessToken(newAccessToken);
-        }
-        if (newRefreshToken != null) {
-          await _storageService.saveRefreshToken(newRefreshToken);
-        }
-        if (newAccessToken != null && _onTokensRefreshed != null) {
-          unawaited(_onTokensRefreshed(newAccessToken, newRefreshToken));
-        }
-
-        logDebug('🔄 [AuthInterceptor] Token refreshed successfully');
-        result = _RefreshResult.success;
-        return result;
-      }
-
-      result = response.statusCode == 401
-          ? _RefreshResult.rejected
-          : _RefreshResult.networkError;
-      return result;
-    } catch (e) {
-      logDebug('❌ [AuthInterceptor] Token refresh failed: $e');
-      final status = e is DioException ? e.response?.statusCode : null;
-      // Разлогинивать ТОЛЬКО при подтверждённом ответе сервера 401 Unauthorized.
-      // Любая сетевая ошибка, таймаут или 5xx сохраняет сессию!
-      result = (status == 401)
-          ? _RefreshResult.rejected
-          : _RefreshResult.networkError;
-      return result;
-    } finally {
-      completer.complete(result);
-      _refreshCompleter = null;
-    }
   }
 }

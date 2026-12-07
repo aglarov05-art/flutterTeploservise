@@ -314,9 +314,9 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
         );
         data = (response.data as Map).cast<String, dynamic>();
       }
-      setState(() => _result = data);
+      if (mounted) setState(() => _result = data);
     } catch (e) {
-      setState(() => _error = _errorText(e));
+      if (mounted) setState(() => _error = _errorText(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }

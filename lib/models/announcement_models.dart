@@ -63,6 +63,7 @@ class StaffAnnouncementItem {
   final int viewsAccountsCount;
   final int viewsTotalCount;
   final DateTime createdAt;
+  final String? updatedAt;
 
   const StaffAnnouncementItem({
     required this.id,
@@ -84,6 +85,7 @@ class StaffAnnouncementItem {
     required this.viewsAccountsCount,
     required this.viewsTotalCount,
     required this.createdAt,
+    this.updatedAt,
   });
 
   factory StaffAnnouncementItem.fromJson(Map<String, dynamic> j) =>
@@ -114,6 +116,7 @@ class StaffAnnouncementItem {
         viewsTotalCount: (j['views_total_count'] as num?)?.toInt() ?? 0,
         createdAt: DateTime.tryParse('${j['created_at'] ?? ''}')?.toLocal() ??
             DateTime.now(),
+        updatedAt: j['updated_at']?.toString(),
       );
 }
 

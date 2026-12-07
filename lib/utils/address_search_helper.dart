@@ -7,7 +7,7 @@ class AddressSearchHelper {
   // Стоп-слова для нормализации адресов (от длинных к коротким)
   static const List<String> _stopWords = [
     'улица', 'ул.', 'ул',
-    'проспект', 'просп.', 'пр-т', 'пр.',
+    'проспект', 'просп.', 'пр-кт', 'пр-т', 'пр.',
     'переулок', 'пер.', 'пер',
     'бульвар', 'бул.', 'б-р',
     'площадь', 'пл.',
@@ -27,16 +27,23 @@ class AddressSearchHelper {
     'республика', 'респ.',
   ];
 
+  /// Регулярка удаления стоп-слов строго по границе слова:
+  /// - `(?<![\p{L}\p{N}])` не даёт вырезать «д»/«г»/«ул» из середины слов
+  ///   (иначе «Даганова» ломалась в «а анова», а «Булача» в «б ача»);
+  /// - `(?![\p{L}])` позволяет снимать слитные сокращения перед цифрами
+  ///   (например, «д.19б» → «19б», «к.2» → «2»).
+  static final RegExp _stopWordsRegex = (() {
+    final sorted = _stopWords.toSet().toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    final escaped = sorted.map(RegExp.escape).join('|');
+    return RegExp(r'(?<![\p{L}\p{N}])(?:' + escaped + r')(?![\p{L}])', unicode: true);
+  })();
+
   /// Нормализует адресную строку: lowercase, удаление стоп-слов, пунктуации и лишних пробелов.
   static String normalize(String address) {
     var result = address.toLowerCase();
 
-    // Удаление стоп-слов (сортируем от длинных к коротким)
-    final sorted = List<String>.from(_stopWords)
-      ..sort((a, b) => b.length.compareTo(a.length));
-    for (final word in sorted) {
-      result = result.replaceAll(word, ' ');
-    }
+    result = result.replaceAll(_stopWordsRegex, ' ');
 
     // Удаление пунктуации (оставляем только буквы, цифры, пробелы)
     result = result.replaceAll(RegExp(r'[^\p{L}\p{N}\s]', unicode: true), ' ');

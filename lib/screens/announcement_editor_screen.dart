@@ -93,7 +93,7 @@ class _AnnouncementEditorScreenState
       _conflictCtrl = LiveConflictController(
         entityType: 'resident_announcement',
         entityId: e.id,
-        initialVersion: e.createdAt.toUtc().toIso8601String(),
+        initialVersion: e.updatedAt ?? e.createdAt.toUtc().toIso8601String(),
         readCurrentValues: () => {
           'title': _titleCtrl.text.trim(),
           'body': _bodyCtrl.text.trim(),

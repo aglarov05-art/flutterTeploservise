@@ -204,6 +204,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       final newPerms = (resp.data['permissions'] as Map<String, dynamic>? ?? {})
           .map((k, v) => MapEntry(k, v == true));
 
+      if (!mounted) return;
       setState(() {
         _values = Map.from(newPerms);
         _originalValues = Map.from(newPerms);
@@ -211,25 +212,22 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
         _isSaving = false;
       });
 
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('✅ Права обновлены'),
-            backgroundColor: AppTheme.green(context),
-          ),
-        );
-        Navigator.of(context).pop();
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('✅ Права обновлены'),
+          backgroundColor: AppTheme.green(context),
+        ),
+      );
+      Navigator.of(context).pop();
     } catch (e) {
+      if (!mounted) return;
       setState(() => _isSaving = false);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('❌ Ошибка: ${_serverError(e)}'),
-            backgroundColor: AppTheme.red(context),
-          ),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('❌ Ошибка: ${_serverError(e)}'),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
     }
   }
 
@@ -242,15 +240,14 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       await dio.post('/permissions/${widget.userId}/reset');
       await _load();
     } catch (e) {
+      if (!mounted) return;
       setState(() => _isSaving = false);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Ошибка сброса: ${_serverError(e)}'),
-            backgroundColor: AppTheme.red(context),
-          ),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Ошибка сброса: ${_serverError(e)}'),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
     }
   }
 

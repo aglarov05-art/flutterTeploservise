@@ -87,12 +87,14 @@ class GisParamGroup {
 class GisParamValue {
   final String paramName;
   final String? value;
+  final String? updatedAt;
 
-  const GisParamValue({required this.paramName, this.value});
+  const GisParamValue({required this.paramName, this.value, this.updatedAt});
 
   factory GisParamValue.fromJson(Map<String, dynamic> json) => GisParamValue(
         paramName: json['param_name'] as String,
         value: json['value'] as String?,
+        updatedAt: json['updated_at']?.toString() ?? json['created_at']?.toString(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -110,8 +112,13 @@ class GisParamValue {
 class GisParamSaveResult {
   final List<GisParamValue> params;
   final List<String> warnings;
+  final String? updatedAt;
 
-  const GisParamSaveResult({required this.params, required this.warnings});
+  const GisParamSaveResult({
+    required this.params,
+    required this.warnings,
+    this.updatedAt,
+  });
 
   factory GisParamSaveResult.fromJson(Map<String, dynamic> json) =>
       GisParamSaveResult(
@@ -121,6 +128,7 @@ class GisParamSaveResult {
         warnings: (json['warnings'] as List? ?? [])
             .map((e) => e.toString())
             .toList(),
+        updatedAt: json['updated_at']?.toString(),
       );
 }
 

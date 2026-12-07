@@ -29,6 +29,7 @@ import 'services/location_service.dart';
 import 'services/secure_storage_service.dart';
 import 'services/permission_service.dart';
 import 'services/server_reachability_service.dart';
+import 'services/user_cache_service.dart';
 import 'services/user_service.dart';
 import 'services/offline_cache_service.dart';
 import 'services/offline_tile_warmer.dart';
@@ -80,10 +81,12 @@ void main() async {
     read: (key) => storage.read(key: 'sm_$key'),
     write: (key, value) => storage.write(key: 'sm_$key', value: value),
     onServerSwitch: () async {
-      // Очищаем токены при смене сервера
+      // Очищаем токены, контекст организации и кэш пользователя при смене сервера
       await storage.delete(key: AppConstants.accessTokenKey);
       await storage.delete(key: AppConstants.refreshTokenKey);
-      debugPrint('🖥️ [Main] Токены очищены при смене сервера');
+      await TenantService.clear();
+      await UserCacheService.clear();
+      debugPrint('🖥️ [Main] Токены и контекст тенанта очищены при смене сервера');
     },
   );
   await serverManager.init();

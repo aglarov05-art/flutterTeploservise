@@ -8,6 +8,7 @@ import '../repositories/sync_repository.dart';
 import '../services/boiler_house_service.dart';
 import '../services/location_service.dart';
 import '../services/incident_service.dart';
+import '../utils/address_search_helper.dart';
 import '../utils/app_logger.dart';
 import '../utils/ui_update_coalescer.dart';
 import 'connectivity_provider.dart';
@@ -373,7 +374,7 @@ class MapFilter extends _$MapFilter {
 @Riverpod(keepAlive: true)
 MapDataState filteredMapData(Ref ref) {
   final dataState = ref.watch(mapDataProvider);
-  final query = ref.watch(mapSearchQueryProvider).toLowerCase();
+  final query = ref.watch(mapSearchQueryProvider).trim().toLowerCase();
   final filter = ref.watch(mapFilterProvider);
 
   var boilerHouses = dataState.boilerHouses.toList();
@@ -381,26 +382,33 @@ MapDataState filteredMapData(Ref ref) {
 
   // 1. Filter by Query
   if (query.isNotEmpty) {
-    // Build a set of boiler house IDs that have at least one linked house
-    // matching the search query (by house name or management company).
-    // This mirrors the iOS Core Data predicate:
-    //   ANY savedLocations.name CONTAINS[cd] %@
-    //   ANY savedLocations.managementCompany CONTAINS[cd] %@
+    // Собираем котельные, у которых хотя бы один дом совпадает с запросом
+    // (учитываем нечёткий поиск адреса, УК и кадастровый номер — паритет
+    // с фильтром внутри котельной).
     final matchedBhIdsByHouse = <int>{};
+    final directlyMatchedLocIds = <int>{};
     for (final loc in locations) {
-      final nameMatches = loc.name.toLowerCase().contains(query);
-      final mcMatches = loc.managementCompanyName?.toLowerCase().contains(query) ?? false;
-      if ((nameMatches || mcMatches) && loc.boilerHouseId != null) {
-        matchedBhIdsByHouse.add(loc.boilerHouseId!);
+      final matches = AddressSearchHelper.matchesHouse(
+        query,
+        name: loc.name,
+        managementCompany: loc.managementCompanyName,
+        cadastralNumber: loc.cadastralNumber,
+      );
+      if (matches) {
+        directlyMatchedLocIds.add(loc.id);
+        if (loc.boilerHouseId != null) {
+          matchedBhIdsByHouse.add(loc.boilerHouseId!);
+        }
       }
     }
 
     boilerHouses = boilerHouses.where((bh) {
-      // Direct match on boiler house fields
+      // Прямое совпадение по полям котельной (подстрока или нечёткий адрес)
       final directMatch = bh.address.toLowerCase().contains(query) ||
+             AddressSearchHelper.fuzzyMatch(query, bh.address) ||
              (bh.siteManager?.toLowerCase().contains(query) ?? false) ||
              (bh.siteNumber?.toLowerCase().contains(query) ?? false);
-      // Indirect match: a linked house name/management company matches
+      // Косвенное совпадение: найден привязанный дом
       final houseMatch = matchedBhIdsByHouse.contains(bh.id);
       return directMatch || houseMatch;
     }).toList();
@@ -409,8 +417,7 @@ MapDataState filteredMapData(Ref ref) {
     final matchedBhIds = boilerHouses.map((bh) => bh.id).toSet();
 
     locations = locations.where((loc) =>
-      loc.name.toLowerCase().contains(query) ||
-      (loc.managementCompanyName?.toLowerCase().contains(query) ?? false) ||
+      directlyMatchedLocIds.contains(loc.id) ||
       // Включаем дома, принадлежащие найденным котельным
       (loc.boilerHouseId != null && matchedBhIds.contains(loc.boilerHouseId))
     ).toList();

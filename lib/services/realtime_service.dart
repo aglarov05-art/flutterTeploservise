@@ -8,6 +8,7 @@ import '../utils/constants.dart';
 import '../utils/platform_info.dart';
 import '../utils/ws_connector.dart';
 import 'background_process_gate.dart';
+import 'base_api_service.dart';
 import 'secure_storage_service.dart';
 import 'server_reachability_service.dart';
 import 'tenant_service.dart';
@@ -20,10 +21,12 @@ final realtimeServiceProvider = Provider<RealtimeService>((ref) {
   ref.keepAlive();
   final storage = ref.watch(secureStorageServiceProvider);
   final deviceService = ref.watch(deviceIdServiceProvider);
+  final refreshCoordinator = ref.watch(tokenRefreshCoordinatorProvider);
   final gate = ref.read(backgroundProcessGateProvider);
   final service = RealtimeService(
     storage,
     deviceService,
+    refreshCoordinator: refreshCoordinator,
     isServerUnreachable: () =>
         ref.read(serverReachabilityProvider) == ServerReachability.unreachable,
     isBackgroundAllowed: () => gate.isBackgroundWorkAllowed,
@@ -43,6 +46,7 @@ final realtimeServiceProvider = Provider<RealtimeService>((ref) {
 class RealtimeService {
   final SecureStorageService _storage;
   final DeviceIdService _deviceService;
+  final TokenRefreshCoordinator _refreshCoordinator;
   final bool Function()? _isServerUnreachable;
   final bool Function()? _isBackgroundAllowed;
   final Duration _nudgePingTimeout;
@@ -128,11 +132,14 @@ class RealtimeService {
   RealtimeService(
     this._storage,
     this._deviceService, {
+    TokenRefreshCoordinator? refreshCoordinator,
     bool Function()? isServerUnreachable,
     bool Function()? isBackgroundAllowed,
     Duration nudgePingTimeout = const Duration(seconds: 4),
     Future<void> Function()? onNudgeReconnectOverride,
-  })  : _isServerUnreachable = isServerUnreachable,
+  })  : _refreshCoordinator =
+            refreshCoordinator ?? TokenRefreshCoordinator(_storage),
+        _isServerUnreachable = isServerUnreachable,
         _isBackgroundAllowed = isBackgroundAllowed,
         _nudgePingTimeout = nudgePingTimeout,
         _onNudgeReconnectOverride = onNudgeReconnectOverride;
@@ -292,10 +299,8 @@ class RealtimeService {
       var response = await post(token);
 
       if (response.statusCode == 401) {
-        // Токен истёк — обновляем и пробуем ещё раз. Этот путь закрывает
-        // reconnect-петлю: раньше истёкший токен переподключался вечно,
-        // потому что refresh вызывался только в reconnectNow().
-        await _refreshTokenIfNeeded();
+        // Токен истёк — обновляем через единый координатор и пробуем ещё раз.
+        await _refreshTokenIfNeeded(force: true, failedAccessToken: token);
         final fresh = await _storage.getAccessToken();
         if (fresh == null || fresh.isEmpty) return null;
         response = await post(fresh);
@@ -313,42 +318,27 @@ class RealtimeService {
     }
   }
 
-  /// Attempts to refresh the access token via HTTP refresh endpoint.
-  /// Ensures the stored token is fresh before WS connect() reads it.
-  Future<void> _refreshTokenIfNeeded() async {
+  /// Обновляет access-токен через единый [TokenRefreshCoordinator],
+  /// исключая гонку ротации `refresh_token_jti` с параллельными HTTP 401.
+  Future<void> _refreshTokenIfNeeded({
+    bool force = false,
+    String? failedAccessToken,
+  }) async {
     try {
-      final refreshToken = await _storage.getRefreshToken();
-      if (refreshToken == null || refreshToken.isEmpty) {
-        dev.log('RealtimeService: No refresh token available, skipping token refresh', name: 'WS');
+      final currentAccess = await _storage.getAccessToken();
+      if (!force &&
+          !TokenRefreshCoordinator.isAccessTokenExpiringSoon(currentAccess)) {
         return;
       }
-
-      final dio = Dio(BaseOptions(
+      final res = await _refreshCoordinator.refreshToken(
         baseUrl: AppConstants.baseUrl,
-        connectTimeout: const Duration(seconds: 10),
-        receiveTimeout: const Duration(seconds: 10),
-      ));
-
-      final response = await dio.post(
-        AppConstants.refresh,
-        data: {'refresh_token': refreshToken},
+        failedAccessToken: failedAccessToken ?? currentAccess,
       );
-
-      if (response.statusCode == 200 && response.data != null) {
-        final newAccessToken = response.data['access_token'] as String?;
-        final newRefreshToken = response.data['refresh_token'] as String?;
-
-        if (newAccessToken != null) {
-          await _storage.saveAccessToken(newAccessToken);
-        }
-        if (newRefreshToken != null) {
-          await _storage.saveRefreshToken(newRefreshToken);
-        }
+      if (res == TokenRefreshResult.success) {
         dev.log('RealtimeService: ✅ Token refreshed before WS connect', name: 'WS');
       }
     } catch (e) {
       dev.log('RealtimeService: ⚠️ Token refresh failed (will try connect with existing token): $e', name: 'WS');
-      // Non-fatal — we still try to connect with whatever token is stored
     }
   }
 
@@ -378,10 +368,12 @@ class RealtimeService {
 
       // SECURITY: предпочитаем одноразовый билет. JWT в query-строке остаётся
       // только как откат (Redis недоступен / сервер старой версии).
+      // Перечитываем токен после _fetchWsTicket(), т.к. внутри него мог пройти refresh!
       final ticket = await _fetchWsTicket();
+      final freshToken = (await _storage.getAccessToken()) ?? token;
       final credential = ticket != null
           ? 'ticket=${Uri.encodeQueryComponent(ticket)}'
-          : 'token=${Uri.encodeQueryComponent(token)}';
+          : 'token=${Uri.encodeQueryComponent(freshToken)}';
       final String url = '${AppConstants.wsBaseUrl}/$deviceId?$credential';
       dev.log(
         'RealtimeService: WS auth via ${ticket != null ? "one-time ticket" : "token fallback"}',

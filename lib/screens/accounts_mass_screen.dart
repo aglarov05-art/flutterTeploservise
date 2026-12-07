@@ -322,7 +322,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
         subject: 'Шаблон для создания лицевых счетов',
       );
     } catch (e) {
-      setState(() => _error = _errorText(e));
+      if (mounted) setState(() => _error = _errorText(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -336,7 +336,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
     );
     final pf = picked?.files.single;
     final upload = pf != null ? UploadFile.fromPlatformFile(pf) : null;
-    if (upload == null) return;
+    if (upload == null || !mounted) return;
 
     setState(() {
       _busy = true;
@@ -346,6 +346,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
     try {
       final parsed =
           await ref.read(accountsBulkServiceProvider).previewUploadFile(upload);
+      if (!mounted) return;
       setState(() {
         _parsed = parsed;
         _fileName = upload.name;
@@ -355,12 +356,14 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
         if (!parsed.multiHouse) _defaultLocationId = null;
       });
     } catch (e) {
-      setState(() {
-        _error = _errorText(e);
-        _parsed = null;
-        _fileName = null;
-        _selectedFile = null;
-      });
+      if (mounted) {
+        setState(() {
+          _error = _errorText(e);
+          _parsed = null;
+          _fileName = null;
+          _selectedFile = null;
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -385,10 +388,12 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
           .read(accountsBulkServiceProvider)
           .dedupeLocations(dryRun: true);
     } catch (e) {
-      setState(() {
-        _error = _errorText(e);
-        _busy = false;
-      });
+      if (mounted) {
+        setState(() {
+          _error = _errorText(e);
+          _busy = false;
+        });
+      }
       return;
     }
     if (!mounted) return;
@@ -410,7 +415,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
       confirmLabel: 'Убрать',
       icon: Icons.cleaning_services_rounded,
     );
-    if (!confirmed) return;
+    if (!confirmed || !mounted) return;
 
     setState(() => _busy = true);
     try {
@@ -421,7 +426,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
       _toast('Удалено дублей: ${done.removed}');
       await _load();
     } catch (e) {
-      setState(() => _error = _errorText(e));
+      if (mounted) setState(() => _error = _errorText(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -449,9 +454,9 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
                 includeOrphans: _clearOrphans,
                 dryRun: true,
               );
-      setState(() => _clearResult = result);
+      if (mounted) setState(() => _clearResult = result);
     } catch (e) {
-      setState(() => _error = _errorText(e));
+      if (mounted) setState(() => _error = _errorText(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -519,7 +524,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
 
     setState(() {
       _busy = true;
@@ -534,11 +539,12 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
                 includeOrphans: _clearOrphans,
                 dryRun: false,
               );
+      if (!mounted) return;
       setState(() => _clearResult = result);
       // Счёта в домах не стало — перечитываем список и снимаем отметки.
       await _load();
     } catch (e) {
-      setState(() => _error = _errorText(e));
+      if (mounted) setState(() => _error = _errorText(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }

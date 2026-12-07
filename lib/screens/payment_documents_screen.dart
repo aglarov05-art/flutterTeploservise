@@ -863,7 +863,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     try {
       final dio = ref.read(dioProvider);
       final response = await dio.get('/payment-documents/periods');
-      if (response.statusCode == 200) {
+      if (response.statusCode == 200 && response.data is List && mounted) {
         setState(() => _periods = (response.data as List).map((e) => e.toString()).toList());
       }
     } catch (e) {

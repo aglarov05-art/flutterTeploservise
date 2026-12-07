@@ -1,14 +1,15 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show setEquals;
+import 'package:flutter/foundation.dart' show kIsWeb, setEquals;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show MissingPluginException;
+import 'package:flutter/services.dart' show MissingPluginException, Uint8List;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../models/boiler_house_models.dart';
 import '../../models/incident_models.dart';
 import '../../models/location_models.dart';
+import '../../services/file_export_helper.dart';
 import '../../services/house_incidents_pdf_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/platform_info.dart';
@@ -137,8 +138,8 @@ class _HouseIncidentsPdfSheetState extends State<_HouseIncidentsPdfSheet> {
     _persistSelectedFields();
   }
 
-  Future<File> _generateTempPdf() async {
-    final bytes = await HouseIncidentsPdfService.buildPdfBytes(
+  Future<Uint8List> _generatePdfBytes() {
+    return HouseIncidentsPdfService.buildPdfBytes(
       location: widget.location,
       incidents: widget.incidents,
       selectedFields: _selectedFields,
@@ -146,6 +147,10 @@ class _HouseIncidentsPdfSheetState extends State<_HouseIncidentsPdfSheet> {
       userNames: widget.userNames,
       scope: _scope,
     );
+  }
+
+  Future<File> _generateTempPdf() async {
+    final bytes = await _generatePdfBytes();
     return HouseIncidentsPdfService.writeTempPdf(
       bytes: bytes,
       houseName: widget.location.name,
@@ -156,6 +161,21 @@ class _HouseIncidentsPdfSheetState extends State<_HouseIncidentsPdfSheet> {
     if (_isExporting) return;
     setState(() => _activeAction = _ExportAction.save);
     try {
+      if (kIsWeb) {
+        final bytes = await _generatePdfBytes();
+        final fileName = HouseIncidentsPdfService.buildFileName(widget.location.name);
+        final savedPath = await FileExportHelper.exportBytes(
+          bytes: bytes,
+          fileName: fileName,
+          mimeType: 'application/pdf',
+          subject: 'Инциденты: ${widget.location.name}',
+        );
+        if (!mounted) return;
+        if (savedPath != null && savedPath.isNotEmpty) {
+          _showSavedSnackBar(savedPath, prefix: 'PDF скачан');
+        }
+        return;
+      }
       final file = await _generateTempPdf();
       final savedPath = await HouseIncidentsPdfService.savePdf(
         file,
@@ -177,6 +197,21 @@ class _HouseIncidentsPdfSheetState extends State<_HouseIncidentsPdfSheet> {
     if (_isExporting) return;
     setState(() => _activeAction = _ExportAction.share);
     try {
+      if (kIsWeb) {
+        final bytes = await _generatePdfBytes();
+        final fileName = HouseIncidentsPdfService.buildFileName(widget.location.name);
+        final savedPath = await FileExportHelper.exportBytes(
+          bytes: bytes,
+          fileName: fileName,
+          mimeType: 'application/pdf',
+          subject: 'Инциденты: ${widget.location.name}',
+        );
+        if (!mounted) return;
+        if (savedPath != null && savedPath.isNotEmpty) {
+          _showSavedSnackBar(savedPath, prefix: 'PDF скачан');
+        }
+        return;
+      }
       final file = await _generateTempPdf();
       try {
         await HouseIncidentsPdfService.sharePdf(

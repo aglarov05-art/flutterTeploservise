@@ -71,6 +71,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
   LatLng? _tappedPosition;
 
   final DraggableScrollableController _sheetController = DraggableScrollableController();
+  ScrollController? _sheetScrollController;
+  String _savedBoilerHouseSearchQuery = '';
   bool _isMenuOpen = false;
 
   /// Предзагрузка тайлов соседних уровней зума (throttled + cancellable)
@@ -132,6 +134,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
   @override
   void initState() {
     super.initState();
+    final initialQuery = ref.read(mapSearchQueryProvider);
+    if (initialQuery.isNotEmpty) {
+      _searchController.text = initialQuery;
+    }
     Future.microtask(() {
       ref.read(unreadCountsProvider.notifier).fetchAll();
     });
@@ -450,15 +456,52 @@ class _MapScreenState extends ConsumerState<MapScreen>
     // Не двигаем карту при нажатии — только показываем popup
   }
 
+  void _resetSheetScrollToTop() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final sc = _sheetScrollController;
+      if (mounted && sc != null && sc.hasClients && sc.offset > 0) {
+        sc.jumpTo(0);
+      }
+    });
+  }
+
+  /// Открывает список домов выбранной котельной.
+  ///
+  /// Сбрасывает строку поиска списка котельных (сохраняя её для возврата по
+  /// кнопке «Назад»): иначе запрос вида «Даганова 19А, школа №40» или «школа»
+  /// оставался в поле и применялся уже к названиям домов внутри котельной,
+  /// скрывая дома, у которых в адресе нет названия котельной.
+  void _enterBoilerHouse(
+    BoilerHouseResponse bh, {
+    bool animateCamera = false,
+    bool expandSheet = false,
+  }) {
+    if (_selectedBoilerHouse == null) {
+      _savedBoilerHouseSearchQuery = ref.read(mapSearchQueryProvider);
+    }
+    if (_searchController.text.isNotEmpty ||
+        ref.read(mapSearchQueryProvider).isNotEmpty) {
+      _searchController.clear();
+      ref.read(mapSearchQueryProvider.notifier).update('');
+    }
+    setState(() {
+      _selectedBoilerHouse = bh;
+      _onlyHousesWithIncidents = false;
+      _tappedItem = null;
+      _tappedPosition = null;
+    });
+    _resetSheetScrollToTop();
+    if (animateCamera && (bh.latitude != 0 || bh.longitude != 0)) {
+      _animateCameraTo(LatLng(bh.latitude, bh.longitude), 14.5);
+    }
+    if (expandSheet) {
+      _expandSheet();
+    }
+  }
+
   void _onPopupTap() {
     if (_tappedItem is BoilerHouseResponse) {
-      setState(() {
-        _selectedBoilerHouse = _tappedItem as BoilerHouseResponse;
-        _onlyHousesWithIncidents = false;
-        _tappedItem = null;
-        _tappedPosition = null;
-      });
-      _expandSheet();
+      _enterBoilerHouse(_tappedItem as BoilerHouseResponse, expandSheet: true);
     } else if (_tappedItem is SavedLocationResponse) {
       final loc = _tappedItem as SavedLocationResponse;
       setState(() {
@@ -503,7 +546,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
   /// ближайший в радиусе.
   Object? _objectUnderPoint(Offset screenPoint) {
     final camera = _mapController.camera;
-    final data = ref.read(filteredMapDataProvider);
+    final data = _selectedBoilerHouse != null
+        ? ref.read(mapDataProvider)
+        : ref.read(filteredMapDataProvider);
 
     Object? best;
     double bestDistance = _longPressHitRadius;
@@ -657,10 +702,18 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   void _clearBoilerHouseFilter() {
+    final restoredQuery = _savedBoilerHouseSearchQuery;
+    _savedBoilerHouseSearchQuery = '';
+    _searchController.text = restoredQuery;
+    _searchController.selection = TextSelection.collapsed(
+      offset: restoredQuery.length,
+    );
+    ref.read(mapSearchQueryProvider.notifier).update(restoredQuery);
     setState(() {
       _selectedBoilerHouse = null;
       _onlyHousesWithIncidents = false;
     });
+    _resetSheetScrollToTop();
   }
 
   @override
@@ -670,7 +723,27 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
     final rawMapData = ref.watch(mapDataProvider);
     final mapData = ref.watch(filteredMapDataProvider);
+    final mapFilter = ref.watch(mapFilterProvider);
     final sections = ref.watch(mapSectionsProvider);
+
+    // Внутри выбранной котельной карта/трубы строятся по полному набору домов
+    // этой котельной из rawMapData (с учётом тумблера «С инцидентами»), чтобы
+    // ввод поискового запроса по домам не стирал котельную и трубы с карты.
+    final MapDataState mapVisualData = _selectedBoilerHouse == null
+        ? mapData
+        : rawMapData.copyWith(
+            boilerHouses: rawMapData.boilerHouses
+                .where((b) => b.id == _selectedBoilerHouse!.id)
+                .toList(),
+            locations: rawMapData.locations
+                .where(
+                  (loc) =>
+                      loc.boilerHouseId == _selectedBoilerHouse!.id &&
+                      (!mapFilter.showOnlyIncidents ||
+                          rawMapData.locationIdsWithIncidents.contains(loc.id)),
+                )
+                .toList(),
+          );
 
     // Синхронизируем выбранную котельную с живыми данными Drift (обновление/удаление).
     if (_selectedBoilerHouse != null) {
@@ -686,10 +759,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       } else if (!rawMapData.isLoading) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && _selectedBoilerHouse != null) {
-            setState(() {
-              _selectedBoilerHouse = null;
-              _onlyHousesWithIncidents = false;
-            });
+            _clearBoilerHouseFilter();
           }
         });
       }
@@ -713,23 +783,23 @@ class _MapScreenState extends ConsumerState<MapScreen>
               final needsRebuild = _cachedMarkers.isEmpty ||
                   _cachedSelectedBhId != selectedBhId ||
                   !identical(_cachedTappedItem, _tappedItem) ||
-                  _cachedBhCount != mapData.boilerHouses.length ||
-                  _cachedLocCount != mapData.locations.length ||
-                  !_setsEqual(_cachedBhIncidentIds, mapData.boilerHouseIdsWithIncidents) ||
-                  !_setsEqual(_cachedLocIncidentIds, mapData.locationIdsWithIncidents) ||
-                  !_mapsEqual(_cachedBhColorStatuses, mapData.boilerHouseColorStatuses) ||
-                  !_mapsEqual(_cachedLocColorStatuses, mapData.locationColorStatuses);
+                  _cachedBhCount != mapVisualData.boilerHouses.length ||
+                  _cachedLocCount != mapVisualData.locations.length ||
+                  !_setsEqual(_cachedBhIncidentIds, mapVisualData.boilerHouseIdsWithIncidents) ||
+                  !_setsEqual(_cachedLocIncidentIds, mapVisualData.locationIdsWithIncidents) ||
+                  !_mapsEqual(_cachedBhColorStatuses, mapVisualData.boilerHouseColorStatuses) ||
+                  !_mapsEqual(_cachedLocColorStatuses, mapVisualData.locationColorStatuses);
               if (needsRebuild) {
-                _cachedMarkers = _buildMarkers(mapData);
-                _cachedPolylines = _buildPolylines(mapData);
+                _cachedMarkers = _buildMarkers(mapVisualData);
+                _cachedPolylines = _buildPolylines(mapVisualData);
                 _cachedSelectedBhId = selectedBhId;
                 _cachedTappedItem = _tappedItem;
-                _cachedBhCount = mapData.boilerHouses.length;
-                _cachedLocCount = mapData.locations.length;
-                _cachedBhIncidentIds = Set.of(mapData.boilerHouseIdsWithIncidents);
-                _cachedLocIncidentIds = Set.of(mapData.locationIdsWithIncidents);
-                _cachedBhColorStatuses = Map.of(mapData.boilerHouseColorStatuses);
-                _cachedLocColorStatuses = Map.of(mapData.locationColorStatuses);
+                _cachedBhCount = mapVisualData.boilerHouses.length;
+                _cachedLocCount = mapVisualData.locations.length;
+                _cachedBhIncidentIds = Set.of(mapVisualData.boilerHouseIdsWithIncidents);
+                _cachedLocIncidentIds = Set.of(mapVisualData.locationIdsWithIncidents);
+                _cachedBhColorStatuses = Map.of(mapVisualData.boilerHouseColorStatuses);
+                _cachedLocColorStatuses = Map.of(mapVisualData.locationColorStatuses);
               }
               return RepaintBoundary(
                 child: MapTrackpadZoomWrapper(
@@ -1289,6 +1359,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       snap: true,
       snapSizes: const [_sheetCollapsedSize, 0.5, 0.85],
       builder: (context, scrollController) {
+        _sheetScrollController = scrollController;
         final isDark = Theme.of(context).brightness == Brightness.dark;
         final viewportHeight = MediaQuery.sizeOf(context).height;
         final sheetContainer = Container(
@@ -2816,16 +2887,20 @@ class _MapScreenState extends ConsumerState<MapScreen>
     required bool isWide,
   }) {
     if (_selectedBoilerHouse != null) {
-      // Поиск внутри котельной фильтруем ЗДЕСЬ, по самому запросу.
-      //
-      // `filteredMapData` оставляет в `locations` ВСЕ дома найденной
-      // котельной: на карте так и нужно — нашёл котельную, видишь её
-      // дома. Но в списке внутри котельной это выглядело как
-      // неработающий поиск: что бы оператор ни набрал, список не
-      // менялся, потому что сама котельная уже совпала с запросом.
+      // Внутри выбранной котельной берём ВСЕ её дома напрямую из rawMapData
+      // (с учётом глобального тумблера «С инцидентами»), а затем фильтруем
+      // локальным поисковым запросом через `_houseMatches`: так дома никогда не
+      // теряются из-за расхождения фильтра котельных и фильтра домов.
+      final rawData = ref.watch(mapDataProvider);
+      final mapFilter = ref.watch(mapFilterProvider);
       final query = ref.watch(mapSearchQueryProvider).trim().toLowerCase();
-      final queryFiltered = data.locations
+      final queryFiltered = rawData.locations
           .where((loc) => loc.boilerHouseId == _selectedBoilerHouse!.id)
+          .where(
+            (loc) =>
+                !mapFilter.showOnlyIncidents ||
+                rawData.locationIdsWithIncidents.contains(loc.id),
+          )
           .where((loc) => query.isEmpty || _houseMatches(loc, query))
           .toList();
 
@@ -2905,7 +2980,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
       if (displayedLocations.isEmpty) {
         final Widget emptyWidget;
-        if (_onlyHousesWithIncidents) {
+        if (_onlyHousesWithIncidents || mapFilter.showOnlyIncidents) {
           emptyWidget = IosEmptyState(
             icon: Icons.check_circle_outline_rounded,
             iconColor: AppTheme.green(context),
@@ -2914,7 +2989,12 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 ? 'По выбранной котельной нет домов с активными инцидентами'
                 : 'По запросу «$query» нет домов с активными инцидентами',
             action: FilledButton.tonal(
-              onPressed: () => setState(() => _onlyHousesWithIncidents = false),
+              onPressed: () {
+                if (mapFilter.showOnlyIncidents) {
+                  ref.read(mapFilterProvider.notifier).toggleOnlyIncidents();
+                }
+                setState(() => _onlyHousesWithIncidents = false);
+              },
               child: const Text('Показать все дома'),
             ),
           );
@@ -3041,15 +3121,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final metaLine = _buildBoilerHouseMetaLine(bh);
 
     void openBoilerHouse() {
-      setState(() {
-        _selectedBoilerHouse = bh;
-        _onlyHousesWithIncidents = false;
-        _tappedItem = null;
-        _tappedPosition = null;
-      });
-      if (bh.latitude != 0 || bh.longitude != 0) {
-        _animateCameraTo(LatLng(bh.latitude, bh.longitude), 14.5);
-      }
+      _enterBoilerHouse(bh, animateCamera: true);
     }
 
     final latestIncident = hasIncident ? activeIncidents.first : null;
@@ -3913,10 +3985,18 @@ class _MapScreenState extends ConsumerState<MapScreen>
     required bool isWide,
   }) {
     final bh = _selectedBoilerHouse!;
-    final activeIncidents = _activeIncidentsForBoilerHouse(data, bh.id);
+    final rawData = ref.watch(mapDataProvider);
+    final mapFilter = ref.watch(mapFilterProvider);
+    final activeIncidents = _activeIncidentsForBoilerHouse(rawData, bh.id);
     final incidentCount = activeIncidents.length;
-    final houseCount =
-        data.locations.where((loc) => loc.boilerHouseId == bh.id).length;
+    final houseCount = rawData.locations
+        .where(
+          (loc) =>
+              loc.boilerHouseId == bh.id &&
+              (!mapFilter.showOnlyIncidents ||
+                  rawData.locationIdsWithIncidents.contains(loc.id)),
+        )
+        .length;
     final hasIncident = incidentCount > 0;
     final bhStatusColor = hasIncident
         ? _statusColorForIncidents(

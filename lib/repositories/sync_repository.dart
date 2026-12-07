@@ -2017,28 +2017,41 @@ class _DebounceStreamTransformer<T> extends StreamTransformerBase<T, T> {
 
     controller = StreamController<T>(
       onListen: () {
-        subscription = stream.listen((event) {
-          if (leading && isFirstEvent) {
+        subscription = stream.listen(
+          (event) {
+            if (leading && isFirstEvent) {
+              isFirstEvent = false;
+              if (controller != null && !controller.isClosed) {
+                controller.add(event);
+              }
+              return;
+            }
             isFirstEvent = false;
+            timer?.cancel();
+            timer = Timer(duration, () {
+              if (controller != null && !controller.isClosed) {
+                controller.add(event);
+              }
+            });
+          },
+          onError: (Object error, StackTrace stackTrace) {
             if (controller != null && !controller.isClosed) {
-              controller.add(event);
+              controller.addError(error, stackTrace);
             }
-            return;
-          }
-          isFirstEvent = false;
-          timer?.cancel();
-          timer = Timer(duration, () {
+          },
+          onDone: () {
+            timer?.cancel();
             if (controller != null && !controller.isClosed) {
-              controller.add(event);
+              controller.close();
             }
-          });
-        });
+          },
+        );
       },
       onPause: () => subscription?.pause(),
       onResume: () => subscription?.resume(),
       onCancel: () {
-        subscription?.cancel();
         timer?.cancel();
+        return subscription?.cancel();
       },
     );
 

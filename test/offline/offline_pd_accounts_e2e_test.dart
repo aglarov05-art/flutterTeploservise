@@ -403,10 +403,13 @@ void main() {
         expect(find.byType(CashierDetailScreen), findsOneWidget);
         expect(find.text('Отопление'), findsWidgets);
 
-        // Вводим оплату 500 ₽ и отправляем офлайн
+        // Вводим оплату 500 ₽ и отправляем офлайн (прокручиваем панель кассы до кнопки отправки)
+        final submitFinder = find.byKey(const Key('cashier_sheet_submit_btn'));
         await tester.enterText(find.byKey(const Key('cashier_smart_amount_field')), '500');
         await tester.pump(const Duration(milliseconds: 350));
-        await tester.tap(find.byKey(const Key('cashier_sheet_submit_btn')));
+        await tester.ensureVisible(submitFinder);
+        await tester.pumpAndSettle();
+        await tester.tap(submitFinder);
         await tester.pumpAndSettle();
 
         // Операция попала в offline_outbox с userId = 42

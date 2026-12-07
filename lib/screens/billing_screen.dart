@@ -228,7 +228,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
 
     setState(() {
       _isCharging = true;
@@ -302,7 +302,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
 
     setState(() {
       _isUndoing = true;
@@ -390,7 +390,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
 
     setState(() {
       _isClosingPeriod = true;

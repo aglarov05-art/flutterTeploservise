@@ -35,7 +35,7 @@ final outboxSyncServiceProvider = Provider<OutboxSyncService>((ref) {
     isServerUnreachable: () => ref.read(isOfflineProvider),
     syncRepository: ref.watch(syncRepositoryProvider),
   );
-  ref.onDispose(service.stop);
+  ref.onDispose(service.dispose);
   return service;
 });
 
@@ -64,6 +64,7 @@ class OutboxSyncService {
 
   bool _isSyncing = false;
   bool _rerunRequested = false;
+  bool _disposed = false;
   Timer? _timer;
   final _activityController = StreamController<OutboxSyncActivity>.broadcast();
 
@@ -103,6 +104,19 @@ class OutboxSyncService {
     _timer = null;
   }
 
+  void dispose() {
+    _disposed = true;
+    stop();
+    if (!_activityController.isClosed) {
+      _activityController.close();
+    }
+  }
+
+  void _emitActivity(OutboxSyncActivity event) {
+    if (_disposed || _activityController.isClosed) return;
+    _activityController.add(event);
+  }
+
   /// Немедленная отправка (кнопка «Отправить сейчас» или возврат связи).
   Future<int> syncNow() => syncPending(ignoreSchedule: true, bypassOfflineCheck: true);
 
@@ -112,6 +126,7 @@ class OutboxSyncService {
     bool ignoreSchedule = false,
     bool bypassOfflineCheck = false,
   }) async {
+    if (_disposed) return 0;
     if (_isSyncing) {
       _rerunRequested = true;
       return 0;
@@ -135,7 +150,7 @@ class OutboxSyncService {
         if (items.isEmpty) break;
 
         logDebug('🔄 [OutboxSync] Processing ${items.length} cashier outbox items');
-        _activityController.add(
+        _emitActivity(
           OutboxSyncActivity(isSyncing: true, lastSyncedCount: syncedCount),
         );
 
@@ -159,7 +174,7 @@ class OutboxSyncService {
       logDebug('❌ [OutboxSync] Loop error: $e');
     } finally {
       _isSyncing = false;
-      _activityController.add(
+      _emitActivity(
         OutboxSyncActivity(
           isSyncing: false,
           lastSyncedCount: syncedCount,

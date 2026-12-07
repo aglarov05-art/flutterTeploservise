@@ -180,7 +180,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           // месяц или за всё, что накопилось.
           final payRange = await _pickPaymentsRange();
           if (payRange == null) {
-            setState(() => _busyKind = null);
+            if (mounted) setState(() => _busyKind = null);
             return;
           }
           result = await service.exportPayments(
@@ -192,7 +192,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           // опознает платёж и вернёт файл с FMT001308 на всех строках.
           final kvitOptions = await _pickAcknowledgmentOptions();
           if (kvitOptions == null) {
-            setState(() => _busyKind = null);
+            if (mounted) setState(() => _busyKind = null);
             return;
           }
           result = await service.exportAcknowledgments(
@@ -206,7 +206,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           // какой месяц», как и просит портал.
           final range = await pickGisAppealsExportRange(context);
           if (range == null) {
-            setState(() => _busyKind = null);
+            if (mounted) setState(() => _busyKind = null);
             return;
           }
           result = await service.exportAnswers(
@@ -1520,11 +1520,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
 
   Future<void> _bindWorksTemplate(String houseGuid, String fileName) async {
     final house = await _pickTemplateHouse(fileName);
-    if (house == null) return;
+    if (house == null || !mounted) return;
     setState(() => _busyKind = 'upload_works_templates');
     try {
       final service = ref.read(gisServiceProvider);
       await service.bindWorksTemplate(houseGuid, house['id'] as int);
+      if (!mounted) return;
       _toast('Привязано к ${house['name']}');
       setState(() {}); // пересборка FutureBuilder
     } catch (e) {
@@ -1715,11 +1716,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
 
   Future<void> _bindPlanTemplate(String workListGuid, String fileName) async {
     final house = await _pickPlanTemplateHouse(fileName);
-    if (house == null) return;
+    if (house == null || !mounted) return;
     setState(() => _busyKind = 'upload_plan_templates');
     try {
       final service = ref.read(gisServiceProvider);
       await service.bindPlanTemplate(workListGuid, house['id'] as int);
+      if (!mounted) return;
       _toast('Привязано к ${house['name']}');
       setState(() {});
     } catch (e) {
@@ -1738,10 +1740,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
-    if (!confirm) return;
+    if (!confirm || !mounted) return;
     try {
       final service = ref.read(gisServiceProvider);
       await service.deleteWorksTemplate(houseGuid);
+      if (!mounted) return;
       _toast('Шаблон удалён');
       setState(() {});
     } catch (e) {
@@ -1758,10 +1761,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
-    if (!confirm) return;
+    if (!confirm || !mounted) return;
     try {
       final service = ref.read(gisServiceProvider);
       await service.deletePlanTemplate(workListGuid);
+      if (!mounted) return;
       _toast('Шаблон удалён');
       setState(() {});
     } catch (e) {
@@ -2147,11 +2151,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
 
   Future<void> _bindReportTemplate(String reportingPeriodGuid, String fileName) async {
     final house = await _pickReportTemplateHouse(fileName);
-    if (house == null) return;
+    if (house == null || !mounted) return;
     setState(() => _busyKind = 'upload_report_templates');
     try {
       final service = ref.read(gisServiceProvider);
       await service.bindReportTemplate(reportingPeriodGuid, house['id'] as int);
+      if (!mounted) return;
       _toast('Привязано к ${house['name']}');
       setState(() {});
     } catch (e) {
@@ -2170,10 +2175,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
-    if (!confirm) return;
+    if (!confirm || !mounted) return;
     try {
       final service = ref.read(gisServiceProvider);
       await service.deleteReportTemplate(reportingPeriodGuid);
+      if (!mounted) return;
       _toast('Шаблон удалён');
       setState(() {});
     } catch (e) {

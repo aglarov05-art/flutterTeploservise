@@ -39,8 +39,8 @@ final syncWorkerProvider = Provider<SyncWorker>((ref) {
     probeServer: () => ref.read(serverReachabilityProvider.notifier).probeNow(),
   );
   // Провайдер пересоздаётся при смене организации (новая БД) — старый
-  // экземпляр не должен продолжать работать по таймеру.
-  ref.onDispose(worker.stop);
+  // экземпляр не должен продолжать работать по таймеру и должен закрыть StreamController.
+  ref.onDispose(worker.dispose);
   return worker;
 });
 
@@ -93,6 +93,7 @@ class SyncWorker {
 
   bool _isSyncing = false;
   bool _rerunRequested = false;
+  bool _disposed = false;
   Timer? _timer;
   final _activityController = StreamController<SyncActivity>.broadcast();
 
@@ -148,6 +149,19 @@ class SyncWorker {
     _timer = null;
   }
 
+  void dispose() {
+    _disposed = true;
+    stop();
+    if (!_activityController.isClosed) {
+      _activityController.close();
+    }
+  }
+
+  void _emitActivity(SyncActivity event) {
+    if (_disposed || _activityController.isClosed) return;
+    _activityController.add(event);
+  }
+
   /// Немедленная отправка (кнопка «Отправить все сейчас» или возврат связи).
   Future<int> syncNow() => syncPending(ignoreSchedule: true, bypassOfflineCheck: true);
 
@@ -155,6 +169,7 @@ class SyncWorker {
     bool ignoreSchedule = false,
     bool bypassOfflineCheck = false,
   }) async {
+    if (_disposed) return 0;
     if (_isSyncing) {
       // Запрос пришёл во время прохода (например, только что сохранили
       // изменение) — повторим сразу после, а не через минуту.
@@ -178,7 +193,7 @@ class SyncWorker {
         final pendingChanges = sortByDependencyOrder(due);
 
         logDebug('🔄 [SyncWorker] Processing ${pendingChanges.length} pending changes');
-        _activityController.add(SyncActivity(isSyncing: true, lastSentCount: sent));
+        _emitActivity(SyncActivity(isSyncing: true, lastSentCount: sent));
 
         for (final listed in pendingChanges) {
           // Перечитываем: отправка предыдущего изменения могла заменить
@@ -200,7 +215,7 @@ class SyncWorker {
       logDebug('❌ [SyncWorker] Sync loop failed: $e');
     } finally {
       _isSyncing = false;
-      _activityController.add(SyncActivity(isSyncing: false, lastSentCount: sent));
+      _emitActivity(SyncActivity(isSyncing: false, lastSentCount: sent));
     }
     return sent;
   }
