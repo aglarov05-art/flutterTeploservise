@@ -93,9 +93,12 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
   @override
   void initState() {
     super.initState();
-    _scopeMode = (_hasExplicitOperation || _hasLatestPayment)
-        ? 'operation'
-        : 'document';
+    // По кнопке «Выдать чек» по документу (!_hasExplicitOperation) всегда
+    // открываем сводный чек «Весь месяц» (все оплаченные услуги, напр.
+    // Техобслуживание + ОДН), иначе последовательная оплата услуг по одной
+    // обрезала чек до последней услуги (только ОДН).
+    // Режим конкретной операции открывается только при явном выборе операции.
+    _scopeMode = _hasExplicitOperation ? 'operation' : 'document';
     _init();
   }
 
@@ -400,16 +403,16 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                       child: SegmentedButton<String>(
                         key: const Key('receipt_scope_toggle'),
                         segments: [
+                          const ButtonSegment(
+                            value: 'document',
+                            label: Text('Весь месяц', style: TextStyle(fontSize: 11.5)),
+                          ),
                           ButtonSegment(
                             value: 'operation',
                             label: Text(
                               _hasExplicitOperation ? 'Оплата' : 'Последняя оплата',
                               style: const TextStyle(fontSize: 11.5),
                             ),
-                          ),
-                          const ButtonSegment(
-                            value: 'document',
-                            label: Text('Весь месяц', style: TextStyle(fontSize: 11.5)),
                           ),
                         ],
                         selected: {_scopeMode},
@@ -602,15 +605,6 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     segments: [
-                      ButtonSegment(
-                        value: 'operation',
-                        label: Text(
-                          _hasExplicitOperation ? 'Оплата' : 'Последняя оплата',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
                       const ButtonSegment(
                         value: 'document',
                         label: Text(
@@ -618,6 +612,15 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      ButtonSegment(
+                        value: 'operation',
+                        label: Text(
+                          _hasExplicitOperation ? 'Оплата' : 'Последняя оплата',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
                         ),
                       ),
                     ],
@@ -743,7 +746,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                                     ),
                                   ],
                                   const SizedBox(height: 8),
-                                  _buildMobileReadableReceiptSheet(context, activeData!),
+                                  _buildPartialOperationHint(context, activeData!),
+                                  _buildMobileReadableReceiptSheet(context, activeData),
                                   const SizedBox(height: 10),
                                   InkWell(
                                     onTap: () => setState(() => _mobileTab = 1),
@@ -1502,6 +1506,75 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
     );
   }
 
+  Widget _buildPartialOperationHint(BuildContext context, ReceiptDataModel d) {
+    if (d.receiptScope != 'operation' || !_canSwitchScope) {
+      return const SizedBox.shrink();
+    }
+    final docPaid = d.documentTotalPaid ?? widget.fallbackDetails?.totals.paid ?? 0.0;
+    if (docPaid <= d.totalPaid + 0.005) {
+      return const SizedBox.shrink();
+    }
+    final orange = AppTheme.orange(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Container(
+        key: const Key('receipt_partial_operation_banner'),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: orange.withAlpha(22),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: orange.withAlpha(90)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.info_outline_rounded, size: 16, color: orange),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'Показана 1 оплата (${formatRub(d.totalPaid)}). '
+                    'Всего за месяц оплачено ${formatRub(docPaid)} (есть другие оплаченные услуги).',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: Theme.of(context).colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                key: const Key('receipt_switch_to_full_month_btn'),
+                style: TextButton.styleFrom(
+                  foregroundColor: orange,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: _busy
+                    ? null
+                    : () {
+                        setState(() => _scopeMode = 'document');
+                        _loadReceipt();
+                      },
+                child: const Text(
+                  'Показать все услуги (Весь месяц)',
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildControlsColumn(BuildContext context) {
     final d = _data!;
     final accent = AppTheme.accent(context);
@@ -1511,6 +1584,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _buildPartialOperationHint(context, d),
         // ── Блок оплаченных месяцев, переплаты и итогового сальдо ──
         Container(
           key: const Key('receipt_breakdown_card'),

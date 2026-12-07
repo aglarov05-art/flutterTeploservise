@@ -1094,5 +1094,144 @@ void main() {
         expect(find.byKey(const Key('receipt_style_is_default_badge')), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'CashierReceiptDialog opens full-month (document) receipt by default when opened from doc header even if latestPayment exists, and shows partial-operation banner with 1-tap switch when viewing single operation',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final requestedUrls = <String>[];
+        final dio = Dio(BaseOptions(baseUrl: 'https://test.local/api/v1'));
+        final adapter = _ReceiptsMockAdapter();
+        dio.httpClientAdapter = adapter;
+
+        adapter.handlers['GET /payment-documents/423087/receipt-data'] = (req) {
+          final hasOp = req.queryParameters['tx_group_id'] != null ||
+              req.queryParameters['operation_id'] != null;
+          requestedUrls.add(hasOp ? 'operation' : 'document');
+          if (hasOp) {
+            return {
+              'doc_id': 423087,
+              'receipt_scope': 'operation',
+              'receipt_number': 'Ч-423087-600009',
+              'tx_group_id': 'grp-odn',
+              'payment_date': '2026-12-07',
+              'account_number': '236128B1300',
+              'fio': 'Раджабова Э.М.',
+              'address': 'ул. Ирчи Казака, д. 128В, кв. 130',
+              'period_date': '2026-12-01',
+              'period_label': 'Декабрь 2026',
+              'services': [
+                {
+                  'key': 'odn_electricity',
+                  'label': 'ОДН Электричество',
+                  'debt_start': 230.2,
+                  'charged': 230.2,
+                  'recalc': 0.0,
+                  'paid': 460.4,
+                  'debt_end': 0.0,
+                },
+              ],
+              'total_debt_start': 230.2,
+              'total_charged': 230.2,
+              'total_paid': 460.4,
+              'document_total_paid': 8837.31,
+              'total_debt': 0.0,
+              'overpayment': 0.0,
+              'paid_months_breakdown': [],
+              'payment_period_lines': [],
+              'recalc_lines': [],
+              'debt_period_label': '',
+              'qr_amount': 0.0,
+              'org': {'name': 'ТСН Звезда Востока'},
+            };
+          }
+          return {
+            'doc_id': 423087,
+            'receipt_scope': 'document',
+            'receipt_number': 'Ч-423087',
+            'payment_date': '2026-12-07',
+            'account_number': '236128B1300',
+            'fio': 'Раджабова Э.М.',
+            'address': 'ул. Ирчи Казака, д. 128В, кв. 130',
+            'period_date': '2026-12-01',
+            'period_label': 'Декабрь 2026',
+            'services': [
+              {
+                'key': 'maintenance',
+                'label': 'Техобслуживание',
+                'debt_start': 4188.42,
+                'charged': 4188.49,
+                'recalc': 0.0,
+                'paid': 8376.91,
+                'debt_end': 0.0,
+              },
+              {
+                'key': 'odn_electricity',
+                'label': 'ОДН Электричество',
+                'debt_start': 230.2,
+                'charged': 230.2,
+                'recalc': 0.0,
+                'paid': 460.4,
+                'debt_end': 0.0,
+              },
+            ],
+            'total_debt_start': 4418.62,
+            'total_charged': 4418.69,
+            'total_paid': 8837.31,
+            'document_total_paid': 8837.31,
+            'total_debt': 0.0,
+            'overpayment': 0.0,
+            'paid_months_breakdown': [],
+            'payment_period_lines': [],
+            'recalc_lines': [],
+            'debt_period_label': '',
+            'qr_amount': 0.0,
+            'org': {'name': 'ТСН Звезда Востока'},
+          };
+        };
+
+        await tester.pumpWidget(ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: CashierReceiptDialog(
+                docId: 423087,
+                latestPaymentTxGroupId: 'grp-odn',
+                latestPaymentOperationId: 600009,
+              ),
+            ),
+          ),
+        ));
+        await tester.pumpAndSettle();
+
+        // По умолчанию запрошен сводный чек «Весь месяц» (document) со ВСЕМИ оплаченными услугами!
+        expect(requestedUrls, ['document']);
+        expect(find.textContaining('Чек Ч-423087'), findsOneWidget);
+        expect(find.textContaining('Техобслуживание'), findsWidgets);
+        expect(find.textContaining('ОДН Электричество'), findsWidgets);
+        expect(find.textContaining('8 837,31 ₽'), findsWidgets);
+        expect(find.byKey(const Key('receipt_partial_operation_banner')), findsNothing);
+
+        // Переключаемся на «Последняя оплата» -> появляется баннер-подсказка о других оплатах месяца
+        await tester.tap(find.text('Последняя оплата'));
+        await tester.pumpAndSettle();
+        expect(requestedUrls, ['document', 'operation']);
+        expect(find.byKey(const Key('receipt_partial_operation_banner')), findsOneWidget);
+        expect(find.textContaining('460,40 ₽'), findsWidgets);
+        expect(find.textContaining('8 837,31 ₽'), findsWidgets);
+
+        // Клик по кнопке в баннере возвращает полный чек со всеми услугами
+        await tester.tap(find.byKey(const Key('receipt_switch_to_full_month_btn')));
+        await tester.pumpAndSettle();
+        expect(requestedUrls, ['document', 'operation', 'document']);
+        expect(find.byKey(const Key('receipt_partial_operation_banner')), findsNothing);
+        expect(find.textContaining('Техобслуживание'), findsWidgets);
+      },
+    );
   });
 }
