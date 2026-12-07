@@ -357,18 +357,10 @@ packages:
     dependency: "direct main"
     description:
       name: dio_cache_interceptor
-      sha256: "1346705a2057c265014d7696e3e2318b560bfb00b484dac7f9b01e2ceaebb07d"
+      sha256: "7582bfc18170401b031deaee65f60ab7d6719aee03c281e9a0a95696ffba9687"
       url: "https://pub.dev"
     source: hosted
-    version: "3.5.1"
-  dio_cache_interceptor_hive_store:
-    dependency: "direct main"
-    description:
-      name: dio_cache_interceptor_hive_store
-      sha256: "127cda24a485f5b6469172edd8b81fac819147318bedd654be167527c498bf55"
-      url: "https://pub.dev"
-    source: hosted
-    version: "4.0.0"
+    version: "4.1.0"
   dio_web_adapter:
     dependency: transitive
     description:
@@ -511,10 +503,10 @@ packages:
     dependency: "direct main"
     description:
       name: flutter_map_cache
-      sha256: "5b30c9b0d36315a22f4ee070737104a6017e7ff990e8addc8128ba81786e03ef"
+      sha256: "5c6e91c5b6a3880f4f148dc9fb0ec81bee5bad2b76e91fe1ac3e2dfe8bc4c28b"
       url: "https://pub.dev"
     source: hosted
-    version: "1.5.2"
+    version: "2.1.2"
   flutter_plugin_android_lifecycle:
     dependency: transitive
     description:
@@ -741,6 +733,22 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.6.0"
+  http_cache_core:
+    dependency: transitive
+    description:
+      name: http_cache_core
+      sha256: c5cc07bf83ea9447943961dac59d799e7382e3f6936207fa83a6425a8b67cb12
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.2.0"
+  http_cache_hive_store:
+    dependency: "direct main"
+    description:
+      name: http_cache_hive_store
+      sha256: "37d9f9ca8ec8bc867e50a08afab28f24ab41f86243477f058382d72c848dd3dc"
+      url: "https://pub.dev"
+    source: hosted
+    version: "5.1.1"
   http_multi_server:
     dependency: transitive
     description:

@@ -21,9 +21,9 @@ dependencies:
   json_annotation: ^4.11.0
   flutter_secure_storage: ^10.0.0
   flutter_map: ^7.0.2
-  flutter_map_cache: ^1.5.2
-  dio_cache_interceptor: ^3.5.0
-  dio_cache_interceptor_hive_store: ^4.0.0
+  flutter_map_cache: ^2.1.2
+  dio_cache_interceptor: ^4.1.0
+  http_cache_hive_store: ^5.1.1
   latlong2: ^0.9.1
   geolocator: ^14.0.2
   uuid: ^4.5.1
