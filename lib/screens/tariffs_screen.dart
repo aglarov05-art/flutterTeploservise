@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
@@ -126,17 +127,24 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
             () => _tariffs = (resp.data as List).cast<Map<String, dynamic>>());
       }
 
-      final extra = await dio
-          .get('/extra-services/', queryParameters: {'active_only': true});
-      if (!mounted) return;
-      final items = (extra.data['items'] as List?) ?? [];
-      setState(() => _extraServices = {
-            for (final item in items.cast<Map<String, dynamic>>())
-              item['code'] as String: (item['name'] ?? item['code']) as String,
-          });
+      try {
+        final extra = await dio
+            .get('/extra-services/', queryParameters: {'active_only': true});
+        if (!mounted) return;
+        final items = (extra.data['items'] as List?) ?? [];
+        setState(() => _extraServices = {
+              for (final item in items.cast<Map<String, dynamic>>())
+                item['code'] as String:
+                    (item['name'] ?? item['code']) as String,
+            });
+      } catch (_) {
+        // Ошибка подгрузки названий доп. услуг не должна скрывать список тарифов
+      }
     } catch (e) {
       if (!mounted) return;
-      if (!silent || _tariffs.isEmpty) setState(() => _error = '$e');
+      if (!silent || _tariffs.isEmpty) {
+        setState(() => _error = ErrorMessageMapper.map(e));
+      }
     }
     if (mounted) setState(() => _isLoading = false);
   }
@@ -714,7 +722,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-              content: Text('Ошибка: $e'),
+              content: Text(ErrorMessageMapper.map(e)),
               backgroundColor: AppTheme.red(context)),
         );
       }
@@ -858,7 +866,10 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$e'), backgroundColor: AppTheme.red(context)),
+          SnackBar(
+            content: Text(ErrorMessageMapper.map(e)),
+            backgroundColor: AppTheme.red(context),
+          ),
         );
       }
     }
@@ -887,7 +898,10 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$e'), backgroundColor: AppTheme.red(context)),
+          SnackBar(
+            content: Text(ErrorMessageMapper.map(e)),
+            backgroundColor: AppTheme.red(context),
+          ),
         );
       }
     }

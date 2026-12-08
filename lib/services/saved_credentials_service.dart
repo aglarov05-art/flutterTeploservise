@@ -1,6 +1,6 @@
 import 'dart:convert';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'secure_storage_service.dart';
 
 class SavedCredential {
   final String serverId;
@@ -36,19 +36,17 @@ class SavedCredential {
 class SavedCredentialsService {
   static const _storageKey = 'saved_credentials';
 
-  final FlutterSecureStorage _storage = const FlutterSecureStorage(
-    aOptions: AndroidOptions(),
-    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
-    mOptions: MacOsOptions(accessibility: KeychainAccessibility.first_unlock),
-  );
-
   Future<List<SavedCredential>> getAll() async {
-    final raw = await _storage.read(key: _storageKey);
+    final raw = await SecureStorageService.readRaw(_storageKey);
     if (raw == null || raw.isEmpty) return [];
-    final list = jsonDecode(raw) as List;
-    return list
-        .map((e) => SavedCredential.fromJson(e as Map<String, dynamic>))
-        .toList();
+    try {
+      final list = jsonDecode(raw) as List;
+      return list
+          .map((e) => SavedCredential.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } catch (_) {
+      return [];
+    }
   }
 
   Future<void> save(SavedCredential cred) async {
@@ -71,7 +69,7 @@ class SavedCredentialsService {
   }
 
   Future<void> deleteAll() async {
-    await _storage.delete(key: _storageKey);
+    await SecureStorageService.deleteRaw(_storageKey);
   }
 
   Future<SavedCredential?> find(String serverId, String username) async {
@@ -84,7 +82,7 @@ class SavedCredentialsService {
 
   Future<void> _write(List<SavedCredential> list) async {
     final json = jsonEncode(list.map((e) => e.toJson()).toList());
-    await _storage.write(key: _storageKey, value: json);
+    await SecureStorageService.writeRaw(_storageKey, json);
   }
 }
 

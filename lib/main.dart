@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'utils/app_theme.dart';
 import 'utils/platform_info.dart';
 import 'providers/theme_provider.dart';
@@ -71,19 +70,13 @@ void main() async {
   // ============================================================
   // Инициализация ServerManager
   // ============================================================
-  const storage = FlutterSecureStorage(
-    aOptions: AndroidOptions(),
-    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
-    mOptions: MacOsOptions(accessibility: KeychainAccessibility.first_unlock),
-  );
-
   final serverManager = ServerManagerNotifier(
-    read: (key) => storage.read(key: 'sm_$key'),
-    write: (key, value) => storage.write(key: 'sm_$key', value: value),
+    read: (key) => SecureStorageService.readRaw('sm_$key'),
+    write: (key, value) => SecureStorageService.writeRaw('sm_$key', value),
     onServerSwitch: () async {
       // Очищаем токены, контекст организации и кэш пользователя при смене сервера
-      await storage.delete(key: AppConstants.accessTokenKey);
-      await storage.delete(key: AppConstants.refreshTokenKey);
+      await SecureStorageService.deleteRaw(AppConstants.accessTokenKey);
+      await SecureStorageService.deleteRaw(AppConstants.refreshTokenKey);
       await TenantService.clear();
       await UserCacheService.clear();
       debugPrint('🖥️ [Main] Токены и контекст тенанта очищены при смене сервера');

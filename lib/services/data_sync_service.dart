@@ -83,6 +83,7 @@ class DataSyncService {
   // BATCH MODE: suppress per-action batch completion notifications during bulk sync
   bool _batchMode = false;
   int _batchAppliedCount = 0;
+  bool _batchPendingCurrentUserRefresh = false;
   final _batchAppliedController = StreamController<int>.broadcast();
 
   /// Поток завершения пакетной синхронизации (эмитит `appliedCount` строго при `appliedCount > 0`).
@@ -93,13 +94,19 @@ class DataSyncService {
   void enterBatchMode() {
     _batchMode = true;
     _batchAppliedCount = 0;
+    _batchPendingCurrentUserRefresh = false;
   }
 
   /// Exit batch mode — fires one batch-applied event ONLY when actions were applied (`applied > 0`).
   void exitBatchMode() {
     final applied = _batchAppliedCount;
+    final refreshCurrentUser = _batchPendingCurrentUserRefresh;
     _batchMode = false;
     _batchAppliedCount = 0;
+    _batchPendingCurrentUserRefresh = false;
+    if (refreshCurrentUser) {
+      _ref.invalidate(currentUserProvider);
+    }
     if (applied > 0 && !_batchAppliedController.isClosed) {
       _batchAppliedController.add(applied);
     }
@@ -519,6 +526,15 @@ class DataSyncService {
           await _invalidateHttp('/users');
           break;
         case 'user':
+          // Аудит-события login/logout не меняют поля профиля (роль, права, аватар,
+          // can_edit_offline). При пакетном `/sync/incremental` их могут быть сотни:
+          // инвалидация `currentUserProvider` на каждое вызывала шторм из 100+
+          // запросов `GET /users/me` и параллельных перезаписей `OfflineAuthVault`.
+          final isSessionAuditOnly =
+              actionType == 'login' || actionType == 'logout';
+          if (isSessionAuditOnly) {
+            break;
+          }
           final myId = _ref.read(currentUserIdProvider);
           final targetUserId = _parseInt(entityIdRaw);
           final avatarUrl = entityData?['avatar_url'] as String?;
@@ -547,7 +563,11 @@ class DataSyncService {
                 dev.log('⚠️ [DataSync] Failed to update UserCacheService for current user: $e', name: 'SYNC');
               }
             }
-            _ref.invalidate(currentUserProvider);
+            if (_batchMode) {
+              _batchPendingCurrentUserRefresh = true;
+            } else {
+              _ref.invalidate(currentUserProvider);
+            }
           }
           await _applyToOfflineRecords(
             OfflineCollections.user,

@@ -426,20 +426,22 @@ class Auth extends _$Auth {
 
     final authService = ref.read(authServiceProvider);
     await authService.logout();
-    // Права — часть сессии: без сброса следующий пользователь на этой машине
-    // получил бы их из кэша предыдущего.
-    ref.read(permissionStateProvider.notifier).clear();
-    await UserCacheService.clear();
-    ref.invalidate(currentUserProvider);
-    ref.read(currentOrganizationProvider.notifier).set(null);
-    ref.invalidate(mapDataProvider);
-    ref.invalidate(mapSearchQueryProvider);
-    ref.invalidate(mapFilterProvider);
-    ref.invalidate(usersWithPresenceProvider);
+    // Переводим UI на экран входа ДО инвалидации провайдеров данных, чтобы
+    // ещё смонтированные экраны (MapScreen и др.) не отправляли запросы без токена.
     ref.read(backgroundProcessGateProvider).transitionTo(
       BackgroundProcessMode.login,
       reason: 'logout_complete',
     );
     state = AuthState(status: AuthStatus.unauthenticated);
+    // Права — часть сессии: без сброса следующий пользователь на этой машине
+    // получил бы их из кэша предыдущего.
+    ref.read(permissionStateProvider.notifier).clear();
+    await UserCacheService.clear();
+    ref.read(currentOrganizationProvider.notifier).set(null);
+    ref.invalidate(currentUserProvider);
+    ref.invalidate(mapDataProvider);
+    ref.invalidate(mapSearchQueryProvider);
+    ref.invalidate(mapFilterProvider);
+    ref.invalidate(usersWithPresenceProvider);
   }
 }

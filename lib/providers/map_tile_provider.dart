@@ -1,5 +1,5 @@
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
+import '../services/secure_storage_service.dart';
 import 'theme_provider.dart';
 
 part 'map_tile_provider.g.dart';
@@ -147,12 +147,6 @@ const String _mapTileStorageKey = 'map_tile_source';
 
 @riverpod
 class MapTileSourceNotifier extends _$MapTileSourceNotifier {
-  static const _storage = FlutterSecureStorage(
-    aOptions: AndroidOptions(),
-    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
-    mOptions: MacOsOptions(accessibility: KeychainAccessibility.first_unlock),
-  );
-
   @override
   MapTileSource build() {
     _load();
@@ -161,7 +155,7 @@ class MapTileSourceNotifier extends _$MapTileSourceNotifier {
 
   Future<void> _load() async {
     try {
-      final saved = await _storage.read(key: _mapTileStorageKey);
+      final saved = await SecureStorageService.readRaw(_mapTileStorageKey);
       if (saved != null) {
         state = MapTileSource.values.firstWhere(
           (e) => e.name == saved,
@@ -176,7 +170,7 @@ class MapTileSourceNotifier extends _$MapTileSourceNotifier {
   Future<void> setSource(MapTileSource source) async {
     state = source;
     try {
-      await _storage.write(key: _mapTileStorageKey, value: source.name);
+      await SecureStorageService.writeRaw(_mapTileStorageKey, source.name);
     } catch (_) {
       // Ignore write errors
     }

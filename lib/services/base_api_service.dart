@@ -306,6 +306,55 @@ class AuthInterceptor extends Interceptor {
               onTokensRefreshed: onTokensRefreshed,
             );
 
+  static bool _isPublicOrAuthPath(String path) =>
+      path == AppConstants.login ||
+      path == AppConstants.refresh ||
+      path.startsWith('/public') ||
+      path.startsWith('/health');
+
+  Future<Response<dynamic>> _retryWithToken(
+    RequestOptions opts, {
+    required String baseUrl,
+    required String accessToken,
+  }) async {
+    final deviceId = await _deviceIdService.getDeviceId();
+    logDebug(
+      '🔄 [AuthInterceptor] Retrying ${opts.method} ${opts.path} with fresh token',
+    );
+    final retryDio = _retryDio ??
+        Dio(BaseOptions(
+          baseUrl: baseUrl,
+          connectTimeout: opts.connectTimeout,
+          sendTimeout: opts.sendTimeout,
+          receiveTimeout: opts.receiveTimeout,
+        ));
+
+    final queryParams = Map<String, dynamic>.from(opts.queryParameters);
+    queryParams['device_id'] = deviceId;
+
+    final retryHeaders = Map<String, dynamic>.from(opts.headers);
+    retryHeaders['Authorization'] = 'Bearer $accessToken';
+    retryHeaders['X-Device-Id'] = deviceId;
+
+    // Dio 5 FormData одноразовая: при повторной отправке после 401
+    // клонируем её, иначе бросается StateError ("already been finalized").
+    final retryData =
+        opts.data is FormData ? (opts.data as FormData).clone() : opts.data;
+
+    return retryDio.request(
+      opts.path,
+      data: retryData,
+      queryParameters: queryParams,
+      options: Options(
+        method: opts.method,
+        responseType: opts.responseType,
+        contentType: opts.contentType,
+        extra: opts.extra,
+        headers: retryHeaders,
+      ),
+    );
+  }
+
   @override
   Future<void> onRequest(
     RequestOptions options,
@@ -314,8 +363,23 @@ class AuthInterceptor extends Interceptor {
     final isAuthEndpoint =
         options.path == AppConstants.login || options.path == AppConstants.refresh;
     if (!isAuthEndpoint) {
-      final token = await _storageService.getAccessToken();
-      if (token != null) {
+      var token = await _storageService.getAccessToken();
+      if ((token == null || token.isEmpty) &&
+          !_isPublicOrAuthPath(options.path)) {
+        // Если access_token отсутствует, но refresh_token цел — тихо восстанавливаем
+        // токен ДО отправки запроса (исключает холостые 401 Not authenticated).
+        final refresh = await _storageService.getRefreshToken();
+        if (refresh != null && refresh.isNotEmpty) {
+          final baseUrl = options.baseUrl.isNotEmpty
+              ? options.baseUrl
+              : AppConstants.baseUrl;
+          final res = await _refreshCoordinator.refreshToken(baseUrl: baseUrl);
+          if (res == TokenRefreshResult.success) {
+            token = await _storageService.getAccessToken();
+          }
+        }
+      }
+      if (token != null && token.isNotEmpty) {
         options.headers['Authorization'] = 'Bearer $token';
       }
     }
@@ -353,80 +417,88 @@ class AuthInterceptor extends Interceptor {
     }
 
     if (err.response?.statusCode == 401) {
-      // Don't try to refresh if we didn't send a token (unauthenticated request)
-      final sentToken = err.requestOptions.headers['Authorization'];
-      if (sentToken == null) {
-        return handler.next(err);
-      }
+      final path = err.requestOptions.path;
 
       // Don't refresh for the refresh endpoint itself (avoid infinite loop)
-      if (err.requestOptions.path == AppConstants.refresh) {
+      if (path == AppConstants.refresh) {
         await _storageService.clearAuthData();
         _eventBus.fireAppEvent(AppEvent.logout);
         return handler.next(err);
       }
 
-      final sentBearer = sentToken.toString().startsWith('Bearer ')
+      // Для /auth/login и публичных эндпоинтов 401 — штатный ответ (неверный пароль и т.п.)
+      if (_isPublicOrAuthPath(path)) {
+        return handler.next(err);
+      }
+
+      final baseUrl = err.requestOptions.baseUrl.isNotEmpty
+          ? err.requestOptions.baseUrl
+          : AppConstants.baseUrl;
+      final sentToken = err.requestOptions.headers['Authorization'];
+
+      if (sentToken == null) {
+        // Запрос ушёл без Authorization (например, гонка при входе или потеря
+        // access_token на диске). Проверяем, появился ли токен или есть ли refresh_token.
+        final currentAccess = await _storageService.getAccessToken();
+        if (currentAccess != null &&
+            currentAccess.isNotEmpty &&
+            !TokenRefreshCoordinator.isAccessTokenExpiringSoon(
+              currentAccess,
+              leeway: const Duration(seconds: 5),
+            )) {
+          try {
+            final response = await _retryWithToken(
+              err.requestOptions,
+              baseUrl: baseUrl,
+              accessToken: currentAccess,
+            );
+            return handler.resolve(response);
+          } catch (retryError) {
+            if (retryError is DioException) {
+              return handler.next(retryError);
+            }
+            return handler.next(err);
+          }
+        }
+
+        final storedRefresh = await _storageService.getRefreshToken();
+        if (storedRefresh == null || storedRefresh.isEmpty) {
+          // Токенов в хранилище нет вообще, а защищённый экран ещё открыт:
+          // выводим на экран входа вместо вечного «зомби»-состояния с 401.
+          logDebug(
+            '🔑 [AuthInterceptor] 401 on $path with no stored tokens — firing logout',
+          );
+          _eventBus.fireAppEvent(AppEvent.logout);
+          return handler.next(err);
+        }
+      }
+
+      final sentBearer = sentToken != null &&
+              sentToken.toString().startsWith('Bearer ')
           ? sentToken.toString().substring(7).trim()
           : null;
 
       // Try silent refresh (единая очередь через TokenRefreshCoordinator)
-      final baseUrl = err.requestOptions.baseUrl.isNotEmpty
-          ? err.requestOptions.baseUrl
-          : AppConstants.baseUrl;
       final refreshResult = await _refreshCoordinator.refreshToken(
         baseUrl: baseUrl,
         failedAccessToken: sentBearer,
       );
       if (refreshResult == TokenRefreshResult.success) {
-        // Retry the original request with the NEW token, сохраняя ВСЕ заголовки
-        // (включая Idempotency-Key и If-Unmodified-Since!).
         try {
           final newToken = await _storageService.getAccessToken();
-          final deviceId = await _deviceIdService.getDeviceId();
-          final opts = err.requestOptions;
-
-          logDebug(
-            '🔄 [AuthInterceptor] Retrying ${opts.method} ${opts.path} with new token',
-          );
-
-          final retryDio = _retryDio ??
-              Dio(BaseOptions(
-                baseUrl: baseUrl,
-                connectTimeout: opts.connectTimeout,
-                sendTimeout: opts.sendTimeout,
-                receiveTimeout: opts.receiveTimeout,
-              ));
-
-          final queryParams = Map<String, dynamic>.from(opts.queryParameters);
-          queryParams['device_id'] = deviceId;
-
-          final retryHeaders = Map<String, dynamic>.from(opts.headers);
-          retryHeaders['Authorization'] = 'Bearer $newToken';
-          retryHeaders['X-Device-Id'] = deviceId;
-
-          // Dio 5 FormData одноразовая: при повторной отправке после 401
-          // клонируем её, иначе бросается StateError ("already been finalized").
-          final retryData = opts.data is FormData
-              ? (opts.data as FormData).clone()
-              : opts.data;
-
-          final response = await retryDio.request(
-            opts.path,
-            data: retryData,
-            queryParameters: queryParams,
-            options: Options(
-              method: opts.method,
-              responseType: opts.responseType,
-              contentType: opts.contentType,
-              extra: opts.extra,
-              headers: retryHeaders,
-            ),
+          if (newToken == null || newToken.isEmpty) {
+            await _storageService.clearAuthData();
+            _eventBus.fireAppEvent(AppEvent.logout);
+            return handler.next(err);
+          }
+          final response = await _retryWithToken(
+            err.requestOptions,
+            baseUrl: baseUrl,
+            accessToken: newToken,
           );
           return handler.resolve(response);
         } catch (retryError) {
           if (retryError is DioException) {
-            final path = err.requestOptions.path;
             final detail = retryError.response?.data;
             logDebug(
               '❌ [AuthInterceptor] Retry STILL ${retryError.response?.statusCode} on $path — server says: $detail',

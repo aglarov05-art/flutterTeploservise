@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
+import '../services/secure_storage_service.dart';
 
 part 'theme_provider.g.dart';
 
@@ -17,12 +17,6 @@ const String _themeStorageKey = 'app_theme_preference';
 // ─────────────────────────────────────────────────
 @riverpod
 class ThemeController extends _$ThemeController {
-  static const _storage = FlutterSecureStorage(
-    aOptions: AndroidOptions(),
-    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
-    mOptions: MacOsOptions(accessibility: KeychainAccessibility.first_unlock),
-  );
-
   @override
   ThemePreference build() {
     _load();
@@ -31,7 +25,7 @@ class ThemeController extends _$ThemeController {
 
   Future<void> _load() async {
     try {
-      final saved = await _storage.read(key: _themeStorageKey);
+      final saved = await SecureStorageService.readRaw(_themeStorageKey);
       if (saved != null) {
         state = ThemePreference.values.firstWhere(
           (e) => e.name == saved,
@@ -46,7 +40,7 @@ class ThemeController extends _$ThemeController {
   Future<void> setTheme(ThemePreference pref) async {
     state = pref;
     try {
-      await _storage.write(key: _themeStorageKey, value: pref.name);
+      await SecureStorageService.writeRaw(_themeStorageKey, pref.name);
     } catch (_) {
       // Ignore write errors
     }

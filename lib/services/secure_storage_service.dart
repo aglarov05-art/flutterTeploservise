@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -41,47 +42,141 @@ class AddressMatcherApiCredentials {
   bool get hasLlmModel => llmModel.trim().isNotEmpty;
 }
 
+/// Единый экземпляр `FlutterSecureStorage` для всего приложения.
+const FlutterSecureStorage appSecureStorage = FlutterSecureStorage(
+  aOptions: AndroidOptions(),
+  iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
+  mOptions: MacOsOptions(accessibility: KeychainAccessibility.first_unlock),
+);
+
 final secureStorageServiceProvider = Provider<SecureStorageService>((ref) {
   return SecureStorageService();
 });
 
 class SecureStorageService {
-  final FlutterSecureStorage _storage = const FlutterSecureStorage(
-    aOptions: AndroidOptions(),
-    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
-    mOptions: MacOsOptions(accessibility: KeychainAccessibility.first_unlock),
-  );
+  final FlutterSecureStorage _storage = appSecureStorage;
+
+  /// Сквозной write-through кэш в памяти инстанса: исключает повторное чтение
+  /// `flutter_secure_storage.dat` / Keychain на каждый HTTP-запрос и защищает
+  /// токены от транзиентных ошибок файловой системы Windows DPAPI.
+  final Map<String, String?> _memCache = <String, String?>{};
+  int _seenEpoch = _globalClearEpoch;
+
+  static int _globalClearEpoch = 0;
+  static Future<void> _serialTail = Future<void>.value();
+
+  /// Глобальная FIFO-очередь для ВСЕХ обращений к `FlutterSecureStorage` в процессе.
+  ///
+  /// На Windows `DpapiJsonFileMapStorage` читает и перезаписывает один файл
+  /// `flutter_secure_storage.dat` без файловых блокировок и при параллельном
+  /// `read()` во время `writeAsBytes()` получает `WindowsException` в
+  /// `CryptUnprotectData` и удаляет весь файл (`await file.delete()`), стирая токены.
+  static Future<T> synchronized<T>(Future<T> Function() action) {
+    final prev = _serialTail;
+    final gate = Completer<void>();
+    _serialTail = gate.future;
+    return prev.then((_) => action()).whenComplete(() {
+      if (!gate.isCompleted) gate.complete();
+    });
+  }
+
+  /// Сериализованное чтение для раннего старта (`main.dart`, настройки темы/карты).
+  static Future<String?> readRaw(String key) => synchronized(() async {
+        try {
+          return await appSecureStorage.read(key: key);
+        } catch (e) {
+          logDebug('⚠️ [SecureStorageService] Raw read failed ($key): $e');
+          return null;
+        }
+      });
+
+  /// Сериализованная запись для раннего старта (`main.dart`, настройки темы/карты).
+  static Future<void> writeRaw(String key, String value) =>
+      synchronized(() async {
+        try {
+          await appSecureStorage.write(key: key, value: value);
+        } catch (e) {
+          logDebug('⚠️ [SecureStorageService] Raw write failed ($key): $e');
+        }
+      });
+
+  /// Сериализованное удаление ключа с инвалидацией in-memory кэшей при удалении токенов.
+  static Future<void> deleteRaw(String key) => synchronized(() async {
+        if (key == AppConstants.accessTokenKey ||
+            key == AppConstants.refreshTokenKey) {
+          _globalClearEpoch++;
+        }
+        try {
+          await appSecureStorage.delete(key: key);
+        } catch (e) {
+          logDebug('⚠️ [SecureStorageService] Raw delete failed ($key): $e');
+        }
+      });
+
+  void _syncEpoch() {
+    if (_seenEpoch != _globalClearEpoch) {
+      _memCache.clear();
+      _seenEpoch = _globalClearEpoch;
+    }
+  }
 
   Future<void> _safeWrite(String key, String value) async {
-    try {
-      await _storage.write(key: key, value: value);
-    } on PlatformException catch (e) {
-      logDebug('⚠️ [SecureStorageService] Write failed ($key): ${e.message}.');
-    } on MissingPluginException catch (e) {
-      logDebug('⚠️ [SecureStorageService] Plugin missing on write ($key): $e');
-    }
+    _syncEpoch();
+    _memCache[key] = value;
+    await synchronized(() async {
+      try {
+        await _storage.write(key: key, value: value);
+      } on PlatformException catch (e) {
+        logDebug('⚠️ [SecureStorageService] Write failed ($key): ${e.message}.');
+      } on MissingPluginException catch (e) {
+        logDebug('⚠️ [SecureStorageService] Plugin missing on write ($key): $e');
+      } catch (e) {
+        logDebug('⚠️ [SecureStorageService] Unexpected write error ($key): $e');
+      }
+    });
   }
 
   Future<String?> _safeRead(String key) async {
-    try {
-      return await _storage.read(key: key);
-    } on PlatformException catch (e) {
-      logDebug('⚠️ [SecureStorageService] Read failed ($key): ${e.message}.');
-      return null;
-    } on MissingPluginException catch (e) {
-      logDebug('⚠️ [SecureStorageService] Plugin missing on read ($key): $e');
-      return null;
+    _syncEpoch();
+    if (_memCache.containsKey(key)) {
+      return _memCache[key];
     }
+    return synchronized(() async {
+      _syncEpoch();
+      if (_memCache.containsKey(key)) {
+        return _memCache[key];
+      }
+      try {
+        final val = await _storage.read(key: key);
+        _memCache[key] = val;
+        return val;
+      } on PlatformException catch (e) {
+        logDebug('⚠️ [SecureStorageService] Read failed ($key): ${e.message}.');
+        return _memCache[key];
+      } on MissingPluginException catch (e) {
+        logDebug('⚠️ [SecureStorageService] Plugin missing on read ($key): $e');
+        return _memCache[key];
+      } catch (e) {
+        logDebug('⚠️ [SecureStorageService] Unexpected read error ($key): $e');
+        return _memCache[key];
+      }
+    });
   }
 
   Future<void> _safeDelete(String key) async {
-    try {
-      await _storage.delete(key: key);
-    } on PlatformException catch (e) {
-      logDebug('⚠️ [SecureStorageService] Delete failed ($key): ${e.message}.');
-    } on MissingPluginException catch (e) {
-      logDebug('⚠️ [SecureStorageService] Plugin missing on delete ($key): $e');
-    }
+    _syncEpoch();
+    _memCache[key] = null;
+    await synchronized(() async {
+      try {
+        await _storage.delete(key: key);
+      } on PlatformException catch (e) {
+        logDebug('⚠️ [SecureStorageService] Delete failed ($key): ${e.message}.');
+      } on MissingPluginException catch (e) {
+        logDebug('⚠️ [SecureStorageService] Plugin missing on delete ($key): $e');
+      } catch (e) {
+        logDebug('⚠️ [SecureStorageService] Unexpected delete error ($key): $e');
+      }
+    });
   }
 
   Future<void> saveAccessToken(String token) async {
@@ -112,11 +207,16 @@ class SecureStorageService {
   /// Полная очистка хранилища (включая device_id).
   /// Использовать ТОЛЬКО при полном сбросе данных приложения.
   Future<void> clearEverything() async {
-    try {
-      await _storage.deleteAll();
-    } on PlatformException catch (_) {
-      // Ignored
-    }
+    _globalClearEpoch++;
+    _memCache.clear();
+    _seenEpoch = _globalClearEpoch;
+    await synchronized(() async {
+      try {
+        await _storage.deleteAll();
+      } catch (_) {
+        // Ignored
+      }
+    });
   }
 
   Future<void> deleteAccessToken() async {
