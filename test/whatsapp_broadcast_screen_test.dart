@@ -283,7 +283,8 @@ void main() {
         tester.widget<Checkbox>(find.byKey(const Key('wa_check_2'))).value,
         isTrue,
       );
-      expect(find.byKey(const Key('wa_send_mass_btn')), findsOneWidget);
+      expect(find.byKey(const Key('wa_send_safe_btn')), findsOneWidget);
+      expect(find.byKey(const Key('wa_send_instant_btn')), findsOneWidget);
 
       // 1б. Выключаем тумблер «Выбрать всех» -> галочки сняты со всех, отправка заблокирована
       await tester.tap(find.byKey(const Key('wa_select_all_switch')));
@@ -349,10 +350,13 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('wa_check_1')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('wa_send_selected_btn')), findsOneWidget);
-      expect(find.text('Отправить в WhatsApp (1)'), findsOneWidget);
+      expect(find.byKey(const Key('wa_send_safe_btn')), findsOneWidget);
+      expect(find.byKey(const Key('wa_send_instant_btn')), findsOneWidget);
+      expect(find.text('Безопасная рассылка (1)'), findsOneWidget);
+      expect(find.text('Мгновенно (1)'), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('wa_send_selected_btn')));
+      // Кнопка «Безопасная рассылка (1)» работает даже для 1 выбранного абонента (send_mode = two_step)
+      await tester.tap(find.byKey(const Key('wa_send_safe_btn')));
       await tester.pumpAndSettle();
       expect(find.text('Напоминание о долге'), findsOneWidget);
       expect(find.text('Досудебное (личное)'), findsOneWidget);
@@ -367,6 +371,9 @@ void main() {
 
       expect(lastCreatedCampaignPayload, isNotNull);
       expect(lastCreatedCampaignPayload!['account_ids'], [1]);
+      expect(lastCreatedCampaignPayload!['send_mode'], 'two_step');
+      expect(lastCreatedCampaignPayload!['delay_min_sec'], 1500);
+      expect(lastCreatedCampaignPayload!['delay_max_sec'], 3900);
       expect(
         lastCreatedCampaignPayload!['message_template'].toString(),
         contains('СУДЕБНОГО ПРИКАЗА'),
@@ -494,6 +501,225 @@ void main() {
 
       await tester.tap(find.byIcon(Icons.close_rounded));
       await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'WhatsappBroadcastScreen: отдельная кнопка «Мгновенно» для выделенных, бейджи контактов и Circuit Breaker пауза/продолжить',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      Map<String, dynamic>? createdPayload;
+      bool resumedCalled = false;
+      String campStatus = 'paused';
+
+      final adapter = _StubAdapter((opts) {
+        if (opts.path.contains('/whatsapp/session/status')) {
+          return {'org_id': '1', 'status': 'ready', 'phone_number': '+79001112233'};
+        }
+        if (opts.path.contains('/boiler-houses/') || opts.path.contains('/locations/')) {
+          return const [];
+        }
+        if (opts.path.contains('/whatsapp/recipients')) {
+          return {
+            'items': [
+              {
+                'account_id': 1,
+                'account_number': 'A1',
+                'fio': 'Тёплый Абонент',
+                'address': 'д. 1, кв. 1',
+                'phone': '+79281110001',
+                'phone_display': '+7 (928) 111-00-01',
+                'has_phone': true,
+                'wa_opted_in': true,
+                'wa_unsubscribed': false,
+                'debt_amount': 3000.0,
+              },
+              {
+                'account_id': 2,
+                'account_number': 'A2',
+                'fio': 'Новый Абонент',
+                'address': 'д. 1, кв. 2',
+                'phone': '+79281110002',
+                'phone_display': '+7 (928) 111-00-02',
+                'has_phone': true,
+                'wa_opted_in': false,
+                'wa_unsubscribed': false,
+                'debt_amount': 4000.0,
+              },
+              {
+                'account_id': 3,
+                'account_number': 'A3',
+                'fio': 'Отписанный Абонент',
+                'address': 'д. 1, кв. 3',
+                'phone': '+79281110003',
+                'phone_display': '+7 (928) 111-00-03',
+                'has_phone': true,
+                'wa_opted_in': false,
+                'wa_unsubscribed': true,
+                'debt_amount': 5000.0,
+              },
+            ],
+            'total': 3,
+            'with_phone_count': 3,
+            'debtors_count': 3,
+            'total_debt': 12000.0,
+            'opted_in_count': 1,
+            'cold_count': 1,
+            'unsubscribed_count': 1,
+          };
+        }
+        if (opts.path.contains('/whatsapp/campaigns/preview')) {
+          final body = opts.data as Map;
+          return {
+            'total_recipients': 2,
+            'active_recipients': 2,
+            'opted_in_count': 1,
+            'cold_count': 1,
+            'unsubscribed_count': 0,
+            'debtors_count': 2,
+            'total_debt': 7000.0,
+            'effective_send_mode': body['send_mode'] ?? 'two_step',
+            'greeting_warnings': const [],
+            'schedule_estimate': {
+              'recipients_count': 2,
+              'estimated_days': 1,
+              'estimated_duration_minutes': 0,
+            },
+            'samples': const [],
+          };
+        }
+        if (opts.path.endsWith('/whatsapp/campaigns') && opts.method == 'POST') {
+          createdPayload = Map<String, dynamic>.from(opts.data as Map);
+          return {
+            'id': 99,
+            'title': createdPayload!['title'],
+            'message_template': createdPayload!['message_template'],
+            'status': 'completed',
+            'send_mode': createdPayload!['send_mode'],
+            'filter_snapshot': const {},
+            'delay_min_sec': createdPayload!['delay_min_sec'],
+            'delay_max_sec': createdPayload!['delay_max_sec'],
+            'total_count': 2,
+            'sent_count': 2,
+            'failed_count': 0,
+            'skipped_count': 0,
+            'pending_count': 0,
+          };
+        }
+        if (opts.path.endsWith('/whatsapp/campaigns/55/resume') &&
+            opts.method == 'POST') {
+          resumedCalled = true;
+          campStatus = 'running';
+          return {
+            'id': 55,
+            'title': 'Кампания CB',
+            'message_template': 'Тест',
+            'status': campStatus,
+            'send_mode': 'two_step',
+            'filter_snapshot': const {},
+            'delay_min_sec': 1500,
+            'delay_max_sec': 3900,
+            'total_count': 10,
+            'queued_count': 7,
+            'sent_count': 0,
+            'failed_count': 3,
+            'skipped_count': 0,
+            'pending_count': 7,
+          };
+        }
+        if (opts.path.endsWith('/whatsapp/campaigns') && opts.method == 'GET') {
+          return {
+            'items': [
+              {
+                'id': 55,
+                'title': 'Кампания CB',
+                'message_template': 'Тест',
+                'status': campStatus,
+                'send_mode': 'two_step',
+                'pause_reason': campStatus == 'paused'
+                    ? 'Аварийная остановка (Circuit Breaker): 3 критических ошибок подряд'
+                    : null,
+                'filter_snapshot': const {},
+                'delay_min_sec': 1500,
+                'delay_max_sec': 3900,
+                'total_count': 10,
+                'queued_count': 7,
+                'greeting_sent_count': 0,
+                'opted_in_count': 0,
+                'sent_count': 0,
+                'unsubscribed_count': 0,
+                'failed_count': 3,
+                'skipped_count': 0,
+                'pending_count': 7,
+              },
+            ],
+            'total': 1,
+          };
+        }
+        return const {};
+      });
+
+      final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'))
+        ..httpClientAdapter = adapter;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            permissionStateProvider.overrideWith(_AllowAllPermissionNotifier.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const WhatsappBroadcastScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Видим бейджи статусов; чекбокс отписанного контакта выключен и недоступен
+      expect(find.text('Подтверждён'), findsOneWidget);
+      expect(find.text('Новый (2 шага)'), findsOneWidget);
+      expect(find.text('Отписан'), findsOneWidget);
+      final unsubCb = tester.widget<Checkbox>(find.byKey(const Key('wa_check_3')));
+      expect(unsubCb.value, isFalse);
+      expect(unsubCb.onChanged, isNull);
+
+      // 2. Снимаем «Выбрать всех», выделяем 2 абонентов (1 и 2) и жмём отдельную кнопку «Мгновенно (2)»
+      await tester.tap(find.byKey(const Key('wa_select_all_switch')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('wa_check_1')));
+      await tester.tap(find.byKey(const Key('wa_check_2')));
+      await tester.pumpAndSettle();
+      expect(find.text('Безопасная рассылка (2)'), findsOneWidget);
+      expect(find.text('Мгновенно (2)'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('wa_send_instant_btn')));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('wa_instant_mode_banner')),
+        300,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(find.byKey(const Key('wa_instant_mode_banner')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('wa_launch_campaign_btn')));
+      await tester.pumpAndSettle();
+
+      expect(createdPayload, isNotNull);
+      expect(createdPayload!['send_mode'], 'instant');
+      expect(createdPayload!['delay_min_sec'], 0);
+      expect(createdPayload!['delay_max_sec'], 0);
+      expect((createdPayload!['account_ids'] as List).toSet(), {1, 2});
+
+      // 3. После запуска открывается вкладка «Рассылки»: видим баннер Circuit Breaker и кнопку «Продолжить»
+      expect(find.byKey(const Key('wa_campaign_pause_banner_55')), findsOneWidget);
+      expect(find.byKey(const Key('wa_resume_campaign_55')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('wa_resume_campaign_55')));
+      await tester.pumpAndSettle();
+      expect(resumedCalled, isTrue);
     },
   );
 }

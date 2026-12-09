@@ -135,6 +135,8 @@ class WhatsappBroadcastService {
 
   Future<WhatsappPreviewResponse> previewCampaign({
     required String messageTemplate,
+    String? greetingTemplate,
+    String? sendMode,
     List<int>? accountIds,
     bool onlyDebtors = false,
     double? debtMin,
@@ -143,51 +145,27 @@ class WhatsappBroadcastService {
     int? locationId,
     String? periodDate,
     String? search,
+    int delayMinSec = 1500,
+    int delayMaxSec = 3900,
+    int batchSizeMin = 5,
+    int batchSizeMax = 8,
+    int batchPauseMinSec = 2400,
+    int batchPauseMaxSec = 5400,
+    int workStartHour = 9,
+    int workEndHour = 19,
+    String timezone = 'Europe/Moscow',
+    bool skipWeekends = false,
+    int dailyLimit = 20,
     int sampleLimit = 5,
   }) async {
     final resp = await _dio.post(
       '/whatsapp/campaigns/preview',
       data: {
         'message_template': messageTemplate,
+        if (greetingTemplate != null && greetingTemplate.trim().isNotEmpty)
+          'greeting_template': greetingTemplate.trim(),
+        if (sendMode != null && sendMode.isNotEmpty) 'send_mode': sendMode,
         'sample_limit': sampleLimit,
-        if (accountIds != null && accountIds.isNotEmpty)
-          'account_ids': accountIds,
-        'only_debtors': onlyDebtors,
-        'debt_min': ?debtMin,
-        'debt_max': ?debtMax,
-        'boiler_house_id': ?boilerHouseId,
-        'location_id': ?locationId,
-        if (periodDate != null && periodDate.isNotEmpty)
-          'period_date': periodDate,
-        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
-      },
-      options: _retryableOptions(),
-    );
-    return WhatsappPreviewResponse.fromJson(
-      (resp.data as Map).cast<String, dynamic>(),
-    );
-  }
-
-  Future<WhatsappCampaignItem> createCampaign({
-    required String title,
-    required String messageTemplate,
-    List<int>? accountIds,
-    bool onlyDebtors = false,
-    double? debtMin,
-    double? debtMax,
-    int? boilerHouseId,
-    int? locationId,
-    String? periodDate,
-    String? search,
-    int delayMinSec = 5,
-    int delayMaxSec = 12,
-    bool startImmediately = true,
-  }) async {
-    final resp = await _dio.post(
-      '/whatsapp/campaigns',
-      data: {
-        'title': title,
-        'message_template': messageTemplate,
         if (accountIds != null && accountIds.isNotEmpty)
           'account_ids': accountIds,
         'only_debtors': onlyDebtors,
@@ -200,6 +178,86 @@ class WhatsappBroadcastService {
         if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
         'delay_min_sec': delayMinSec,
         'delay_max_sec': delayMaxSec,
+        'batch_size_min': batchSizeMin,
+        'batch_size_max': batchSizeMax,
+        'batch_pause_min_sec': batchPauseMinSec,
+        'batch_pause_max_sec': batchPauseMaxSec,
+        'work_start_hour': workStartHour,
+        'work_end_hour': workEndHour,
+        'timezone': timezone,
+        'skip_weekends': skipWeekends,
+        'daily_limit': dailyLimit,
+      },
+      options: _retryableOptions(),
+    );
+    return WhatsappPreviewResponse.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappCampaignItem> createCampaign({
+    required String title,
+    required String messageTemplate,
+    String? greetingTemplate,
+    String? sendMode,
+    List<int>? accountIds,
+    bool onlyDebtors = false,
+    double? debtMin,
+    double? debtMax,
+    int? boilerHouseId,
+    int? locationId,
+    String? periodDate,
+    String? search,
+    int delayMinSec = 1500,
+    int delayMaxSec = 3900,
+    int batchSizeMin = 5,
+    int batchSizeMax = 8,
+    int batchPauseMinSec = 2400,
+    int batchPauseMaxSec = 5400,
+    int workStartHour = 9,
+    int workEndHour = 19,
+    String timezone = 'Europe/Moscow',
+    bool skipWeekends = false,
+    int dailyLimit = 20,
+    int circuitBreakerLimit = 3,
+    bool sendStopConfirmation = false,
+    bool dryRun = false,
+    int replyTtlDays = 7,
+    bool startImmediately = true,
+  }) async {
+    final resp = await _dio.post(
+      '/whatsapp/campaigns',
+      data: {
+        'title': title,
+        'message_template': messageTemplate,
+        if (greetingTemplate != null && greetingTemplate.trim().isNotEmpty)
+          'greeting_template': greetingTemplate.trim(),
+        if (sendMode != null && sendMode.isNotEmpty) 'send_mode': sendMode,
+        if (accountIds != null && accountIds.isNotEmpty)
+          'account_ids': accountIds,
+        'only_debtors': onlyDebtors,
+        'debt_min': ?debtMin,
+        'debt_max': ?debtMax,
+        'boiler_house_id': ?boilerHouseId,
+        'location_id': ?locationId,
+        if (periodDate != null && periodDate.isNotEmpty)
+          'period_date': periodDate,
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+        'delay_min_sec': delayMinSec,
+        'delay_max_sec': delayMaxSec,
+        'batch_size_min': batchSizeMin,
+        'batch_size_max': batchSizeMax,
+        'batch_pause_min_sec': batchPauseMinSec,
+        'batch_pause_max_sec': batchPauseMaxSec,
+        'work_start_hour': workStartHour,
+        'work_end_hour': workEndHour,
+        'timezone': timezone,
+        'skip_weekends': skipWeekends,
+        'daily_limit': dailyLimit,
+        'circuit_breaker_limit': circuitBreakerLimit,
+        'send_stop_confirmation': sendStopConfirmation,
+        'dry_run': dryRun,
+        'reply_ttl_days': replyTtlDays,
         'start_immediately': startImmediately,
       },
       options: _retryableOptions(),
@@ -240,6 +298,30 @@ class WhatsappBroadcastService {
       },
     );
     return WhatsappCampaignDetail.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappCampaignItem> pauseCampaign(
+    int campaignId, {
+    String? reason,
+  }) async {
+    final resp = await _dio.post(
+      '/whatsapp/campaigns/$campaignId/pause',
+      data: {if (reason != null && reason.isNotEmpty) 'reason': reason},
+      options: _retryableOptions(),
+    );
+    return WhatsappCampaignItem.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappCampaignItem> resumeCampaign(int campaignId) async {
+    final resp = await _dio.post(
+      '/whatsapp/campaigns/$campaignId/resume',
+      options: _retryableOptions(),
+    );
+    return WhatsappCampaignItem.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
     );
   }

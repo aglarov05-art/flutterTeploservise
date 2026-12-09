@@ -134,6 +134,9 @@ class WhatsappRecipientItem {
   final String? rawAccountPhone;
   final String? phoneSource; // account | resident | null
   final bool hasPhone;
+  final bool waOptedIn;
+  final bool waUnsubscribed;
+  final String? waLastIncomingAt;
   final int? paymentDocumentId;
   final String? periodDate;
   final String periodLabel;
@@ -154,6 +157,9 @@ class WhatsappRecipientItem {
     this.rawAccountPhone,
     this.phoneSource,
     required this.hasPhone,
+    this.waOptedIn = false,
+    this.waUnsubscribed = false,
+    this.waLastIncomingAt,
     this.paymentDocumentId,
     this.periodDate,
     this.periodLabel = '',
@@ -177,6 +183,9 @@ class WhatsappRecipientItem {
         rawAccountPhone: j['raw_account_phone']?.toString(),
         phoneSource: j['phone_source']?.toString(),
         hasPhone: j['has_phone'] == true,
+        waOptedIn: j['wa_opted_in'] == true,
+        waUnsubscribed: j['wa_unsubscribed'] == true,
+        waLastIncomingAt: j['wa_last_incoming_at']?.toString(),
         paymentDocumentId: j['payment_document_id'] != null
             ? _toInt(j['payment_document_id'])
             : null,
@@ -192,6 +201,9 @@ class WhatsappRecipientsPage {
   final int withPhoneCount;
   final int debtorsCount;
   final double totalDebt;
+  final int optedInCount;
+  final int coldCount;
+  final int unsubscribedCount;
 
   const WhatsappRecipientsPage({
     required this.items,
@@ -199,6 +211,9 @@ class WhatsappRecipientsPage {
     required this.withPhoneCount,
     required this.debtorsCount,
     required this.totalDebt,
+    this.optedInCount = 0,
+    this.coldCount = 0,
+    this.unsubscribedCount = 0,
   });
 
   factory WhatsappRecipientsPage.fromJson(Map<String, dynamic> j) {
@@ -214,8 +229,36 @@ class WhatsappRecipientsPage {
       withPhoneCount: _toInt(j['with_phone_count']),
       debtorsCount: _toInt(j['debtors_count']),
       totalDebt: _toDouble(j['total_debt']),
+      optedInCount: _toInt(j['opted_in_count']),
+      coldCount: _toInt(j['cold_count']),
+      unsubscribedCount: _toInt(j['unsubscribed_count']),
     );
   }
+}
+
+class WhatsappScheduleEstimate {
+  final int recipientsCount;
+  final String? estimatedStartAt;
+  final String? estimatedFinishAt;
+  final int estimatedDays;
+  final int estimatedDurationMinutes;
+
+  const WhatsappScheduleEstimate({
+    this.recipientsCount = 0,
+    this.estimatedStartAt,
+    this.estimatedFinishAt,
+    this.estimatedDays = 0,
+    this.estimatedDurationMinutes = 0,
+  });
+
+  factory WhatsappScheduleEstimate.fromJson(Map<String, dynamic> j) =>
+      WhatsappScheduleEstimate(
+        recipientsCount: _toInt(j['recipients_count']),
+        estimatedStartAt: j['estimated_start_at']?.toString(),
+        estimatedFinishAt: j['estimated_finish_at']?.toString(),
+        estimatedDays: _toInt(j['estimated_days']),
+        estimatedDurationMinutes: _toInt(j['estimated_duration_minutes']),
+      );
 }
 
 class WhatsappPreviewSample {
@@ -226,6 +269,9 @@ class WhatsappPreviewSample {
   final String phone;
   final String? phoneDisplay;
   final double debtAmount;
+  final bool waOptedIn;
+  final bool waUnsubscribed;
+  final String? greetingMessage;
   final String renderedMessage;
 
   const WhatsappPreviewSample({
@@ -236,6 +282,9 @@ class WhatsappPreviewSample {
     required this.phone,
     this.phoneDisplay,
     required this.debtAmount,
+    this.waOptedIn = false,
+    this.waUnsubscribed = false,
+    this.greetingMessage,
     required this.renderedMessage,
   });
 
@@ -248,29 +297,62 @@ class WhatsappPreviewSample {
         phone: (j['phone'] ?? '').toString(),
         phoneDisplay: j['phone_display']?.toString(),
         debtAmount: _toDouble(j['debt_amount']),
+        waOptedIn: j['wa_opted_in'] == true,
+        waUnsubscribed: j['wa_unsubscribed'] == true,
+        greetingMessage: j['greeting_message']?.toString(),
         renderedMessage: (j['rendered_message'] ?? '').toString(),
       );
 }
 
 class WhatsappPreviewResponse {
   final int totalRecipients;
+  final int activeRecipients;
+  final int optedInCount;
+  final int coldCount;
+  final int unsubscribedCount;
   final int debtorsCount;
   final double totalDebt;
+  final String effectiveSendMode;
+  final String? defaultGreetingTemplate;
+  final List<String> greetingWarnings;
+  final WhatsappScheduleEstimate? scheduleEstimate;
   final List<WhatsappPreviewSample> samples;
 
   const WhatsappPreviewResponse({
     required this.totalRecipients,
+    this.activeRecipients = 0,
+    this.optedInCount = 0,
+    this.coldCount = 0,
+    this.unsubscribedCount = 0,
     required this.debtorsCount,
     required this.totalDebt,
+    this.effectiveSendMode = 'two_step',
+    this.defaultGreetingTemplate,
+    this.greetingWarnings = const [],
+    this.scheduleEstimate,
     required this.samples,
   });
 
   factory WhatsappPreviewResponse.fromJson(Map<String, dynamic> j) {
     final raw = (j['samples'] as List?) ?? const [];
+    final rawWarn = (j['greeting_warnings'] as List?) ?? const [];
+    final totalRec = _toInt(j['total_recipients']);
     return WhatsappPreviewResponse(
-      totalRecipients: _toInt(j['total_recipients']),
+      totalRecipients: totalRec,
+      activeRecipients: _toInt(j['active_recipients'], totalRec),
+      optedInCount: _toInt(j['opted_in_count']),
+      coldCount: _toInt(j['cold_count']),
+      unsubscribedCount: _toInt(j['unsubscribed_count']),
       debtorsCount: _toInt(j['debtors_count']),
       totalDebt: _toDouble(j['total_debt']),
+      effectiveSendMode: (j['effective_send_mode'] ?? 'two_step').toString(),
+      defaultGreetingTemplate: j['default_greeting_template']?.toString(),
+      greetingWarnings: rawWarn.map((e) => e.toString()).toList(),
+      scheduleEstimate: j['schedule_estimate'] is Map
+          ? WhatsappScheduleEstimate.fromJson(
+              Map<String, dynamic>.from(j['schedule_estimate'] as Map),
+            )
+          : null,
       samples: raw
           .whereType<Map>()
           .map(
@@ -281,16 +363,76 @@ class WhatsappPreviewResponse {
   }
 }
 
+class WhatsappCampaignEventItem {
+  final int id;
+  final int? campaignId;
+  final int? recipientId;
+  final String? phone;
+  final String eventType;
+  final String message;
+  final Map<String, dynamic> payload;
+  final String? createdAt;
+
+  const WhatsappCampaignEventItem({
+    required this.id,
+    this.campaignId,
+    this.recipientId,
+    this.phone,
+    required this.eventType,
+    required this.message,
+    this.payload = const {},
+    this.createdAt,
+  });
+
+  factory WhatsappCampaignEventItem.fromJson(Map<String, dynamic> j) =>
+      WhatsappCampaignEventItem(
+        id: _toInt(j['id']),
+        campaignId: j['campaign_id'] != null ? _toInt(j['campaign_id']) : null,
+        recipientId:
+            j['recipient_id'] != null ? _toInt(j['recipient_id']) : null,
+        phone: j['phone']?.toString(),
+        eventType: (j['event_type'] ?? '').toString(),
+        message: (j['message'] ?? '').toString(),
+        payload: j['payload'] is Map
+            ? Map<String, dynamic>.from(j['payload'] as Map)
+            : const {},
+        createdAt: j['created_at']?.toString(),
+      );
+}
+
 class WhatsappCampaignItem {
   final int id;
   final String title;
   final String messageTemplate;
-  final String status; // queued | running | completed | cancelled | failed
+  final String? greetingTemplate;
+  final String status; // queued | running | waiting_replies | paused | completed | cancelled | failed
+  final String sendMode; // two_step | opted_in_only | instant_single
   final Map<String, dynamic> filterSnapshot;
   final int delayMinSec;
   final int delayMaxSec;
+  final int batchSizeMin;
+  final int batchSizeMax;
+  final int batchPauseMinSec;
+  final int batchPauseMaxSec;
+  final int workStartHour;
+  final int workEndHour;
+  final String timezone;
+  final bool skipWeekends;
+  final int dailyLimit;
+  final int sentTodayCount;
+  final int consecutiveErrors;
+  final int circuitBreakerLimit;
+  final String? pauseReason;
+  final bool sendStopConfirmation;
+  final bool dryRun;
+  final int replyTtlDays;
+  final String? nextSendAt;
   final int totalCount;
+  final int queuedCount;
+  final int greetingSentCount;
+  final int optedInCount;
   final int sentCount;
+  final int unsubscribedCount;
   final int failedCount;
   final int skippedCount;
   final int pendingCount;
@@ -303,12 +445,35 @@ class WhatsappCampaignItem {
     required this.id,
     required this.title,
     required this.messageTemplate,
+    this.greetingTemplate,
     required this.status,
+    this.sendMode = 'two_step',
     required this.filterSnapshot,
     required this.delayMinSec,
     required this.delayMaxSec,
+    this.batchSizeMin = 5,
+    this.batchSizeMax = 8,
+    this.batchPauseMinSec = 2400,
+    this.batchPauseMaxSec = 5400,
+    this.workStartHour = 9,
+    this.workEndHour = 19,
+    this.timezone = 'Europe/Moscow',
+    this.skipWeekends = false,
+    this.dailyLimit = 20,
+    this.sentTodayCount = 0,
+    this.consecutiveErrors = 0,
+    this.circuitBreakerLimit = 3,
+    this.pauseReason,
+    this.sendStopConfirmation = false,
+    this.dryRun = false,
+    this.replyTtlDays = 7,
+    this.nextSendAt,
     required this.totalCount,
+    this.queuedCount = 0,
+    this.greetingSentCount = 0,
+    this.optedInCount = 0,
     required this.sentCount,
+    this.unsubscribedCount = 0,
     required this.failedCount,
     required this.skippedCount,
     required this.pendingCount,
@@ -318,23 +483,52 @@ class WhatsappCampaignItem {
     this.finishedAt,
   });
 
-  bool get isActive => status == 'queued' || status == 'running';
-  double get progress =>
-      totalCount <= 0 ? 0.0 : (sentCount + failedCount + skippedCount) / totalCount;
+  bool get isActive =>
+      status == 'queued' || status == 'running' || status == 'waiting_replies';
+  bool get isPaused => status == 'paused';
+  bool get isCircuitBreakerPaused =>
+      status == 'paused' && (pauseReason ?? '').contains('Circuit Breaker');
+  double get progress => totalCount <= 0
+      ? 0.0
+      : (sentCount + failedCount + skippedCount + unsubscribedCount) /
+          totalCount;
 
   factory WhatsappCampaignItem.fromJson(Map<String, dynamic> j) =>
       WhatsappCampaignItem(
         id: _toInt(j['id']),
         title: (j['title'] ?? '').toString(),
         messageTemplate: (j['message_template'] ?? '').toString(),
+        greetingTemplate: j['greeting_template']?.toString(),
         status: (j['status'] ?? 'queued').toString(),
+        sendMode: (j['send_mode'] ?? 'two_step').toString(),
         filterSnapshot: j['filter_snapshot'] is Map
             ? Map<String, dynamic>.from(j['filter_snapshot'] as Map)
             : const {},
-        delayMinSec: _toInt(j['delay_min_sec'], 5),
-        delayMaxSec: _toInt(j['delay_max_sec'], 12),
+        delayMinSec: _toInt(j['delay_min_sec'], 1500),
+        delayMaxSec: _toInt(j['delay_max_sec'], 3900),
+        batchSizeMin: _toInt(j['batch_size_min'], 5),
+        batchSizeMax: _toInt(j['batch_size_max'], 8),
+        batchPauseMinSec: _toInt(j['batch_pause_min_sec'], 2400),
+        batchPauseMaxSec: _toInt(j['batch_pause_max_sec'], 5400),
+        workStartHour: _toInt(j['work_start_hour'], 9),
+        workEndHour: _toInt(j['work_end_hour'], 19),
+        timezone: (j['timezone'] ?? 'Europe/Moscow').toString(),
+        skipWeekends: j['skip_weekends'] == true,
+        dailyLimit: _toInt(j['daily_limit'], 20),
+        sentTodayCount: _toInt(j['sent_today_count']),
+        consecutiveErrors: _toInt(j['consecutive_errors']),
+        circuitBreakerLimit: _toInt(j['circuit_breaker_limit'], 3),
+        pauseReason: j['pause_reason']?.toString(),
+        sendStopConfirmation: j['send_stop_confirmation'] == true,
+        dryRun: j['dry_run'] == true,
+        replyTtlDays: _toInt(j['reply_ttl_days'], 7),
+        nextSendAt: j['next_send_at']?.toString(),
         totalCount: _toInt(j['total_count']),
+        queuedCount: _toInt(j['queued_count'], _toInt(j['pending_count'])),
+        greetingSentCount: _toInt(j['greeting_sent_count']),
+        optedInCount: _toInt(j['opted_in_count']),
         sentCount: _toInt(j['sent_count']),
+        unsubscribedCount: _toInt(j['unsubscribed_count']),
         failedCount: _toInt(j['failed_count']),
         skippedCount: _toInt(j['skipped_count']),
         pendingCount: _toInt(j['pending_count']),
@@ -355,10 +549,15 @@ class WhatsappCampaignRecipientLog {
   final String phone;
   final String? phoneDisplay;
   final double debtAmount;
+  final String? greetingMessage;
   final String renderedMessage;
-  final String status; // pending | sent | failed | skipped
+  final String status; // queued | sending | greeting_sent | opted_in | sent | unsubscribed | failed | skipped | cancelled
+  final String? sendingStep;
+  final String? greetingSentAt;
+  final String? optedInAt;
   final String? waMessageId;
   final String? errorMessage;
+  final String? nextAttemptAt;
   final String? sentAt;
 
   const WhatsappCampaignRecipientLog({
@@ -371,10 +570,15 @@ class WhatsappCampaignRecipientLog {
     required this.phone,
     this.phoneDisplay,
     required this.debtAmount,
+    this.greetingMessage,
     required this.renderedMessage,
     required this.status,
+    this.sendingStep,
+    this.greetingSentAt,
+    this.optedInAt,
     this.waMessageId,
     this.errorMessage,
+    this.nextAttemptAt,
     this.sentAt,
   });
 
@@ -389,10 +593,15 @@ class WhatsappCampaignRecipientLog {
         phone: (j['phone'] ?? '').toString(),
         phoneDisplay: j['phone_display']?.toString(),
         debtAmount: _toDouble(j['debt_amount']),
+        greetingMessage: j['greeting_message']?.toString(),
         renderedMessage: (j['rendered_message'] ?? '').toString(),
-        status: (j['status'] ?? 'pending').toString(),
+        status: (j['status'] ?? 'queued').toString(),
+        sendingStep: j['sending_step']?.toString(),
+        greetingSentAt: j['greeting_sent_at']?.toString(),
+        optedInAt: j['opted_in_at']?.toString(),
         waMessageId: j['wa_message_id']?.toString(),
         errorMessage: j['error_message']?.toString(),
+        nextAttemptAt: j['next_attempt_at']?.toString(),
         sentAt: j['sent_at']?.toString(),
       );
 }
@@ -401,15 +610,18 @@ class WhatsappCampaignDetail {
   final WhatsappCampaignItem campaign;
   final List<WhatsappCampaignRecipientLog> recipients;
   final int recipientsTotal;
+  final List<WhatsappCampaignEventItem> events;
 
   const WhatsappCampaignDetail({
     required this.campaign,
     required this.recipients,
     required this.recipientsTotal,
+    this.events = const [],
   });
 
   factory WhatsappCampaignDetail.fromJson(Map<String, dynamic> j) {
     final raw = (j['recipients'] as List?) ?? const [];
+    final rawEvents = (j['events'] as List?) ?? const [];
     return WhatsappCampaignDetail(
       campaign: WhatsappCampaignItem.fromJson(j),
       recipients: raw
@@ -421,6 +633,14 @@ class WhatsappCampaignDetail {
           )
           .toList(),
       recipientsTotal: _toInt(j['recipients_total'], raw.length),
+      events: rawEvents
+          .whereType<Map>()
+          .map(
+            (e) => WhatsappCampaignEventItem.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(),
     );
   }
 }
