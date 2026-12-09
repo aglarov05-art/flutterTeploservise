@@ -58,6 +58,12 @@ class WhatsappSessionStatus {
   final String orgId;
   final String status; // ready | qr | initializing | authenticated | disconnected | auth_failure | gateway_offline
   final String? qr;
+  final int qrSeq;
+  final String? qrIssuedAt;
+  final String? qrExpiresAt;
+  final int? qrTtlSec;
+  final int? qrRemainingSec;
+  final bool qrExpired;
   final String? phoneNumber;
   final String? pushname;
   final String? lastError;
@@ -69,6 +75,12 @@ class WhatsappSessionStatus {
     required this.orgId,
     required this.status,
     this.qr,
+    this.qrSeq = 0,
+    this.qrIssuedAt,
+    this.qrExpiresAt,
+    this.qrTtlSec,
+    this.qrRemainingSec,
+    this.qrExpired = false,
     this.phoneNumber,
     this.pushname,
     this.lastError,
@@ -87,6 +99,13 @@ class WhatsappSessionStatus {
         orgId: (j['org_id'] ?? '').toString(),
         status: (j['status'] ?? 'disconnected').toString(),
         qr: j['qr']?.toString(),
+        qrSeq: _toInt(j['qr_seq']),
+        qrIssuedAt: j['qr_issued_at']?.toString(),
+        qrExpiresAt: j['qr_expires_at']?.toString(),
+        qrTtlSec: j['qr_ttl_sec'] != null ? _toInt(j['qr_ttl_sec']) : null,
+        qrRemainingSec:
+            j['qr_remaining_sec'] != null ? _toInt(j['qr_remaining_sec']) : null,
+        qrExpired: j['qr_expired'] == true,
         phoneNumber: j['phone_number']?.toString(),
         pushname: j['pushname']?.toString(),
         lastError: j['last_error']?.toString(),

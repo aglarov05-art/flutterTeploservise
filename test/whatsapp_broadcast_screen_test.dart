@@ -381,4 +381,107 @@ void main() {
       expect(savedProxyStr, '170.246.55.161:9084:qk3K3Q:p0SwN9');
     },
   );
+
+  testWidgets(
+    'WhatsappQrSheet: обратный отсчёт TTL, плашка истечения срока и кнопка «Обновить QR» (force=true)',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      int connectForceCount = 0;
+      int qrRemaining = 12;
+      bool qrExpired = false;
+      int qrSeq = 1;
+      String qrData = 'MOCK-QR-1';
+
+      final adapter = _StubAdapter((opts) {
+        if (opts.path.contains('/whatsapp/session/connect')) {
+          final body = opts.data is Map ? opts.data as Map : const {};
+          if (body['force'] == true) {
+            connectForceCount++;
+            qrSeq++;
+            qrData = 'MOCK-QR-FRESH-$qrSeq';
+            qrRemaining = 58;
+            qrExpired = false;
+          }
+          return {
+            'org_id': '1',
+            'status': 'qr',
+            'qr': qrData,
+            'qr_seq': qrSeq,
+            'qr_ttl_sec': 58,
+            'qr_remaining_sec': qrRemaining,
+            'qr_expired': qrExpired,
+          };
+        }
+        if (opts.path.contains('/whatsapp/session/status')) {
+          return {
+            'org_id': '1',
+            'status': 'qr',
+            'qr': qrData,
+            'qr_seq': qrSeq,
+            'qr_ttl_sec': 58,
+            'qr_remaining_sec': qrRemaining,
+            'qr_expired': qrExpired,
+          };
+        }
+        if (opts.path.contains('/whatsapp/recipients')) {
+          return {
+            'items': const [],
+            'total': 0,
+            'with_phone_count': 0,
+            'debtors_count': 0,
+            'total_debt': 0.0,
+          };
+        }
+        if (opts.path.contains('/whatsapp/campaigns')) {
+          return {'items': const []};
+        }
+        return const [];
+      });
+
+      final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'))
+        ..httpClientAdapter = adapter;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            permissionStateProvider.overrideWith(_AllowAllPermissionNotifier.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const WhatsappBroadcastScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Открываем QR-окно: видим таймер «Действителен ещё 12 сек»
+      await tester.tap(find.byKey(const Key('wa_connect_qr_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byKey(const Key('wa_qr_countdown_text')), findsOneWidget);
+      expect(find.textContaining('12 сек'), findsOneWidget);
+
+      // Имитируем истечение срока QR на сервере -> появляется оверлей и кнопка «Обновить QR»
+      qrRemaining = 0;
+      qrExpired = true;
+      await tester.pump(const Duration(milliseconds: 1600));
+      expect(find.byKey(const Key('wa_qr_expired_overlay')), findsOneWidget);
+      expect(find.text('Срок QR-кода истёк'), findsOneWidget);
+
+      // Нажимаем «Обновить QR» -> уходит force=true, оверлей пропадает, таймер сбрасывается на 58 сек
+      await tester.tap(find.byKey(const Key('wa_qr_reload_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(connectForceCount, 1);
+      expect(find.byKey(const Key('wa_qr_expired_overlay')), findsNothing);
+      expect(find.textContaining('58 сек'), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.close_rounded));
+      await tester.pumpAndSettle();
+    },
+  );
 }

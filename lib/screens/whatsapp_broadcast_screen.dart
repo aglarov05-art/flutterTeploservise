@@ -1082,42 +1082,46 @@ class _WhatsappBroadcastScreenState
               child: Center(child: CircularProgressIndicator()),
             )
           else if (_recipientsError != null)
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: IosEmptyState(
-                icon: Icons.error_outline_rounded,
-                iconColor: AppTheme.red(context),
-                title: 'Ошибка загрузки',
-                subtitle: _recipientsError!,
-                action: FilledButton.icon(
-                  onPressed: _loadRecipients,
-                  icon: const Icon(Icons.refresh_rounded, size: 18),
-                  label: const Text('Повторить'),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 20),
+                child: IosEmptyState(
+                  icon: Icons.error_outline_rounded,
+                  iconColor: AppTheme.red(context),
+                  title: 'Ошибка загрузки',
+                  subtitle: _recipientsError!,
+                  action: FilledButton.icon(
+                    onPressed: _loadRecipients,
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Повторить'),
+                  ),
                 ),
               ),
             )
           else if (items.isEmpty)
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: IosEmptyState(
-                icon: Icons.chat_bubble_outline_rounded,
-                iconColor: _kWaDarkGreen,
-                title: _onlyWithPhone
-                    ? 'Нет абонентов с телефоном'
-                    : 'Абоненты не найдены',
-                subtitle: _onlyWithPhone
-                    ? 'Отключите фильтр «Только с телефоном», чтобы быстро добавить номера к лицевым счетам, или измените диапазон долга.'
-                    : 'Попробуйте изменить параметры поиска или фильтр по долгам.',
-                action: _onlyWithPhone
-                    ? FilledButton.tonalIcon(
-                        onPressed: () {
-                          setState(() => _onlyWithPhone = false);
-                          _loadRecipients();
-                        },
-                        icon: const Icon(Icons.add_call, size: 18),
-                        label: const Text('Показать всех и добавить номера'),
-                      )
-                    : null,
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 20),
+                child: IosEmptyState(
+                  icon: Icons.chat_bubble_outline_rounded,
+                  iconColor: _kWaDarkGreen,
+                  title: _onlyWithPhone
+                      ? 'Нет абонентов с телефоном'
+                      : 'Абоненты не найдены',
+                  subtitle: _onlyWithPhone
+                      ? 'Отключите фильтр «Только с телефоном», чтобы быстро добавить номера к лицевым счетам, или измените диапазон долга.'
+                      : 'Попробуйте изменить параметры поиска или фильтр по долгам.',
+                  action: _onlyWithPhone
+                      ? FilledButton.tonalIcon(
+                          onPressed: () {
+                            setState(() => _onlyWithPhone = false);
+                            _loadRecipients();
+                          },
+                          icon: const Icon(Icons.add_call, size: 18),
+                          label: const Text('Показать всех и добавить номера'),
+                        )
+                      : null,
+                ),
               ),
             )
           else ...[
@@ -1934,28 +1938,115 @@ class _WhatsappQrSheet extends StatefulWidget {
 class _WhatsappQrSheetState extends State<_WhatsappQrSheet> {
   WhatsappSessionStatus? _status;
   Timer? _pollTimer;
+  Timer? _tickTimer;
+  Timer? _refreshedBadgeTimer;
   bool _starting = true;
+  bool _reloadingQr = false;
+  bool _justRefreshed = false;
+
+  String? _lastQrData;
+  int _totalTtlSec = 58;
+  int _remainingSec = 58;
+  bool _hasServerTiming = false;
+  bool _qrExpired = false;
 
   @override
   void initState() {
     super.initState();
+    _startTicker();
     _startAndPoll();
   }
 
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _tickTimer?.cancel();
+    _refreshedBadgeTimer?.cancel();
     super.dispose();
   }
 
-  Future<void> _startAndPoll() async {
+  void _startTicker() {
+    _tickTimer?.cancel();
+    _tickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      if (_status?.hasQr != true || !_hasServerTiming || _qrExpired) return;
+      setState(() {
+        if (_remainingSec > 1) {
+          _remainingSec -= 1;
+        } else {
+          _remainingSec = 0;
+          _qrExpired = true;
+        }
+      });
+    });
+  }
+
+  void _applySessionStatus(WhatsappSessionStatus st) {
+    final prevQr = _lastQrData;
+    _status = st;
+    if (st.hasQr) {
+      final changed = prevQr != null && prevQr != st.qr;
+      _lastQrData = st.qr;
+      if (st.qrRemainingSec != null || st.qrExpired) {
+        _hasServerTiming = true;
+        _totalTtlSec = (st.qrTtlSec ?? 20).clamp(5, 120);
+        _remainingSec = (st.qrRemainingSec ?? 0).clamp(0, _totalTtlSec);
+        _qrExpired = st.qrExpired || _remainingSec <= 0;
+        _startTicker();
+      } else if (changed || !_hasServerTiming) {
+        // Fallback для старых моков/ответов без полей TTL
+        _hasServerTiming = false;
+        _totalTtlSec = 58;
+        _remainingSec = 58;
+        _qrExpired = false;
+      }
+      if (changed) {
+        _justRefreshed = true;
+        _refreshedBadgeTimer?.cancel();
+        _refreshedBadgeTimer = Timer(const Duration(seconds: 3), () {
+          if (mounted) setState(() => _justRefreshed = false);
+        });
+      }
+      _reloadingQr = false;
+    } else if (st.isReady || st.status == 'authenticated' || st.status == 'auth_failure') {
+      _reloadingQr = false;
+    }
+  }
+
+  Future<void> _forceReloadQr() async {
+    if (_reloadingQr) return;
+    _pollTimer?.cancel();
+    setState(() {
+      _reloadingQr = true;
+      _qrExpired = false;
+      _justRefreshed = false;
+    });
+    await _startAndPoll(force: true);
+  }
+
+  Future<void> _startAndPoll({bool force = false}) async {
     final svc = widget.ref.read(whatsappBroadcastServiceProvider);
     try {
-      final st = await svc.connectSession();
+      var st = await svc.connectSession(force: force);
       if (!mounted) return;
+
+      // Если при открытии окна сервер отдал уже истёкший QR (или ≤ 5 сек до конца),
+      // сразу запрашиваем свежий 58-секундный QR, чтобы не сканировать просроченный код.
+      final staleOnOpen = !force &&
+          st.hasQr &&
+          (st.qrExpired || (st.qrRemainingSec != null && st.qrRemainingSec! <= 5));
+      if (staleOnOpen) {
+        setState(() {
+          _starting = false;
+          _reloadingQr = true;
+        });
+        st = await svc.connectSession(force: true);
+        if (!mounted) return;
+      }
+
       setState(() {
-        _status = st;
         _starting = false;
+        _applySessionStatus(st);
       });
       if (st.isReady) {
         Navigator.pop(context, true);
@@ -1965,19 +2056,21 @@ class _WhatsappQrSheetState extends State<_WhatsappQrSheet> {
       if (!mounted) return;
       setState(() {
         _starting = false;
+        _reloadingQr = false;
         _status = WhatsappSessionStatus(
           orgId: '',
           status: 'gateway_offline',
-          lastError: 'Ошибка подключения: $e',
+          lastError: _formatWaNetworkError(e, prefix: 'Ошибка подключения'),
         );
       });
     }
 
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) async {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) async {
       try {
         final st = await svc.getSessionStatus();
         if (!mounted) return;
-        setState(() => _status = st);
+        setState(() => _applySessionStatus(st));
         if (st.isReady) {
           _pollTimer?.cancel();
           Navigator.pop(context, true);
@@ -1990,6 +2083,14 @@ class _WhatsappQrSheetState extends State<_WhatsappQrSheet> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final st = _status;
+    final isExpired = _qrExpired || (st?.qrExpired == true);
+    final isWarning = _hasServerTiming && !isExpired && _remainingSec <= 10;
+    final progress = _hasServerTiming && _totalTtlSec > 0
+        ? (_remainingSec / _totalTtlSec).clamp(0.0, 1.0)
+        : 1.0;
+    final timerColor = isExpired
+        ? AppTheme.red(context)
+        : (isWarning ? AppTheme.orange(context) : _kWaDarkGreen);
 
     return Container(
       decoration: BoxDecoration(
@@ -1998,7 +2099,7 @@ class _WhatsappQrSheetState extends State<_WhatsappQrSheet> {
       ),
       child: SafeArea(
         top: false,
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -2036,23 +2137,179 @@ class _WhatsappQrSheetState extends State<_WhatsappQrSheet> {
                 ],
               ),
               const SizedBox(height: 16),
-              if (st?.hasQr == true) ...[
-                Container(
-                  key: const Key('wa_qr_container'),
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(20),
-                    boxShadow: AppTheme.cardShadow(context),
-                  ),
-                  child: QrImageView(
-                    data: st!.qr!,
-                    version: QrVersions.auto,
-                    size: 230,
-                    backgroundColor: Colors.white,
-                  ),
+              if (st?.hasQr == true && !_reloadingQr) ...[
+                Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    AnimatedOpacity(
+                      duration: const Duration(milliseconds: 220),
+                      opacity: isExpired ? 0.16 : 1.0,
+                      child: Container(
+                        key: const Key('wa_qr_container'),
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(20),
+                          boxShadow: AppTheme.cardShadow(context),
+                          border: Border.all(
+                            color: isExpired
+                                ? AppTheme.red(context)
+                                : (isWarning
+                                    ? AppTheme.orange(context)
+                                    : _kWaGreen.withAlpha(90)),
+                            width: isExpired || isWarning ? 2 : 1,
+                          ),
+                        ),
+                        child: QrImageView(
+                          data: st!.qr!,
+                          version: QrVersions.auto,
+                          size: 230,
+                          backgroundColor: Colors.white,
+                        ),
+                      ),
+                    ),
+                    if (_justRefreshed && !isExpired)
+                      Positioned(
+                        top: 8,
+                        right: 8,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _kWaDarkGreen,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.check_rounded, size: 13, color: Colors.white),
+                              SizedBox(width: 3),
+                              Text(
+                                'Обновлён',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (isExpired)
+                      Container(
+                        key: const Key('wa_qr_expired_overlay'),
+                        width: 242,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 18,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Theme.of(context)
+                              .scaffoldBackgroundColor
+                              .withAlpha(242),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: AppTheme.red(context).withAlpha(140),
+                            width: 1.2,
+                          ),
+                          boxShadow: AppTheme.cardShadow(context),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.timer_off_rounded,
+                              size: 38,
+                              color: AppTheme.red(context),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Срок QR-кода истёк',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.red(context),
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Обновите код, чтобы привязать телефон',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: cs.onSurface.withAlpha(170),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            FilledButton.icon(
+                              key: const Key('wa_qr_reload_btn'),
+                              onPressed: _forceReloadQr,
+                              icon: const Icon(Icons.refresh_rounded, size: 18),
+                              label: const Text('Обновить QR'),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: _kWaDarkGreen,
+                                foregroundColor: Colors.white,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
+                if (_hasServerTiming) ...[
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 262),
+                    child: Column(
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: LinearProgressIndicator(
+                            value: progress,
+                            minHeight: 6,
+                            backgroundColor: cs.onSurface.withAlpha(24),
+                            valueColor: AlwaysStoppedAnimation<Color>(timerColor),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              isExpired
+                                  ? Icons.error_outline_rounded
+                                  : Icons.timer_outlined,
+                              size: 16,
+                              color: timerColor,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                isExpired
+                                    ? 'Срок истёк — нажмите «Обновить QR»'
+                                    : (isWarning
+                                        ? 'Истекает через $_remainingSec сек...'
+                                        : 'Действителен ещё $_remainingSec сек'),
+                                key: const Key('wa_qr_countdown_text'),
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: timerColor,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 Text(
                   '1. Откройте WhatsApp на телефоне\n'
                   '2. Меню / Настройки → Связанные устройства\n'
@@ -2064,6 +2321,15 @@ class _WhatsappQrSheetState extends State<_WhatsappQrSheet> {
                     color: cs.onSurface.withAlpha(190),
                   ),
                 ),
+                if (!isExpired) ...[
+                  const SizedBox(height: 8),
+                  TextButton.icon(
+                    key: const Key('wa_qr_manual_refresh_btn'),
+                    onPressed: _forceReloadQr,
+                    icon: const Icon(Icons.refresh_rounded, size: 17),
+                    label: const Text('Сгенерировать новый QR'),
+                  ),
+                ],
               ] else if (st?.isGatewayOffline == true ||
                   st?.status == 'auth_failure') ...[
                 Icon(
@@ -2090,7 +2356,7 @@ class _WhatsappQrSheetState extends State<_WhatsappQrSheet> {
                           if (!mounted) return;
                           setState(() => _starting = true);
                           _pollTimer?.cancel();
-                          _startAndPoll();
+                          _startAndPoll(force: true);
                         },
                         icon: const Icon(Icons.vpn_lock_rounded, size: 17),
                         label: const Text('Настроить прокси'),
@@ -2099,7 +2365,7 @@ class _WhatsappQrSheetState extends State<_WhatsappQrSheet> {
                       onPressed: () {
                         setState(() => _starting = true);
                         _pollTimer?.cancel();
-                        _startAndPoll();
+                        _startAndPoll(force: true);
                       },
                       icon: const Icon(Icons.refresh_rounded),
                       label: const Text('Повторить'),
@@ -2114,15 +2380,22 @@ class _WhatsappQrSheetState extends State<_WhatsappQrSheet> {
                 ),
                 const SizedBox(height: 14),
                 Text(
-                  _starting
-                      ? 'Запускаем сессию WhatsApp...'
-                      : (st?.status == 'authenticated'
-                          ? 'Авторизация пройдена, синхронизация чатов...'
-                          : 'Генерируем QR-код (обычно 5–15 сек)...'),
+                  _reloadingQr
+                      ? 'Обновляем QR-код (обычно 2–12 сек)...'
+                      : (_starting
+                          ? 'Запускаем сессию WhatsApp...'
+                          : (st?.status == 'authenticated'
+                              ? 'QR-код отсканирован! Подключаем WhatsApp...'
+                              : 'Генерируем QR-код (обычно 5–15 сек)...')),
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 13.5,
-                    color: cs.onSurface.withAlpha(185),
+                    fontWeight: st?.status == 'authenticated'
+                        ? FontWeight.w700
+                        : FontWeight.w500,
+                    color: st?.status == 'authenticated'
+                        ? _kWaDarkGreen
+                        : cs.onSurface.withAlpha(185),
                   ),
                 ),
               ],

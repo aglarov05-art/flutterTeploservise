@@ -32,10 +32,10 @@ class WhatsappBroadcastService {
     );
   }
 
-  Future<WhatsappSessionStatus> connectSession() async {
+  Future<WhatsappSessionStatus> connectSession({bool force = false}) async {
     final resp = await _dio.post(
       '/whatsapp/session/connect',
-      data: const {},
+      data: {'force': force},
       options: _retryableOptions(),
     );
     return WhatsappSessionStatus.fromJson(
