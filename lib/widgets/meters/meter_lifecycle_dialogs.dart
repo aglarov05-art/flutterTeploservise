@@ -12,6 +12,7 @@ import '../../providers/meter_providers.dart';
 import '../../services/meter_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/meter_number.dart';
+import 'meter_help_sheet.dart';
 
 // ─────────────────────────── Быстрое создание ИПУ для ЛС ───────────────────────────
 
@@ -191,6 +192,10 @@ class _QuickCreateMeterSheetState
                     ),
                   ),
                 ),
+                const MeterHelpButton(
+                  initialSection: MeterHelpSection.meters,
+                  compact: true,
+                ),
                 IconButton(
                   onPressed: () => Navigator.of(context).pop(),
                   icon: const Icon(Icons.close_rounded),
@@ -203,6 +208,8 @@ class _QuickCreateMeterSheetState
               initialValue: _resource,
               decoration: InputDecoration(
                 labelText: 'Коммунальный ресурс *',
+                helperText: 'Какую услугу считает прибор (для электроэнергии откроется выбор тарифов)',
+                helperMaxLines: 2,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
                 ),
@@ -242,6 +249,8 @@ class _QuickCreateMeterSheetState
               controller: _serialCtrl,
               decoration: InputDecoration(
                 labelText: 'Заводской номер *',
+                helperText: 'Точно как в паспорте прибора, без лишних пробелов',
+                helperMaxLines: 2,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
                 ),
@@ -278,6 +287,9 @@ class _QuickCreateMeterSheetState
                   ),
                 ),
               ],
+            ),
+            const MeterFieldHint(
+              'Марка и модель из паспорта прибора — обязательны для выгрузки в ГИС ЖКХ',
             ),
             const SizedBox(height: 10),
             Row(
@@ -329,6 +341,9 @@ class _QuickCreateMeterSheetState
                   ),
                 ),
               ],
+            ),
+            const MeterFieldHint(
+              'Дата поверки и МПИ (лет) нужны, чтобы программа вовремя предупредила об окончании срока поверки',
             ),
             const SizedBox(height: 10),
             InkWell(
@@ -444,6 +459,10 @@ class _QuickCreateMeterSheetState
                   borderRadius: BorderRadius.circular(12),
                 ),
               ),
+            ),
+            const MeterActionHint(
+              'Добавит квартирный счётчик и сразу привяжет его к текущему лицевому счёту',
+              textAlign: TextAlign.center,
             ),
           ],
         ),
@@ -579,7 +598,17 @@ class _VerifyMeterDialogState extends ConsumerState<_VerifyMeterDialog> {
   Widget build(BuildContext context) {
     final red = AppTheme.red(context);
     return AlertDialog(
-      title: Text('Поверка ПУ № ${widget.meter.serialNumber}'),
+      title: Row(
+        children: [
+          Expanded(
+            child: Text('Поверка ПУ № ${widget.meter.serialNumber}'),
+          ),
+          const MeterHelpButton(
+            initialSection: MeterHelpSection.meters,
+            compact: true,
+          ),
+        ],
+      ),
       content: SizedBox(
         width: 380,
         child: SingleChildScrollView(
@@ -612,12 +641,17 @@ class _VerifyMeterDialogState extends ConsumerState<_VerifyMeterDialog> {
                   ),
                 ),
               ),
+              const MeterFieldHint(
+                'Дата проведения поверки из свидетельства — от неё пересчитается срок следующей поверки',
+              ),
               const SizedBox(height: 10),
               TextField(
                 controller: _intervalCtrl,
                 keyboardType: TextInputType.number,
                 decoration: const InputDecoration(
                   labelText: 'Межповерочный интервал (лет) *',
+                  helperText: 'Сколько лет действует поверка (напр. 6 для воды, 16 для э/э)',
+                  helperMaxLines: 2,
                   border: OutlineInputBorder(),
                   isDense: true,
                 ),
@@ -631,6 +665,10 @@ class _VerifyMeterDialogState extends ConsumerState<_VerifyMeterDialog> {
                   labelText: _tariffCount > 1
                       ? 'Поверочное показание Т1 (необяз.)'
                       : 'Поверочное показание (необяз.)',
+                  helperText: _tariffCount > 1
+                      ? 'Цифры с табло на момент поверки (для многотарифного заполните также Т2/Т3)'
+                      : 'Цифра на счётчике из акта поверки — запишется в историю показаний',
+                  helperMaxLines: 2,
                   border: const OutlineInputBorder(),
                   isDense: true,
                 ),
@@ -678,9 +716,15 @@ class _VerifyMeterDialogState extends ConsumerState<_VerifyMeterDialog> {
                 controller: _noteCtrl,
                 decoration: const InputDecoration(
                   labelText: 'Примечание / № свидетельства',
+                  helperText: 'Например, номер свидетельства о поверке или записи в ФГИС «Аршин»',
+                  helperMaxLines: 2,
                   border: OutlineInputBorder(),
                   isDense: true,
                 ),
+              ),
+              const MeterActionHint(
+                'Кнопка «Зафиксировать» обновит дату следующей поверки и при заполнении показания запишет его в историю',
+                padding: EdgeInsets.only(top: 8),
               ),
               if (_error != null) ...[
                 const SizedBox(height: 8),
@@ -900,7 +944,17 @@ class _ReplaceMeterDialogState extends ConsumerState<_ReplaceMeterDialog> {
   Widget build(BuildContext context) {
     final red = AppTheme.red(context);
     return AlertDialog(
-      title: Text('Замена ПУ № ${widget.meter.serialNumber}'),
+      title: Row(
+        children: [
+          Expanded(
+            child: Text('Замена ПУ № ${widget.meter.serialNumber}'),
+          ),
+          const MeterHelpButton(
+            initialSection: MeterHelpSection.meters,
+            compact: true,
+          ),
+        ],
+      ),
       content: SizedBox(
         width: 410,
         child: SingleChildScrollView(
@@ -965,6 +1019,9 @@ class _ReplaceMeterDialogState extends ConsumerState<_ReplaceMeterDialog> {
                   ),
                 ],
               ),
+              const MeterFieldHint(
+                'Дата акта замены и причина снятия старого прибора (старый ПУ автоматически уйдёт в архив)',
+              ),
               const SizedBox(height: 10),
               TextField(
                 controller: _finalT1Ctrl,
@@ -977,6 +1034,8 @@ class _ReplaceMeterDialogState extends ConsumerState<_ReplaceMeterDialog> {
                   hintText: widget.meter.primaryResource?.lastKnownT1 != null
                       ? 'Прошлое: ${MeterUiHelper.displayNumber(widget.meter.primaryResource!.lastKnownT1)}'
                       : null,
+                  helperText: 'Конечная цифра снятого счётчика из акта демонтажа',
+                  helperMaxLines: 2,
                   border: const OutlineInputBorder(),
                   isDense: true,
                 ),
@@ -1042,6 +1101,8 @@ class _ReplaceMeterDialogState extends ConsumerState<_ReplaceMeterDialog> {
                 controller: _newSerialCtrl,
                 decoration: const InputDecoration(
                   labelText: 'Заводской номер нового ПУ *',
+                  helperText: 'Номер нового счётчика из паспорта — привяжется к той же квартире и ресурсу',
+                  helperMaxLines: 2,
                   border: OutlineInputBorder(),
                   isDense: true,
                 ),
@@ -1142,6 +1203,29 @@ class _ReplaceMeterDialogState extends ConsumerState<_ReplaceMeterDialog> {
                   ],
                 ),
               ],
+              const MeterFieldHint(
+                'Начальные показания нового счётчика (обычно 0 или цифра из акта опломбирования) и его МПИ в годах',
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: AppTheme.orange(context).withAlpha(20),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: AppTheme.orange(context).withAlpha(90),
+                  ),
+                ),
+                child: Text(
+                  'Памятка по ГИС ЖКХ: кнопка «Заменить ПУ» закроет старый счётчик и создаст новый. '
+                  'Если у старого счётчика был номер ГИС, не забудьте затем вручную архивировать его в ЛК ГИС ЖКХ (появится во вкладке «ГИС: действия»).',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.32,
+                    color: AppTheme.orange(context),
+                  ),
+                ),
+              ),
               if (_error != null) ...[
                 const SizedBox(height: 8),
                 Text(

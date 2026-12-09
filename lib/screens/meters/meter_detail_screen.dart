@@ -15,6 +15,7 @@ import '../../utils/app_theme.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/meters/meter_form_sheet.dart';
+import '../../widgets/meters/meter_help_sheet.dart';
 import '../../widgets/meters/meter_lifecycle_dialogs.dart';
 import '../../widgets/meters/meter_reading_sheet.dart';
 import '../../widgets/meters/meter_verification_badge.dart';
@@ -161,78 +162,96 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
       context: context,
       builder: (dlgCtx) => StatefulBuilder(
         builder: (dlgCtx, ss) => AlertDialog(
-          title: Text('Архивировать ПУ № ${m.serialNumber}?'),
+          title: Row(
+            children: [
+              Expanded(child: Text('Архивировать ПУ № ${m.serialNumber}?')),
+              const MeterHelpButton(
+                initialSection: MeterHelpSection.meters,
+                compact: true,
+              ),
+            ],
+          ),
           content: SizedBox(
             width: 360,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (m.hasGisNumber)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Text(
-                      'После локальной архивации прибор попадёт в очередь ручных действий — его нужно также архивировать в ЛК ГИС ЖКХ.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: AppTheme.orange(dlgCtx),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const MeterFieldHint(
+                    'Используйте архив при демонтаже без установки нового прибора. Если счётчик меняют на новый — выберите «Заменить».',
+                    padding: EdgeInsets.only(bottom: 10),
+                  ),
+                  if (m.hasGisNumber)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Text(
+                        'После локальной архивации прибор попадёт в очередь ручных действий — его нужно также архивировать в ЛК ГИС ЖКХ.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppTheme.orange(dlgCtx),
+                        ),
+                      ),
+                    ),
+                  InkWell(
+                    onTap: () async {
+                      final d = await showDatePicker(
+                        context: dlgCtx,
+                        initialDate: archiveDate,
+                        firstDate: DateTime(2000),
+                        lastDate: DateTime.now().add(const Duration(days: 31)),
+                      );
+                      if (d != null) ss(() => archiveDate = d);
+                    },
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'Дата архивации',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      child: Text(
+                        MeterUiHelper.formatIsoDateRu(
+                          MeterUiHelper.toIsoDate(archiveDate),
+                        ),
                       ),
                     ),
                   ),
-                InkWell(
-                  onTap: () async {
-                    final d = await showDatePicker(
-                      context: dlgCtx,
-                      initialDate: archiveDate,
-                      firstDate: DateTime(2000),
-                      lastDate: DateTime.now().add(const Duration(days: 31)),
-                    );
-                    if (d != null) ss(() => archiveDate = d);
-                  },
-                  child: InputDecorator(
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: reason,
+                    isDense: true,
                     decoration: const InputDecoration(
-                      labelText: 'Дата архивации',
+                      labelText: 'Причина',
+                      helperText: 'Причина снятия прибора с учёта из акта',
+                      helperMaxLines: 2,
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
-                    child: Text(
-                      MeterUiHelper.formatIsoDateRu(
-                        MeterUiHelper.toIsoDate(archiveDate),
-                      ),
+                    items: [
+                      for (final c in MeterUiHelper.archiveReasonCodes)
+                        DropdownMenuItem(
+                          value: c,
+                          child: Text(MeterUiHelper.archiveReasonLabel(c)),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) ss(() => reason = v);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: noteCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Примечание',
+                      helperText: 'Номер акта демонтажа или комментарий для коллег',
+                      helperMaxLines: 2,
+                      border: OutlineInputBorder(),
+                      isDense: true,
                     ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
-                  initialValue: reason,
-                  isDense: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Причина',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  items: [
-                    for (final c in MeterUiHelper.archiveReasonCodes)
-                      DropdownMenuItem(
-                        value: c,
-                        child: Text(MeterUiHelper.archiveReasonLabel(c)),
-                      ),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) ss(() => reason = v);
-                  },
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: noteCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Примечание',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
           actions: [
@@ -343,11 +362,12 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
           m != null ? 'ПУ № ${m.serialNumber}' : 'Прибор учёта #${widget.meterId}',
         ),
         actions: [
+          const MeterHelpButton(initialSection: MeterHelpSection.meters),
           if (m != null && canWrite)
             IosCircleIconButton(
               key: const Key('meter_detail_edit_btn'),
               icon: Icons.edit_outlined,
-              tooltip: 'Редактировать',
+              tooltip: 'Редактировать паспорт ПУ',
               onPressed: _onEdit,
             ),
           const SizedBox(width: 6),
@@ -578,6 +598,10 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
                     label: Text('Удалить', style: TextStyle(color: red)),
                   ),
               ],
+            ),
+            const MeterActionHint(
+              '«Внести показания» — приём цифр и расчёт Δ · «Поверка» — продление срока поверки · «Заменить» — закрыть старый и сразу создать новый ПУ · «В архив» — демонтаж без замены · карандаш вверху — правка паспорта.',
+              padding: EdgeInsets.only(top: 6),
             ),
           ],
         ],

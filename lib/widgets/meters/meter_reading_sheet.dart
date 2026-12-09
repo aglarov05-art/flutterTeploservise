@@ -11,6 +11,7 @@ import '../../providers/meter_providers.dart';
 import '../../services/meter_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/meter_number.dart';
+import 'meter_help_sheet.dart';
 import 'meter_verification_badge.dart';
 
 Future<MeterValueModel?> showMeterReadingSheet(
@@ -349,6 +350,10 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                     ],
                   ),
                 ),
+                const MeterHelpButton(
+                  initialSection: MeterHelpSection.readings,
+                  compact: true,
+                ),
                 IconButton(
                   onPressed: () => Navigator.of(context).pop(),
                   icon: const Icon(Icons.close_rounded),
@@ -508,6 +513,10 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                         'Подтверждаю внесение показания при просроченной поверке',
                         style: TextStyle(fontSize: 12.5),
                       ),
+                      subtitle: const Text(
+                        'Без этой отметки показание по просроченному счётчику сохранить нельзя',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
                     ),
                   ],
                 ),
@@ -532,6 +541,10 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                 hintText: _selectedResource.lastKnownT1 != null
                     ? 'Не меньше ${MeterUiHelper.displayNumber(_selectedResource.lastKnownT1)}'
                     : 'Например, 124,5',
+                helperText: _tariffCount == 1
+                    ? 'Можно через запятую или точку (до 7 знаков после запятой); расход Δ посчитается сразу ниже'
+                    : 'Дневной тариф Т1 (запятая или точка)',
+                helperMaxLines: 2,
                 suffixText: unit,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
@@ -551,6 +564,8 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                   hintText: _selectedResource.lastKnownT2 != null
                       ? 'Не меньше ${MeterUiHelper.displayNumber(_selectedResource.lastKnownT2)}'
                       : 'Обязательно для $_tariffCount-тарифного ПУ',
+                  helperText: 'Ночной тариф Т2 — обязателен для многотарифного счётчика',
+                  helperMaxLines: 2,
                   suffixText: unit,
                   border: OutlineInputBorder(
                     borderRadius:
@@ -572,6 +587,8 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                   hintText: _selectedResource.lastKnownT3 != null
                       ? 'Не меньше ${MeterUiHelper.displayNumber(_selectedResource.lastKnownT3)}'
                       : 'Обязательно для 3-тарифного ПУ',
+                  helperText: 'Полупиковый тариф Т3 — обязателен для 3-тарифного счётчика',
+                  helperMaxLines: 2,
                   suffixText: unit,
                   border: OutlineInputBorder(
                     borderRadius:
@@ -695,9 +712,14 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                   'Переход через 0 (обнуление барабана счётчика)',
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
                 ),
+                subtitle: const Text(
+                  'Ставьте только если барабан счётчика сделал полный круг (напр. 99999 → 00005)',
+                  style: TextStyle(fontSize: 11.5),
+                ),
               ),
               if (_isRollover) ...[
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     SizedBox(
                       width: 145,
@@ -721,6 +743,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                         controller: _rolloverNoteCtrl,
                         decoration: InputDecoration(
                           labelText: 'Основание / акт',
+                          hintText: 'Напр. фото счётчика',
                           isDense: true,
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
@@ -729,6 +752,9 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                       ),
                     ),
                   ],
+                ),
+                const MeterFieldHint(
+                  'Разрядность — число целых цифр до запятой (для 99999 укажите 5); основание поможет проверить расчёт позже',
                 ),
               ],
             ],
@@ -754,11 +780,14 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                         children: [
                           const Icon(Icons.calendar_today_rounded, size: 15),
                           const SizedBox(width: 6),
-                          Text(
-                            MeterUiHelper.formatIsoDateRu(
-                              MeterUiHelper.toIsoDate(_readingDate),
+                          Expanded(
+                            child: Text(
+                              MeterUiHelper.formatIsoDateRu(
+                                MeterUiHelper.toIsoDate(_readingDate),
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 13),
                             ),
-                            style: const TextStyle(fontSize: 13),
                           ),
                         ],
                       ),
@@ -799,6 +828,9 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                 ),
               ],
             ),
+            const MeterFieldHint(
+              'Дата фактического снятия. Тип: «Текущее» — обычная сдача; «Контрольное» — обход сотрудника или правка показания, уже ушедшего в ГИС ЖКХ',
+            ),
 
             const SizedBox(height: 10),
 
@@ -806,6 +838,8 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
               controller: _noteCtrl,
               decoration: InputDecoration(
                 labelText: 'Примечание (необязательно)',
+                helperText: 'Комментарий к записи (например, передано по телефону или по фото)',
+                helperMaxLines: 2,
                 isDense: true,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
@@ -849,6 +883,10 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                   borderRadius: BorderRadius.circular(14),
                 ),
               ),
+            ),
+            const MeterActionHint(
+              'Сохранит показание в историю и рассчитает расход; суммы в кассе и чеках не меняет',
+              textAlign: TextAlign.center,
             ),
           ],
         ),

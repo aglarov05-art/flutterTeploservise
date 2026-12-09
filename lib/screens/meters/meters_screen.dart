@@ -28,6 +28,7 @@ import '../../utils/realtime_screen_mixin.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/meters/meter_form_sheet.dart';
 import '../../widgets/meters/meter_gis_exchange_sheet.dart';
+import '../../widgets/meters/meter_help_sheet.dart';
 import '../../widgets/meters/meter_reading_sheet.dart';
 import '../../widgets/meters/meter_settings_dialog.dart';
 import '../../widgets/meters/meter_verification_badge.dart';
@@ -323,13 +324,20 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     final canGis = perms.hasPermission(PermissionKey.meterGisExchange);
     final canSettings = perms.hasPermission(PermissionKey.meterSettings);
 
+    final compactBar = MediaQuery.sizeOf(context).width < 520;
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Приборы учёта и показания'),
+        title: Text(
+          compactBar ? 'Приборы учёта' : 'Приборы учёта и показания',
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
+          const MeterHelpButton(initialSection: MeterHelpSection.overview),
           IconButton(
             key: const Key('meters_open_bulk_btn'),
             tooltip: 'Ведомость показаний',
+            visualDensity: compactBar ? VisualDensity.compact : null,
             icon: const Icon(Icons.table_chart_outlined),
             onPressed: () => Navigator.of(context).push(
               MaterialPageRoute<void>(
@@ -343,6 +351,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
             IconButton(
               key: const Key('meters_open_gis_btn'),
               tooltip: 'Обмен с ГИС ЖКХ',
+              visualDensity: compactBar ? VisualDensity.compact : null,
               icon: const Icon(Icons.cloud_sync_rounded),
               onPressed: () => showMeterGisExchangeSheet(
                 context,
@@ -354,18 +363,27 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
             IconButton(
               key: const Key('meters_open_settings_btn'),
               tooltip: 'Настройки ПУ',
+              visualDensity: compactBar ? VisualDensity.compact : null,
               icon: const Icon(Icons.tune_rounded),
               onPressed: () => showMeterSettingsDialog(context),
             ),
           if (canWrite)
             Padding(
-              padding: const EdgeInsets.only(right: 10),
-              child: FilledButton.icon(
-                key: const Key('meters_add_btn'),
-                onPressed: _openCreateMeter,
-                icon: const Icon(Icons.add_rounded, size: 17),
-                label: const Text('Добавить'),
-              ),
+              padding: EdgeInsets.only(right: compactBar ? 6 : 10),
+              child: compactBar
+                  ? IconButton.filled(
+                      key: const Key('meters_add_btn'),
+                      tooltip: 'Добавить прибор учёта',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _openCreateMeter,
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                    )
+                  : FilledButton.icon(
+                      key: const Key('meters_add_btn'),
+                      onPressed: _openCreateMeter,
+                      icon: const Icon(Icons.add_rounded, size: 17),
+                      label: const Text('Добавить'),
+                    ),
             ),
         ],
         bottom: TabBar(
@@ -396,6 +414,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
           child: Column(
             children: [
               _buildKpiStrip(),
+              _buildTabGuideHint(),
               _buildFiltersBar(canGis),
               if (_selectionMode && _selectedIds.isNotEmpty)
                 _buildSelectionBanner(canGis),
@@ -555,6 +574,29 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
               () => _tabController.animateTo(3),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTabGuideHint() {
+    final tabText = switch (_tabController.index) {
+      0 =>
+        'Индивидуальные счётчики (ИПУ): добавляйте новые кнопкой «+ Добавить», вносите показания по кнопке или через значок таблицы «Ведомость показаний».',
+      1 =>
+        'Общедомовые счётчики (ОДПУ): для выгрузки в ГИС ЖКХ обязательно заполните дату опломбирования изготовителем; сверка с ИПУ видна в «Ведомости показаний».',
+      2 =>
+        'Поверка: сверху показаны просроченные и истекающие счётчики. Оповестите жильцов и нажмите «Поверка» или «Заменить» в карточке прибора.',
+      _ =>
+        'ГИС: действия — счётчики без номера ГИС, с ошибкой портала или ожидающие ручной архивации в ЛК ГИС. Нажмите значок облака «Обмен с ГИС ЖКХ» вверху.',
+    };
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 2),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: MeterFieldHint(
+          tabText,
+          padding: EdgeInsets.zero,
         ),
       ),
     );

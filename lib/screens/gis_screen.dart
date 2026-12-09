@@ -22,6 +22,7 @@ import '../widgets/gis_appeals_actions.dart';
 import '../widgets/gis_kvit_checklist_card.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/meters/meter_gis_exchange_sheet.dart';
+import '../widgets/meters/meter_help_sheet.dart';
 import '../widgets/month_year_picker_dialog.dart';
 import 'gis_transfer_screen.dart';
 import 'gis_executors_screen.dart';
@@ -3345,7 +3346,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
               (
                 badge: 'Шаг 2',
                 title: 'Выгрузите «Сведения о ПУ» и загрузите ответ ГИС',
-                detail: 'Проверьте готовность в Pre-flight валидаторе, скачайте .xlsx/.zip, загрузите в ЛК ГИС ЖКХ, а файл-результат загрузите обратно — приборы получат номера ГИС.',
+                detail: 'Проверьте готовность на шаге предпроверки, скачайте .xlsx/.zip, загрузите в ЛК ГИС ЖКХ (не пересохраняя в Excel!), а файл-результат загрузите обратно — приборы получат номера ГИС.',
               ),
               (
                 badge: 'Шаг 3',
@@ -3354,7 +3355,22 @@ class _GisScreenState extends ConsumerState<GisScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: const [
+                MeterHelpButton(
+                  initialSection: MeterHelpSection.gis,
+                  label: 'Открыть полную инструкцию по ПУ и ГИС ЖКХ',
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
           for (final (tplKind, title, subtitle, mode) in meterCards) ...[
             Builder(builder: (_) {
               final info = byKind[tplKind];
@@ -3442,6 +3458,10 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                             label: const Text('Реестр ПУ'),
                           ),
                       ],
+                    ),
+                    const MeterActionHint(
+                      '«Мастер выгрузки / загрузки» — проверка, скачивание шаблона и загрузка ответа ГИС; «Реестр ПУ» — открыть и дозаполнить карточки приборов',
+                      padding: EdgeInsets.only(top: 6),
                     ),
                   ],
                 ),

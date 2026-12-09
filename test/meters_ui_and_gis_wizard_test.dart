@@ -848,7 +848,7 @@ void main() {
 
       await tester.tap(find.byKey(const Key('gis_wizard_import_dry_btn')));
       await tester.pumpAndSettle();
-      expect(find.textContaining('dry-run — БД не изменена'), findsOneWidget);
+      expect(find.textContaining('Предпросмотр (без сохранения в базу)'), findsOneWidget);
       expect(find.textContaining('Обновлено: 2'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('gis_wizard_import_apply_btn')));

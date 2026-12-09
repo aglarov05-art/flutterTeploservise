@@ -20,8 +20,9 @@ import '../../services/base_api_service.dart';
 import '../../services/meter_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/upload_file.dart';
-import '../../widgets/ios_ui.dart';
-import '../../widgets/month_year_picker_dialog.dart';
+import '../ios_ui.dart';
+import '../month_year_picker_dialog.dart';
+import 'meter_help_sheet.dart';
 
 Future<void> showMeterGisExchangeSheet(
   BuildContext context, {
@@ -111,31 +112,51 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
   List<MeterGisTemplateInfo> _templates = const [];
   String? _historyError;
 
-  static const _importKinds = <({String kind, String title, String hint})>[
+  static const _importKinds = <({
+    String kind,
+    String title,
+    String whereToGet,
+    String hint,
+  })>[
     (
       kind: 'info-result',
       title: 'Результат импорта «Сведения о ПУ»',
-      hint: 'Проставляет присвоенные номера ПУ в ГИС (колонки AG/AH)',
+      whereToGet:
+          'ЛК ГИС ЖКХ → «Результат импорта/экспорта файлов» → скачайте файл-результат после загрузки «Сведения о ПУ».',
+      hint:
+          'Проставит нашим приборам присвоенные Номера ПУ в ГИС ЖКХ и покажет замечания по строкам.',
     ),
     (
       kind: 'readings-result',
       title: 'Результат импорта показаний ИПУ/ОДПУ',
-      hint: 'Фиксирует принятые показания и включает GIS-lock',
+      whereToGet:
+          'ЛК ГИС ЖКХ → «Результат импорта/экспорта файлов» → скачайте файл-результат после загрузки показаний ИПУ или ОДПУ.',
+      hint:
+          'Отметит принятые ГИС показания, зафиксирует ошибки и включит защиту ключевых реквизитов ПУ.',
     ),
     (
       kind: 'export-meters',
       title: 'Экспорт сведений о ПУ (6 листов)',
-      hint: 'Синхронизирует ПУ с портала и снимает флаг «Архив в ГИС»',
+      whereToGet:
+          'ЛК ГИС ЖКХ → «Реестр приборов учета» → кнопка «Действия» → «Экспортировать ПУ» → скачайте файл.',
+      hint:
+          'Синхронизирует приборы с портала вместе с Номерами ГИС и снимет пометку «Архив в ГИС» у закрытых счётчиков.',
     ),
     (
       kind: 'export-readings',
       title: 'Экспорт показаний ПУ (Госуслуги/ГИС)',
-      hint: 'Загружает показания жильцов из ГИС ЖКХ без дублей',
+      whereToGet:
+          'ЛК ГИС ЖКХ → «Реестр приборов учета» → кнопка «Действия» → «Экспортировать показания ПУ» → скачайте файл.',
+      hint:
+          'Загрузит показания, которые жильцы сдали через Госуслуги или ГИС ЖКХ, без создания дубликатов.',
     ),
     (
       kind: 'housing-objects',
       title: 'Экспорт объектов ЖФ / ЕЛС',
-      hint: 'Заполняет уникальные номера домов, помещений и комнат',
+      whereToGet:
+          'ЛК ГИС ЖКХ → «Реестр объектов жилищного фонда» (или «Реестр лицевых счетов») → «Выгрузить информацию».',
+      hint:
+          'Автоматически заполнит уникальные номера домов, помещений, ЕЛС и комнат без ручного ввода.',
     ),
   ];
 
@@ -403,6 +424,10 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
                   style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
                 ),
               ),
+              const MeterHelpButton(
+                initialSection: MeterHelpSection.gis,
+                compact: true,
+              ),
               IconButton(
                 onPressed: () => Navigator.of(context).pop(),
                 icon: const Icon(Icons.close_rounded),
@@ -474,6 +499,16 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
             _runValidate();
           },
         ),
+        MeterFieldHint(
+          switch (_exportMode) {
+            'info' =>
+              '«Сведения о ПУ» — выгрузка паспортов новых и изменённых счётчиков. После загрузки на портал обязательно верните файл-результат во вкладку «Загрузка из ГИС».',
+            'readings_ipu' =>
+              '«Показания ИПУ» — ежемесячная выгрузка показаний квартирных, общих квартирных и комнатных счётчиков (до 20 000 записей на файл).',
+            _ =>
+              '«Показания ОДПУ» — ежемесячная выгрузка показаний общедомовых счётчиков (до 10 000 записей на файл).',
+          },
+        ),
         const SizedBox(height: 12),
 
         if (_lockedMeterIds != null) ...[
@@ -503,26 +538,26 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
         ],
 
         if (_exportMode != 'info') ...[
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () async {
-                    final picked = await showMonthYearPickerDialog(
-                      context: context,
-                      initialDate: _period,
-                      title: 'Период выгрузки показаний',
-                    );
-                    if (picked != null) {
-                      setState(() => _period = picked);
-                      _runValidate();
-                    }
-                  },
-                  icon: const Icon(Icons.calendar_month_rounded, size: 17),
-                  label: Text('Период: ${formatMonthYearRu(_period)}'),
-                ),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final picked = await showMonthYearPickerDialog(
+                    context: context,
+                    initialDate: _period,
+                    title: 'Период выгрузки показаний',
+                  );
+                  if (picked != null) {
+                    setState(() => _period = picked);
+                    _runValidate();
+                  }
+                },
+                icon: const Icon(Icons.calendar_month_rounded, size: 17),
+                label: Text('Период: ${formatMonthYearRu(_period)}'),
               ),
-              const SizedBox(width: 8),
               FilterChip(
                 label: const Text('Только невыгруженные'),
                 selected: _includeUnexportedOnly,
@@ -532,6 +567,9 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
                 },
               ),
             ],
+          ),
+          const MeterFieldHint(
+            'Выберите месяц сдачи. Фильтр «Только невыгруженные» выгрузит новые показания и строки с ошибками ГИС, без повтора уже принятых',
           ),
           const SizedBox(height: 10),
         ],
@@ -609,7 +647,7 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
                   children: [
                     const Expanded(
                       child: Text(
-                        'Предпроверка (Pre-flight)',
+                        'Предпроверка перед выгрузкой',
                         style: TextStyle(
                           fontSize: 14.5,
                           fontWeight: FontWeight.w700,
@@ -617,7 +655,7 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
                       ),
                     ),
                     IconButton(
-                      tooltip: 'Перепроверить',
+                      tooltip: 'Перепроверить готовность счётчиков',
                       icon: const Icon(Icons.refresh_rounded, size: 18),
                       onPressed: _runValidate,
                     ),
@@ -677,6 +715,10 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
                       label: const Text('Скачать все'),
                     ),
                   ],
+                ),
+                const MeterActionHint(
+                  'Рекомендуется «Скачать валидные» — в файл попадут только 100% готовые строки (кнопка обновления перепроверит список после правок). НЕ открывайте и НЕ пересохраняйте скачанный .xlsx в Excel перед загрузкой в ГИС ЖКХ!',
+                  padding: EdgeInsets.only(top: 8),
                 ),
               ],
             ),
@@ -785,10 +827,56 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
             }
           },
         ),
-        const SizedBox(height: 6),
-        Text(
-          _importKinds.firstWhere((e) => e.kind == _importKind).hint,
-          style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(155)),
+        const SizedBox(height: 8),
+        Builder(
+          builder: (ctx) {
+            final meta = _importKinds.firstWhere((e) => e.kind == _importKind);
+            final accent = AppTheme.accent(ctx);
+            return Container(
+              key: const Key('gis_wizard_import_guide_card'),
+              padding: const EdgeInsets.all(11),
+              decoration: BoxDecoration(
+                color: accent.withAlpha(18),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: accent.withAlpha(75)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.info_outline_rounded, size: 17, color: accent),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          'Где скачать: ${meta.whereToGet}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.35,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurface.withAlpha(225),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 24),
+                    child: Text(
+                      'Что обновит: ${meta.hint}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        height: 1.32,
+                        color: cs.onSurface.withAlpha(170),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
         ),
         if (_importKind == 'housing-objects')
           SwitchListTile(
@@ -799,6 +887,10 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
             title: const Text(
               'Заполнять только пустые уникальные номера',
               style: TextStyle(fontSize: 13),
+            ),
+            subtitle: const Text(
+              'Оставьте включённым, чтобы не перезаписать уже проверенные номера домов и квартир',
+              style: TextStyle(fontSize: 11.5),
             ),
           ),
         const SizedBox(height: 12),
@@ -821,60 +913,66 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
                       ),
                     ),
                     const SizedBox(height: 2),
-                    Text(
-                      'Загрузка разбирается строго по заголовкам колонок',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: cs.onSurface.withAlpha(140),
+                      Text(
+                        'Поддерживаются .xlsx и архивы .zip прямо с портала ГИС ЖКХ',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: cs.onSurface.withAlpha(140),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
+                ),
+                OutlinedButton(
+                  key: const Key('gis_wizard_pick_file_btn'),
+                  onPressed: _importing ? null : _pickImportFile,
+                  child: const Text('Выбрать'),
+                ),
+              ],
+            ),
+          ),
+          const MeterActionHint(
+            'Нажмите «Выбрать» и укажите скачанный с dom.gosuslugi.ru файл — колонки распознаются автоматически по заголовкам',
+          ),
+          const SizedBox(height: 12),
+
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const Key('gis_wizard_import_dry_btn'),
+                  onPressed: (_importing || _pickedFile == null)
+                      ? null
+                      : () => _runImport(dryRun: true),
+                  icon: const Icon(Icons.preview_rounded, size: 17),
+                  label: const Text('Проверить'),
                 ),
               ),
-              OutlinedButton(
-                key: const Key('gis_wizard_pick_file_btn'),
-                onPressed: _importing ? null : _pickImportFile,
-                child: const Text('Выбрать'),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton.icon(
+                  key: const Key('gis_wizard_import_apply_btn'),
+                  onPressed: (_importing || _pickedFile == null)
+                      ? null
+                      : () => _runImport(dryRun: false),
+                  icon: _importing
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.check_rounded, size: 17),
+                  label: const Text('Применить'),
+                ),
               ),
             ],
           ),
-        ),
-        const SizedBox(height: 12),
-
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                key: const Key('gis_wizard_import_dry_btn'),
-                onPressed: (_importing || _pickedFile == null)
-                    ? null
-                    : () => _runImport(dryRun: true),
-                icon: const Icon(Icons.preview_rounded, size: 17),
-                label: const Text('Проверить (dry-run)'),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: FilledButton.icon(
-                key: const Key('gis_wizard_import_apply_btn'),
-                onPressed: (_importing || _pickedFile == null)
-                    ? null
-                    : () => _runImport(dryRun: false),
-                icon: _importing
-                    ? const SizedBox(
-                        width: 15,
-                        height: 15,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Icon(Icons.check_rounded, size: 17),
-                label: const Text('Применить'),
-              ),
-            ),
-          ],
-        ),
+          const MeterActionHint(
+            '«Проверить» — безопасный предпросмотр без записи в базу; «Применить» — сохранить проверенные данные из файла в программу',
+          ),
 
         if (_importError != null) ...[
           const SizedBox(height: 10),
@@ -893,7 +991,7 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
                   children: [
                     Text(
                       report.dryRun
-                          ? 'Предпросмотр (dry-run — БД не изменена)'
+                          ? 'Предпросмотр (без сохранения в базу)'
                           : 'Импорт применён',
                       style: const TextStyle(
                         fontSize: 14,
@@ -995,7 +1093,10 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
             'Очередь ручных действий в ЛК ГИС (${_manualActions.length})',
             style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
           ),
-          const SizedBox(height: 8),
+          const MeterFieldHint(
+            'ГИС ЖКХ не умеет архивировать приборы через Excel. По каждой записи ниже: 1) найдите номер ПУ на dom.gosuslugi.ru → «Реестр приборов учета»; 2) нажмите «Архивировать» вручную; 3) загрузите свежий «Экспорт сведений о ПУ» — задача закроется сама.',
+            padding: EdgeInsets.only(top: 4, bottom: 8),
+          ),
           if (_manualActions.isEmpty)
             const IosGlassCard(
               padding: EdgeInsets.all(12),
@@ -1049,7 +1150,7 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
           if (_templates.isNotEmpty) ...[
             const SizedBox(height: 16),
             const Text(
-              'Эталонные шаблоны ГИС (лист conf)',
+              'Эталонные шаблоны ГИС ЖКХ',
               style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 8),
@@ -1133,7 +1234,7 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
                       ),
                       if (b.dryRun)
                         const IosStatusPill(
-                          label: 'dry-run',
+                          label: 'предпросмотр',
                           color: Colors.blueGrey,
                         ),
                     ],

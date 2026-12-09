@@ -17,6 +17,7 @@ import '../../services/realtime_event_bus.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../widgets/ios_ui.dart';
+import '../../widgets/meters/meter_help_sheet.dart';
 import '../../widgets/meters/meter_lifecycle_dialogs.dart';
 import '../../widgets/meters/meter_reading_sheet.dart';
 import '../../widgets/meters/meter_verification_badge.dart';
@@ -358,6 +359,10 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
                       ),
                     ),
                   ),
+                const MeterHelpButton(
+                  initialSection: MeterHelpSection.readings,
+                  compact: true,
+                ),
                 Icon(
                   _expanded
                       ? Icons.keyboard_arrow_up_rounded
@@ -370,7 +375,11 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
           ),
 
           if (_expanded) ...[
-            const SizedBox(height: 10),
+            const MeterFieldHint(
+              'Нажмите «Внести» для приёма показаний — введённая сумма оплаты в кассе не сбрасывается. Оранжевый или красный значок поверки предупреждает об окончании срока.',
+              padding: EdgeInsets.only(top: 6),
+            ),
+            const SizedBox(height: 8),
             if (_loading)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 12),

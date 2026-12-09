@@ -9,6 +9,7 @@ import '../../providers/meter_providers.dart';
 import '../../services/meter_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/meter_number.dart';
+import 'meter_help_sheet.dart';
 
 Future<MeterSettingsModel?> showMeterSettingsDialog(BuildContext context) {
   return showDialog<MeterSettingsModel>(
@@ -168,7 +169,15 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog> {
   Widget build(BuildContext context) {
     final red = AppTheme.red(context);
     return AlertDialog(
-      title: const Text('Настройки приборов учёта'),
+      title: const Row(
+        children: [
+          Expanded(child: Text('Настройки приборов учёта')),
+          MeterHelpButton(
+            initialSection: MeterHelpSection.setup,
+            compact: true,
+          ),
+        ],
+      ),
       content: SizedBox(
         width: 400,
         child: _loading
@@ -186,12 +195,16 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog> {
                       keyboardType: TextInputType.number,
                       decoration: const InputDecoration(
                         labelText: 'Предупреждать о поверке за (дней)',
+                        helperText:
+                            'По умолчанию 60 дней — за этот срок счётчик станет оранжевым и попадёт во вкладку «Поверка»',
+                        helperMaxLines: 2,
                         border: OutlineInputBorder(),
                         isDense: true,
                       ),
                     ),
                     const SizedBox(height: 10),
                     Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(
                           child: TextField(
@@ -220,6 +233,9 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog> {
                         ),
                       ],
                     ),
+                    const MeterFieldHint(
+                      'Если расход за месяц выше среднего за указанные месяцы более чем в N раз (напр. 3× за 6 мес.), появится жёлтое предупреждение',
+                    ),
                     const SizedBox(height: 12),
                     const Text(
                       'Кабинет жильца (/jkh)',
@@ -231,6 +247,10 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog> {
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Разрешить передачу показаний жильцам'),
+                      subtitle: const Text(
+                        'Включает или временно приостанавливает приём показаний через сайт /jkh',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
                     ),
                     Row(
                       children: [
@@ -259,12 +279,19 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog> {
                         ),
                       ],
                     ),
+                    const MeterFieldHint(
+                      'Например: 15–25 (обычное окно), 25–5 (переход через конец месяца) или 1–31 (весь месяц)',
+                    ),
                     SwitchListTile(
                       value: _blockExpired,
                       onChanged: (v) => setState(() => _blockExpired = v),
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Блокировать при просроченной поверке'),
+                      subtitle: const Text(
+                        'Если включено, жилец не сможет сдать показания по просроченному счётчику и увидит просьбу обратиться в УК',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
                     ),
                     const SizedBox(height: 6),
                     ExpansionTile(
@@ -276,6 +303,10 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog> {
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
                         ),
+                      ),
+                      subtitle: const Text(
+                        'Верхняя граница расхода за месяц на одну квартиру, выше которой показывается предупреждение',
+                        style: TextStyle(fontSize: 11.5),
                       ),
                       children: [
                         for (final code in MeterUiHelper.resourceCodes)
@@ -296,6 +327,10 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog> {
                             ),
                           ),
                       ],
+                    ),
+                    const MeterActionHint(
+                      'Кнопка «Сохранить» применит правила для всех сотрудников и кабинета жильца вашей организации',
+                      padding: EdgeInsets.only(top: 6),
                     ),
                     if (_error != null) ...[
                       const SizedBox(height: 8),

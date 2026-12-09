@@ -24,6 +24,7 @@ import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/meter_number.dart';
 import '../../widgets/ios_ui.dart';
+import '../../widgets/meters/meter_help_sheet.dart';
 import '../../widgets/meters/meter_verification_badge.dart';
 import '../../widgets/month_year_picker_dialog.dart';
 
@@ -412,13 +413,19 @@ class _MeterBulkReadingsScreenState
     final canReadings = perms.hasPermission(PermissionKey.meterReadings);
     final dirty = _dirtyCount;
 
+    final compactBar = MediaQuery.sizeOf(context).width < 480;
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Ведомость показаний'),
+        title: Text(
+          compactBar ? 'Ведомость' : 'Ведомость показаний',
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
+          const MeterHelpButton(initialSection: MeterHelpSection.readings),
           if (canReadings)
             Padding(
-              padding: const EdgeInsets.only(right: 12),
+              padding: EdgeInsets.only(right: compactBar ? 8 : 12),
               child: FilledButton.icon(
                 key: const Key('bulk_save_btn'),
                 onPressed: (!_saving && dirty > 0) ? _saveBulk : null,
@@ -433,7 +440,9 @@ class _MeterBulkReadingsScreenState
                       )
                     : const Icon(Icons.save_rounded, size: 17),
                 label: Text(
-                  dirty > 0 ? 'Сохранить ($dirty)' : 'Сохранить ведомость',
+                  dirty > 0
+                      ? 'Сохранить ($dirty)'
+                      : (compactBar ? 'Сохранить' : 'Сохранить ведомость'),
                 ),
               ),
             ),
@@ -444,6 +453,16 @@ class _MeterBulkReadingsScreenState
           child: Column(
             children: [
               _buildToolbar(),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 0, 16, 6),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: MeterFieldHint(
+                    'Клавиатура: Tab — следующий тариф · Enter или ↓ — следующая квартира · ↑ — вверх · Кнопка «Сохранить» запишет только изменённые строки (с оранжевой точкой), а ошибочные строки останутся подсвечены для исправления.',
+                    padding: EdgeInsets.zero,
+                  ),
+                ),
+              ),
               Expanded(
                 child: _loadingLocations || _loadingSheet
                     ? const Center(child: CircularProgressIndicator())
@@ -602,7 +621,10 @@ class _MeterBulkReadingsScreenState
             'Сводка дома: ОДПУ vs Σ ИПУ',
             style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
           ),
-          const SizedBox(height: 8),
+          const MeterFieldHint(
+            'Разница между общедомовым счётчиком и суммой квартирных (ориентир по ОДН). Оранжевая отрицательная разница часто указывает на лишний ноль в одной из квартир.',
+            padding: EdgeInsets.only(top: 2, bottom: 8),
+          ),
           Wrap(
             spacing: 10,
             runSpacing: 8,

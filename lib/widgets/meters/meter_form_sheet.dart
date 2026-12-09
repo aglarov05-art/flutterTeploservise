@@ -18,6 +18,7 @@ import '../../services/base_api_service.dart';
 import '../../services/meter_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/meter_number.dart';
+import 'meter_help_sheet.dart';
 
 /// Допустимые ЕИ ОКЕИ по коммунальным ресурсам (точное зеркало скрытого листа КР2ЕИ).
 const Map<String, List<({String code, String label})>> kMeterUnitsByResource = {
@@ -797,6 +798,10 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                   ),
                 ),
               ),
+              const MeterHelpButton(
+                initialSection: MeterHelpSection.meters,
+                compact: true,
+              ),
               IconButton(
                 onPressed: () => Navigator.of(context).pop(),
                 icon: const Icon(Icons.close_rounded),
@@ -874,6 +879,9 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                   initialValue: _meterKind,
                   decoration: const InputDecoration(
                     labelText: 'Вид прибора учёта *',
+                    helperText:
+                        'ИПУ — квартирный; ОДПУ — общедомовой; Общий/Комнатный — для коммунальной квартиры',
+                    helperMaxLines: 3,
                     border: OutlineInputBorder(),
                     isDense: true,
                   ),
@@ -902,6 +910,10 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                         : null,
                     decoration: InputDecoration(
                       labelText: _isOdpu ? 'Дом (МКД) *' : 'Дом',
+                      helperText: _isOdpu
+                          ? 'Обязательно для общедомового счётчика — по дому подставится уникальный номер из ГИС ЖКХ'
+                          : 'Выберите дом, чтобы подобрать квартиру и лицевой счёт ниже',
+                      helperMaxLines: 3,
                       border: const OutlineInputBorder(),
                       isDense: true,
                       suffixIcon: _loadingRefs
@@ -967,6 +979,10 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                             ),
                           ],
                         ),
+                        const MeterActionHint(
+                          'Нажмите «Выбрать Л/С», чтобы найти квартиру по номеру, ФИО или лицевому счёту — это свяжет счётчик с кассой и кабинетом жильца',
+                          padding: EdgeInsets.only(bottom: 6),
+                        ),
                         if (_accountIds.isEmpty)
                           Text(
                             'Л/С не привязан',
@@ -1028,6 +1044,10 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                             ),
                           ],
                         ),
+                        const MeterFieldHint(
+                          'Укажите номер комнаты и её уникальный номер из ГИС ЖКХ (заполняется автоматически после загрузки «Экспорт объектов ЖФ»)',
+                          padding: EdgeInsets.only(bottom: 6),
+                        ),
                         for (int i = 0; i < _rooms.length; i++) ...[
                           Row(
                             children: [
@@ -1077,12 +1097,15 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                   controller: _serialCtrl,
                   decoration: const InputDecoration(
                     labelText: 'Заводской номер *',
+                    helperText: 'Точно как в паспорте прибора, без лишних пробелов',
+                    helperMaxLines: 2,
                     border: OutlineInputBorder(),
                     isDense: true,
                   ),
                 ),
                 const SizedBox(height: 10),
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
                       child: TextField(
@@ -1090,6 +1113,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                         controller: _brandCtrl,
                         decoration: const InputDecoration(
                           labelText: 'Марка *',
+                          hintText: 'Напр. Бетар',
                           border: OutlineInputBorder(),
                           isDense: true,
                         ),
@@ -1102,6 +1126,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                         controller: _modelCtrl,
                         decoration: const InputDecoration(
                           labelText: 'Модель *',
+                          hintText: 'Напр. СХВ-15',
                           border: OutlineInputBorder(),
                           isDense: true,
                         ),
@@ -1109,11 +1134,17 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                     ),
                   ],
                 ),
+                const MeterFieldHint(
+                  'Марка (производитель) и модель из паспорта прибора — обязательны для выгрузки в ГИС ЖКХ',
+                ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: _gisNumCtrl,
                   decoration: const InputDecoration(
                     labelText: 'Номер ПУ в ГИС ЖКХ (если уже размещён)',
+                    helperText:
+                        'Для нового счётчика оставьте пустым — заполнится сам после выгрузки в ГИС и загрузки ответа',
+                    helperMaxLines: 3,
                     border: OutlineInputBorder(),
                     isDense: true,
                   ),
@@ -1131,7 +1162,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                     style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
                   ),
                   subtitle: const Text(
-                    'Скрывает базовые показания: в показаниях вводится сразу расход',
+                    'Включайте только для приборов, сразу показывающих расход за месяц; для обычных счётчиков оставьте выключенным',
                     style: TextStyle(fontSize: 12),
                   ),
                 ),
@@ -1163,6 +1194,10 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                       label: const Text('Доп. ресурс'),
                     ),
                   ],
+                ),
+                const MeterActionHint(
+                  'Нажмите «Доп. ресурс», только если один прибор одновременно учитывает два ресурса (например, ГВС и тепло)',
+                  padding: EdgeInsets.only(bottom: 8),
                 ),
                 for (int i = 0; i < _resources.length; i++)
                   _buildResourceCard(i),
@@ -1198,6 +1233,9 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                           onSelectionChanged: (s) =>
                               setState(() => _tariffCount = s.first),
                         ),
+                        const MeterFieldHint(
+                          'Сколько тарифов показывает электросчётчик на табло (1 — единый, 2 — день/ночь, 3 — пик/полупик/ночь)',
+                        ),
                         const SizedBox(height: 10),
                         TextField(
                           key: const Key('meter_form_coeff_field'),
@@ -1207,6 +1245,9 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                           decoration: const InputDecoration(
                             labelText: 'Коэффициент трансформации (необяз.)',
                             hintText: 'Например, 40',
+                            helperText:
+                                'Только если есть трансформатор тока; для обычной квартиры оставьте пустым',
+                            helperMaxLines: 2,
                             border: OutlineInputBorder(),
                             isDense: true,
                           ),
@@ -1244,6 +1285,10 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                   ],
                 ),
                 const SizedBox(height: 10),
+                const MeterFieldHint(
+                  'Дата ввода — по акту ввода в эксплуатацию (обязательна для ГИС ЖКХ); дата установки — день монтажа, если отличается',
+                  padding: EdgeInsets.only(bottom: 8),
+                ),
                 Row(
                   children: [
                     Expanded(
@@ -1287,6 +1332,9 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                     ),
                   ],
                 ),
+                const MeterFieldHint(
+                  'Последняя поверка + МПИ (сколько лет между поверками: напр. 6 для воды, 16 для э/э) рассчитают срок следующей поверки. Разрядность — число целых цифр до запятой на барабане (нужна при переходе через 0)',
+                ),
 
                 // ── Блок ОДПУ: опломбирование и датчики ──
                 if (_isOdpu) ...[
@@ -1318,6 +1366,9 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                             if (d != null) setState(() => _factorySealDate = d);
                           },
                         ),
+                        const MeterFieldHint(
+                          'Обязательно для ОДПУ в ГИС ЖКХ — указана в заводском паспорте счётчика',
+                        ),
                         SwitchListTile(
                           value: _hasTempSensor,
                           onChanged: (v) => setState(() => _hasTempSensor = v),
@@ -1327,12 +1378,18 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                             'Датчики температуры',
                             style: TextStyle(fontSize: 13),
                           ),
+                          subtitle: const Text(
+                            'Включите, если на общедомовом узле установлены датчики температуры',
+                            style: TextStyle(fontSize: 11.5),
+                          ),
                         ),
                         if (_hasTempSensor) ...[
                           TextField(
                             controller: _tempInfoCtrl,
                             decoration: const InputDecoration(
                               labelText: 'Сведения о датчиках температуры',
+                              helperText: 'Укажите марку или тип датчиков температуры',
+                              helperMaxLines: 2,
                               border: OutlineInputBorder(),
                               isDense: true,
                             ),
@@ -1349,12 +1406,18 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                             'Датчики давления',
                             style: TextStyle(fontSize: 13),
                           ),
+                          subtitle: const Text(
+                            'Включите, если на узле учёта есть датчики давления',
+                            style: TextStyle(fontSize: 11.5),
+                          ),
                         ),
                         if (_hasPressureSensor)
                           TextField(
                             controller: _pressureInfoCtrl,
                             decoration: const InputDecoration(
                               labelText: 'Сведения о датчиках давления',
+                              helperText: 'Укажите марку или тип датчиков давления',
+                              helperMaxLines: 2,
                               border: OutlineInputBorder(),
                               isDense: true,
                             ),
@@ -1375,6 +1438,10 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                     'Объём определяется несколькими ПУ',
                     style: TextStyle(fontSize: 13),
                   ),
+                  subtitle: const Text(
+                    'Например, два счётчика на подающем и обратном трубопроводе',
+                    style: TextStyle(fontSize: 11.5),
+                  ),
                 ),
                 if (_multiMeterVolume) ...[
                   DropdownButtonFormField<String>(
@@ -1386,6 +1453,9 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                         : null,
                     decoration: const InputDecoration(
                       labelText: 'Место установки (подача/обратка)',
+                      helperText:
+                          'Обязательно для ГИС ЖКХ, если объём считается несколькими счётчиками',
+                      helperMaxLines: 2,
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
@@ -1420,6 +1490,10 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                         label: const Text('Связь'),
                       ),
                     ],
+                  ),
+                  const MeterActionHint(
+                    'Нажмите «Связь» и впишите номер парного счётчика из ГИС ЖКХ (например, на обратном трубопроводе)',
+                    padding: EdgeInsets.only(bottom: 6),
                   ),
                   for (int i = 0; i < _links.length; i++) ...[
                     Row(
@@ -1457,12 +1531,18 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                     'Дистанционное снятие показаний (телеметрия)',
                     style: TextStyle(fontSize: 13),
                   ),
+                  subtitle: const Text(
+                    'Включите, если показания передаются автоматически по модему или системе АСКУЭ',
+                    style: TextStyle(fontSize: 11.5),
+                  ),
                 ),
                 if (_remoteReading) ...[
                   TextField(
                     controller: _remoteInfoCtrl,
                     decoration: const InputDecoration(
                       labelText: 'Сведения о системе телеметрии *',
+                      helperText: 'Укажите название или модель системы дистанционного сбора',
+                      helperMaxLines: 2,
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
@@ -1475,6 +1555,8 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                   maxLines: 2,
                   decoration: const InputDecoration(
                     labelText: 'Примечание',
+                    helperText: 'Внутренняя заметка для сотрудников (в ГИС ЖКХ не выгружается)',
+                    helperMaxLines: 2,
                     border: OutlineInputBorder(),
                     isDense: true,
                   ),
@@ -1499,12 +1581,14 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                           children: [
                             Icon(Icons.cloud_done_rounded, color: green, size: 18),
                             const SizedBox(width: 8),
-                            Text(
-                              'Готов к выгрузке в ГИС ЖКХ',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                color: green,
+                            Expanded(
+                              child: Text(
+                                'Готов к выгрузке в ГИС ЖКХ',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: green,
+                                ),
                               ),
                             ),
                           ],
@@ -1516,12 +1600,14 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                               children: [
                                 Icon(Icons.info_outline_rounded, color: orange, size: 17),
                                 const SizedBox(width: 6),
-                                Text(
-                                  'Для выгрузки в ГИС ЖКХ нужно заполнить (${readinessIssues.length}):',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    color: orange,
+                                Expanded(
+                                  child: Text(
+                                    'Для выгрузки в ГИС ЖКХ нужно заполнить (${readinessIssues.length}):',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: orange,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -1559,30 +1645,41 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
         const Divider(height: 1),
         Padding(
           padding: const EdgeInsets.fromLTRB(18, 10, 18, 14),
-          child: FilledButton.icon(
-            key: const Key('meter_form_submit_btn'),
-            onPressed: _submitting ? null : _submit,
-            icon: _submitting
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
-                    ),
-                  )
-                : const Icon(Icons.check_rounded, size: 18),
-            label: Text(
-              _submitting
-                  ? 'Сохранение…'
-                  : (_isEdit ? 'Сохранить изменения' : 'Создать прибор учёта'),
-            ),
-            style: FilledButton.styleFrom(
-              minimumSize: const Size.fromHeight(46),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              FilledButton.icon(
+                key: const Key('meter_form_submit_btn'),
+                onPressed: _submitting ? null : _submit,
+                icon: _submitting
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.check_rounded, size: 18),
+                label: Text(
+                  _submitting
+                      ? 'Сохранение…'
+                      : (_isEdit ? 'Сохранить изменения' : 'Создать прибор учёта'),
+                ),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(46),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
               ),
-            ),
+              MeterActionHint(
+                _isEdit
+                    ? 'Обновит паспорт счётчика в программе; для отправки изменений в ГИС ЖКХ используйте «Мастер обмена»'
+                    : 'Сохранит счётчик в реестре и привяжет к квартире/дому; начисления и чеки при этом не меняются',
+                textAlign: TextAlign.center,
+              ),
+            ],
           ),
         ),
       ],
@@ -1672,6 +1769,9 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                 ),
             ],
           ),
+          const MeterFieldHint(
+            'Ед. изм. (КР2ЕИ) меняется, только если прибор действительно считает не в стандартных единицах (например, в литрах или ГДж)',
+          ),
           if (!_autoCalcVolume) ...[
             const SizedBox(height: 8),
             Row(
@@ -1723,6 +1823,9 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                   ),
                 ],
               ],
+            ),
+            const MeterFieldHint(
+              'Стартовая цифра из акта ввода в эксплуатацию (от неё считается первый расход)',
             ),
           ],
         ],
