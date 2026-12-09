@@ -2472,31 +2472,69 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
           'С уважением,\n*{{org_name}}*',
     ),
     (
+      'Досудебное (личное)',
+      '*ДОСУДЕБНОЕ УВЕДОМЛЕНИЕ*\n'
+          'Дата: {{notice_date}}\n\n'
+          '*Кому:* {{fio_dat}}\n'
+          '*Адрес:* {{full_address}}\n'
+          '*Лицевой счёт:* {{account_number}}\n\n'
+          '*Сумма задолженности по состоянию на {{period_ru}}: {{sum_words}}*\n\n'
+          '*{{salutation}}*\n\n'
+          'За Вашим помещением зафиксирована непогашенная задолженность по оплате жилищно-коммунальных услуг. Отсутствие своевременной оплаты приводит к дефициту средств, необходимых для надлежащего содержания и ремонта общего имущества Вашего дома и бесперебойного предоставления коммунальных услуг. До настоящего времени {{creditor_phrase}} {{creditor_verb_init}} процедуру принудительного взыскания, предоставляя Вам возможность добровольно погасить задолженность.\n\n'
+          '*Предлагаем Вам погасить задолженность в добровольном порядке в срок до {{deadline}}.* В противном случае материалы будут переданы в суд для принудительного взыскания. После вынесения судебного акта и возбуждения исполнительного производства Федеральной службой судебных приставов к Вам могут быть применены предусмотренные законом меры принудительного исполнения:\n\n'
+          '• *Увеличение суммы взыскания:* {{enforcement_fee_text}}\n'
+          '• *Арест счетов и удержание из доходов:* на денежные средства на Ваших банковских счетах и картах судебным приставом-исполнителем может быть наложен арест и обращено взыскание (ст. 70, 81 Федерального закона № 229-ФЗ). С Вашего официального дохода (заработной платы, пенсии) может производиться ежемесячное удержание до 50% до полного погашения задолженности.\n'
+          '• *Запрет на регистрационные действия:* в отношении принадлежащего Вам недвижимого имущества и транспортных средств может быть установлен запрет на совершение регистрационных действий (в Росреестре и ГИБДД).\n'
+          '• *Ограничение выезда и обращение взыскания на имущество:* при задолженности свыше установленного законом порога Вам может быть временно ограничен выезд за пределы Российской Федерации (ст. 67 Федерального закона № 229-ФЗ), а также может быть обращено взыскание на имущество должника в порядке, установленном законом.\n'
+          '{{requisites_block}}\n'
+          '*{{org_signature}}*',
+    ),
+    (
+      'Судебный приказ',
+      '*УВЕДОМЛЕНИЕ О НАПРАВЛЕНИИ ЗАЯВЛЕНИЯ О ВЫНЕСЕНИИ СУДЕБНОГО ПРИКАЗА*\n'
+          'Дата: {{notice_date}}\n\n'
+          '*Взыскатель:* {{org_name}}\n'
+          '*Должник:* {{fio}}\n'
+          '*Адрес:* {{full_address}}\n'
+          '*Лицевой счёт:* {{account_number}}\n\n'
+          '*{{salutation}}*\n\n'
+          'Уведомляем Вас о том, что в связи с непогашением задолженности по оплате жилищно-коммунальных услуг по лицевому счёту *{{account_number}}* ({{full_address}}) подготовлено *Заявление о вынесении судебного приказа* мировому судье (ст. 121–124, 126 ГПК РФ; ст. 153–158 ЖК РФ).\n\n'
+          '*Сумма к взысканию с {{fio_gen}}:*\n'
+          '— основной долг по состоянию на {{period_ru}}: *{{sum_words}}*;\n'
+          '— расходы по уплате государственной пошлины (ст. 88, 98 ГПК РФ, гл. 25.3 НК РФ): *{{state_duty_words}}*;\n'
+          '— *Итого к взысканию: {{total_court_sum_words}}* (дополнительно подлежат начислению пени по ч. 14 ст. 155 ЖК РФ и исполнительский сбор ФССП).\n\n'
+          'До настоящего времени обязательство по оплате задолженности в полном объёме не исполнено. В соответствии со ст. 126 ГПК РФ судебный приказ выносится без судебного разбирательства и вызова сторон и имеет силу исполнительного документа.\n\n'
+          '*Во избежание передачи заявления в суд и дополнительных судебных расходов просим погасить задолженность в срок до {{deadline}}.*\n'
+          '{{requisites_block}}\n'
+          '*{{org_signature}}*',
+    ),
+    (
       'Срочное объявление',
       '*Уважаемые жильцы!*\n'
           'Информируем вас по дому *{{house}}*:\n'
           '— укажите текст объявления здесь —\n'
           'С уважением,\n*{{org_name}}*',
     ),
-    (
-      'Досудебное предупреждение',
-      '*Уважаемый(ая) {{fio}}!*\n'
-          'По лицевому счёту *{{account_number}}* ({{address}}) числится задолженность *{{sum}} руб.*\n'
-          'Во избежание передачи дела в суд и начисления пеней просим погасить задолженность в течение 10 дней.\n'
-          '*{{org_name}}*',
-    ),
   ];
 
   static const _variables = <(String, String)>[
     ('{{fio}}', 'ФИО'),
     ('{{sum}}', 'Сумма долга'),
+    ('{{sum_words}}', 'Сумма прописью'),
     ('{{address}}', 'Адрес'),
     ('{{house}}', 'Дом'),
     ('{{apartment}}', 'Кв.'),
     ('{{period}}', 'Период'),
     ('{{account_number}}', '№ Л/С'),
+    ('{{deadline}}', 'Срок (+15 дн.)'),
+    ('{{state_duty}}', 'Госпошлина'),
+    ('{{requisites}}', 'Реквизиты'),
     ('{{org_name}}', 'Компания'),
   ];
+
+  static final _serverComputedVarRe = RegExp(
+    r'\{\{\s*(fio_dat|fio_gen|salutation|full_address|sum_words|notice_date|deadline|period_ru|creditor_phrase|creditor_verb_init|enforcement_fee_text|requisites|requisites_block|org_signature|state_duty|state_duty_words|total_court_sum|total_court_sum_words)\s*\}\}',
+  );
 
   @override
   void initState() {
@@ -2524,6 +2562,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
 
   WhatsappPreviewResponse? _buildLocalPreview(String tpl) {
     if (tpl.isEmpty || widget.localPreviewCandidates.isEmpty) return null;
+    if (_serverComputedVarRe.hasMatch(tpl)) return null;
     final samples = widget.localPreviewCandidates.map((r) {
       final sumStr = r.debtAmount.toStringAsFixed(2).replaceAll('.', ',');
       final house = r.locationName ?? r.address ?? '';
@@ -2579,8 +2618,12 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
     if (tpl.isEmpty) return;
     final localFallback = _buildLocalPreview(tpl);
     setState(() {
-      if (localFallback != null) _preview = localFallback;
-      _previewLoading = _preview == null;
+      if (localFallback != null) {
+        _preview = localFallback;
+        _previewLoading = false;
+      } else {
+        _previewLoading = true;
+      }
       _error = null;
     });
     try {
@@ -2802,7 +2845,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                     TextField(
                       key: const Key('wa_campaign_message_input'),
                       controller: _msgCtrl,
-                      maxLines: 6,
+                      maxLines: 10,
                       minLines: 4,
                       decoration: InputDecoration(
                         labelText: 'Текст сообщения WhatsApp (*жирный*, _курсив_)',

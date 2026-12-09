@@ -354,11 +354,23 @@ void main() {
 
       await tester.tap(find.byKey(const Key('wa_send_selected_btn')));
       await tester.pumpAndSettle();
+      expect(find.text('Напоминание о долге'), findsOneWidget);
+      expect(find.text('Досудебное (личное)'), findsOneWidget);
+      expect(find.text('Судебный приказ'), findsOneWidget);
+      expect(find.text('Срочное объявление'), findsOneWidget);
+      await tester.tap(find.text('Досудебное (личное)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Судебный приказ'));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('wa_launch_campaign_btn')));
       await tester.pumpAndSettle();
 
       expect(lastCreatedCampaignPayload, isNotNull);
       expect(lastCreatedCampaignPayload!['account_ids'], [1]);
+      expect(
+        lastCreatedCampaignPayload!['message_template'].toString(),
+        contains('СУДЕБНОГО ПРИКАЗА'),
+      );
 
       // 7. Кнопка «Подтянуть телефоны жильцов» вызывает sync-resident-phones
       await tester.tap(find.byKey(const Key('wa_sync_residents_btn')));
