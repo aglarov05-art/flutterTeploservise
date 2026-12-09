@@ -24,6 +24,7 @@ import '../utils/gis_dictionaries.dart';
 import '../utils/network_errors.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../widgets/account_phone_dialog.dart';
 import '../widgets/bulk_fields_sheet.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/legal_case_badge.dart';
@@ -1022,6 +1023,10 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     final jku = account['jku_identifier'] ?? '';
     final cadastral = account['cadastral_number'] ?? '';
     final accountId = account['id'] as int?;
+    final accountPhone = (account['phone'] ?? '').toString().trim();
+    final canUpdateAccount = ref
+        .watch(permissionStateProvider)
+        .hasPermission(PermissionKey.accountUpdate);
     final resident = account['resident'] as Map<String, dynamic>?;
     final isPending = account[offlinePendingField] == true;
     final residentBlocked = resident?['is_blocked'] == true;
@@ -1145,47 +1150,106 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                     ),
                   ),
                 const SizedBox(height: 6),
-                // Жилец
-                if (resident != null)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: residentColor.withAlpha(isDark ? 36 : 22),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: residentColor.withAlpha(isDark ? 70 : 45),
-                        width: 0.7,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          residentBlocked ? Icons.person_off_rounded : Icons.person_rounded,
-                          size: 12,
-                          color: residentColor,
-                        ),
-                        const SizedBox(width: 4),
-                        Flexible(
-                          child: Text(
-                            '${resident['full_name'] ?? resident['username'] ?? 'Жилец'}${resident['phone_number'] != null && resident['phone_number'].toString().isNotEmpty ? '  📱${resident['phone_number']}' : ''}',
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
-                              color: residentColor,
-                            ),
-                            overflow: TextOverflow.ellipsis,
+                // Жилец + телефон Л/С для WhatsApp
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (resident != null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: residentColor.withAlpha(isDark ? 36 : 22),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: residentColor.withAlpha(isDark ? 70 : 45),
+                            width: 0.7,
                           ),
                         ),
-                      ],
-                    ),
-                  )
-                else
-                  IosStatusPill(
-                    label: 'Нет жильца',
-                    icon: Icons.person_outline_rounded,
-                    color: AppTheme.orange(context),
-                  ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              residentBlocked ? Icons.person_off_rounded : Icons.person_rounded,
+                              size: 12,
+                              color: residentColor,
+                            ),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                '${resident['full_name'] ?? resident['username'] ?? 'Жилец'}${resident['phone_number'] != null && resident['phone_number'].toString().isNotEmpty ? '  📱${resident['phone_number']}' : ''}',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: residentColor,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      IosStatusPill(
+                        label: 'Нет жильца',
+                        icon: Icons.person_outline_rounded,
+                        color: AppTheme.orange(context),
+                      ),
+                    if (accountId != null && (accountPhone.isNotEmpty || canUpdateAccount))
+                      InkWell(
+                        key: Key('phone_account_$accountId'),
+                        onTap: canUpdateAccount
+                            ? () => _editAccountPhone(account)
+                            : null,
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: (accountPhone.isNotEmpty
+                                    ? const Color(0xFF25D366)
+                                    : AppTheme.accent(context))
+                                .withAlpha(isDark ? 34 : 20),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: (accountPhone.isNotEmpty
+                                      ? const Color(0xFF25D366)
+                                      : AppTheme.accent(context))
+                                  .withAlpha(isDark ? 80 : 55),
+                              width: 0.7,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                accountPhone.isNotEmpty
+                                    ? Icons.phone_rounded
+                                    : Icons.add_call,
+                                size: 11.5,
+                                color: accountPhone.isNotEmpty
+                                    ? const Color(0xFF25D366)
+                                    : AppTheme.accent(context),
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                accountPhone.isNotEmpty
+                                    ? formatRuPhoneDisplay(accountPhone)
+                                    : '+ Телефон',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: accountPhone.isNotEmpty
+                                      ? const Color(0xFF25D366)
+                                      : AppTheme.accent(context),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -1224,6 +1288,29 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
           Icon(Icons.chevron_right_rounded, color: cs.onSurface.withAlpha(90), size: 20),
         ],
       ),
+    );
+  }
+
+  Future<void> _editAccountPhone(Map<String, dynamic> account) async {
+    final accountId = account['id'] as int?;
+    if (accountId == null) return;
+    final res = await showAccountPhoneDialog(
+      context: context,
+      ref: ref,
+      accountId: accountId,
+      currentPhone: account['phone']?.toString(),
+      accountLabel:
+          'Л/С ${account['account_number'] ?? '-'} · ${account['fio'] ?? ''}',
+    );
+    if (res == null || !mounted) return;
+    setState(() {
+      account['phone'] = res.phone;
+    });
+    _toast(
+      res.phone != null && res.phone!.isNotEmpty
+          ? 'Телефон сохранён: ${res.phoneDisplay ?? res.phone}'
+          : 'Телефон удалён',
+      AppTheme.green(context),
     );
   }
 

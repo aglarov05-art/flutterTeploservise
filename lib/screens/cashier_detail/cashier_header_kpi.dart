@@ -6,6 +6,7 @@ import '../../models/legal_case_models.dart';
 import '../../models/meter_models.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/money_format.dart';
+import '../../widgets/account_phone_dialog.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/legal_case_badge.dart';
 import '../../widgets/review_common_widgets.dart';
@@ -23,6 +24,7 @@ class CashierHeaderKpi extends StatelessWidget {
   final VoidCallback? onPreviewDecisionFile;
   final ValueListenable<AccountMetersChipSummary?>? metersSummaryListenable;
   final VoidCallback? onOpenMeters;
+  final VoidCallback? onEditPhone;
 
   const CashierHeaderKpi({
     super.key,
@@ -36,6 +38,7 @@ class CashierHeaderKpi extends StatelessWidget {
     this.onPreviewDecisionFile,
     this.metersSummaryListenable,
     this.onOpenMeters,
+    this.onEditPhone,
   });
 
   @override
@@ -594,7 +597,68 @@ class CashierHeaderKpi extends StatelessWidget {
           const SizedBox(height: 3),
           _metaItem(cs, Icons.pin_rounded, 'Кадастр: ${details.cadastralNumber}'),
         ],
+        if (onEditPhone != null ||
+            (details.phone != null && details.phone!.trim().isNotEmpty)) ...[
+          const SizedBox(height: 6),
+          _phoneChip(context),
+        ],
       ],
+    );
+  }
+
+  Widget _phoneChip(BuildContext context) {
+    final hasPhone = details.phone != null && details.phone!.trim().isNotEmpty;
+    const waGreen = Color(0xFF25D366);
+    final accent = AppTheme.accent(context);
+    final color = hasPhone ? waGreen : accent;
+    final display = hasPhone
+        ? formatRuPhoneDisplay(details.phone)
+        : '+ Добавить телефон (WhatsApp)';
+
+    final chip = Container(
+      key: const Key('cashier_header_phone_chip'),
+      padding: EdgeInsets.symmetric(
+        horizontal: 10,
+        vertical: compact ? 4 : 5,
+      ),
+      decoration: BoxDecoration(
+        color: color.withAlpha(24),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withAlpha(95), width: 0.75),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            hasPhone ? Icons.phone_rounded : Icons.add_call,
+            size: 13.5,
+            color: color,
+          ),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              display,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: color,
+              ),
+            ),
+          ),
+          if (onEditPhone != null && hasPhone) ...[
+            const SizedBox(width: 5),
+            Icon(Icons.edit_rounded, size: 12.5, color: color.withAlpha(200)),
+          ],
+        ],
+      ),
+    );
+
+    if (onEditPhone == null) return chip;
+    return InkWell(
+      onTap: onEditPhone,
+      borderRadius: BorderRadius.circular(10),
+      child: chip,
     );
   }
 

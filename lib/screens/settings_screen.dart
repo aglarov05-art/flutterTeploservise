@@ -53,6 +53,7 @@ import 'organizations_screen.dart';
 import 'residents_management_screen.dart';
 import 'dossier_review_queue_screen.dart';
 import 'announcements_management_screen.dart';
+import 'whatsapp_broadcast_screen.dart';
 import '../services/resident_dossier_service.dart';
 import 'tariffs_screen.dart';
 import 'extra_services_screen.dart';
@@ -1418,6 +1419,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                         'объявления', 'уведомления', 'срочные', 'рассылка', 'жильцам', 'баннер',
                       ],
                       onTap: () => _pushScreen(hostContext, const AnnouncementsManagementScreen()),
+                    ),
+                  if (canAnnouncementRead)
+                    SettingsEntry(
+                      id: 'whatsapp_broadcast',
+                      title: 'WhatsApp-рассылка',
+                      subtitle: 'Массовая и выборочная отправка по номеру телефона и диапазону долга',
+                      icon: Icons.chat_rounded,
+                      iconColor: const Color(0xFF25D366),
+                      keywords: const [
+                        'whatsapp', 'ватсап', 'вацап', 'рассылка', 'сообщения', 'долги', 'телефон', 'объявления',
+                      ],
+                      onTap: () => _pushScreen(hostContext, const WhatsappBroadcastScreen()),
                     ),
                 ],
               ),

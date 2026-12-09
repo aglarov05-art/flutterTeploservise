@@ -9,6 +9,7 @@ import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import 'announcement_editor_screen.dart';
+import 'whatsapp_broadcast_screen.dart';
 
 /// Управление срочными объявлениями жильцам (Активные / Запланированные / Завершённые).
 class AnnouncementsManagementScreen extends ConsumerStatefulWidget {
@@ -63,6 +64,13 @@ class _AnnouncementsManagementScreenState
         });
       }
     }
+  }
+
+  Future<void> _openWhatsappBroadcast() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const WhatsappBroadcastScreen()),
+    );
   }
 
   Future<void> _openEditor([StaffAnnouncementItem? existing]) async {
@@ -223,6 +231,14 @@ class _AnnouncementsManagementScreenState
         title: const Text('Объявления жильцам'),
         actions: [
           IosCircleIconButton(
+            key: const Key('announcements_open_whatsapp_btn'),
+            icon: Icons.chat_rounded,
+            iconColor: const Color(0xFF25D366),
+            tooltip: 'WhatsApp-рассылка абонентам',
+            onPressed: _openWhatsappBroadcast,
+          ),
+          const SizedBox(width: 6),
+          IosCircleIconButton(
             icon: Icons.refresh_rounded,
             tooltip: 'Обновить',
             onPressed: _load,
@@ -244,6 +260,60 @@ class _AnnouncementsManagementScreenState
           maxWidth: 900,
           child: Column(
             children: [
+              // ── Быстрый переход в центр WhatsApp-рассылок ──
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+                child: IosGlassCard(
+                  key: const Key('announcements_whatsapp_banner'),
+                  tintColor: const Color(0xFF25D366),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  onTap: _openWhatsappBroadcast,
+                  child: Row(
+                    children: [
+                      const IosSquircleIcon(
+                        icon: Icons.chat_rounded,
+                        color: Color(0xFF25D366),
+                        size: 38,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Объявления и рассылка в WhatsApp',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 14,
+                              ),
+                            ),
+                            Text(
+                              'Все абоненты с телефоном · фильтр по сумме долга · выборочно или массово',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurface
+                                    .withAlpha(165),
+                              ),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      const Icon(
+                        Icons.chevron_right_rounded,
+                        color: Color(0xFF128C7E),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
                 child: SegmentedButton<String>(

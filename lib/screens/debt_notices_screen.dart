@@ -25,6 +25,7 @@ import '../widgets/legal_case_sheet.dart';
 import '../widgets/month_year_picker_dialog.dart';
 import 'announcements_management_screen.dart';
 import 'debt_recovery_guide_screen.dart';
+import 'whatsapp_broadcast_screen.dart';
 
 /// Экран уведомлений о задолженности — переработанный.
 /// Разные шаблоны карточек по типам, массовые операции, PDF, WhatsApp.
@@ -379,6 +380,21 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         const SizedBox(width: 6),
         if (canSendAnnouncements) ...[
           IosCircleIconButton(
+            key: const Key('debt_notices_whatsapp_broadcast_btn'),
+            icon: Icons.chat_rounded,
+            iconColor: const Color(0xFF25D366),
+            tooltip: 'WhatsApp-рассылка должникам (с фильтром суммы)',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const WhatsappBroadcastScreen(),
+                ),
+              );
+            },
+          ),
+          const SizedBox(width: 6),
+          IosCircleIconButton(
             key: const Key('debt_notices_mass_send_ann_btn'),
             icon: Icons.campaign_rounded,
             iconColor: AppTheme.orange(context),
@@ -436,6 +452,32 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
           onPressed: _selectAll,
         ),
         if (canSendAnnouncements) ...[
+          const SizedBox(width: 6),
+          IosCircleIconButton(
+            key: const Key('debt_notices_selected_whatsapp_btn'),
+            icon: Icons.chat_rounded,
+            iconColor: const Color(0xFF25D366),
+            tooltip: 'Отправить выбранным в WhatsApp',
+            onPressed: _selectedIds.isEmpty
+                ? null
+                : () {
+                    final accountIds = _notices
+                        .where((n) => _selectedIds.contains(n['id']))
+                        .map((n) => (n['account_id'] as num?)?.toInt())
+                        .whereType<int>()
+                        .toSet()
+                        .toList();
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => WhatsappBroadcastScreen(
+                          initialAccountIds:
+                              accountIds.isNotEmpty ? accountIds : null,
+                        ),
+                      ),
+                    );
+                  },
+          ),
           const SizedBox(width: 6),
           IosCircleIconButton(
             key: const Key('debt_notices_selected_send_ann_btn'),

@@ -23,6 +23,7 @@ import '../../utils/error_message_mapper.dart';
 import '../../utils/money_format.dart';
 import '../../utils/network_errors.dart';
 import '../../utils/realtime_screen_mixin.dart';
+import '../../widgets/account_phone_dialog.dart';
 import '../../widgets/debt_backfill_dialog.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/isolated_scroll_area.dart';
@@ -456,6 +457,35 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       context,
       MaterialPageRoute(builder: (_) => CashierDetailScreen(docId: targetDocId)),
     );
+  }
+
+  Future<void> _editAccountPhone() async {
+    final d = _details;
+    final accId = d?.accountId;
+    if (d == null || accId == null) return;
+    final res = await showAccountPhoneDialog(
+      context: context,
+      ref: ref,
+      accountId: accId,
+      currentPhone: d.phone,
+      accountLabel: [
+        if (d.accountNumber != null && d.accountNumber!.isNotEmpty)
+          'Л/С ${d.accountNumber}',
+        if (d.fio != null && d.fio!.isNotEmpty) d.fio!,
+      ].join(' · '),
+    );
+    if (res == null || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          res.phone != null && res.phone!.isNotEmpty
+              ? 'Телефон сохранён: ${res.phoneDisplay ?? res.phone}'
+              : 'Телефон удалён из лицевого счёта',
+        ),
+        backgroundColor: AppTheme.green(context),
+      ),
+    );
+    await _loadDetails(silent: true);
   }
 
   Future<void> _openLegalCaseSheet() async {
@@ -1320,6 +1350,12 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
               (canReadMeters && effectiveDetails.accountId != null)
                   ? _scrollToMetersCard
                   : null,
+          onEditPhone: (ref
+                      .watch(permissionStateProvider)
+                      .hasPermission(PermissionKey.accountUpdate) &&
+                  effectiveDetails.accountId != null)
+              ? _editAccountPhone
+              : null,
         );
 
     Widget buildMetersCard({required bool initiallyExpanded}) =>

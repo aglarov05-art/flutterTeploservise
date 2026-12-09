@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/location_models.dart';
@@ -16,6 +17,7 @@ import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../utils/ru_phone_formatter.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
 import 'account_details_screen.dart';
@@ -101,7 +103,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     _number = TextEditingController(text: a?.accountNumber ?? '');
     _fio = TextEditingController(text: a?.fio ?? '');
     _address = TextEditingController(text: a?.address ?? '');
-    _phone = TextEditingController(text: a?.phone ?? '');
+    _phone = TextEditingController(text: formatRuPhoneDisplay(a?.phone));
     _email = TextEditingController(text: a?.email ?? '');
     _area = TextEditingController(text: _num(a?.area));
     _livingArea = TextEditingController(text: _num(a?.livingArea));
@@ -154,7 +156,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
           final ctrl = ctrlMap[field];
           if (ctrl != null) {
             _suppressDirty = true;
-            ctrl.text = (val ?? '').toString();
+            final raw = (val ?? '').toString();
+            ctrl.text = field == 'phone' ? formatRuPhoneDisplay(raw) : raw;
             _suppressDirty = false;
           }
         },
@@ -162,7 +165,9 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
           _suppressDirty = true;
           for (final e in ctrlMap.entries) {
             if (data.containsKey(e.key)) {
-              e.value.text = (data[e.key] ?? '').toString();
+              final raw = (data[e.key] ?? '').toString();
+              e.value.text =
+                  e.key == 'phone' ? formatRuPhoneDisplay(raw) : raw;
             }
           }
           _suppressDirty = false;
@@ -250,7 +255,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
           accountNumber: _t(_number),
           fio: _t(_fio),
           address: _t(_address),
-          phone: _t(_phone),
+          phone: normalizeRuPhoneForApi(_phone.text),
           email: _t(_email),
           area: _d(_area),
           livingArea: _d(_livingArea),
@@ -285,7 +290,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
           accountNumber: _number.text.trim(),
           fio: _t(_fio),
           address: _t(_address),
-          phone: _t(_phone),
+          phone: normalizeRuPhoneForApi(_phone.text),
           email: _t(_email),
           area: _d(_area),
           jkuIdentifier: _t(_jku),
@@ -483,7 +488,10 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
             _card([
               _field(_phone, 'Телефон',
                   icon: Icons.phone_outlined, iconColor: Colors.green,
-                  hint: '+7 999 123-45-67', keyboard: TextInputType.phone),
+                  hint: '+7 (999) 123-45-67',
+                  keyboard: TextInputType.phone,
+                  inputFormatters: const [RuPhoneInputFormatter()],
+                  validator: validateRuPhoneOptional),
               _divider(),
               _field(_email, 'Email',
                   icon: Icons.alternate_email, iconColor: Colors.teal,
@@ -1261,6 +1269,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     bool number = false,
     bool required = false,
     TextInputType? keyboard,
+    List<TextInputFormatter>? inputFormatters,
     String? Function(String?)? validator,
   }) {
     final cs = Theme.of(context).colorScheme;
@@ -1322,6 +1331,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
               keyboardType: number
                   ? const TextInputType.numberWithOptions(decimal: true)
                   : keyboard,
+              inputFormatters: inputFormatters,
               style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w500,

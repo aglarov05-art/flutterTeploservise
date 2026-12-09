@@ -1,0 +1,240 @@
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../models/whatsapp_broadcast_models.dart';
+import 'base_api_service.dart';
+
+/// Сервис API WhatsApp-рассылок и быстрого обновления телефона Л/С.
+class WhatsappBroadcastService {
+  final Dio _dio;
+  WhatsappBroadcastService(this._dio);
+
+  Future<WhatsappSessionStatus> getSessionStatus() async {
+    final resp = await _dio.get('/whatsapp/session/status');
+    return WhatsappSessionStatus.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappSessionStatus> connectSession() async {
+    final resp = await _dio.post('/whatsapp/session/connect', data: const {});
+    return WhatsappSessionStatus.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappSessionStatus> disconnectSession({bool logout = false}) async {
+    final resp = await _dio.post(
+      '/whatsapp/session/disconnect',
+      data: {'logout': logout},
+    );
+    return WhatsappSessionStatus.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappRecipientsPage> fetchRecipients({
+    bool onlyWithPhone = true,
+    bool onlyDebtors = false,
+    double? debtMin,
+    double? debtMax,
+    int? boilerHouseId,
+    int? locationId,
+    String? periodDate,
+    String? search,
+    String sortBy = 'debt_desc',
+    int skip = 0,
+    int limit = 100,
+  }) async {
+    final resp = await _dio.get(
+      '/whatsapp/recipients',
+      queryParameters: {
+        'only_with_phone': onlyWithPhone,
+        'only_debtors': onlyDebtors,
+        'debt_min': ?debtMin,
+        'debt_max': ?debtMax,
+        'boiler_house_id': ?boilerHouseId,
+        'location_id': ?locationId,
+        if (periodDate != null && periodDate.isNotEmpty)
+          'period_date': periodDate,
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+        'sort_by': sortBy,
+        'skip': skip,
+        'limit': limit,
+      },
+    );
+    return WhatsappRecipientsPage.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappPreviewResponse> previewCampaign({
+    required String messageTemplate,
+    List<int>? accountIds,
+    bool onlyDebtors = false,
+    double? debtMin,
+    double? debtMax,
+    int? boilerHouseId,
+    int? locationId,
+    String? periodDate,
+    String? search,
+    int sampleLimit = 5,
+  }) async {
+    final resp = await _dio.post(
+      '/whatsapp/campaigns/preview',
+      data: {
+        'message_template': messageTemplate,
+        'sample_limit': sampleLimit,
+        if (accountIds != null && accountIds.isNotEmpty)
+          'account_ids': accountIds,
+        'only_debtors': onlyDebtors,
+        'debt_min': ?debtMin,
+        'debt_max': ?debtMax,
+        'boiler_house_id': ?boilerHouseId,
+        'location_id': ?locationId,
+        if (periodDate != null && periodDate.isNotEmpty)
+          'period_date': periodDate,
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+      },
+    );
+    return WhatsappPreviewResponse.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappCampaignItem> createCampaign({
+    required String title,
+    required String messageTemplate,
+    List<int>? accountIds,
+    bool onlyDebtors = false,
+    double? debtMin,
+    double? debtMax,
+    int? boilerHouseId,
+    int? locationId,
+    String? periodDate,
+    String? search,
+    int delayMinSec = 5,
+    int delayMaxSec = 12,
+    bool startImmediately = true,
+  }) async {
+    final resp = await _dio.post(
+      '/whatsapp/campaigns',
+      data: {
+        'title': title,
+        'message_template': messageTemplate,
+        if (accountIds != null && accountIds.isNotEmpty)
+          'account_ids': accountIds,
+        'only_debtors': onlyDebtors,
+        'debt_min': ?debtMin,
+        'debt_max': ?debtMax,
+        'boiler_house_id': ?boilerHouseId,
+        'location_id': ?locationId,
+        if (periodDate != null && periodDate.isNotEmpty)
+          'period_date': periodDate,
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+        'delay_min_sec': delayMinSec,
+        'delay_max_sec': delayMaxSec,
+        'start_immediately': startImmediately,
+      },
+    );
+    return WhatsappCampaignItem.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<List<WhatsappCampaignItem>> listCampaigns({
+    int skip = 0,
+    int limit = 30,
+  }) async {
+    final resp = await _dio.get(
+      '/whatsapp/campaigns',
+      queryParameters: {'skip': skip, 'limit': limit},
+    );
+    final raw = (resp.data as Map)['items'] as List? ?? const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => WhatsappCampaignItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<WhatsappCampaignDetail> getCampaignDetail(
+    int campaignId, {
+    String? statusFilter,
+    int skip = 0,
+    int limit = 100,
+  }) async {
+    final resp = await _dio.get(
+      '/whatsapp/campaigns/$campaignId',
+      queryParameters: {
+        if (statusFilter != null && statusFilter.isNotEmpty)
+          'status_filter': statusFilter,
+        'skip': skip,
+        'limit': limit,
+      },
+    );
+    return WhatsappCampaignDetail.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappCampaignItem> cancelCampaign(int campaignId) async {
+    final resp = await _dio.post('/whatsapp/campaigns/$campaignId/cancel');
+    return WhatsappCampaignItem.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappCampaignItem> retryFailed(int campaignId) async {
+    final resp = await _dio.post('/whatsapp/campaigns/$campaignId/retry-failed');
+    return WhatsappCampaignItem.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  /// Быстро сохраняет или очищает номер телефона лицевого счёта.
+  Future<Map<String, dynamic>> updateAccountPhone(
+    int accountId,
+    String? phone,
+  ) async {
+    final resp = await _dio.patch(
+      '/accounts/$accountId/phone',
+      data: {'phone': (phone ?? '').trim()},
+    );
+    return (resp.data as Map).cast<String, dynamic>();
+  }
+
+  /// Подтягивает телефоны всех зарегистрированных жильцов и досье в пустые Л/С.
+  Future<Map<String, dynamic>> syncResidentPhones() async {
+    final resp = await _dio.post('/whatsapp/sync-resident-phones');
+    return (resp.data as Map).cast<String, dynamic>();
+  }
+
+  Future<List<Map<String, dynamic>>> fetchBoilerHouses() async {
+    final resp = await _dio.get('/boiler-houses/');
+    final raw = resp.data;
+    final list = raw is List
+        ? raw
+        : (raw is Map ? (raw['items'] ?? raw['boiler_houses'] ?? const []) : const []);
+    return (list as List)
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
+
+  Future<List<Map<String, dynamic>>> fetchLocations() async {
+    final resp = await _dio.get('/locations/');
+    final raw = resp.data;
+    final list = raw is List
+        ? raw
+        : (raw is Map ? (raw['items'] ?? raw['locations'] ?? const []) : const []);
+    return (list as List)
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
+}
+
+final whatsappBroadcastServiceProvider =
+    Provider<WhatsappBroadcastService>((ref) {
+  return WhatsappBroadcastService(ref.watch(dioProvider));
+});

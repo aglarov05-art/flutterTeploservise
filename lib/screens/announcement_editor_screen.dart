@@ -8,6 +8,7 @@ import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
+import 'whatsapp_broadcast_screen.dart';
 
 /// Редактор срочного таргетированного объявления жильцам с живым превью телефона.
 class AnnouncementEditorScreen extends ConsumerStatefulWidget {
@@ -523,6 +524,32 @@ class _AnnouncementEditorScreenState
     return '$dd.$mm.${dt.year} $hh:$mi';
   }
 
+  void _openInWhatsapp() {
+    final title = _titleCtrl.text.trim();
+    final body = _bodyCtrl.text.trim();
+    final composed = [
+      if (title.isNotEmpty) '*$title*',
+      if (body.isNotEmpty) body,
+    ].join('\n\n');
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => WhatsappBroadcastScreen(
+          initialTitle: title.isNotEmpty ? title : 'Объявление в WhatsApp',
+          initialMessage: composed.isNotEmpty ? composed : null,
+          initialLocationId: _targetType == 'location' &&
+                  _selectedLocationIds.length == 1
+              ? _selectedLocationIds.first
+              : null,
+          initialAccountIds:
+              _targetType == 'account' && _selectedAccountId != null
+                  ? [_selectedAccountId!]
+                  : null,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isWide = MediaQuery.of(context).size.width >= 940;
@@ -532,6 +559,26 @@ class _AnnouncementEditorScreenState
           _isEditing ? 'Редактировать объявление' : 'Новое объявление жильцам',
         ),
         actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: OutlinedButton.icon(
+              key: const Key('announcement_editor_whatsapp_btn'),
+              onPressed: _openInWhatsapp,
+              icon: const Icon(
+                Icons.chat_rounded,
+                size: 16,
+                color: Color(0xFF128C7E),
+              ),
+              label: const Text(
+                'WhatsApp',
+                style: TextStyle(color: Color(0xFF128C7E)),
+              ),
+              style: OutlinedButton.styleFrom(
+                side: const BorderSide(color: Color(0xFF25D366)),
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: FilledButton(

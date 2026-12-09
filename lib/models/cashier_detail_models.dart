@@ -467,6 +467,7 @@ class CashierDocumentDetails {
   final String? accountNumber;
   final String? updatedAt;
   final String? fio;
+  final String? phone;
   final String? address;
   final String? locationName;
   final double? area;
@@ -514,6 +515,7 @@ class CashierDocumentDetails {
     this.accountNumber,
     this.updatedAt,
     this.fio,
+    this.phone,
     this.address,
     this.locationName,
     this.area,
@@ -567,6 +569,7 @@ class CashierDocumentDetails {
       accountNumber: j['account_number']?.toString(),
       updatedAt: j['updated_at']?.toString(),
       fio: j['fio']?.toString(),
+      phone: j['phone']?.toString(),
       address: j['address']?.toString(),
       locationName: j['location_name']?.toString(),
       area: j['area'] != null ? _toDouble(j['area']) : null,
@@ -635,6 +638,7 @@ class CashierDocumentDetails {
       accountNumber: accountNumber,
       updatedAt: updatedAt,
       fio: fio,
+      phone: phone,
       address: address,
       locationName: locationName,
       area: area,
@@ -871,6 +875,7 @@ class CashierDocumentDetails {
       accountNumber: accountNumber,
       updatedAt: updatedAt,
       fio: fio,
+      phone: phone,
       address: address,
       locationName: locationName,
       area: area,
@@ -1846,6 +1851,7 @@ class ReceiptDataModel {
   final String? accountNumber;
   final String? accountQrInviteToken;
   final String? fio;
+  final String? phone;
   final String? address;
   final double? area;
   final String? periodDate;
@@ -1886,6 +1892,7 @@ class ReceiptDataModel {
     this.accountNumber,
     this.accountQrInviteToken,
     this.fio,
+    this.phone,
     this.address,
     this.area,
     this.periodDate,
@@ -1986,6 +1993,7 @@ class ReceiptDataModel {
       accountNumber: j['account_number']?.toString(),
       accountQrInviteToken: rawToken.isNotEmpty ? rawToken : null,
       fio: j['fio']?.toString(),
+      phone: j['phone']?.toString(),
       address: j['address']?.toString(),
       area: j['area'] != null ? _toDouble(j['area']) : null,
       periodDate: j['period_date']?.toString(),
@@ -2288,6 +2296,7 @@ class ReceiptDataModel {
       accountNumber: accountNumber,
       accountQrInviteToken: accountQrInviteToken,
       fio: fio,
+      phone: phone,
       address: address,
       area: area,
       periodDate: periodDate,

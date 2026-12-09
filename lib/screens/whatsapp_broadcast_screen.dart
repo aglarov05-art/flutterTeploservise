@@ -1,0 +1,2749 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+import '../models/permission_key.dart';
+import '../models/whatsapp_broadcast_models.dart';
+import '../services/permission_service.dart';
+import '../services/whatsapp_broadcast_service.dart';
+import '../utils/app_theme.dart';
+import '../utils/money_format.dart';
+import '../utils/realtime_screen_mixin.dart';
+import '../widgets/account_phone_dialog.dart';
+import '../widgets/ios_ui.dart';
+
+const Color _kWaGreen = Color(0xFF25D366);
+const Color _kWaDarkGreen = Color(0xFF128C7E);
+
+/// Центр WhatsApp-рассылок абонентам (iOS 26 Liquid Glass).
+///
+/// Возможности:
+/// - Подключение WhatsApp по QR-коду (мультитенантная сессия whatsapp-web.js).
+/// - Автоматический список всех абонентов с указанным телефоном (и переключение
+///   на всех абонентов для быстрого дозаполнения номеров).
+/// - Фильтры по сумме долга (`от 5 000 до 10 000 ₽`, `от 10 000 ₽ до ∞`, ручной ввод),
+///   по котельной, конкретному дому и поиску.
+/// - Выборочная (галочки) или массовая (всем по фильтру) отправка.
+/// - Шаблоны с переменными `{{fio}}`, `{{sum}}`, `{{address}}`, `{{apartment}}`,
+///   `{{period}}`, живой предпросмотр, антибан-джиттер и журнал доставок.
+class WhatsappBroadcastScreen extends ConsumerStatefulWidget {
+  final String? initialTitle;
+  final String? initialMessage;
+  final int? initialLocationId;
+  final int? initialBoilerHouseId;
+  final List<int>? initialAccountIds;
+  final double? initialDebtMin;
+  final double? initialDebtMax;
+
+  const WhatsappBroadcastScreen({
+    super.key,
+    this.initialTitle,
+    this.initialMessage,
+    this.initialLocationId,
+    this.initialBoilerHouseId,
+    this.initialAccountIds,
+    this.initialDebtMin,
+    this.initialDebtMax,
+  });
+
+  @override
+  ConsumerState<WhatsappBroadcastScreen> createState() =>
+      _WhatsappBroadcastScreenState();
+}
+
+class _WhatsappBroadcastScreenState
+    extends ConsumerState<WhatsappBroadcastScreen>
+    with RealtimeScreenMixin<WhatsappBroadcastScreen> {
+  String _activeTab = 'recipients'; // recipients | campaigns
+
+  // ── Сессия WhatsApp ──
+  WhatsappSessionStatus? _session;
+  bool _sessionLoading = true;
+
+  // ── Фильтры получателей ──
+  final TextEditingController _searchCtrl = TextEditingController();
+  final TextEditingController _debtMinCtrl = TextEditingController();
+  final TextEditingController _debtMaxCtrl = TextEditingController();
+  Timer? _searchDebounce;
+
+  bool _onlyWithPhone = true;
+  bool _onlyDebtors = false;
+  double? _debtMin;
+  double? _debtMax;
+  int? _boilerHouseId;
+  int? _locationId;
+  String _sortBy = 'debt_desc';
+
+  List<Map<String, dynamic>> _boilerHouses = [];
+  List<Map<String, dynamic>> _locations = [];
+
+  // ── Список получателей ──
+  WhatsappRecipientsPage? _recipientsPage;
+  bool _recipientsLoading = true;
+  String? _recipientsError;
+  bool _selectAllFiltered = true;
+  final Set<int> _selectedAccountIds = {};
+
+  // ── Кампании и авто-поллинг ──
+  List<WhatsappCampaignItem> _campaigns = [];
+  bool _campaignsLoading = false;
+  String? _campaignsError;
+  Timer? _campaignsPollTimer;
+  bool _syncingResidentPhones = false;
+
+  // ── Запомненный черновик сообщения ──
+  String? _draftTitle;
+  String? _draftMessage;
+
+  bool get _hasInvalidDebtRange =>
+      _debtMin != null && _debtMax != null && _debtMin! > _debtMax!;
+
+  @override
+  void initState() {
+    super.initState();
+    _draftTitle = widget.initialTitle;
+    _draftMessage = widget.initialMessage;
+    _locationId = widget.initialLocationId;
+    _boilerHouseId = widget.initialBoilerHouseId;
+    _debtMin = widget.initialDebtMin;
+    _debtMax = widget.initialDebtMax;
+    if (_debtMin != null) {
+      _debtMinCtrl.text = _formatNumInput(_debtMin!);
+    }
+    if (_debtMax != null) {
+      _debtMaxCtrl.text = _formatNumInput(_debtMax!);
+    }
+    if (widget.initialAccountIds != null &&
+        widget.initialAccountIds!.isNotEmpty) {
+      _selectAllFiltered = false;
+      _selectedAccountIds.addAll(widget.initialAccountIds!);
+    }
+
+    _loadInitialData();
+    subscribeRealtime(
+      const {'whatsapp_campaign', 'account'},
+      onEvents: (events) {
+        if (events.any((e) => e.entityType == 'whatsapp_campaign')) {
+          _loadCampaigns(silent: true);
+        }
+        if (events.any((e) => e.entityType == 'account')) {
+          _loadRecipients(silent: true);
+        }
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    _campaignsPollTimer?.cancel();
+    _searchCtrl.dispose();
+    _debtMinCtrl.dispose();
+    _debtMaxCtrl.dispose();
+    super.dispose();
+  }
+
+  String _formatNumInput(double v) =>
+      v == v.roundToDouble() ? v.toInt().toString() : v.toString();
+
+  Future<void> _loadInitialData() async {
+    await Future.wait([
+      _loadSessionStatus(),
+      _loadScopeDictionaries(),
+      _loadRecipients(),
+      _loadCampaigns(silent: true),
+    ]);
+  }
+
+  Future<void> _loadScopeDictionaries() async {
+    final svc = ref.read(whatsappBroadcastServiceProvider);
+    try {
+      final results = await Future.wait([
+        svc.fetchBoilerHouses(),
+        svc.fetchLocations(),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _boilerHouses = results[0];
+        _locations = results[1];
+      });
+    } catch (_) {
+      // справочники опциональны — не блокируем экран
+    }
+  }
+
+  Future<void> _loadSessionStatus({bool silent = false}) async {
+    if (!silent) setState(() => _sessionLoading = true);
+    try {
+      final st =
+          await ref.read(whatsappBroadcastServiceProvider).getSessionStatus();
+      if (!mounted) return;
+      setState(() {
+        _session = st;
+        _sessionLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _sessionLoading = false;
+        _session = WhatsappSessionStatus(
+          orgId: '',
+          status: 'gateway_offline',
+          lastError: 'Не удалось получить статус WhatsApp: $e',
+        );
+      });
+    }
+  }
+
+  Future<void> _loadRecipients({bool silent = false}) async {
+    if (_hasInvalidDebtRange) {
+      setState(() {
+        _recipientsLoading = false;
+        _recipientsError = null;
+      });
+      return;
+    }
+    if (!silent) {
+      setState(() {
+        _recipientsLoading = true;
+        _recipientsError = null;
+      });
+    }
+    try {
+      final page =
+          await ref.read(whatsappBroadcastServiceProvider).fetchRecipients(
+                onlyWithPhone: _onlyWithPhone,
+                onlyDebtors: _onlyDebtors,
+                debtMin: _debtMin,
+                debtMax: _debtMax,
+                boilerHouseId: _boilerHouseId,
+                locationId: _locationId,
+                search: _searchCtrl.text.trim(),
+                sortBy: _sortBy,
+                limit: 250,
+              );
+      if (!mounted) return;
+      setState(() {
+        _recipientsPage = page;
+        _recipientsLoading = false;
+        _recipientsError = null;
+      });
+    } on DioException catch (e) {
+      final detail = e.response?.data is Map
+          ? (e.response!.data as Map)['detail']?.toString()
+          : null;
+      if (!mounted) return;
+      setState(() {
+        _recipientsLoading = false;
+        _recipientsError = detail ?? 'Ошибка загрузки абонентов: ${e.message}';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _recipientsLoading = false;
+        _recipientsError = 'Ошибка загрузки: $e';
+      });
+    }
+  }
+
+  Future<void> _loadCampaigns({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _campaignsLoading = true;
+        _campaignsError = null;
+      });
+    }
+    try {
+      final list =
+          await ref.read(whatsappBroadcastServiceProvider).listCampaigns();
+      if (!mounted) return;
+      setState(() {
+        _campaigns = list;
+        _campaignsLoading = false;
+        _campaignsError = null;
+      });
+      _syncCampaignPolling();
+    } catch (e) {
+      if (!mounted) return;
+      if (!silent || _campaigns.isEmpty) {
+        setState(() {
+          _campaignsLoading = false;
+          _campaignsError = 'Ошибка загрузки кампаний: $e';
+        });
+      }
+    }
+  }
+
+  void _syncCampaignPolling() {
+    final hasRunning = _campaigns.any((c) => c.isActive);
+    if (hasRunning && _campaignsPollTimer == null) {
+      _campaignsPollTimer = Timer.periodic(
+        const Duration(seconds: 3),
+        (_) => _loadCampaigns(silent: true),
+      );
+    } else if (!hasRunning && _campaignsPollTimer != null) {
+      _campaignsPollTimer?.cancel();
+      _campaignsPollTimer = null;
+    }
+  }
+
+  void _onDebtTextChanged() {
+    final minVal =
+        double.tryParse(_debtMinCtrl.text.trim().replaceAll(',', '.'));
+    final maxVal =
+        double.tryParse(_debtMaxCtrl.text.trim().replaceAll(',', '.'));
+    setState(() {
+      _debtMin = minVal;
+      _debtMax = maxVal;
+      if (minVal != null && minVal > 0) {
+        _onlyDebtors = false;
+      }
+    });
+    _scheduleReloadRecipients();
+  }
+
+  void _applyDebtPreset({
+    bool onlyDebtors = false,
+    double? min,
+    double? max,
+  }) {
+    setState(() {
+      _onlyDebtors = onlyDebtors;
+      _debtMin = min;
+      _debtMax = max;
+      _debtMinCtrl.text = min != null ? _formatNumInput(min) : '';
+      _debtMaxCtrl.text = max != null ? _formatNumInput(max) : '';
+    });
+    _loadRecipients();
+  }
+
+  void _swapDebtBounds() {
+    if (_debtMin == null || _debtMax == null) return;
+    final low = _debtMax!;
+    final high = _debtMin!;
+    _applyDebtPreset(onlyDebtors: false, min: low, max: high);
+  }
+
+  void _scheduleReloadRecipients() {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 320), () {
+      if (mounted) _loadRecipients();
+    });
+  }
+
+  Future<void> _openQrConnectSheet() async {
+    final connected = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _WhatsappQrSheet(ref: ref),
+    );
+    await _loadSessionStatus(silent: true);
+    if (connected == true && mounted) {
+      _toast('WhatsApp успешно подключён!', _kWaDarkGreen);
+    }
+  }
+
+  Future<void> _disconnectWhatsapp() async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Отключить WhatsApp?'),
+        content: const Text(
+          'Можно временно остановить сессию (авторизация сохранится) или полностью выйти с удалением привязки.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Отмена'),
+          ),
+          OutlinedButton(
+            onPressed: () => Navigator.pop(ctx, 'pause'),
+            child: const Text('Приостановить'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
+            onPressed: () => Navigator.pop(ctx, 'logout'),
+            child: const Text('Выйти полностью'),
+          ),
+        ],
+      ),
+    );
+    if (choice == null) return;
+    try {
+      final st = await ref
+          .read(whatsappBroadcastServiceProvider)
+          .disconnectSession(logout: choice == 'logout');
+      if (!mounted) return;
+      setState(() => _session = st);
+      _toast(
+        choice == 'logout' ? 'Сессия WhatsApp сброшена' : 'WhatsApp остановлен',
+        AppTheme.orange(context),
+      );
+    } catch (e) {
+      if (mounted) _toast('Ошибка отключения: $e', AppTheme.red(context));
+    }
+  }
+
+  Future<void> _syncResidentPhones() async {
+    if (_syncingResidentPhones) return;
+    setState(() => _syncingResidentPhones = true);
+    try {
+      final res = await ref
+          .read(whatsappBroadcastServiceProvider)
+          .syncResidentPhones();
+      if (!mounted) return;
+      final updated = (res['updated_accounts'] as num?)?.toInt() ?? 0;
+      final checked = (res['checked_residents'] as num?)?.toInt() ?? 0;
+      _toast(
+        updated > 0
+            ? 'Привязано к лицевым счетам: $updated (проверено жильцов: $checked)'
+            : 'Все телефоны жильцов уже привязаны (проверено: $checked)',
+        _kWaDarkGreen,
+      );
+      await _loadRecipients(silent: true);
+    } catch (e) {
+      if (mounted) {
+        _toast('Ошибка синхронизации телефонов: $e', AppTheme.red(context));
+      }
+    } finally {
+      if (mounted) setState(() => _syncingResidentPhones = false);
+    }
+  }
+
+  Future<void> _editRecipientPhone(WhatsappRecipientItem item) async {
+    final res = await showAccountPhoneDialog(
+      context: context,
+      ref: ref,
+      accountId: item.accountId,
+      currentPhone: item.rawAccountPhone ?? item.phone,
+      accountLabel:
+          'Л/С ${item.accountNumber ?? '—'} · ${item.fio ?? item.address ?? ''}',
+    );
+    if (res == null || !mounted) return;
+    _toast(
+      res.phone != null && res.phone!.isNotEmpty
+          ? 'Телефон сохранён: ${res.phoneDisplay ?? res.phone}'
+          : 'Телефон удалён из лицевого счёта',
+      _kWaDarkGreen,
+    );
+    await _loadRecipients(silent: true);
+  }
+
+  bool _isItemSelected(WhatsappRecipientItem item) {
+    if (!item.hasPhone) return false;
+    return _selectAllFiltered || _selectedAccountIds.contains(item.accountId);
+  }
+
+  void _onToggleSelectAllSwitch(bool selectAll) {
+    setState(() {
+      _selectAllFiltered = selectAll;
+      _selectedAccountIds.clear();
+    });
+  }
+
+  void _onToggleRecipientCheckbox(WhatsappRecipientItem item, bool checked) {
+    if (!item.hasPhone) return;
+    setState(() {
+      if (_selectAllFiltered && !checked) {
+        // Пользователь снял галочку при включённом «Выбрать всех» —
+        // переходим в ручной режим со всеми загруженными, кроме снятого.
+        _selectAllFiltered = false;
+        _selectedAccountIds
+          ..clear()
+          ..addAll(
+            (_recipientsPage?.items ?? const [])
+                .where((i) => i.hasPhone && i.accountId != item.accountId)
+                .map((i) => i.accountId),
+          );
+      } else if (!_selectAllFiltered) {
+        if (checked) {
+          _selectedAccountIds.add(item.accountId);
+        } else {
+          _selectedAccountIds.remove(item.accountId);
+        }
+      }
+    });
+  }
+
+  Future<void> _openComposer({required bool selective}) async {
+    if (_hasInvalidDebtRange) {
+      _toast('Исправьте диапазон долга «от / до»', AppTheme.orange(context));
+      return;
+    }
+
+    final selectedIds = selective ? _selectedAccountIds.toList() : null;
+    if (selective && (selectedIds == null || selectedIds.isEmpty)) {
+      _toast('Выберите хотя бы одного абонента', AppTheme.orange(context));
+      return;
+    }
+
+    final expectedCount =
+        selective ? selectedIds!.length : (_recipientsPage?.withPhoneCount ?? 0);
+    if (expectedCount <= 0) {
+      _toast(
+        'Нет абонентов с указанным телефоном по выбранным фильтрам',
+        AppTheme.orange(context),
+      );
+      return;
+    }
+
+    final defaultTitle = _draftTitle?.trim().isNotEmpty == true
+        ? _draftTitle!
+        : _buildAutoCampaignTitle(selective: selective, count: expectedCount);
+
+    final created = await showModalBottomSheet<WhatsappCampaignItem>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _WhatsappComposerSheet(
+        ref: ref,
+        session: _session,
+        onRequestConnectQr: _openQrConnectSheet,
+        initialTitle: defaultTitle,
+        initialMessage: _draftMessage,
+        accountIds: selectedIds,
+        onlyDebtors: selective ? false : _onlyDebtors,
+        debtMin: selective ? null : _debtMin,
+        debtMax: selective ? null : _debtMax,
+        boilerHouseId: selective ? null : _boilerHouseId,
+        locationId: selective ? null : _locationId,
+        search: selective ? null : _searchCtrl.text.trim(),
+        expectedRecipientsCount: expectedCount,
+        filterDescription: _buildFilterSummary(selective: selective),
+      ),
+    );
+
+    if (created != null && mounted) {
+      setState(() {
+        _activeTab = 'campaigns';
+        if (!_selectAllFiltered) {
+          _selectedAccountIds.clear();
+        }
+      });
+      _toast(
+        'Рассылка «${created.title}» запущена (${created.totalCount} адр.)',
+        _kWaDarkGreen,
+      );
+      await _loadCampaigns();
+    }
+  }
+
+  String _buildAutoCampaignTitle({
+    required bool selective,
+    required int count,
+  }) {
+    if (selective) return 'Выборочная рассылка ($count абон.)';
+    if (_debtMin != null && _debtMax != null) {
+      return 'Должники ${_formatNumInput(_debtMin!)}–${_formatNumInput(_debtMax!)} ₽';
+    }
+    if (_debtMin != null) {
+      return 'Должники от ${_formatNumInput(_debtMin!)} ₽';
+    }
+    if (_debtMax != null) {
+      return 'Должники до ${_formatNumInput(_debtMax!)} ₽';
+    }
+    if (_onlyDebtors) return 'Уведомление должникам';
+    return 'Объявление абонентам в WhatsApp';
+  }
+
+  String _buildFilterSummary({required bool selective}) {
+    if (selective) {
+      return 'Выборочно: отмечено ${_selectedAccountIds.length} Л/С';
+    }
+    final parts = <String>['Массово (все с телефоном)'];
+    if (_locationId != null) {
+      final loc = _locations.firstWhere(
+        (e) => (e['id'] as num?)?.toInt() == _locationId,
+        orElse: () => const {},
+      );
+      if (loc['name'] != null) parts.add('Дом: ${loc['name']}');
+    } else if (_boilerHouseId != null) {
+      final bh = _boilerHouses.firstWhere(
+        (e) => (e['id'] as num?)?.toInt() == _boilerHouseId,
+        orElse: () => const {},
+      );
+      final bhLabel = _formatBoilerHouseLabel(bh);
+      if (bhLabel.isNotEmpty) parts.add('Котельная: $bhLabel');
+    }
+    if (_debtMin != null && _debtMax != null) {
+      parts.add(
+        'Долг ${_formatNumInput(_debtMin!)} – ${_formatNumInput(_debtMax!)} ₽',
+      );
+    } else if (_debtMin != null) {
+      parts.add('Долг от ${_formatNumInput(_debtMin!)} ₽ до ∞');
+    } else if (_debtMax != null) {
+      parts.add('Долг до ${_formatNumInput(_debtMax!)} ₽');
+    } else if (_onlyDebtors) {
+      parts.add('Только с долгом (> 0 ₽)');
+    }
+    return parts.join(' · ');
+  }
+
+  Future<void> _cancelCampaign(WhatsappCampaignItem c) async {
+    try {
+      await ref.read(whatsappBroadcastServiceProvider).cancelCampaign(c.id);
+      if (!mounted) return;
+      _toast('Рассылка «${c.title}» остановлена', AppTheme.orange(context));
+      await _loadCampaigns(silent: true);
+    } catch (e) {
+      if (mounted) _toast('Ошибка остановки: $e', AppTheme.red(context));
+    }
+  }
+
+  Future<void> _retryCampaign(WhatsappCampaignItem c) async {
+    try {
+      await ref.read(whatsappBroadcastServiceProvider).retryFailed(c.id);
+      if (!mounted) return;
+      _toast('Повторная отправка запущена', _kWaDarkGreen);
+      await _loadCampaigns(silent: true);
+    } on DioException catch (e) {
+      final detail = e.response?.data is Map
+          ? (e.response!.data as Map)['detail']?.toString()
+          : null;
+      if (mounted) {
+        _toast(detail ?? 'Ошибка повтора: ${e.message}', AppTheme.red(context));
+      }
+    } catch (e) {
+      if (mounted) _toast('Ошибка повтора: $e', AppTheme.red(context));
+    }
+  }
+
+  void _openCampaignDetailSheet(WhatsappCampaignItem c) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _WhatsappCampaignDetailSheet(
+        ref: ref,
+        campaignId: c.id,
+        initialTitle: c.title,
+      ),
+    );
+  }
+
+  void _toast(String msg, Color color) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), backgroundColor: color),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final perms = ref.watch(permissionStateProvider);
+    final canCreate = perms.hasPermission(PermissionKey.announcementCreate);
+    final canEditPhone = perms.hasPermission(PermissionKey.accountUpdate);
+    final activeCount = _campaigns.where((c) => c.isActive).length;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('WhatsApp-рассылка'),
+        actions: [
+          if (canCreate) ...[
+            IosCircleIconButton(
+              key: const Key('wa_sync_residents_btn'),
+              icon: _syncingResidentPhones
+                  ? Icons.hourglass_top_rounded
+                  : Icons.sync_rounded,
+              iconColor: _kWaDarkGreen,
+              tooltip: 'Подтянуть телефоны зарегистрированных жильцов в Л/С',
+              onPressed: _syncingResidentPhones ? null : _syncResidentPhones,
+            ),
+            const SizedBox(width: 6),
+          ],
+          IosCircleIconButton(
+            key: const Key('wa_refresh_btn'),
+            icon: Icons.refresh_rounded,
+            tooltip: 'Обновить',
+            onPressed: () {
+              _loadSessionStatus(silent: true);
+              if (_activeTab == 'recipients') {
+                _loadRecipients();
+              } else {
+                _loadCampaigns();
+              }
+            },
+          ),
+          const SizedBox(width: 12),
+        ],
+      ),
+      body: Center(
+        child: IosAdaptiveBody(
+          maxWidth: 980,
+          child: Column(
+            children: [
+              // ── Карточка статуса WhatsApp-подключения ──
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                child: _buildSessionBanner(canCreate: canCreate),
+              ),
+
+              // ── Нативный iOS 26 переключатель вкладок ──
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: IosSegmentedControl<String>(
+                  segments: {
+                    'recipients':
+                        'Получатели${_recipientsPage != null ? ' (${_recipientsPage!.total})' : ''}',
+                    'campaigns': activeCount > 0
+                        ? 'Рассылки · $activeCount акт.'
+                        : 'Рассылки (${_campaigns.length})',
+                  },
+                  selected: _activeTab,
+                  onChanged: (val) {
+                    setState(() => _activeTab = val);
+                    if (val == 'campaigns') {
+                      _loadCampaigns();
+                    }
+                  },
+                ),
+              ),
+
+              Expanded(
+                child: _activeTab == 'recipients'
+                    ? _buildRecipientsTab(
+                        canCreate: canCreate,
+                        canEditPhone: canEditPhone,
+                      )
+                    : _buildCampaignsTab(canCreate: canCreate),
+              ),
+            ],
+          ),
+        ),
+      ),
+      bottomNavigationBar: _activeTab == 'recipients' && canCreate
+          ? _buildBottomActionBar()
+          : null,
+    );
+  }
+
+  Widget _buildSessionBanner({required bool canCreate}) {
+    final cs = Theme.of(context).colorScheme;
+    final st = _session;
+
+    Color accent = AppTheme.orange(context);
+    IconData icon = Icons.qr_code_2_rounded;
+    String title = 'WhatsApp не подключён';
+    String subtitle = 'Отсканируйте QR-код с телефона для запуска рассылок';
+
+    if (_sessionLoading && st == null) {
+      accent = AppTheme.accent(context);
+      icon = Icons.sync_rounded;
+      title = 'Проверка подключения WhatsApp...';
+      subtitle = 'Запрашиваем статус шлюза';
+    } else if (st != null) {
+      if (st.isReady) {
+        accent = _kWaGreen;
+        icon = Icons.check_circle_rounded;
+        title = 'WhatsApp подключён';
+        subtitle = [
+          if (st.phoneNumber != null && st.phoneNumber!.isNotEmpty)
+            formatRuPhoneDisplay(st.phoneNumber),
+          if (st.pushname != null && st.pushname!.isNotEmpty) st.pushname!,
+        ].join(' · ');
+        if (subtitle.isEmpty) subtitle = 'Готов к отправке сообщений';
+      } else if (st.hasQr) {
+        accent = AppTheme.accent(context);
+        icon = Icons.qr_code_scanner_rounded;
+        title = 'Ожидает сканирования QR-кода';
+        subtitle = 'Нажмите «Показать QR» и отсканируйте в WhatsApp';
+      } else if (st.isConnecting) {
+        accent = AppTheme.accent(context);
+        icon = Icons.hourglass_top_rounded;
+        title = 'Подключение к WhatsApp...';
+        subtitle = 'Инициализация сессии браузера';
+      } else if (st.isGatewayOffline) {
+        accent = AppTheme.red(context);
+        icon = Icons.cloud_off_rounded;
+        title = 'WhatsApp-шлюз не отвечает';
+        subtitle = st.lastError ?? 'Проверьте сервис whatsapp-gateway на сервере';
+      } else if (st.lastError != null && st.lastError!.isNotEmpty) {
+        subtitle = st.lastError!;
+      }
+    }
+
+    return IosGlassCard(
+      key: const Key('wa_session_card'),
+      tintColor: accent,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      child: Row(
+        children: [
+          IosSquircleIcon(icon: icon, color: accent, size: 38),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: cs.onSurface.withAlpha(170),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (canCreate)
+            if (st?.isReady == true)
+              OutlinedButton(
+                onPressed: _disconnectWhatsapp,
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: cs.onSurface.withAlpha(190),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: const Text('Отключить'),
+              )
+            else
+              FilledButton.icon(
+                key: const Key('wa_connect_qr_btn'),
+                onPressed: _openQrConnectSheet,
+                icon: const Icon(Icons.qr_code_2_rounded, size: 17),
+                label: Text(st?.hasQr == true ? 'Показать QR' : 'Подключить'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: _kWaDarkGreen,
+                  foregroundColor: Colors.white,
+                  visualDensity: VisualDensity.compact,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRecipientsTab({
+    required bool canCreate,
+    required bool canEditPhone,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final page = _recipientsPage;
+    final items = page?.items ?? const [];
+    final totalWithPhone = page?.withPhoneCount ?? 0;
+
+    return RefreshIndicator(
+      onRefresh: () => _loadRecipients(),
+      child: CustomScrollView(
+        slivers: [
+          // ── Блок фильтров (объекты + диапазон долга + телефон + поиск) ──
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: _buildFiltersCard(),
+            ),
+          ),
+
+          // ── Панель статистики + тумблер «Выбрать всех / Снять галочки» ──
+          if (page != null && !_hasInvalidDebtRange)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: IosGlassCard(
+                  key: const Key('wa_selection_toolbar'),
+                  tintColor: _selectAllFiltered
+                      ? _kWaGreen
+                      : (_selectedAccountIds.isNotEmpty
+                          ? AppTheme.accent(context)
+                          : null),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (canCreate)
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _selectAllFiltered
+                                        ? 'Выбрать всех найденных ($totalWithPhone)'
+                                        : (_selectedAccountIds.isEmpty
+                                            ? 'Галочки сняты со всех'
+                                            : 'Выбрано вручную: ${_selectedAccountIds.length} из $totalWithPhone'),
+                                    style: const TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 1),
+                                  Text(
+                                    _selectAllFiltered
+                                        ? 'Выключите тумблер, чтобы снять все галочки и отметить нужных вручную'
+                                        : 'Отметьте галочками нужных абонентов (одного или нескольких)',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: cs.onSurface.withAlpha(155),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (!_selectAllFiltered &&
+                                _selectedAccountIds.isNotEmpty)
+                              TextButton(
+                                key: const Key('wa_clear_selection_btn'),
+                                onPressed: () =>
+                                    setState(() => _selectedAccountIds.clear()),
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                child: const Text('Снять'),
+                              ),
+                            Switch.adaptive(
+                              key: const Key('wa_select_all_switch'),
+                              value: _selectAllFiltered && totalWithPhone > 0,
+                              activeTrackColor: _kWaGreen,
+                              onChanged: totalWithPhone > 0
+                                  ? _onToggleSelectAllSwitch
+                                  : null,
+                            ),
+                          ],
+                        ),
+                      if (canCreate) const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          IosStatusPill(
+                            label: 'С тел.: $totalWithPhone',
+                            icon: Icons.phone_rounded,
+                            color: _kWaDarkGreen,
+                          ),
+                          if (page.debtorsCount > 0)
+                            IosStatusPill(
+                              label:
+                                  'Долг: ${formatRub(page.totalDebt)} (${page.debtorsCount})',
+                              icon: Icons.account_balance_wallet_rounded,
+                              color: AppTheme.red(context),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+          if (_hasInvalidDebtRange)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                child: IosGlassCard(
+                  tintColor: AppTheme.orange(context),
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.swap_horiz_rounded,
+                        color: AppTheme.orange(context),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          '«Долг от» (${_formatNumInput(_debtMin!)}) больше «Долг до» (${_formatNumInput(_debtMax!)}).',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.tonal(
+                        key: const Key('wa_swap_debt_bounds_btn'),
+                        onPressed: _swapDebtBounds,
+                        child: const Text('Поменять'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            )
+          else if (_recipientsLoading)
+            const SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (_recipientsError != null)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: IosEmptyState(
+                icon: Icons.error_outline_rounded,
+                iconColor: AppTheme.red(context),
+                title: 'Ошибка загрузки',
+                subtitle: _recipientsError!,
+                action: FilledButton.icon(
+                  onPressed: _loadRecipients,
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('Повторить'),
+                ),
+              ),
+            )
+          else if (items.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: IosEmptyState(
+                icon: Icons.chat_bubble_outline_rounded,
+                iconColor: _kWaDarkGreen,
+                title: _onlyWithPhone
+                    ? 'Нет абонентов с телефоном'
+                    : 'Абоненты не найдены',
+                subtitle: _onlyWithPhone
+                    ? 'Отключите фильтр «Только с телефоном», чтобы быстро добавить номера к лицевым счетам, или измените диапазон долга.'
+                    : 'Попробуйте изменить параметры поиска или фильтр по долгам.',
+                action: _onlyWithPhone
+                    ? FilledButton.tonalIcon(
+                        onPressed: () {
+                          setState(() => _onlyWithPhone = false);
+                          _loadRecipients();
+                        },
+                        icon: const Icon(Icons.add_call, size: 18),
+                        label: const Text('Показать всех и добавить номера'),
+                      )
+                    : null,
+              ),
+            )
+          else ...[
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+              sliver: SliverList.separated(
+                itemCount: items.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 8),
+                itemBuilder: (_, idx) => _buildRecipientCard(
+                  items[idx],
+                  canCreate: canCreate,
+                  canEditPhone: canEditPhone,
+                ),
+              ),
+            ),
+            if (page != null && page.total > items.length)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                  child: Text(
+                    'Показано ${items.length} из ${page.total}. Массовая отправка «Всем по фильтру» охватит все ${page.withPhoneCount} абонентов с телефоном.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: cs.onSurface.withAlpha(155),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  String _formatBoilerHouseLabel(Map<String, dynamic> b) {
+    final addr = (b['address'] ?? b['name'] ?? '').toString().trim();
+    final site = (b['site_number'] ?? '').toString().trim();
+    if (addr.isEmpty) return site.isNotEmpty ? 'Уч. $site' : '';
+    return site.isNotEmpty ? 'Уч. $site · $addr' : addr;
+  }
+
+  Widget _buildFiltersCard() {
+    final cs = Theme.of(context).colorScheme;
+    final filteredLocations = _boilerHouseId == null
+        ? _locations
+        : _locations
+            .where((l) => (l['boiler_house_id'] as num?)?.toInt() == _boilerHouseId)
+            .toList();
+
+    bool isPresetActive({bool debtors = false, double? min, double? max}) =>
+        _onlyDebtors == debtors && _debtMin == min && _debtMax == max;
+
+    return IosGlassCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // ── Поиск ──
+          IosSearchBar(
+            controller: _searchCtrl,
+            hintText: 'Поиск по ФИО, Л/С, адресу или телефону...',
+            height: 40,
+            onChanged: (_) => _scheduleReloadRecipients(),
+            onClear: () => _loadRecipients(),
+          ),
+          const SizedBox(height: 10),
+
+          // ── Быстрые пресеты по долгам ──
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _debtPresetChip(
+                  key: const Key('wa_preset_all'),
+                  label: 'Все',
+                  selected: isPresetActive(),
+                  onTap: () => _applyDebtPreset(),
+                ),
+                const SizedBox(width: 6),
+                _debtPresetChip(
+                  key: const Key('wa_preset_debtors'),
+                  label: 'С долгом (> 0)',
+                  selected: isPresetActive(debtors: true),
+                  onTap: () => _applyDebtPreset(onlyDebtors: true),
+                ),
+                const SizedBox(width: 6),
+                _debtPresetChip(
+                  key: const Key('wa_preset_1k_5k'),
+                  label: '1 000 – 5 000 ₽',
+                  selected: isPresetActive(min: 1000, max: 5000),
+                  onTap: () => _applyDebtPreset(min: 1000, max: 5000),
+                ),
+                const SizedBox(width: 6),
+                _debtPresetChip(
+                  key: const Key('wa_preset_5k_10k'),
+                  label: '5 000 – 10 000 ₽',
+                  selected: isPresetActive(min: 5000, max: 10000),
+                  onTap: () => _applyDebtPreset(min: 5000, max: 10000),
+                ),
+                const SizedBox(width: 6),
+                _debtPresetChip(
+                  key: const Key('wa_preset_10k_inf'),
+                  label: 'от 10 000 ₽ (∞)',
+                  selected: isPresetActive(min: 10000, max: null),
+                  onTap: () => _applyDebtPreset(min: 10000, max: null),
+                ),
+                const SizedBox(width: 6),
+                _debtPresetChip(
+                  key: const Key('wa_preset_30k_inf'),
+                  label: 'от 30 000 ₽ (∞)',
+                  selected: isPresetActive(min: 30000, max: null),
+                  onTap: () => _applyDebtPreset(min: 30000, max: null),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+
+          // ── Точный диапазон долга «от / до (пусто = ∞)» ──
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('wa_debt_min_input'),
+                  controller: _debtMinCtrl,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  onChanged: (_) => _onDebtTextChanged(),
+                  decoration: InputDecoration(
+                    labelText: 'Долг от, ₽',
+                    hintText: 'например 5000',
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  key: const Key('wa_debt_max_input'),
+                  controller: _debtMaxCtrl,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  onChanged: (_) => _onDebtTextChanged(),
+                  decoration: InputDecoration(
+                    labelText: 'Долг до, ₽',
+                    hintText: 'пусто = ∞',
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+
+          // ── Котельная / Дом + Тоггл «Только с телефоном» ──
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (_boilerHouses.isNotEmpty)
+                _scopeDropdown<int?>(
+                  label: 'Котельная',
+                  value: _boilerHouseId,
+                  items: [
+                    const DropdownMenuItem<int?>(
+                      value: null,
+                      child: Text('Все котельные'),
+                    ),
+                    ..._boilerHouses.map(
+                      (b) => DropdownMenuItem<int?>(
+                        value: (b['id'] as num?)?.toInt(),
+                        child: Text(
+                          _formatBoilerHouseLabel(b).isNotEmpty
+                              ? _formatBoilerHouseLabel(b)
+                              : 'Котельная',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    setState(() {
+                      _boilerHouseId = v;
+                      _locationId = null;
+                    });
+                    _loadRecipients();
+                  },
+                ),
+              if (filteredLocations.isNotEmpty)
+                _scopeDropdown<int?>(
+                  label: 'Дом',
+                  value: _locationId,
+                  items: [
+                    const DropdownMenuItem<int?>(
+                      value: null,
+                      child: Text('Все дома'),
+                    ),
+                    ...filteredLocations.map(
+                      (l) => DropdownMenuItem<int?>(
+                        value: (l['id'] as num?)?.toInt(),
+                        child: Text(
+                          (l['name'] ?? 'Дом').toString(),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    setState(() => _locationId = v);
+                    _loadRecipients();
+                  },
+                ),
+              FilterChip(
+                key: const Key('wa_only_with_phone_chip'),
+                label: Text(
+                  _onlyWithPhone
+                      ? 'Только с телефоном'
+                      : 'Все (включая без тел.)',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                avatar: Icon(
+                  _onlyWithPhone ? Icons.phone_rounded : Icons.people_outline,
+                  size: 16,
+                  color: _onlyWithPhone ? _kWaDarkGreen : cs.onSurface,
+                ),
+                selected: _onlyWithPhone,
+                selectedColor: _kWaGreen.withAlpha(38),
+                checkmarkColor: _kWaDarkGreen,
+                onSelected: (v) {
+                  setState(() => _onlyWithPhone = v);
+                  _loadRecipients();
+                },
+              ),
+              _scopeDropdown<String>(
+                label: 'Сортировка',
+                value: _sortBy,
+                items: const [
+                  DropdownMenuItem(value: 'debt_desc', child: Text('Долг ↓')),
+                  DropdownMenuItem(value: 'debt_asc', child: Text('Долг ↑')),
+                  DropdownMenuItem(value: 'address', child: Text('По адресу')),
+                  DropdownMenuItem(value: 'fio', child: Text('По ФИО')),
+                ],
+                onChanged: (v) {
+                  if (v == null) return;
+                  setState(() => _sortBy = v);
+                  _loadRecipients();
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _debtPresetChip({
+    Key? key,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final accent = AppTheme.accent(context);
+    return ChoiceChip(
+      key: key,
+      label: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        ),
+      ),
+      selected: selected,
+      selectedColor: accent.withAlpha(36),
+      onSelected: (_) => onTap(),
+      visualDensity: VisualDensity.compact,
+    );
+  }
+
+  Widget _scopeDropdown<T>({
+    required String label,
+    required T value,
+    required List<DropdownMenuItem<T>> items,
+    required ValueChanged<T?> onChanged,
+  }) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 210),
+      child: DropdownButtonFormField<T>(
+        key: ValueKey<Object?>('$label-$value-${items.length}'),
+        initialValue: value,
+        isExpanded: true,
+        isDense: true,
+        items: items,
+        onChanged: onChanged,
+        decoration: InputDecoration(
+          labelText: label,
+          isDense: true,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 10,
+            vertical: 8,
+          ),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+        style: TextStyle(
+          fontSize: 12.5,
+          color: Theme.of(context).colorScheme.onSurface,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRecipientCard(
+    WhatsappRecipientItem item, {
+    required bool canCreate,
+    required bool canEditPhone,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final selected = _isItemSelected(item);
+    final hasDebt = item.debtAmount > 0.01;
+    final debtColor = hasDebt
+        ? AppTheme.red(context)
+        : (item.debtAmount < -0.01
+            ? AppTheme.systemMint
+            : AppTheme.green(context));
+
+    return IosGlassCard(
+      key: Key('wa_recipient_${item.accountId}'),
+      tintColor: selected ? _kWaGreen : null,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      onTap: (canCreate && item.hasPhone)
+          ? () => _onToggleRecipientCheckbox(item, !selected)
+          : (canEditPhone && !item.hasPhone
+              ? () => _editRecipientPhone(item)
+              : null),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          if (canCreate)
+            Checkbox(
+              key: Key('wa_check_${item.accountId}'),
+              value: selected,
+              activeColor: _kWaDarkGreen,
+              onChanged: item.hasPhone
+                  ? (v) => _onToggleRecipientCheckbox(item, v == true)
+                  : null,
+            ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        item.fio?.isNotEmpty == true ? item.fio! : 'Без ФИО',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: debtColor.withAlpha(24),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        hasDebt
+                            ? formatRub(item.debtAmount)
+                            : (item.debtAmount < -0.01
+                                ? 'Аванс ${formatRub(item.debtAmount.abs())}'
+                                : '0,00 ₽'),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: debtColor,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  [
+                    if (item.accountNumber != null &&
+                        item.accountNumber!.isNotEmpty)
+                      'Л/С ${item.accountNumber}',
+                    if (item.address != null && item.address!.isNotEmpty)
+                      item.address!,
+                    if (item.periodLabel.isNotEmpty) item.periodLabel,
+                  ].join(' · '),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: cs.onSurface.withAlpha(155),
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    InkWell(
+                      key: Key('wa_edit_phone_${item.accountId}'),
+                      onTap: canEditPhone
+                          ? () => _editRecipientPhone(item)
+                          : null,
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: (item.hasPhone
+                                  ? _kWaGreen
+                                  : AppTheme.orange(context))
+                              .withAlpha(26),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: (item.hasPhone
+                                    ? _kWaGreen
+                                    : AppTheme.orange(context))
+                                .withAlpha(85),
+                            width: 0.7,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              item.hasPhone
+                                  ? Icons.phone_rounded
+                                  : Icons.add_call,
+                              size: 12.5,
+                              color: item.hasPhone
+                                  ? _kWaDarkGreen
+                                  : AppTheme.orange(context),
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              item.hasPhone
+                                  ? (item.phoneDisplay ?? item.phone ?? '')
+                                  : '+ Добавить телефон',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: item.hasPhone
+                                    ? _kWaDarkGreen
+                                    : AppTheme.orange(context),
+                              ),
+                            ),
+                            if (canEditPhone && item.hasPhone) ...[
+                              const SizedBox(width: 4),
+                              Icon(
+                                Icons.edit_rounded,
+                                size: 11.5,
+                                color: _kWaDarkGreen.withAlpha(190),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (item.phoneSource == 'resident' ||
+                        item.phoneSource == 'dossier')
+                      Text(
+                        item.phoneSource == 'dossier'
+                            ? 'из досье жильца'
+                            : 'из кабинета жильца',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: cs.onSurface.withAlpha(130),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBottomActionBar() {
+    final cs = Theme.of(context).colorScheme;
+    final selectedCount = _selectedAccountIds.length;
+    final totalWithPhone = _recipientsPage?.withPhoneCount ?? 0;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Theme.of(context).scaffoldBackgroundColor,
+        border: Border(
+          top: BorderSide(color: AppTheme.glassBorder(context), width: 0.8),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Center(
+          heightFactor: 1.0,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 980),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+              child: Row(
+                children: [
+                  if (_selectAllFiltered) ...[
+                    Expanded(
+                      child: FilledButton.icon(
+                        key: const Key('wa_send_mass_btn'),
+                        onPressed:
+                            (_hasInvalidDebtRange || totalWithPhone <= 0)
+                                ? null
+                                : () => _openComposer(selective: false),
+                        icon: const Icon(Icons.campaign_rounded, size: 19),
+                        label: Text(
+                          totalWithPhone > 0
+                              ? 'Отправить всем выбранным ($totalWithPhone)'
+                              : 'Нет получателей с телефоном',
+                        ),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: _kWaDarkGreen,
+                          foregroundColor: Colors.white,
+                          disabledBackgroundColor: cs.onSurface.withAlpha(28),
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ] else if (selectedCount > 0) ...[
+                    Expanded(
+                      child: FilledButton.icon(
+                        key: const Key('wa_send_selected_btn'),
+                        onPressed: _hasInvalidDebtRange
+                            ? null
+                            : () => _openComposer(selective: true),
+                        icon: const Icon(Icons.send_rounded, size: 18),
+                        label: Text(
+                          selectedCount == 1
+                              ? 'Отправить в WhatsApp (1)'
+                              : 'Отправить выбранным ($selectedCount)',
+                        ),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: _kWaDarkGreen,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ] else ...[
+                    Expanded(
+                      child: FilledButton.icon(
+                        key: const Key('wa_send_disabled_btn'),
+                        onPressed: null,
+                        icon: const Icon(Icons.check_box_outline_blank_rounded, size: 18),
+                        label: const Text(
+                          'Отметьте абонентов или включите «Выбрать всех»',
+                        ),
+                        style: FilledButton.styleFrom(
+                          disabledBackgroundColor: cs.onSurface.withAlpha(28),
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ── Вкладка «Рассылки и статус» ───────────────────────────────────────────
+
+  Widget _buildCampaignsTab({required bool canCreate}) {
+    if (_campaignsLoading && _campaigns.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_campaignsError != null && _campaigns.isEmpty) {
+      return IosEmptyState(
+        icon: Icons.error_outline_rounded,
+        iconColor: AppTheme.red(context),
+        title: 'Ошибка загрузки',
+        subtitle: _campaignsError!,
+        action: FilledButton.icon(
+          onPressed: _loadCampaigns,
+          icon: const Icon(Icons.refresh_rounded, size: 18),
+          label: const Text('Повторить'),
+        ),
+      );
+    }
+    if (_campaigns.isEmpty) {
+      return IosEmptyState(
+        icon: Icons.mark_chat_read_outlined,
+        iconColor: _kWaDarkGreen,
+        title: 'Рассылок пока нет',
+        subtitle:
+            'Перейдите во вкладку «Получатели», настройте фильтр и запустите первую WhatsApp-рассылку.',
+        action: FilledButton.tonal(
+          onPressed: () => setState(() => _activeTab = 'recipients'),
+          child: const Text('Перейти к получателям'),
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: () => _loadCampaigns(),
+      child: ListView.separated(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 36),
+        itemCount: _campaigns.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (_, idx) =>
+            _buildCampaignCard(_campaigns[idx], canCreate: canCreate),
+      ),
+    );
+  }
+
+  Widget _buildCampaignCard(
+    WhatsappCampaignItem c, {
+    required bool canCreate,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final (statusLabel, statusColor) = switch (c.status) {
+      'running' => ('Отправка...', AppTheme.accent(context)),
+      'queued' => ('В очереди', AppTheme.orange(context)),
+      'completed' => ('Завершена', _kWaDarkGreen),
+      'cancelled' => ('Остановлена', AppTheme.orange(context)),
+      'failed' => ('Ошибка', AppTheme.red(context)),
+      _ => (c.status, Colors.grey),
+    };
+
+    return IosGlassCard(
+      key: Key('wa_campaign_${c.id}'),
+      tintColor: c.isActive ? AppTheme.accent(context) : null,
+      padding: const EdgeInsets.all(14),
+      onTap: () => _openCampaignDetailSheet(c),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  c.title,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 15,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              IosStatusPill(label: statusLabel, color: statusColor),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            c.messageTemplate,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(175)),
+          ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: c.progress.clamp(0.0, 1.0),
+              minHeight: 7,
+              backgroundColor: cs.onSurface.withAlpha(22),
+              valueColor: AlwaysStoppedAnimation<Color>(
+                c.failedCount > 0 && c.sentCount == 0
+                    ? AppTheme.red(context)
+                    : _kWaGreen,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 12,
+            runSpacing: 4,
+            children: [
+              Text(
+                'Всего: ${c.totalCount}',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              Text(
+                'Отправлено: ${c.sentCount}',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: _kWaDarkGreen,
+                ),
+              ),
+              if (c.failedCount > 0)
+                Text(
+                  'Ошибок: ${c.failedCount}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.red(context),
+                  ),
+                ),
+              if (c.pendingCount > 0)
+                Text(
+                  'В очереди: ${c.pendingCount}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: cs.onSurface.withAlpha(160),
+                  ),
+                ),
+            ],
+          ),
+          if (c.lastError != null && c.lastError!.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              c.lastError!,
+              style: TextStyle(
+                fontSize: 12,
+                color: AppTheme.red(context),
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+          if (canCreate) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                if (c.isActive)
+                  OutlinedButton.icon(
+                    onPressed: () => _cancelCampaign(c),
+                    icon: const Icon(Icons.stop_circle_outlined, size: 17),
+                    label: const Text('Остановить'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppTheme.red(context),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                if (!c.isActive && (c.failedCount > 0 || c.pendingCount > 0))
+                  FilledButton.tonalIcon(
+                    onPressed: () => _retryCampaign(c),
+                    icon: const Icon(Icons.replay_rounded, size: 17),
+                    label: const Text('Повторить недоставленные'),
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                const Spacer(),
+                TextButton.icon(
+                  onPressed: () => _openCampaignDetailSheet(c),
+                  icon: const Icon(Icons.list_alt_rounded, size: 17),
+                  label: const Text('Журнал'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================================
+//  Модальный лист подключения WhatsApp по QR-коду (qr_flutter)
+// ============================================================================
+
+class _WhatsappQrSheet extends StatefulWidget {
+  final WidgetRef ref;
+  const _WhatsappQrSheet({required this.ref});
+
+  @override
+  State<_WhatsappQrSheet> createState() => _WhatsappQrSheetState();
+}
+
+class _WhatsappQrSheetState extends State<_WhatsappQrSheet> {
+  WhatsappSessionStatus? _status;
+  Timer? _pollTimer;
+  bool _starting = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _startAndPoll();
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _startAndPoll() async {
+    final svc = widget.ref.read(whatsappBroadcastServiceProvider);
+    try {
+      final st = await svc.connectSession();
+      if (!mounted) return;
+      setState(() {
+        _status = st;
+        _starting = false;
+      });
+      if (st.isReady) {
+        Navigator.pop(context, true);
+        return;
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _starting = false;
+        _status = WhatsappSessionStatus(
+          orgId: '',
+          status: 'gateway_offline',
+          lastError: 'Ошибка подключения: $e',
+        );
+      });
+    }
+
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) async {
+      try {
+        final st = await svc.getSessionStatus();
+        if (!mounted) return;
+        setState(() => _status = st);
+        if (st.isReady) {
+          _pollTimer?.cancel();
+          Navigator.pop(context, true);
+        }
+      } catch (_) {}
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final st = _status;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Theme.of(context).scaffoldBackgroundColor,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: cs.onSurface.withAlpha(55),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  const IosSquircleIcon(
+                    icon: Icons.qr_code_2_rounded,
+                    color: _kWaGreen,
+                    size: 40,
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Text(
+                      'Привязка WhatsApp',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              if (st?.hasQr == true) ...[
+                Container(
+                  key: const Key('wa_qr_container'),
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(20),
+                    boxShadow: AppTheme.cardShadow(context),
+                  ),
+                  child: QrImageView(
+                    data: st!.qr!,
+                    version: QrVersions.auto,
+                    size: 230,
+                    backgroundColor: Colors.white,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  '1. Откройте WhatsApp на телефоне\n'
+                  '2. Меню / Настройки → Связанные устройства\n'
+                  '3. Нажмите «Привязка устройства» и наведите камеру',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.45,
+                    color: cs.onSurface.withAlpha(190),
+                  ),
+                ),
+              ] else if (st?.isGatewayOffline == true ||
+                  st?.status == 'auth_failure') ...[
+                Icon(
+                  Icons.cloud_off_rounded,
+                  size: 56,
+                  color: AppTheme.red(context),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  st?.lastError ?? 'Не удалось инициализировать WhatsApp-шлюз',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: AppTheme.red(context), fontSize: 13.5),
+                ),
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: () {
+                    setState(() => _starting = true);
+                    _pollTimer?.cancel();
+                    _startAndPoll();
+                  },
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: const Text('Повторить'),
+                ),
+              ] else ...[
+                const SizedBox(
+                  width: 52,
+                  height: 52,
+                  child: CircularProgressIndicator(color: _kWaDarkGreen),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  _starting
+                      ? 'Запускаем сессию WhatsApp...'
+                      : (st?.status == 'authenticated'
+                          ? 'Авторизация пройдена, синхронизация чатов...'
+                          : 'Генерируем QR-код (обычно 5–15 сек)...'),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: cs.onSurface.withAlpha(185),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================================
+//  Композер рассылки + шаблоны + live предпросмотр
+// ============================================================================
+
+class _WhatsappComposerSheet extends StatefulWidget {
+  final WidgetRef ref;
+  final WhatsappSessionStatus? session;
+  final Future<void> Function() onRequestConnectQr;
+  final String initialTitle;
+  final String? initialMessage;
+  final List<int>? accountIds;
+  final bool onlyDebtors;
+  final double? debtMin;
+  final double? debtMax;
+  final int? boilerHouseId;
+  final int? locationId;
+  final String? search;
+  final int expectedRecipientsCount;
+  final String filterDescription;
+
+  const _WhatsappComposerSheet({
+    required this.ref,
+    required this.session,
+    required this.onRequestConnectQr,
+    required this.initialTitle,
+    this.initialMessage,
+    this.accountIds,
+    required this.onlyDebtors,
+    this.debtMin,
+    this.debtMax,
+    this.boilerHouseId,
+    this.locationId,
+    this.search,
+    required this.expectedRecipientsCount,
+    required this.filterDescription,
+  });
+
+  @override
+  State<_WhatsappComposerSheet> createState() => _WhatsappComposerSheetState();
+}
+
+class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
+  late final TextEditingController _titleCtrl;
+  late final TextEditingController _msgCtrl;
+
+  int _delayMin = 5;
+  int _delayMax = 12;
+
+  WhatsappPreviewResponse? _preview;
+  bool _previewLoading = false;
+  bool _sending = false;
+  String? _error;
+  WhatsappSessionStatus? _session;
+
+  static const _templates = <(String, String)>[
+    (
+      'Напоминание о долге',
+      '*Здравствуйте, {{fio}}!* 😊\n'
+          'Сообщаем вам, что сумма к оплате по адресу: *{{address}}* (Л/С {{account_number}}) за {{period}} составляет *{{sum}} руб.*\n'
+          'Просим произвести оплату удобным способом.\n'
+          'С уважением,\n*{{org_name}}*',
+    ),
+    (
+      'Срочное объявление',
+      '*Уважаемые жильцы!*\n'
+          'Информируем вас по дому *{{house}}*:\n'
+          '— укажите текст объявления здесь —\n'
+          'С уважением,\n*{{org_name}}*',
+    ),
+    (
+      'Досудебное предупреждение',
+      '*Уважаемый(ая) {{fio}}!*\n'
+          'По лицевому счёту *{{account_number}}* ({{address}}) числится задолженность *{{sum}} руб.*\n'
+          'Во избежание передачи дела в суд и начисления пеней просим погасить задолженность в течение 10 дней.\n'
+          '*{{org_name}}*',
+    ),
+  ];
+
+  static const _variables = <(String, String)>[
+    ('{{fio}}', 'ФИО'),
+    ('{{sum}}', 'Сумма долга'),
+    ('{{address}}', 'Адрес'),
+    ('{{house}}', 'Дом'),
+    ('{{apartment}}', 'Кв.'),
+    ('{{period}}', 'Период'),
+    ('{{account_number}}', '№ Л/С'),
+    ('{{org_name}}', 'Компания'),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _session = widget.session;
+    _titleCtrl = TextEditingController(text: widget.initialTitle);
+    _msgCtrl = TextEditingController(
+      text: widget.initialMessage?.trim().isNotEmpty == true
+          ? widget.initialMessage!
+          : _templates.first.$2,
+    );
+    _loadPreview();
+  }
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _msgCtrl.dispose();
+    super.dispose();
+  }
+
+  void _insertVar(String token) {
+    final sel = _msgCtrl.selection;
+    final text = _msgCtrl.text;
+    final insertAt = sel.isValid ? sel.start : text.length;
+    final endAt = sel.isValid ? sel.end : text.length;
+    final next = text.replaceRange(insertAt, endAt, token);
+    _msgCtrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: insertAt + token.length),
+    );
+  }
+
+  Future<void> _loadPreview() async {
+    final tpl = _msgCtrl.text.trim();
+    if (tpl.isEmpty) return;
+    setState(() {
+      _previewLoading = true;
+      _error = null;
+    });
+    try {
+      final resp =
+          await widget.ref.read(whatsappBroadcastServiceProvider).previewCampaign(
+                messageTemplate: tpl,
+                accountIds: widget.accountIds,
+                onlyDebtors: widget.onlyDebtors,
+                debtMin: widget.debtMin,
+                debtMax: widget.debtMax,
+                boilerHouseId: widget.boilerHouseId,
+                locationId: widget.locationId,
+                search: widget.search,
+                sampleLimit: 3,
+              );
+      if (!mounted) return;
+      setState(() {
+        _preview = resp;
+        _previewLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _previewLoading = false;
+        _error = 'Ошибка предпросмотра: $e';
+      });
+    }
+  }
+
+  Future<void> _launch() async {
+    final title = _titleCtrl.text.trim();
+    final msg = _msgCtrl.text.trim();
+    if (title.isEmpty || msg.isEmpty) {
+      setState(() => _error = 'Заполните название и текст сообщения');
+      return;
+    }
+
+    setState(() {
+      _sending = true;
+      _error = null;
+    });
+    try {
+      final created =
+          await widget.ref.read(whatsappBroadcastServiceProvider).createCampaign(
+                title: title,
+                messageTemplate: msg,
+                accountIds: widget.accountIds,
+                onlyDebtors: widget.onlyDebtors,
+                debtMin: widget.debtMin,
+                debtMax: widget.debtMax,
+                boilerHouseId: widget.boilerHouseId,
+                locationId: widget.locationId,
+                search: widget.search,
+                delayMinSec: _delayMin,
+                delayMaxSec: _delayMax,
+                startImmediately: true,
+              );
+      if (!mounted) return;
+      Navigator.pop(context, created);
+    } on DioException catch (e) {
+      final detail = e.response?.data is Map
+          ? (e.response!.data as Map)['detail']?.toString()
+          : null;
+      if (!mounted) return;
+      setState(() {
+        _sending = false;
+        _error = detail ?? 'Не удалось запустить рассылку: ${e.message}';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _sending = false;
+        _error = 'Ошибка запуска: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final totalRecipients =
+        _preview?.totalRecipients ?? widget.expectedRecipientsCount;
+    final isWaReady = _session?.isReady == true;
+
+    return DraggableScrollableSheet(
+      initialChildSize: 0.9,
+      maxChildSize: 0.96,
+      minChildSize: 0.6,
+      expand: false,
+      builder: (ctx, scrollCtrl) => Container(
+        decoration: BoxDecoration(
+          color: Theme.of(context).scaffoldBackgroundColor,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 12, 12, 6),
+                child: Row(
+                  children: [
+                    const IosSquircleIcon(
+                      icon: Icons.chat_rounded,
+                      color: _kWaGreen,
+                      size: 38,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Сообщение в WhatsApp',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            '${widget.filterDescription} · $totalRecipients адр.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: cs.onSurface.withAlpha(160),
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: ListView(
+                  controller: scrollCtrl,
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
+                  children: [
+                    if (!isWaReady) ...[
+                      IosGlassCard(
+                        tintColor: AppTheme.orange(context),
+                        padding: const EdgeInsets.all(12),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.qr_code_2_rounded,
+                              color: AppTheme.orange(context),
+                            ),
+                            const SizedBox(width: 10),
+                            const Expanded(
+                              child: Text(
+                                'WhatsApp не подключён — перед отправкой отсканируйте QR-код.',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            FilledButton.tonal(
+                              onPressed: () async {
+                                await widget.onRequestConnectQr();
+                                final fresh = await widget.ref
+                                    .read(whatsappBroadcastServiceProvider)
+                                    .getSessionStatus();
+                                if (mounted) setState(() => _session = fresh);
+                              },
+                              child: const Text('Подключить'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+
+                    TextField(
+                      key: const Key('wa_campaign_title_input'),
+                      controller: _titleCtrl,
+                      decoration: InputDecoration(
+                        labelText: 'Название рассылки',
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Быстрые шаблоны
+                    Text(
+                      'Быстрые шаблоны',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: cs.onSurface.withAlpha(160),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final (name, body) in _templates)
+                          ActionChip(
+                            label: Text(name, style: const TextStyle(fontSize: 12)),
+                            onPressed: () {
+                              _msgCtrl.text = body;
+                              _loadPreview();
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+
+                    TextField(
+                      key: const Key('wa_campaign_message_input'),
+                      controller: _msgCtrl,
+                      maxLines: 6,
+                      minLines: 4,
+                      decoration: InputDecoration(
+                        labelText: 'Текст сообщения WhatsApp (*жирный*, _курсив_)',
+                        alignLabelWithHint: true,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+
+                    // Вставка переменных
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final (token, caption) in _variables)
+                          ActionChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(
+                              '$caption $token',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            onPressed: () => _insertVar(token),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Антибан-пауза
+                    Row(
+                      children: [
+                        const Icon(Icons.shield_outlined, size: 18, color: _kWaDarkGreen),
+                        const SizedBox(width: 6),
+                        const Text(
+                          'Пауза (антибан):',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                for (final (minS, maxS, lbl) in const [
+                                  (3, 7, '3–7 с'),
+                                  (5, 12, '5–12 с (рек.)'),
+                                  (10, 20, '10–20 с'),
+                                ])
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: ChoiceChip(
+                                      label: Text(lbl, style: const TextStyle(fontSize: 12)),
+                                      selected: _delayMin == minS && _delayMax == maxS,
+                                      onSelected: (_) => setState(() {
+                                        _delayMin = minS;
+                                        _delayMax = maxS;
+                                      }),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+
+                    // Живой предпросмотр
+                    Row(
+                      children: [
+                        const Text(
+                          'Предпросмотр сообщений',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const Spacer(),
+                        TextButton.icon(
+                          onPressed: _previewLoading ? null : _loadPreview,
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: const Text('Обновить'),
+                        ),
+                      ],
+                    ),
+                    if (_previewLoading)
+                      const Padding(
+                        padding: EdgeInsets.all(16),
+                        child: Center(child: CircularProgressIndicator()),
+                      )
+                    else if (_preview != null && _preview!.samples.isNotEmpty)
+                      ..._preview!.samples.map((s) {
+                        final isDark =
+                            Theme.of(context).brightness == Brightness.dark;
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? const Color(0xFF075E54).withAlpha(110)
+                                : const Color(0xFFDCF8C6),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: _kWaGreen.withAlpha(80),
+                              width: 0.7,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${s.fio ?? 'Абонент'} · ${s.phoneDisplay ?? s.phone}',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: isDark ? Colors.white70 : _kWaDarkGreen,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                s.renderedMessage,
+                                style: const TextStyle(fontSize: 13, height: 1.35),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+
+                    if (_error != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        _error!,
+                        style: TextStyle(
+                          color: AppTheme.red(context),
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    key: const Key('wa_launch_campaign_btn'),
+                    onPressed: (_sending || totalRecipients <= 0) ? null : _launch,
+                    icon: _sending
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.send_rounded),
+                    label: Text(
+                      _sending
+                          ? 'Запуск рассылки...'
+                          : 'Запустить рассылку ($totalRecipients адр.)',
+                    ),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _kWaDarkGreen,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================================
+//  Лист детального журнала доставок кампании
+// ============================================================================
+
+class _WhatsappCampaignDetailSheet extends StatefulWidget {
+  final WidgetRef ref;
+  final int campaignId;
+  final String initialTitle;
+
+  const _WhatsappCampaignDetailSheet({
+    required this.ref,
+    required this.campaignId,
+    required this.initialTitle,
+  });
+
+  @override
+  State<_WhatsappCampaignDetailSheet> createState() =>
+      _WhatsappCampaignDetailSheetState();
+}
+
+class _WhatsappCampaignDetailSheetState
+    extends State<_WhatsappCampaignDetailSheet> {
+  WhatsappCampaignDetail? _detail;
+  bool _loading = true;
+  String? _statusFilter;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    try {
+      final d = await widget.ref
+          .read(whatsappBroadcastServiceProvider)
+          .getCampaignDetail(
+            widget.campaignId,
+            statusFilter: _statusFilter,
+            limit: 300,
+          );
+      if (!mounted) return;
+      setState(() {
+        _detail = d;
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final detail = _detail;
+
+    return DraggableScrollableSheet(
+      initialChildSize: 0.78,
+      maxChildSize: 0.94,
+      minChildSize: 0.5,
+      expand: false,
+      builder: (ctx, scrollCtrl) => Container(
+        decoration: BoxDecoration(
+          color: Theme.of(context).scaffoldBackgroundColor,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 14, 12, 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        detail?.campaign.title ?? widget.initialTitle,
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: _load,
+                      icon: const Icon(Icons.refresh_rounded),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final (code, lbl) in const [
+                        (null, 'Все'),
+                        ('sent', 'Доставлено'),
+                        ('failed', 'Ошибки'),
+                        ('pending', 'В очереди'),
+                      ])
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            label: Text(lbl, style: const TextStyle(fontSize: 12)),
+                            selected: _statusFilter == code,
+                            onSelected: (_) {
+                              setState(() => _statusFilter = code);
+                              _load();
+                            },
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Expanded(
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : (detail == null || detail.recipients.isEmpty)
+                        ? const Center(child: Text('Записей нет'))
+                        : ListView.separated(
+                            controller: scrollCtrl,
+                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                            itemCount: detail.recipients.length,
+                            separatorBuilder: (_, _) => const SizedBox(height: 8),
+                            itemBuilder: (_, idx) {
+                              final r = detail.recipients[idx];
+                              final (lbl, clr) = switch (r.status) {
+                                'sent' => ('Отправлено', _kWaDarkGreen),
+                                'failed' => ('Ошибка', AppTheme.red(context)),
+                                'skipped' => ('Пропущено', Colors.grey),
+                                _ => ('В очереди', AppTheme.orange(context)),
+                              };
+                              return IosGlassCard(
+                                padding: const EdgeInsets.all(12),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            '${r.fio ?? 'Абонент'} · ${r.phoneDisplay ?? r.phone}',
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w700,
+                                              fontSize: 13.5,
+                                            ),
+                                          ),
+                                        ),
+                                        IosStatusPill(label: lbl, color: clr),
+                                      ],
+                                    ),
+                                    if (r.address != null &&
+                                        r.address!.isNotEmpty)
+                                      Text(
+                                        'Л/С ${r.accountNumber ?? '—'} · ${r.address}',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: cs.onSurface.withAlpha(155),
+                                        ),
+                                      ),
+                                    if (r.errorMessage != null &&
+                                        r.errorMessage!.isNotEmpty) ...[
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        r.errorMessage!,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: AppTheme.red(context),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
