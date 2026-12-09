@@ -13,6 +13,7 @@ import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
 import 'benefits_screen.dart';
 import 'cashier_detail/cashier_detail_screen.dart';
+import 'reports/payments_register_screen.dart';
 import 'reports/report_sections/aging_bucket_payments_sheet.dart';
 import 'reports/report_sections/debt_aging_section.dart';
 import 'reports/report_sections/executive_summary_section.dart';
@@ -563,6 +564,13 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
           Colors.deepPurple,
           [
             _ReportItem(
+              icon: Icons.payments_rounded,
+              color: AppTheme.green(context),
+              title: 'Реестр оплат',
+              subtitle: 'Кто оплатил, когда и за какой период · месяц / период · все дома, котельная или дом',
+              type: 'payments_register',
+            ),
+            _ReportItem(
               icon: Icons.receipt_long,
               color: Colors.deepPurple,
               title: 'Реестр квитанций',
@@ -638,6 +646,24 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
   // ═══════════════════════════════════════════════════════════════════
 
   Future<void> _loadReport(String type, {bool silent = false}) async {
+    if (type == 'payments_register') {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => PaymentsRegisterScreen(
+            initialPeriod: _selectedPeriod,
+            initialRangeMode: _rangeMode,
+            initialPeriodFrom: _selectedPeriodFrom,
+            initialPeriodTo: _selectedPeriodTo,
+            initialLocationId: _selectedLocationId,
+            initialLocationName: _selectedLocationId != null ? _selectedLocationName : null,
+            availablePeriods: _periods,
+          ),
+        ),
+      );
+      return;
+    }
+
     if (type != 'export_xlsx') {
       _lastReportType = type;
     }
