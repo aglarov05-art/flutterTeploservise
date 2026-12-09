@@ -78,6 +78,7 @@ void main() {
       if (opts.path.contains('/reports/payments-register')) {
         final bhId = opts.queryParameters['boiler_house_id'];
         final locId = opts.queryParameters['location_id'];
+        final pm = opts.queryParameters['payment_method']?.toString() ?? 'all';
         final rows = <Map<String, dynamic>>[
           {
             'id': 600079,
@@ -90,6 +91,8 @@ void main() {
             'boiler_house_name': 'Уч. 1 · Котельная Центральная',
             'channel': 'cashier',
             'channel_label': 'Касса',
+            'payment_method': 'cashier',
+            'payment_method_label': 'Касса',
             'date': '2026-12-09',
             'time': '19:34',
             'account_number': '236128В1020',
@@ -108,16 +111,52 @@ void main() {
             'cashier': 'Бадахов Бахтияр',
             'note': 'Сверка по чеку №91617463',
           },
+          {
+            'id': 600081,
+            'doc_id': 423060,
+            'doc_period': '2026-12-01',
+            'account_id': 36074,
+            'location_id': 101,
+            'location_name': 'ул. Ирчи Казака, д. 128В',
+            'boiler_house_id': 10,
+            'boiler_house_name': 'Уч. 1 · Котельная Центральная',
+            'channel': 'cashier',
+            'channel_label': 'Банк',
+            'payment_method': 'bank',
+            'payment_method_label': 'Банк',
+            'date': '2026-12-09',
+            'time': '20:10',
+            'account_number': '236128В1030',
+            'fio': 'Магомедов М.М.',
+            'address': 'ул. Ирчи Казака, д. 128В, кв. 103',
+            'amount': 4500.00,
+            'service': 'Техобслуживание',
+            'services': [
+              {'service': 'Техобслуживание', 'amount': 4500.00},
+            ],
+            'period_from': '2026-12-01',
+            'period_to': '2026-12-01',
+            'period_label': 'Декабрь 2026',
+            'period_is_doc_fallback': false,
+            'cashier': 'Бадахов Бахтияр',
+            'note': 'Сбербанк',
+          },
         ];
         final filtered = rows.where((r) {
           if (bhId != null && r['boiler_house_id'] != bhId) return false;
           if (locId != null && r['location_id'] != locId) return false;
+          if (pm != 'all' && r['payment_method'] != pm) return false;
           return true;
         }).toList();
         final sum = filtered.fold<double>(
             0, (a, r) => a + ((r['amount'] as num).toDouble()));
+        final cashRows =
+            filtered.where((r) => r['payment_method'] == 'cashier').toList();
+        final bankRows =
+            filtered.where((r) => r['payment_method'] == 'bank').toList();
         return {
-          'source': opts.queryParameters['source'] ?? 'all',
+          'source': 'all',
+          'payment_method': pm,
           'grouped': true,
           'rows': filtered,
           'total': sum,
@@ -132,12 +171,26 @@ void main() {
               'label': 'Касса',
               'amount': sum,
               'count': filtered.length,
-              'operations_count': filtered.length * 2,
+              'operations_count': filtered.length,
             },
             'xls_registry': {
               'label': 'Реестр XLS/банк',
               'amount': 0.0,
               'count': 0,
+            },
+          },
+          'by_payment_method': {
+            'cashier': {
+              'label': 'Касса',
+              'amount': cashRows.fold<double>(
+                  0, (a, r) => a + ((r['amount'] as num).toDouble())),
+              'count': cashRows.length,
+            },
+            'bank': {
+              'label': 'Банк',
+              'amount': bankRows.fold<double>(
+                  0, (a, r) => a + ((r['amount'] as num).toDouble())),
+              'count': bankRows.length,
             },
           },
         };
@@ -205,7 +258,16 @@ void main() {
     expect(scopedReq.queryParameters['boiler_house_id'], 10);
     expect(scopedReq.queryParameters['location_id'], 101);
 
-    // 4. Переключение в режим «Период (от — до)»
+    // 4. Фильтр способа оплаты «Банк»
+    await tester.tap(find.text('Банк').first);
+    await tester.pumpAndSettle();
+    final bankReq = adapter.requests
+        .lastWhere((r) => r.path.contains('/reports/payments-register'));
+    expect(bankReq.queryParameters['payment_method'], 'bank');
+    expect(find.text('Магомедов М.М.'), findsOneWidget);
+    expect(find.text('Юсупова Фатима Идрисовна'), findsNothing);
+
+    // 5. Переключение в режим «Период (от — до)»
     await tester.tap(find.text('Период (от — до)'));
     await tester.pumpAndSettle();
     expect(find.text('Сегодня'), findsOneWidget);

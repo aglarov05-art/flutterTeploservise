@@ -106,7 +106,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
   int? _selectedLocationId;
   String? _selectedLocationName;
 
-  String _source = 'all'; // all | cashier | xls
+  String _paymentMethod = 'all'; // all | cashier | bank
   String _sortBy = 'date'; // date | amount | fio | account_number
   String _sortOrder = 'desc'; // desc | asc
 
@@ -120,8 +120,8 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
   bool _hasMore = false;
   double _cashierAmount = 0.0;
   int _cashierCount = 0;
-  double _xlsAmount = 0.0;
-  int _xlsCount = 0;
+  double _bankAmount = 0.0;
+  int _bankCount = 0;
 
   bool _isLoading = true;
   bool _isLoadingMore = false;
@@ -248,7 +248,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
 
   Map<String, dynamic> _buildQueryParams({int skip = 0, int limit = _pageSize}) {
     final qp = <String, dynamic>{
-      'source': _source,
+      'payment_method': _paymentMethod,
       'group_by_tx': true,
       'sort_by': _sortBy,
       'sort_order': _sortOrder,
@@ -317,19 +317,24 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
+      final byPm = (data['by_payment_method'] as Map?)?.cast<String, dynamic>();
       final byCh = (data['by_channel'] as Map?)?.cast<String, dynamic>() ?? {};
-      final chCash = (byCh['cashier'] as Map?)?.cast<String, dynamic>() ?? {};
-      final chXls = (byCh['xls_registry'] as Map?)?.cast<String, dynamic>() ?? {};
+      final pmCash = (byPm?['cashier'] as Map?)?.cast<String, dynamic>() ??
+          (byCh['cashier'] as Map?)?.cast<String, dynamic>() ??
+          {};
+      final pmBank = (byPm?['bank'] as Map?)?.cast<String, dynamic>() ??
+          (byCh['xls_registry'] as Map?)?.cast<String, dynamic>() ??
+          {};
 
       setState(() {
         _rows = append ? [..._rows, ...incoming] : incoming;
         _total = (data['total'] as num?)?.toDouble() ?? 0.0;
         _count = (data['count'] as num?)?.toInt() ?? _rows.length;
         _hasMore = data['has_more'] == true;
-        _cashierAmount = (chCash['amount'] as num?)?.toDouble() ?? 0.0;
-        _cashierCount = (chCash['count'] as num?)?.toInt() ?? 0;
-        _xlsAmount = (chXls['amount'] as num?)?.toDouble() ?? 0.0;
-        _xlsCount = (chXls['count'] as num?)?.toInt() ?? 0;
+        _cashierAmount = (pmCash['amount'] as num?)?.toDouble() ?? 0.0;
+        _cashierCount = (pmCash['count'] as num?)?.toInt() ?? 0;
+        _bankAmount = (pmBank['amount'] as num?)?.toDouble() ?? 0.0;
+        _bankCount = (pmBank['count'] as num?)?.toInt() ?? 0;
         _isLoading = false;
         _isLoadingMore = false;
         _error = null;
@@ -1271,6 +1276,10 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
 
   void _openPaymentDetailSheet(Map<String, dynamic> row) {
     final isXls = row['channel'] == 'xls_registry';
+    final isBank = isXls || row['payment_method'] == 'bank';
+    final methodLabel = isXls
+        ? 'Банк (реестр XLS)'
+        : (isBank ? 'Банк' : 'Касса');
     final amount = (row['amount'] as num?)?.toDouble() ?? 0.0;
     final docId = (row['doc_id'] as num?)?.toInt();
     final services = ((row['services'] as List?) ?? const [])
@@ -1296,7 +1305,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
             ? AppTheme.effectiveDarkSurface
             : AppTheme.lightBackground;
         final channelColor =
-            isXls ? AppTheme.accent(ctx) : AppTheme.green(ctx);
+            isBank ? AppTheme.accent(ctx) : AppTheme.green(ctx);
 
         return Container(
           constraints: BoxConstraints(
@@ -1314,7 +1323,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
               IosSheetHeader(
                 title: 'Детали оплаты',
                 subtitle: whenFull,
-                icon: isXls
+                icon: isBank
                     ? Icons.account_balance_rounded
                     : Icons.point_of_sale_rounded,
                 iconColor: channelColor,
@@ -1334,8 +1343,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                       child: Column(
                         children: [
                           IosStatusPill(
-                            label: row['channel_label']?.toString() ??
-                                (isXls ? 'Реестр XLS/банк' : 'Касса'),
+                            label: methodLabel,
                             color: channelColor,
                             showDot: true,
                           ),
@@ -1444,6 +1452,14 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                             value: _fmtMonthTitle(
                                 DateTime.tryParse(docPeriod) ?? _selectedMonth),
                           ),
+                        IosDetailRow(
+                          icon: isBank
+                              ? Icons.account_balance_outlined
+                              : Icons.point_of_sale_outlined,
+                          iconColor: channelColor,
+                          label: 'Способ оплаты',
+                          value: methodLabel,
+                        ),
                         IosDetailRow(
                           icon: Icons.badge_outlined,
                           label: isXls ? 'Источник' : 'Кто принял',
@@ -1628,7 +1644,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                         'За ${_activeTimeSummary()} (${_activeScopeLabel()}) поступлений по выбранным фильтрам нет.',
                     action: (_selectedLocationId != null ||
                             _selectedBoilerHouseId != null ||
-                            _source != 'all' ||
+                            _paymentMethod != 'all' ||
                             _searchCtrl.text.trim().isNotEmpty)
                         ? OutlinedButton(
                             onPressed: () {
@@ -1637,7 +1653,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                                 _selectedLocationName = null;
                                 _selectedBoilerHouseId = null;
                                 _selectedBoilerHouseName = null;
-                                _source = 'all';
+                                _paymentMethod = 'all';
                                 _searchCtrl.clear();
                               });
                               _loadPayments();
@@ -1967,16 +1983,16 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
           ),
           const SizedBox(height: 10),
 
-          // Строка 4: Канал оплат (Все / Касса / XLS-банк)
+          // Строка 4: Способ оплаты (Все / Касса / Банк)
           IosSegmentedControl<String>(
             segments: const {
-              'all': 'Все каналы',
+              'all': 'Все способы',
               'cashier': 'Касса',
-              'xls': 'XLS / Банк',
+              'bank': 'Банк',
             },
-            selected: _source,
+            selected: _paymentMethod,
             onChanged: (val) {
-              setState(() => _source = val);
+              setState(() => _paymentMethod = val);
               _loadPayments();
             },
           ),
@@ -2202,7 +2218,8 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
               InkWell(
                 borderRadius: BorderRadius.circular(12),
                 onTap: () {
-                  setState(() => _source = _source == 'cashier' ? 'all' : 'cashier');
+                  setState(() => _paymentMethod =
+                      _paymentMethod == 'cashier' ? 'all' : 'cashier');
                   _loadPayments();
                 },
                 child: IosStatusPill(
@@ -2214,12 +2231,13 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
               InkWell(
                 borderRadius: BorderRadius.circular(12),
                 onTap: () {
-                  setState(() => _source = _source == 'xls' ? 'all' : 'xls');
+                  setState(() =>
+                      _paymentMethod = _paymentMethod == 'bank' ? 'all' : 'bank');
                   _loadPayments();
                 },
                 child: IosStatusPill(
                   icon: Icons.account_balance_rounded,
-                  label: 'XLS/банк: ${fmtRub(_xlsAmount)} ($_xlsCount)',
+                  label: 'Банк: ${fmtRub(_bankAmount)} ($_bankCount)',
                   color: blue,
                 ),
               ),
@@ -2322,8 +2340,10 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
   Widget _buildPaymentTile(BuildContext context, Map<String, dynamic> row) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final isXls = row['channel'] == 'xls_registry';
+    final isBank = isXls || row['payment_method'] == 'bank';
+    final methodBadge = isXls ? 'Банк · XLS' : (isBank ? 'Банк' : 'Касса');
     final channelColor =
-        isXls ? AppTheme.accent(context) : AppTheme.green(context);
+        isBank ? AppTheme.accent(context) : AppTheme.green(context);
     final amount = (row['amount'] as num?)?.toDouble() ?? 0.0;
     final fio = (row['fio'] ?? 'Плательщик не указан').toString();
     final accNum = (row['account_number'] ?? '—').toString();
@@ -2352,7 +2372,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             IosSquircleIcon(
-              icon: isXls
+              icon: isBank
                   ? Icons.account_balance_rounded
                   : Icons.point_of_sale_rounded,
               color: channelColor,
@@ -2454,7 +2474,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                           borderRadius: BorderRadius.circular(9),
                         ),
                         child: Text(
-                          isXls ? 'XLS/банк' : 'Касса',
+                          methodBadge,
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,

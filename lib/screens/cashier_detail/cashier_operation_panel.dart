@@ -68,6 +68,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   String _undoRedoTarget = 'undo'; // 'undo' | 'redo'
   bool _capToDebt = false;
   bool _recalcIsMinus = true;
+  String _paymentMethod = 'cashier'; // 'cashier' (Касса) | 'bank' (Банк)
   DateTime _paymentDate = DateTime.now();
 
   final TextEditingController _smartAmountCtrl = TextEditingController();
@@ -442,10 +443,12 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             }
           }
 
+          final methodLabel = _paymentMethod == 'bank' ? 'Банк' : 'Касса';
           final payload = <String, dynamic>{
             'total_amount': amt,
             'overpayment_mode': _capToDebt ? 'cap_to_debt' : 'advance',
             'payment_date': payDateIso,
+            'payment_method': _paymentMethod,
             if (latestPreview?.periodFrom != null) 'period_from': latestPreview!.periodFrom,
             if (latestPreview?.periodTo != null) 'period_to': latestPreview!.periodTo,
             if (note.isNotEmpty) 'note': note,
@@ -455,7 +458,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           final res = await _executeOrEnqueue(
             endpoint: '/payment-documents/$docId/pay-auto',
             opType: OutboxOperationType.cashierPayAuto,
-            title: 'Оплата · ${formatLegacyCompactRub(amt)} · л/с ${widget.details.accountNumber ?? docId}',
+            title: 'Оплата ($methodLabel) · ${formatLegacyCompactRub(amt)} · л/с ${widget.details.accountNumber ?? docId}',
             amount: amt,
             payload: payload,
             onlineCall: () => svc.payAuto(
@@ -466,8 +469,8 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           );
           receiptTxGroupId = res?['tx_group_id']?.toString();
           successMsg = res == null
-              ? 'Оплата ${formatRub(amt)} сохранена в офлайн-очередь'
-              : 'Оплата ${formatRub(amt)} принята';
+              ? 'Оплата ${formatRub(amt)} ($methodLabel) сохранена в офлайн-очередь'
+              : 'Оплата ${formatRub(amt)} ($methodLabel) принята';
           _smartAmountCtrl.clear();
         } else if (_paySubMode == CashierPaySubMode.byService) {
           final amt = parseMoneyInput(_serviceAmountCtrl.text);
@@ -479,10 +482,12 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             });
             return;
           }
+          final methodLabel = _paymentMethod == 'bank' ? 'Банк' : 'Касса';
           final svcLabel = _currentServiceRow?.label ?? _selectedService;
           final payload = <String, dynamic>{
             'paid_$_selectedService': amt,
             'payment_date': payDateIso,
+            'payment_method': _paymentMethod,
             if (_preview?.periodFrom != null) 'period_from': _preview!.periodFrom,
             if (_preview?.periodTo != null) 'period_to': _preview!.periodTo,
             if (note.isNotEmpty) 'note': note,
@@ -492,7 +497,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           final res = await _executeOrEnqueue(
             endpoint: '/payment-documents/$docId/pay',
             opType: OutboxOperationType.cashierPayment,
-            title: 'Оплата ($svcLabel) · ${formatLegacyCompactRub(amt)} · л/с ${widget.details.accountNumber ?? docId}',
+            title: 'Оплата ($svcLabel · $methodLabel) · ${formatLegacyCompactRub(amt)} · л/с ${widget.details.accountNumber ?? docId}',
             amount: amt,
             payload: payload,
             onlineCall: () => svc.pay(
@@ -503,12 +508,14 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           );
           receiptTxGroupId = res?['tx_group_id']?.toString();
           successMsg = res == null
-              ? 'Оплата ${formatRub(amt)} сохранена в офлайн-очередь'
-              : 'Оплата по услуге «$svcLabel» принята';
+              ? 'Оплата ${formatRub(amt)} ($methodLabel) сохранена в офлайн-очередь'
+              : 'Оплата по услуге «$svcLabel» ($methodLabel) принята';
           _serviceAmountCtrl.clear();
         } else {
+          final methodLabel = _paymentMethod == 'bank' ? 'Банк' : 'Касса';
           final payload = <String, dynamic>{
             'payment_date': payDateIso,
+            'payment_method': _paymentMethod,
             if (_preview?.periodFrom != null) 'period_from': _preview!.periodFrom,
             if (_preview?.periodTo != null) 'period_to': _preview!.periodTo,
             if (note.isNotEmpty) 'note': note,
@@ -540,7 +547,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           final res = await _executeOrEnqueue(
             endpoint: '/payment-documents/$docId/pay',
             opType: OutboxOperationType.cashierPayment,
-            title: 'Оплата (вручную) · ${formatLegacyCompactRub(total)} · л/с ${widget.details.accountNumber ?? docId}',
+            title: 'Оплата (вручную · $methodLabel) · ${formatLegacyCompactRub(total)} · л/с ${widget.details.accountNumber ?? docId}',
             amount: total,
             payload: payload,
             onlineCall: () => svc.pay(
@@ -551,8 +558,8 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           );
           receiptTxGroupId = res?['tx_group_id']?.toString();
           successMsg = res == null
-              ? 'Оплата ${formatRub(total)} сохранена в офлайн-очередь'
-              : 'Оплата ${formatRub(total)} принята';
+              ? 'Оплата ${formatRub(total)} ($methodLabel) сохранена в офлайн-очередь'
+              : 'Оплата ${formatRub(total)} ($methodLabel) принята';
           for (final c in _manualCtrls.values) {
             c.clear();
           }
@@ -1040,6 +1047,35 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                   });
                   _schedulePreview(immediate: true);
                 },
+        ),
+        const SizedBox(height: 10),
+        // Способ оплаты: Касса / Банк (iOS 26 Segmented Control)
+        Row(
+          key: const Key('cashier_payment_method_selector'),
+          children: [
+            Text(
+              'Способ оплаты:',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: Theme.of(context).colorScheme.onSurface.withAlpha(165),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: IgnorePointer(
+                ignoring: _busy,
+                child: IosSegmentedControl<String>(
+                  segments: const {
+                    'cashier': 'Касса',
+                    'bank': 'Банк',
+                  },
+                  selected: _paymentMethod,
+                  onChanged: (v) => setState(() => _paymentMethod = v),
+                ),
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 10),
         if (_paySubMode == CashierPaySubMode.smart) ...[
