@@ -14,6 +14,46 @@ int _toInt(dynamic v, [int fallback = 0]) {
   return int.tryParse(v.toString()) ?? fallback;
 }
 
+class WhatsappProxyConfig {
+  final bool configured;
+  final String? scheme; // http | socks5
+  final String? host;
+  final int? port;
+  final String? username;
+  final bool hasPassword;
+  final String? maskedUrl;
+  final String? summary;
+  final String source; // org | env | none
+  final String? updatedAt;
+
+  const WhatsappProxyConfig({
+    this.configured = false,
+    this.scheme,
+    this.host,
+    this.port,
+    this.username,
+    this.hasPassword = false,
+    this.maskedUrl,
+    this.summary,
+    this.source = 'none',
+    this.updatedAt,
+  });
+
+  factory WhatsappProxyConfig.fromJson(Map<String, dynamic> j) =>
+      WhatsappProxyConfig(
+        configured: j['configured'] == true,
+        scheme: j['scheme']?.toString(),
+        host: j['host']?.toString(),
+        port: j['port'] != null ? _toInt(j['port']) : null,
+        username: j['username']?.toString(),
+        hasPassword: j['has_password'] == true,
+        maskedUrl: j['masked_url']?.toString(),
+        summary: j['summary']?.toString(),
+        source: (j['source'] ?? 'none').toString(),
+        updatedAt: j['updated_at']?.toString(),
+      );
+}
+
 class WhatsappSessionStatus {
   final String orgId;
   final String status; // ready | qr | initializing | authenticated | disconnected | auth_failure | gateway_offline
@@ -23,6 +63,7 @@ class WhatsappSessionStatus {
   final String? lastError;
   final bool hasSavedSession;
   final String? updatedAt;
+  final WhatsappProxyConfig? proxy;
 
   const WhatsappSessionStatus({
     required this.orgId,
@@ -33,6 +74,7 @@ class WhatsappSessionStatus {
     this.lastError,
     this.hasSavedSession = false,
     this.updatedAt,
+    this.proxy,
   });
 
   bool get isReady => status == 'ready';
@@ -50,6 +92,11 @@ class WhatsappSessionStatus {
         lastError: j['last_error']?.toString(),
         hasSavedSession: j['has_saved_session'] == true,
         updatedAt: j['updated_at']?.toString(),
+        proxy: j['proxy'] is Map
+            ? WhatsappProxyConfig.fromJson(
+                Map<String, dynamic>.from(j['proxy'] as Map),
+              )
+            : null,
       );
 }
 

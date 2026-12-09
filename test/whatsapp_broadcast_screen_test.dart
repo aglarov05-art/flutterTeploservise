@@ -65,6 +65,7 @@ void main() {
       String sessionStatus = 'disconnected';
       Map<String, dynamic>? lastCreatedCampaignPayload;
       bool syncResidentPhonesCalled = false;
+      String? savedProxyStr;
 
       final allAccounts = [
         {
@@ -134,6 +135,34 @@ void main() {
           return [
             {'id': 101, 'name': 'ул. Ирчи Казака, д. 21', 'boiler_house_id': 10},
           ];
+        }
+        if (opts.path.endsWith('/whatsapp/proxy') && opts.method == 'GET') {
+          return {
+            'configured': savedProxyStr != null,
+            'scheme': 'http',
+            'summary': savedProxyStr != null ? '170.246.55.161:9084' : null,
+            'masked_url': savedProxyStr != null
+                ? 'http://qk3K3Q:***@170.246.55.161:9084'
+                : null,
+            'source': savedProxyStr != null ? 'org' : 'none',
+          };
+        }
+        if (opts.path.endsWith('/whatsapp/proxy/test') &&
+            opts.method == 'POST') {
+          return {'ok': true, 'scheme': 'http', 'latency_ms': 240};
+        }
+        if (opts.path.endsWith('/whatsapp/proxy') && opts.method == 'PUT') {
+          savedProxyStr = (opts.data as Map)['proxy']?.toString();
+          return {
+            'ok': true,
+            'proxy': {
+              'configured': true,
+              'scheme': 'http',
+              'summary': '170.246.55.161:9084',
+              'masked_url': 'http://qk3K3Q:***@170.246.55.161:9084',
+              'source': 'org',
+            },
+          };
         }
         if (opts.path.contains('/whatsapp/sync-resident-phones') &&
             opts.method == 'POST') {
@@ -335,6 +364,21 @@ void main() {
       await tester.tap(find.byKey(const Key('wa_sync_residents_btn')));
       await tester.pumpAndSettle();
       expect(syncResidentPhonesCalled, isTrue);
+
+      // 8. Настройка прокси прямо из приложения (формат ip:port:login:pass)
+      await tester.tap(find.byKey(const Key('wa_proxy_settings_btn')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('wa_proxy_input')),
+        '170.246.55.161:9084:qk3K3Q:p0SwN9',
+      );
+      await tester.tap(find.byKey(const Key('wa_proxy_test_btn')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('240 мс'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('wa_proxy_save_btn')));
+      await tester.pumpAndSettle();
+      expect(savedProxyStr, '170.246.55.161:9084:qk3K3Q:p0SwN9');
     },
   );
 }

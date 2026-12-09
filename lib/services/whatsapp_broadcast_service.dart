@@ -33,6 +33,45 @@ class WhatsappBroadcastService {
     );
   }
 
+  Future<WhatsappProxyConfig> getProxyConfig() async {
+    final resp = await _dio.get('/whatsapp/proxy');
+    return WhatsappProxyConfig.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<Map<String, dynamic>> testProxy({
+    String? proxy,
+    String scheme = 'auto',
+  }) async {
+    final resp = await _dio.post(
+      '/whatsapp/proxy/test',
+      data: {
+        if (proxy != null && proxy.trim().isNotEmpty) 'proxy': proxy.trim(),
+        'scheme': scheme,
+      },
+    );
+    return (resp.data as Map).cast<String, dynamic>();
+  }
+
+  Future<Map<String, dynamic>> updateProxyConfig({
+    required String proxy,
+    String scheme = 'auto',
+    bool testBeforeSave = true,
+    bool restartSession = true,
+  }) async {
+    final resp = await _dio.put(
+      '/whatsapp/proxy',
+      data: {
+        'proxy': proxy.trim(),
+        'scheme': scheme,
+        'test_before_save': testBeforeSave,
+        'restart_session': restartSession,
+      },
+    );
+    return (resp.data as Map).cast<String, dynamic>();
+  }
+
   Future<WhatsappRecipientsPage> fetchRecipients({
     bool onlyWithPhone = true,
     bool onlyDebtors = false,

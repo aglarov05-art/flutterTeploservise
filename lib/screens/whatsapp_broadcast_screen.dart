@@ -339,11 +339,30 @@ class _WhatsappBroadcastScreenState
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => _WhatsappQrSheet(ref: ref),
+      builder: (_) => _WhatsappQrSheet(
+        ref: ref,
+        onOpenProxySettings: _openProxySettingsSheet,
+      ),
     );
     await _loadSessionStatus(silent: true);
     if (connected == true && mounted) {
       _toast('WhatsApp успешно подключён!', _kWaDarkGreen);
+    }
+  }
+
+  Future<void> _openProxySettingsSheet() async {
+    final changed = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _WhatsappProxySheet(
+        ref: ref,
+        initialProxy: _session?.proxy,
+      ),
+    );
+    if (changed == true && mounted) {
+      await _loadSessionStatus(silent: true);
+      _toast('Настройки прокси WhatsApp обновлены', _kWaDarkGreen);
     }
   }
 
@@ -646,6 +665,18 @@ class _WhatsappBroadcastScreenState
         actions: [
           if (canCreate) ...[
             IosCircleIconButton(
+              key: const Key('wa_proxy_settings_btn'),
+              icon: Icons.vpn_lock_rounded,
+              iconColor: _session?.proxy?.configured == true
+                  ? _kWaDarkGreen
+                  : AppTheme.orange(context),
+              tooltip: _session?.proxy?.configured == true
+                  ? 'Прокси WhatsApp: ${_session!.proxy!.summary}'
+                  : 'Настроить прокси WhatsApp',
+              onPressed: _openProxySettingsSheet,
+            ),
+            const SizedBox(width: 6),
+            IosCircleIconButton(
               key: const Key('wa_sync_residents_btn'),
               icon: _syncingResidentPhones
                   ? Icons.hourglass_top_rounded
@@ -796,6 +827,41 @@ class _WhatsappBroadcastScreenState
                     color: cs.onSurface.withAlpha(170),
                   ),
                 ),
+                if (st?.proxy != null) ...[
+                  const SizedBox(height: 4),
+                  InkWell(
+                    onTap: canCreate ? _openProxySettingsSheet : null,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.vpn_lock_rounded,
+                          size: 12.5,
+                          color: st!.proxy!.configured
+                              ? _kWaDarkGreen
+                              : AppTheme.orange(context),
+                        ),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            st.proxy!.configured
+                                ? 'Прокси: ${st.proxy!.summary} (${(st.proxy!.scheme ?? 'http').toUpperCase()}) · Изменить'
+                                : 'Прокси не задан · Настроить',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: st.proxy!.configured
+                                  ? _kWaDarkGreen
+                                  : AppTheme.orange(context),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1833,7 +1899,8 @@ class _WhatsappBroadcastScreenState
 
 class _WhatsappQrSheet extends StatefulWidget {
   final WidgetRef ref;
-  const _WhatsappQrSheet({required this.ref});
+  final Future<void> Function()? onOpenProxySettings;
+  const _WhatsappQrSheet({required this.ref, this.onOpenProxySettings});
 
   @override
   State<_WhatsappQrSheet> createState() => _WhatsappQrSheetState();
@@ -1986,14 +2053,33 @@ class _WhatsappQrSheetState extends State<_WhatsappQrSheet> {
                   style: TextStyle(color: AppTheme.red(context), fontSize: 13.5),
                 ),
                 const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: () {
-                    setState(() => _starting = true);
-                    _pollTimer?.cancel();
-                    _startAndPoll();
-                  },
-                  icon: const Icon(Icons.refresh_rounded),
-                  label: const Text('Повторить'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    if (widget.onOpenProxySettings != null)
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          await widget.onOpenProxySettings!();
+                          if (!mounted) return;
+                          setState(() => _starting = true);
+                          _pollTimer?.cancel();
+                          _startAndPoll();
+                        },
+                        icon: const Icon(Icons.vpn_lock_rounded, size: 17),
+                        label: const Text('Настроить прокси'),
+                      ),
+                    FilledButton.icon(
+                      onPressed: () {
+                        setState(() => _starting = true);
+                        _pollTimer?.cancel();
+                        _startAndPoll();
+                      },
+                      icon: const Icon(Icons.refresh_rounded),
+                      label: const Text('Повторить'),
+                    ),
+                  ],
                 ),
               ] else ...[
                 const SizedBox(
@@ -2741,6 +2827,403 @@ class _WhatsappCampaignDetailSheetState
                           ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+
+// ============================================================================
+//  Модальный лист настройки прокси для WhatsApp (смена на лету при истечении)
+// ============================================================================
+
+class _WhatsappProxySheet extends StatefulWidget {
+  final WidgetRef ref;
+  final WhatsappProxyConfig? initialProxy;
+
+  const _WhatsappProxySheet({
+    required this.ref,
+    this.initialProxy,
+  });
+
+  @override
+  State<_WhatsappProxySheet> createState() => _WhatsappProxySheetState();
+}
+
+class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
+  final TextEditingController _proxyCtrl = TextEditingController();
+  WhatsappProxyConfig? _current;
+  String _scheme = 'auto'; // auto | http | socks5
+  bool _loading = false;
+  bool _testing = false;
+  bool _saving = false;
+  String? _testSuccess;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _current = widget.initialProxy;
+    _refreshCurrent();
+  }
+
+  @override
+  void dispose() {
+    _proxyCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refreshCurrent() async {
+    setState(() => _loading = true);
+    try {
+      final cfg =
+          await widget.ref.read(whatsappBroadcastServiceProvider).getProxyConfig();
+      if (!mounted) return;
+      setState(() {
+        _current = cfg;
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _testProxy() async {
+    final input = _proxyCtrl.text.trim();
+    if (input.isEmpty && _current?.configured != true) {
+      setState(() => _error = 'Вставьте строку прокси для проверки');
+      return;
+    }
+    setState(() {
+      _testing = true;
+      _error = null;
+      _testSuccess = null;
+    });
+    try {
+      final res =
+          await widget.ref.read(whatsappBroadcastServiceProvider).testProxy(
+                proxy: input.isNotEmpty ? input : null,
+                scheme: _scheme,
+              );
+      if (!mounted) return;
+      final latency = res['latency_ms'];
+      final proto = (res['scheme'] ?? _scheme).toString().toUpperCase();
+      setState(() {
+        _testing = false;
+        _testSuccess =
+            'Подключение к WhatsApp успешно ($proto${latency != null ? ' · $latency мс' : ''})';
+      });
+    } on DioException catch (e) {
+      final detail = e.response?.data is Map
+          ? (e.response!.data as Map)['detail']?.toString()
+          : null;
+      if (!mounted) return;
+      setState(() {
+        _testing = false;
+        _error = detail ?? 'Проверка не прошла: ${e.message}';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _testing = false;
+        _error = 'Ошибка проверки: $e';
+      });
+    }
+  }
+
+  Future<void> _save({bool clear = false}) async {
+    final input = clear ? '' : _proxyCtrl.text.trim();
+    if (!clear && input.isEmpty) {
+      setState(() => _error = 'Вставьте новый прокси (например 170.246.55.161:9084:login:pass)');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+      _testSuccess = null;
+    });
+    try {
+      await widget.ref.read(whatsappBroadcastServiceProvider).updateProxyConfig(
+            proxy: input,
+            scheme: _scheme,
+            testBeforeSave: !clear,
+            restartSession: true,
+          );
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } on DioException catch (e) {
+      final detail = e.response?.data is Map
+          ? (e.response!.data as Map)['detail']?.toString()
+          : null;
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = detail ?? 'Не удалось сохранить прокси: ${e.message}';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = 'Ошибка сохранения: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: Container(
+        decoration: BoxDecoration(
+          color: Theme.of(context).scaffoldBackgroundColor,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: cs.onSurface.withAlpha(55),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    const IosSquircleIcon(
+                      icon: Icons.vpn_lock_rounded,
+                      color: _kWaDarkGreen,
+                      size: 40,
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Прокси для WhatsApp',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            'Генерация QR и отправка сообщений идут через прокси',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+
+                // Текущий статус прокси
+                IosGlassCard(
+                  tintColor: _current?.configured == true
+                      ? _kWaGreen
+                      : AppTheme.orange(context),
+                  padding: const EdgeInsets.all(12),
+                  child: _loading
+                      ? const Row(
+                          children: [
+                            SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                            SizedBox(width: 10),
+                            Text('Загружаем настройки прокси...'),
+                          ],
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _current?.configured == true
+                                  ? 'Активный прокси: ${_current!.maskedUrl ?? _current!.summary}'
+                                  : 'Прокси не настроен',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _current?.configured == true
+                                  ? 'Когда срок истечёт — просто вставьте новый прокси ниже и нажмите «Сохранить».'
+                                  : 'Укажите зарубежный HTTP(S) или SOCKS5 IPv4 прокси (MTproto для Telegram не подходит).',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: cs.onSurface.withAlpha(165),
+                              ),
+                            ),
+                          ],
+                        ),
+                ),
+                const SizedBox(height: 14),
+
+                TextField(
+                  key: const Key('wa_proxy_input'),
+                  controller: _proxyCtrl,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: InputDecoration(
+                    labelText: 'Новый прокси (вставьте строку целиком)',
+                    hintText: '170.246.55.161:9084:login:password',
+                    helperText:
+                        'Форматы: ip:port:login:pass · socks5://login:pass@ip:port · http://login:pass@ip:port · ip:port',
+                    helperMaxLines: 2,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                IosSegmentedControl<String>(
+                  segments: const {
+                    'auto': 'Авто',
+                    'http': 'HTTP(S)',
+                    'socks5': 'SOCKS5',
+                  },
+                  selected: _scheme,
+                  onChanged: (v) => setState(() => _scheme = v),
+                ),
+
+                if (_testSuccess != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: _kWaGreen.withAlpha(28),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: _kWaGreen.withAlpha(90)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.check_circle_rounded,
+                          color: _kWaDarkGreen,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _testSuccess!,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: _kWaDarkGreen,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                if (_error != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    _error!,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: AppTheme.red(context),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+
+                Row(
+                  children: [
+                    OutlinedButton.icon(
+                      key: const Key('wa_proxy_test_btn'),
+                      onPressed: (_testing || _saving) ? null : _testProxy,
+                      icon: _testing
+                          ? const SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.network_check_rounded, size: 18),
+                      label: const Text('Проверить'),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.icon(
+                        key: const Key('wa_proxy_save_btn'),
+                        onPressed: (_testing || _saving) ? null : () => _save(),
+                        icon: _saving
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.save_rounded, size: 18),
+                        label: Text(
+                          _saving ? 'Проверка и сохранение...' : 'Сохранить и применить',
+                        ),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: _kWaDarkGreen,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+
+                if (_current?.configured == true && _current?.source == 'org') ...[
+                  const SizedBox(height: 8),
+                  Center(
+                    child: TextButton(
+                      onPressed: (_testing || _saving)
+                          ? null
+                          : () => _save(clear: true),
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppTheme.red(context),
+                      ),
+                      child: const Text('Отключить прокси организации'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
       ),
