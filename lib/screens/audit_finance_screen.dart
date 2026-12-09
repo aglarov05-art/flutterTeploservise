@@ -28,8 +28,8 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
   static const String _allFinanceEntityTypes =
       'account,payment_document,cashier_operation,tariff,benefit,subsidy,'
       'extra_service,extra_service_subscriber,gis_pd_penalty,gis_pd_debt,'
-      'gis_pd_energy,gis_pd_requisite,debt_notice,meter_reading,legal_case,'
-      'receipt_reconcile';
+      'gis_pd_energy,gis_pd_requisite,debt_notice,meter_reading,meter,'
+      'meter_value,legal_case,receipt_reconcile';
 
   int? _selectedUserId;
   String? _selectedCategory; // null = все финансовые сущности
@@ -62,7 +62,8 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
       'ГИС (пени и долги)',
       'gis_pd_penalty,gis_pd_debt,gis_pd_energy,gis_pd_requisite',
     ),
-    _FilterOption('Уведомления и счётчики', 'debt_notice,meter_reading'),
+    _FilterOption('Приборы учёта и показания', 'meter,meter_value,meter_reading'),
+    _FilterOption('Уведомления о долге', 'debt_notice'),
     _FilterOption('Судебная работа', 'legal_case'),
     _FilterOption('Сверка по чекам', 'receipt_reconcile'),
   ];
@@ -99,6 +100,12 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
     _FilterOption('Применение сверки по чеку', 'reconcile_apply'),
     _FilterOption('Откат сверки по чеку', 'reconcile_undo'),
     _FilterOption('Сдвиг расчётного периода', 'org_period_shift'),
+    _FilterOption('Поверка ПУ', 'verify'),
+    _FilterOption('Замена ПУ', 'replace'),
+    _FilterOption('Архивация ПУ', 'archive'),
+    _FilterOption('Восстановление ПУ', 'restore'),
+    _FilterOption('Отмена показания', 'cancel'),
+    _FilterOption('Ведомость показаний', 'batch_upsert'),
   ];
 
   @override
@@ -132,6 +139,8 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
         'gis_pd_requisite',
         'debt_notice',
         'meter_reading',
+        'meter',
+        'meter_value',
         'legal_case',
         'receipt_reconcile',
         'account',
@@ -525,7 +534,8 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
       'gis_pd_penalty' || 'gis_pd_debt' || 'gis_pd_energy' || 'gis_pd_requisite' =>
         ('ГИС ПД', Colors.deepOrange),
       'debt_notice' => ('Уведомление о долге', AppTheme.red(context)),
-      'meter_reading' => ('Счётчик', Colors.cyan),
+      'meter' => ('Прибор учёта', Colors.cyan),
+      'meter_value' || 'meter_reading' => ('Показания ПУ', Colors.teal),
       'legal_case' => ('Судебная работа', AppTheme.red(context)),
       'receipt_reconcile' => ('Сверка по чекам', AppTheme.accent(context)),
       _ => (entityType, Colors.blueGrey),
@@ -980,6 +990,16 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
       'pretrial_delivered_date': 'Дата вручения досудебного',
       'court_filed_date': 'Дата подачи в суд',
       'court_decision_date': 'Дата решения суда',
+      'serial_number': 'Заводской номер ПУ',
+      'gis_meter_number': 'Номер ПУ в ГИС ЖКХ',
+      'value_t1': 'Показание Т1',
+      'value_t2': 'Показание Т2',
+      'value_t3': 'Показание Т3',
+      'delta_t1': 'Расход Т1',
+      'delta_t2': 'Расход Т2',
+      'delta_t3': 'Расход Т3',
+      'replaced_by_meter_id': 'Заменён на ПУ #',
+      'replaces_meter_id': 'Заменяет ПУ #',
     };
     return names[field] ?? field;
   }

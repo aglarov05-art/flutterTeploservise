@@ -1,0 +1,320 @@
+/// Диалог настроек модуля приборов учёта (`GET/PUT /api/v1/meters/settings`).
+library;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../models/meter_models.dart';
+import '../../providers/meter_providers.dart';
+import '../../services/meter_service.dart';
+import '../../utils/app_theme.dart';
+import '../../utils/meter_number.dart';
+
+Future<MeterSettingsModel?> showMeterSettingsDialog(BuildContext context) {
+  return showDialog<MeterSettingsModel>(
+    context: context,
+    builder: (_) => const _MeterSettingsDialog(),
+  );
+}
+
+class _MeterSettingsDialog extends ConsumerStatefulWidget {
+  const _MeterSettingsDialog();
+
+  @override
+  ConsumerState<_MeterSettingsDialog> createState() =>
+      _MeterSettingsDialogState();
+}
+
+class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog> {
+  final _warnDaysCtrl = TextEditingController(text: '60');
+  final _spikeMultCtrl = TextEditingController(text: '3');
+  final _historyMonthsCtrl = TextEditingController(text: '6');
+  final _winStartCtrl = TextEditingController(text: '15');
+  final _winEndCtrl = TextEditingController(text: '25');
+  final Map<String, TextEditingController> _absLimitCtrls = {
+    'cold_water': TextEditingController(text: '100'),
+    'hot_water': TextEditingController(text: '100'),
+    'electricity': TextEditingController(text: '2000'),
+    'gas': TextEditingController(text: '500'),
+    'heat': TextEditingController(text: '10'),
+    'wastewater': TextEditingController(text: '100'),
+  };
+
+  bool _residentEnabled = true;
+  bool _blockExpired = false;
+  bool _loading = true;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _warnDaysCtrl.dispose();
+    _spikeMultCtrl.dispose();
+    _historyMonthsCtrl.dispose();
+    _winStartCtrl.dispose();
+    _winEndCtrl.dispose();
+    for (final c in _absLimitCtrls.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final s = await ref.read(meterServiceProvider).getSettings();
+      if (!mounted) return;
+      _warnDaysCtrl.text = s.verificationWarnDays.toString();
+      _spikeMultCtrl.text = s.spikeMultiplier;
+      _historyMonthsCtrl.text = s.spikeHistoryMonths.toString();
+      _winStartCtrl.text = s.residentWindowStartDay.toString();
+      _winEndCtrl.text = s.residentWindowEndDay.toString();
+      for (final entry in _absLimitCtrls.entries) {
+        final raw = s.absLimits[entry.key];
+        if (raw != null && raw.trim().isNotEmpty) {
+          entry.value.text = raw;
+        }
+      }
+      setState(() {
+        _residentEnabled = s.residentSubmissionEnabled;
+        _blockExpired = s.blockResidentOnExpiredVerification;
+        _loading = false;
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = extractMeterError(e).message;
+        });
+      }
+    }
+  }
+
+  Future<void> _save() async {
+    final warnDays = int.tryParse(_warnDaysCtrl.text.trim());
+    final spike = MeterNumber.tryParse(_spikeMultCtrl.text, maxFrac: 2);
+    final hist = int.tryParse(_historyMonthsCtrl.text.trim());
+    final startDay = int.tryParse(_winStartCtrl.text.trim());
+    final endDay = int.tryParse(_winEndCtrl.text.trim());
+
+    if (warnDays == null || warnDays < 1 || warnDays > 365) {
+      setState(() => _error = 'Порог поверки: от 1 до 365 дней');
+      return;
+    }
+    if (spike == null || !spike.isPositive) {
+      setState(() => _error = 'Множитель скачка должен быть > 0');
+      return;
+    }
+    if (hist == null || hist < 1 || hist > 24) {
+      setState(() => _error = 'Глубина истории: от 1 до 24 мес.');
+      return;
+    }
+    if (startDay == null ||
+        endDay == null ||
+        startDay < 1 ||
+        startDay > 31 ||
+        endDay < 1 ||
+        endDay > 31) {
+      setState(() => _error = 'Окно передачи жильцом: числа от 1 до 31');
+      return;
+    }
+
+    final absLimitsPayload = <String, String>{};
+    for (final entry in _absLimitCtrls.entries) {
+      final parsed = MeterNumber.tryParse(entry.value.text);
+      if (parsed == null || !parsed.isPositive) {
+        setState(
+          () => _error =
+              'Предельный расход (${MeterUiHelper.resourceShortLabel(entry.key)}) должен быть > 0',
+        );
+        return;
+      }
+      absLimitsPayload[entry.key] = parsed.toApiString();
+    }
+
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+
+    try {
+      final updated = await ref.read(meterServiceProvider).updateSettings({
+        'verification_warn_days': warnDays,
+        'spike_multiplier': spike.toApiString(),
+        'spike_history_months': hist,
+        'abs_limits': absLimitsPayload,
+        'resident_window_start_day': startDay,
+        'resident_window_end_day': endDay,
+        'resident_submission_enabled': _residentEnabled,
+        'block_resident_on_expired_verification': _blockExpired,
+      });
+      if (mounted) Navigator.of(context).pop(updated);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = extractMeterError(e).message;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final red = AppTheme.red(context);
+    return AlertDialog(
+      title: const Text('Настройки приборов учёта'),
+      content: SizedBox(
+        width: 400,
+        child: _loading
+            ? const Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            : SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      controller: _warnDaysCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Предупреждать о поверке за (дней)',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _spikeMultCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: 'Порог скачка (×)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: _historyMonthsCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'История (мес.)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Кабинет жильца (/jkh)',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                    SwitchListTile(
+                      value: _residentEnabled,
+                      onChanged: (v) => setState(() => _residentEnabled = v),
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Разрешить передачу показаний жильцам'),
+                    ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _winStartCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'С числа месяца',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: _winEndCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'По число месяца',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    SwitchListTile(
+                      value: _blockExpired,
+                      onChanged: (v) => setState(() => _blockExpired = v),
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Блокировать при просроченной поверке'),
+                    ),
+                    const SizedBox(height: 6),
+                    ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      childrenPadding: const EdgeInsets.only(top: 6, bottom: 4),
+                      title: const Text(
+                        'Пороги абсолютного расхода (ИПУ)',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      children: [
+                        for (final code in MeterUiHelper.resourceCodes)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: TextField(
+                              controller: _absLimitCtrls[code],
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                decimal: true,
+                              ),
+                              decoration: InputDecoration(
+                                labelText:
+                                    '${MeterUiHelper.resourceLabel(code)} (${MeterUiHelper.defaultUnitLabel(code)})',
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (_error != null) ...[
+                      const SizedBox(height: 8),
+                      Text(_error!, style: TextStyle(color: red, fontSize: 12.5)),
+                    ],
+                  ],
+                ),
+              ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(),
+          child: const Text('Отмена'),
+        ),
+        FilledButton(
+          onPressed: (_loading || _saving) ? null : _save,
+          child: Text(_saving ? 'Сохранение…' : 'Сохранить'),
+        ),
+      ],
+    );
+  }
+}

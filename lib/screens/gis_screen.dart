@@ -21,10 +21,12 @@ import '../utils/upload_file.dart';
 import '../widgets/gis_appeals_actions.dart';
 import '../widgets/gis_kvit_checklist_card.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/meters/meter_gis_exchange_sheet.dart';
 import '../widgets/month_year_picker_dialog.dart';
 import 'gis_transfer_screen.dart';
 import 'gis_executors_screen.dart';
 import 'import_center/import_center_screen.dart';
+import 'meters/meters_screen.dart';
 
 /// Допустимые расширения для загрузки шаблонов и выгрузок ГИС ЖКХ
 /// (включая `.zip`-архивы напрямую с портала без предварительной распаковки).
@@ -49,6 +51,8 @@ final gisTemplatesProvider = FutureProvider<List<GisTemplateInfo>>((ref) async {
           'gis_parameter',
           'gis_account_basis',
           'gis_executor',
+          'meter',
+          'meter_value',
         },
         window: const Duration(milliseconds: 300),
       )
@@ -126,6 +130,11 @@ enum _GisSectionTab {
     label: '5. Работы по домам',
     shortLabel: 'Работы и акты',
     icon: Icons.handyman_rounded,
+  ),
+  meters(
+    label: '6. Приборы учёта (ПУ)',
+    shortLabel: 'Приборы учёта',
+    icon: Icons.speed_rounded,
   );
 
   final String label;
@@ -3296,6 +3305,151 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             _workReportsExportEntry(canExport: canExport, canImport: canImport),
           ],
         ];
+
+      case _GisSectionTab.meters:
+        final perms = ref.read(permissionStateProvider);
+        final canMeterGis = perms.hasPermission(PermissionKey.meterGisExchange);
+        final canMeterRead = perms.hasPermission(PermissionKey.meterRead);
+        final meterCards = <(String, String, String, String)>[
+          (
+            'meters_info',
+            'Сведения о приборах учёта (ИПУ и ОДПУ)',
+            'Выгрузка паспортов, ресурсов, ЛС, комнат и связей по эталонному шаблону ImpMDDatav2.',
+            'info',
+          ),
+          (
+            'meters_ipu',
+            'Показания ИПУ за период',
+            'Текущие показания индивидуальных, общих квартирных и комнатных приборов (шаблон PUv2).',
+            'readings_ipu',
+          ),
+          (
+            'meters_odpu',
+            'Показания ОДПУ за период',
+            'Общедомовые показания для расчёта ОДН и сводки дома (шаблон ODPUv2).',
+            'readings_odpu',
+          ),
+        ];
+        return [
+          _buildStepGuideCard(
+            title: 'Раздел 6. Приборы учёта (ИПУ / ОДПУ) и показания',
+            subtitle: 'Официальные шаблоны ГИС ЖКХ с сохранением выпадающих списков и листа conf',
+            icon: Icons.speed_rounded,
+            color: AppTheme.accent(context),
+            steps: const [
+              (
+                badge: 'Шаг 1',
+                title: 'Загрузите «Экспорт объектов ЖФ»',
+                detail: 'В мастере ПУ откройте вкладку «Загрузка из ГИС» → «Экспорт объектов ЖФ / ЕЛС», чтобы автоматически заполнить уникальные номера домов, помещений и комнат.',
+              ),
+              (
+                badge: 'Шаг 2',
+                title: 'Выгрузите «Сведения о ПУ» и загрузите ответ ГИС',
+                detail: 'Проверьте готовность в Pre-flight валидаторе, скачайте .xlsx/.zip, загрузите в ЛК ГИС ЖКХ, а файл-результат загрузите обратно — приборы получат номера ГИС.',
+              ),
+              (
+                badge: 'Шаг 3',
+                title: 'Ежемесячно обменивайтесь показаниями ИПУ/ОДПУ',
+                detail: 'Выгружайте показания ИПУ/ОДПУ и забирайте показания жильцов из Госуслуг через «Экспорт показаний ПУ».',
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          for (final (tplKind, title, subtitle, mode) in meterCards) ...[
+            Builder(builder: (_) {
+              final info = byKind[tplKind];
+              return IosGlassCard(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        IosSquircleIcon(
+                          icon: Icons.speed_rounded,
+                          color: AppTheme.accent(context),
+                          size: 36,
+                          soft: true,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                title,
+                                style: const TextStyle(
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if (info?.version != null)
+                                Text(
+                                  'Шаблон ${info!.type ?? tplKind} · версия ${info.version}',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurface
+                                        .withAlpha(150),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        if (info != null)
+                          IosStatusPill(
+                            label: info.available ? 'Готов' : 'Нет файла',
+                            color: info.available
+                                ? AppTheme.green(context)
+                                : AppTheme.red(context),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      subtitle,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: Theme.of(context)
+                            .colorScheme
+                            .onSurface
+                            .withAlpha(175),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        if (canMeterGis)
+                          FilledButton.icon(
+                            onPressed: () => showMeterGisExchangeSheet(
+                              context,
+                              initialExportMode: mode,
+                            ),
+                            icon: const Icon(Icons.cloud_sync_rounded, size: 17),
+                            label: const Text('Мастер выгрузки / загрузки'),
+                          ),
+                        if (canMeterRead)
+                          OutlinedButton.icon(
+                            onPressed: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => const MetersScreen(),
+                              ),
+                            ),
+                            icon: const Icon(Icons.list_alt_rounded, size: 17),
+                            label: const Text('Реестр ПУ'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            }),
+            const SizedBox(height: 10),
+          ],
+        ];
     }
   }
 
@@ -3320,7 +3474,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Все операции разделены на 5 независимых вкладок',
+                  'Все операции разделены на 6 независимых вкладок',
                   style: TextStyle(
                     fontSize: 14.5,
                     fontWeight: FontWeight.w700,

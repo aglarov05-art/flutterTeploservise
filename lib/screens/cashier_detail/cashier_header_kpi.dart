@@ -1,7 +1,9 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import '../../models/cashier_detail_models.dart';
 import '../../models/legal_case_models.dart';
+import '../../models/meter_models.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/money_format.dart';
 import '../../widgets/ios_ui.dart';
@@ -19,6 +21,8 @@ class CashierHeaderKpi extends StatelessWidget {
   final VoidCallback? onOpenPenalties;
   final VoidCallback? onOpenLegalCase;
   final VoidCallback? onPreviewDecisionFile;
+  final ValueListenable<AccountMetersChipSummary?>? metersSummaryListenable;
+  final VoidCallback? onOpenMeters;
 
   const CashierHeaderKpi({
     super.key,
@@ -30,6 +34,8 @@ class CashierHeaderKpi extends StatelessWidget {
     this.onOpenPenalties,
     this.onOpenLegalCase,
     this.onPreviewDecisionFile,
+    this.metersSummaryListenable,
+    this.onOpenMeters,
   });
 
   @override
@@ -494,6 +500,56 @@ class CashierHeaderKpi extends StatelessWidget {
                     color: AppTheme.systemIndigo,
                   ),
                 ),
+              ),
+            if (metersSummaryListenable != null)
+              ValueListenableBuilder<AccountMetersChipSummary?>(
+                valueListenable: metersSummaryListenable!,
+                builder: (ctx, summary, _) {
+                  if (summary == null || summary.total <= 0) {
+                    return const SizedBox.shrink();
+                  }
+                  final hasAlert = summary.alertCount > 0;
+                  final chipColor = summary.expiredCount > 0
+                      ? AppTheme.red(ctx)
+                      : (hasAlert ? AppTheme.orange(ctx) : AppTheme.accent(ctx));
+                  final label = hasAlert
+                      ? 'ИПУ: ${summary.total} · ⚠ поверка'
+                      : 'ИПУ: ${summary.total}';
+                  return InkWell(
+                    key: const Key('cashier_header_meters_chip'),
+                    onTap: onOpenMeters,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: chipColor.withAlpha(24),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: chipColor.withAlpha(90),
+                          width: 0.75,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.speed_rounded, size: 12, color: chipColor),
+                          const SizedBox(width: 4),
+                          Text(
+                            label,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: chipColor,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
               ),
           ],
         ),

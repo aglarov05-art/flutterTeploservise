@@ -59,7 +59,8 @@ import 'extra_services_screen.dart';
 import 'billing_screen.dart';
 import 'reports_screen.dart';
 import 'benefits_screen.dart';
-import 'meter_readings_screen.dart';
+import 'meters/meters_screen.dart';
+import 'meters/meter_bulk_readings_screen.dart';
 import 'debt_notices_screen.dart';
 import 'subsidies_screen.dart';
 import 'receipt_generation_screen.dart';
@@ -830,6 +831,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     final canAnnouncementRead = perms.hasPermission(PermissionKey.announcementRead);
     final canLocationRead = perms.hasPermission(PermissionKey.savedLocationRead);
     final canMcRead = perms.hasPermission(PermissionKey.managementCompanyRead);
+    final canMeterRead = perms.hasPermission(PermissionKey.meterRead);
     final isSuperadmin = TenantService.isSuperadmin;
     final isAdmin = perms.isAdmin;
 
@@ -1172,17 +1174,34 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                 ],
                 onTap: () => _pushScreen(hostContext, const SubsidiesScreen()),
               ),
-              SettingsEntry(
-                id: 'meter_readings',
-                title: 'Показания счётчиков',
-                subtitle: 'Ввод показаний газа, электричества и воды',
-                icon: Icons.speed_rounded,
-                iconColor: AppTheme.orange(hostContext),
-                keywords: const [
-                  'счетчики', 'показания', 'ипу', 'приборы учета', 'вода', 'газ', 'свет', 'электричество',
-                ],
-                onTap: () => _pushScreen(hostContext, const MeterReadingsScreen()),
-              ),
+              if (canMeterRead)
+                SettingsEntry(
+                  id: 'meter_readings',
+                  title: 'Приборы учёта и показания',
+                  subtitle: 'Реестр ИПУ и ОДПУ, поверки, замены и обмен с ГИС ЖКХ',
+                  icon: Icons.speed_rounded,
+                  iconColor: AppTheme.orange(hostContext),
+                  keywords: const [
+                    'счетчики', 'показания', 'ипу', 'одпу', 'приборы учета',
+                    'поверка', 'гис', 'вода', 'газ', 'свет', 'электричество',
+                  ],
+                  onTap: () => _pushScreen(hostContext, const MetersScreen()),
+                ),
+              if (canMeterRead)
+                SettingsEntry(
+                  id: 'meter_bulk_readings',
+                  title: 'Ведомость показаний',
+                  subtitle: 'Массовый ввод показаний по дому за месяц и баланс ОДПУ vs ИПУ',
+                  icon: Icons.table_chart_outlined,
+                  iconColor: Colors.teal,
+                  keywords: const [
+                    'ведомость', 'показания', 'счетчики', 'одпу', 'баланс', 'обход',
+                  ],
+                  onTap: () => _pushScreen(
+                    hostContext,
+                    const MeterBulkReadingsScreen(),
+                  ),
+                ),
             ],
           ),
           SettingsSubgroup(

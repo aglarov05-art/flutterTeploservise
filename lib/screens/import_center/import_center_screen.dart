@@ -25,6 +25,7 @@ import '../../widgets/debt_backfill_dialog.dart';
 import '../../widgets/field_update_policy_card.dart';
 import '../../widgets/import_preview_manager.dart';
 import '../../widgets/ios_ui.dart';
+import '../../widgets/meters/meter_gis_exchange_sheet.dart';
 import '../receipt_diagnostics_screen.dart';
 import '../receipt_reconcile_screen.dart';
 import '../../widgets/missing_house_policy_card.dart';
@@ -1566,6 +1567,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         perms.hasPermission(PermissionKey.receiptReconcileRead);
     final canScanReconcile =
         perms.hasPermission(PermissionKey.receiptReconcileScan);
+    final canMeterGis = perms.hasPermission(PermissionKey.meterGisExchange);
 
     final title = widget.customTitle ?? 'Центр импорта данных';
 
@@ -1573,6 +1575,16 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       appBar: AppBar(
         title: Text(title),
         actions: [
+          if (canMeterGis)
+            IconButton(
+              key: const Key('import_center_meters_gis_btn'),
+              tooltip: 'Импорт / экспорт ПУ (ГИС ЖКХ)',
+              icon: const Icon(Icons.speed_rounded),
+              onPressed: () => showMeterGisExchangeSheet(
+                context,
+                initialTab: 1,
+              ),
+            ),
           if (canScanReconcile || canReadReconcile)
             IconButton(
               key: const Key('import_center_reconcile_btn'),

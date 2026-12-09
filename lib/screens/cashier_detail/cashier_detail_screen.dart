@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../database/database.dart';
 import '../../models/cashier_detail_models.dart';
 import '../../models/legal_case_models.dart';
+import '../../models/meter_models.dart';
 import '../../models/permission_key.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../repositories/offline_outbox_repository.dart';
@@ -35,6 +36,7 @@ import '../cashier_help_screen.dart';
 import '../pd_extra_screen.dart';
 import '../resident_dossier_screen.dart';
 import 'cashier_header_kpi.dart';
+import 'cashier_meters_card.dart';
 import 'cashier_operation_panel.dart';
 import 'cashier_receipt_dialog.dart';
 import 'cashier_services_table.dart';
@@ -80,6 +82,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
 
   final ScrollController _leftOuterScrollCtrl = ScrollController();
   final ScrollController _rightPanelScrollCtrl = ScrollController();
+  final ValueNotifier<AccountMetersChipSummary?> _metersChipNotifier =
+      ValueNotifier<AccountMetersChipSummary?>(null);
+  final ValueNotifier<int> _metersExpandTrigger = ValueNotifier<int>(0);
+  final GlobalKey _metersCardKey = GlobalKey();
 
   ProviderSubscription<AsyncValue<OutboxSyncActivity>>? _outboxSyncSub;
   String? _remoteUpdateBanner;
@@ -218,7 +224,24 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     _outboxSyncSub?.close();
     _leftOuterScrollCtrl.dispose();
     _rightPanelScrollCtrl.dispose();
+    _metersChipNotifier.dispose();
+    _metersExpandTrigger.dispose();
     super.dispose();
+  }
+
+  void _scrollToMetersCard() {
+    _metersExpandTrigger.value++;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _metersCardKey.currentContext;
+      if (ctx != null && mounted) {
+        Scrollable.ensureVisible(
+          ctx,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+          alignment: 0.15,
+        );
+      }
+    });
   }
 
   Future<void> _loadDetails({bool silent = false}) async {
@@ -733,6 +756,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         perms.hasPermission(PermissionKey.receiptReconcileRead);
     final canScanReconcile =
         perms.hasPermission(PermissionKey.receiptReconcileScan);
+    final canReadMeters = perms.hasPermission(PermissionKey.meterRead);
+    final canWriteMeters = perms.hasPermission(PermissionKey.meterWrite);
+    final canAddMeterReadings =
+        perms.hasPermission(PermissionKey.meterReadings);
     final isOffline = ref.watch(isOfflineProvider);
 
     final pendingOps =
@@ -798,6 +825,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                     canUpdate: canUpdate,
                     canReadLegal: canReadLegal,
                     canReadReconcile: canReadReconcile,
+                    canReadMeters: canReadMeters,
+                    canWriteMeters: canWriteMeters,
+                    canAddMeterReadings: canAddMeterReadings,
                   ),
         bottomNavigationBar: (!isSplit &&
                 effectiveDetails != null &&
@@ -1237,6 +1267,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     required bool canUpdate,
     required bool canReadLegal,
     required bool canReadReconcile,
+    required bool canReadMeters,
+    required bool canWriteMeters,
+    required bool canAddMeterReadings,
   }) {
     final freshnessCard = _servedFromCache
         ? OfflineFreshnessBadge(cachedAt: _cachedAt, onRefresh: _loadDetails)
@@ -1279,6 +1312,30 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                   effectiveDetails.legalCase?.hasDecisionFile == true)
               ? _previewDecisionFile
               : null,
+          metersSummaryListenable:
+              (canReadMeters && effectiveDetails.accountId != null)
+                  ? _metersChipNotifier
+                  : null,
+          onOpenMeters:
+              (canReadMeters && effectiveDetails.accountId != null)
+                  ? _scrollToMetersCard
+                  : null,
+        );
+
+    Widget buildMetersCard({required bool initiallyExpanded}) =>
+        CashierMetersCard(
+          key: _metersCardKey,
+          accountId: effectiveDetails.accountId!,
+          accountNumber: effectiveDetails.accountNumber,
+          canWrite: canWriteMeters,
+          canAddReadings: canAddMeterReadings,
+          initiallyExpanded: initiallyExpanded,
+          expandTrigger: _metersExpandTrigger,
+          onSummaryChanged: (summary) {
+            if (_metersChipNotifier.value != summary) {
+              _metersChipNotifier.value = summary;
+            }
+          },
         );
 
     Widget buildServicesTable({
@@ -1557,6 +1614,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                   },
                   onOpenReceipt: _openReceiptDialog,
                 ),
+                if (canReadMeters && effectiveDetails.accountId != null) ...[
+                  const SizedBox(height: 12),
+                  buildMetersCard(initiallyExpanded: true),
+                ],
               ],
             ),
           ),
@@ -1629,6 +1690,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
             const SizedBox(height: 12),
             buildServicesTable(isolateScroll: false),
             const SizedBox(height: 12),
+            if (canReadMeters && effectiveDetails.accountId != null) ...[
+              buildMetersCard(initiallyExpanded: false),
+              const SizedBox(height: 12),
+            ],
             buildUnifiedHistory(isolateScroll: false, fillHeight: false),
             const SizedBox(height: 24),
           ],

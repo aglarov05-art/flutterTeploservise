@@ -95,6 +95,13 @@ class PermissionKey {
   static const receiptReconcileApply = 'receipt_reconcile.apply';
   static const receiptReconcileUndo = 'receipt_reconcile.undo';
 
+  // ─── Приборы учёта (ИПУ / ОДПУ) ───
+  static const meterRead = 'meter.read';
+  static const meterWrite = 'meter.write';
+  static const meterReadings = 'meter.readings';
+  static const meterGisExchange = 'meter.gis_exchange';
+  static const meterSettings = 'meter.settings';
+
   // ─── Пользователи ───
   static const userRead = 'user.read';
   static const userCreate = 'user.create';
@@ -129,6 +136,7 @@ class PermissionKey {
     announcementRead, announcementCreate, announcementUpdate, announcementDelete,
     legalCaseRead, legalCaseUpdate, legalCaseUploadDecision,
     receiptReconcileRead, receiptReconcileScan, receiptReconcileApply, receiptReconcileUndo,
+    meterRead, meterWrite, meterReadings, meterGisExchange, meterSettings,
     managementCompanyRead, managementCompanyCreate, managementCompanyUpdate,
     managementCompanyDelete, managementCompanyImport, managementCompanyExport,
     reportRead, reportCreate, reportApprove,

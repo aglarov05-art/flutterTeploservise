@@ -433,6 +433,28 @@ class DataSyncService {
             entityData,
           );
           await _invalidateHttp('/meter-readings');
+          await _invalidateHttp('/meters');
+          await _invalidateHttp('/action-logs');
+          break;
+        case 'meter':
+          await _applyToOfflineRecords(
+            OfflineCollections.meter,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/meters');
+          await _invalidateHttp('/action-logs');
+          break;
+        case 'meter_value':
+          await _applyToOfflineRecords(
+            OfflineCollections.meterValue,
+            actionType,
+            entityIdRaw,
+            entityData,
+          );
+          await _invalidateHttp('/meters');
+          await _invalidateHttp('/meter-readings');
           await _invalidateHttp('/action-logs');
           break;
         case 'house_document':
@@ -654,8 +676,12 @@ class DataSyncService {
 
   int? _resolveOfflineParentId(String collection, Map<String, dynamic> data) {
     if (collection == OfflineCollections.account ||
-        collection == OfflineCollections.houseDocument) {
+        collection == OfflineCollections.houseDocument ||
+        collection == OfflineCollections.meter) {
       return _parseInt(data['location_id']);
+    }
+    if (collection == OfflineCollections.meterValue) {
+      return _parseInt(data['meter_id']);
     }
     if (collection == OfflineCollections.paymentDocument ||
         collection == OfflineCollections.benefit ||

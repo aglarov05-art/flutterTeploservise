@@ -108,6 +108,18 @@ class ActionLogEntry {
         return 'Откат сверки по чеку';
       case 'org_period_shift':
         return 'Сдвиг расчётного периода';
+      case 'verify':
+        return 'Поверка';
+      case 'archive':
+        return 'Архивация';
+      case 'restore':
+        return 'Восстановление';
+      case 'replace':
+        return 'Замена';
+      case 'cancel':
+        return 'Отмена показания';
+      case 'batch_upsert':
+        return 'Массовое внесение';
       default: return actionType;
     }
   }
@@ -133,6 +145,8 @@ class ActionLogEntry {
       case 'gis_pd_requisite': return 'реквизита ПД ГИС';
       case 'debt_notice': return 'уведомления о долге';
       case 'meter_reading': return 'показания счётчика';
+      case 'meter': return 'прибора учёта';
+      case 'meter_value': return 'показания ПУ';
       case 'legal_case': return 'судебного дела';
       case 'receipt_reconcile': return 'сверки по чеку';
       case 'incident_photo': return 'фото инцидента';
@@ -168,9 +182,24 @@ class ActionLogEntry {
         return Icons.undo_rounded;
       case 'org_period_shift':
         return Icons.date_range_rounded;
+      case 'verify':
+        return Icons.verified_outlined;
+      case 'archive':
+        return Icons.archive_outlined;
+      case 'restore':
+        return Icons.unarchive_outlined;
+      case 'replace':
+        return Icons.swap_horiz_rounded;
+      case 'cancel':
+        return Icons.cancel_outlined;
+      case 'batch_upsert':
+        return Icons.playlist_add_check_rounded;
       case 'create':
         if (entityType == 'legal_case') return Icons.gavel_rounded;
         if (entityType == 'receipt_reconcile') return Icons.document_scanner_rounded;
+        if (entityType == 'meter' || entityType == 'meter_value') {
+          return Icons.speed_rounded;
+        }
         return Icons.add_circle_outline_rounded;
       case 'update':
         if (entityType == 'legal_case') return Icons.gavel_rounded;
@@ -231,6 +260,17 @@ class ActionLogEntry {
         return AppTheme.orange(context);
       case 'org_period_shift':
         return AppTheme.systemIndigo;
+      case 'verify':
+        return AppTheme.green(context);
+      case 'archive':
+      case 'cancel':
+        return AppTheme.orange(context);
+      case 'restore':
+        return AppTheme.systemMint;
+      case 'replace':
+        return AppTheme.systemPurple;
+      case 'batch_upsert':
+        return AppTheme.accent(context);
       case 'create':
         if (entityType == 'legal_case') return AppTheme.systemPurple;
         if (entityType == 'receipt_reconcile') return AppTheme.accent(context);

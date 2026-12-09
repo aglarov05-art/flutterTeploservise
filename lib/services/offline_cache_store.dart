@@ -23,6 +23,8 @@ class OfflineCollections {
   static const debtNotice = 'debt_notice';
   static const paymentPromise = 'payment_promise';
   static const meterReading = 'meter_reading';
+  static const meter = 'meter';
+  static const meterValue = 'meter_value';
   static const resident = 'resident';
   static const residentAnnouncement = 'resident_announcement';
   static const gisExecutor = 'gis_executor';
