@@ -11,12 +11,28 @@ import '../services/permission_service.dart';
 import '../services/whatsapp_broadcast_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/money_format.dart';
+import '../utils/network_errors.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/account_phone_dialog.dart';
 import '../widgets/ios_ui.dart';
 
 const Color _kWaGreen = Color(0xFF25D366);
 const Color _kWaDarkGreen = Color(0xFF128C7E);
+
+String _formatWaNetworkError(Object error, {required String prefix}) {
+  if (error is DioException) {
+    final data = error.response?.data;
+    if (data is Map && data['detail'] != null) {
+      final d = data['detail'].toString().trim();
+      if (d.isNotEmpty) return d;
+    }
+    if (isNetworkError(error)) {
+      return '$prefix: нет связи с сервером (таймаут). Проверьте интернет или VPN и повторите.';
+    }
+    return '$prefix: ${humanizeError(error)}';
+  }
+  return '$prefix: $error';
+}
 
 /// Центр WhatsApp-рассылок абонентам (iOS 26 Liquid Glass).
 ///
@@ -515,6 +531,14 @@ class _WhatsappBroadcastScreenState
         ? _draftTitle!
         : _buildAutoCampaignTitle(selective: selective, count: expectedCount);
 
+    final loadedItems = _recipientsPage?.items ?? const <WhatsappRecipientItem>[];
+    final localCandidates = selective
+        ? loadedItems
+            .where((it) => it.hasPhone && _selectedAccountIds.contains(it.accountId))
+            .take(3)
+            .toList()
+        : loadedItems.where((it) => it.hasPhone).take(3).toList();
+
     final created = await showModalBottomSheet<WhatsappCampaignItem>(
       context: context,
       isScrollControlled: true,
@@ -534,6 +558,7 @@ class _WhatsappBroadcastScreenState
         search: selective ? null : _searchCtrl.text.trim(),
         expectedRecipientsCount: expectedCount,
         filterDescription: _buildFilterSummary(selective: selective),
+        localPreviewCandidates: localCandidates,
       ),
     );
 
@@ -2128,6 +2153,7 @@ class _WhatsappComposerSheet extends StatefulWidget {
   final String? search;
   final int expectedRecipientsCount;
   final String filterDescription;
+  final List<WhatsappRecipientItem> localPreviewCandidates;
 
   const _WhatsappComposerSheet({
     required this.ref,
@@ -2144,6 +2170,7 @@ class _WhatsappComposerSheet extends StatefulWidget {
     this.search,
     required this.expectedRecipientsCount,
     required this.filterDescription,
+    this.localPreviewCandidates = const [],
   });
 
   @override
@@ -2208,7 +2235,51 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
           ? widget.initialMessage!
           : _templates.first.$2,
     );
+    _preview = _buildLocalPreview(_msgCtrl.text.trim());
+    _refreshSessionStatus();
     _loadPreview();
+  }
+
+  Future<void> _refreshSessionStatus() async {
+    try {
+      final fresh = await widget.ref
+          .read(whatsappBroadcastServiceProvider)
+          .getSessionStatus();
+      if (mounted) setState(() => _session = fresh);
+    } catch (_) {}
+  }
+
+  WhatsappPreviewResponse? _buildLocalPreview(String tpl) {
+    if (tpl.isEmpty || widget.localPreviewCandidates.isEmpty) return null;
+    final samples = widget.localPreviewCandidates.map((r) {
+      final sumStr = r.debtAmount.toStringAsFixed(2).replaceAll('.', ',');
+      final house = r.locationName ?? r.address ?? '';
+      final rendered = tpl
+          .replaceAll('{{fio}}', r.fio ?? 'Уважаемый абонент')
+          .replaceAll('{{sum}}', sumStr)
+          .replaceAll('{{address}}', r.address ?? house)
+          .replaceAll('{{house}}', house)
+          .replaceAll('{{apartment}}', r.apartment)
+          .replaceAll('{{period}}', r.periodLabel)
+          .replaceAll('{{account_number}}', r.accountNumber ?? '')
+          .replaceAll('{{org_name}}', _session?.pushname ?? 'Управляющая компания');
+      return WhatsappPreviewSample(
+        accountId: r.accountId,
+        accountNumber: r.accountNumber,
+        fio: r.fio,
+        address: r.address,
+        phone: r.phone ?? '',
+        phoneDisplay: r.phoneDisplay,
+        debtAmount: r.debtAmount,
+        renderedMessage: rendered,
+      );
+    }).toList();
+    return WhatsappPreviewResponse(
+      totalRecipients: widget.expectedRecipientsCount,
+      debtorsCount: samples.where((s) => s.debtAmount > 0.01).length,
+      totalDebt: samples.fold(0.0, (a, b) => a + b.debtAmount),
+      samples: samples,
+    );
   }
 
   @override
@@ -2233,8 +2304,10 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   Future<void> _loadPreview() async {
     final tpl = _msgCtrl.text.trim();
     if (tpl.isEmpty) return;
+    final localFallback = _buildLocalPreview(tpl);
     setState(() {
-      _previewLoading = true;
+      if (localFallback != null) _preview = localFallback;
+      _previewLoading = _preview == null;
       _error = null;
     });
     try {
@@ -2254,12 +2327,13 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
       setState(() {
         _preview = resp;
         _previewLoading = false;
+        _error = null;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _previewLoading = false;
-        _error = 'Ошибка предпросмотра: $e';
+        _error = _formatWaNetworkError(e, prefix: 'Ошибка предпросмотра');
       });
     }
   }
@@ -2295,19 +2369,19 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
       if (!mounted) return;
       Navigator.pop(context, created);
     } on DioException catch (e) {
-      final detail = e.response?.data is Map
-          ? (e.response!.data as Map)['detail']?.toString()
-          : null;
+      if (e.response?.statusCode == 409) {
+        unawaited(_refreshSessionStatus());
+      }
       if (!mounted) return;
       setState(() {
         _sending = false;
-        _error = detail ?? 'Не удалось запустить рассылку: ${e.message}';
+        _error = _formatWaNetworkError(e, prefix: 'Не удалось запустить рассылку');
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _sending = false;
-        _error = 'Ошибка запуска: $e';
+        _error = _formatWaNetworkError(e, prefix: 'Не удалось запустить рассылку');
       });
     }
   }

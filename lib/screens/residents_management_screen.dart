@@ -8,6 +8,7 @@ import '../services/base_api_service.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../utils/ru_phone_formatter.dart';
 import '../widgets/create_user_sheet.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/legal_case_badge.dart';
@@ -383,7 +384,7 @@ class _ResidentsManagementScreenState
     final rejectionReason = (r['rejection_reason'] ?? '').toString().trim();
     final address = (r['address'] ?? '').toString();
     final apartment = (r['apartment'] ?? '').toString();
-    final phone = (r['phone_number'] ?? '').toString();
+    final phone = formatRuPhoneDisplay(r['phone_number']?.toString());
     final account = (r['account_number'] ?? '').toString();
     final email = (r['email'] ?? '').toString();
     final legalCase = LegalCaseSummary.tryFromDynamic(r['legal_case']);
@@ -1159,7 +1160,7 @@ class _ResidentsManagementScreenState
     final id = r['id'] as int;
     final fullName = (r['full_name'] ?? r['username'] ?? '').toString();
     final email = (r['email'] ?? '').toString();
-    final phone = (r['phone_number'] ?? '').toString();
+    final phone = formatRuPhoneDisplay(r['phone_number']?.toString());
     final notesText = (r['notes'] ?? '').toString().trim();
     final suggestedAccMatch =
         RegExp(r'Л/С\s+([^\s,;()]+)').firstMatch(notesText);

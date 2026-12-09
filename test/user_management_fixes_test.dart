@@ -459,5 +459,62 @@ void main() {
       expect(sentBody!['username'], 'res_new');
       expect(sentBody!['last_name'], 'Петров');
     });
+
+    testWidgets('редактирование жильца: телефон автоформатируется с +7 при открытии и вводе', (tester) async {
+      final adapter = FakeAdapter();
+      Map<String, dynamic>? sentBody;
+      adapter.on('GET', '/api/v1/payment-documents/locations', (_) => const FakeReply(200, []));
+      adapter.on('PUT', '/api/v1/residents/21', (req) {
+        sentBody = Map<String, dynamic>.from(req.data as Map);
+        return const FakeReply(200, {'id': 21, 'username': 'maga@mail.ru'});
+      });
+
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(fakeDio(adapter)),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: ResidentFormSheet(
+              existing: {
+                'id': 21,
+                'username': 'maga@mail.ru',
+                'email': 'maga@mail.ru',
+                'last_name': 'Магомедов',
+                'first_name': 'Магомед',
+                'phone_number': '+79882088886',
+                'address': 'ул Красноярская, д. 31',
+                'apartment': '7',
+                'account_number': '00103100070',
+                'promise_to_pay': false,
+              },
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      // Существующий телефон +79882088886 сразу отформатирован
+      expect(find.text('+7 (988) 208-88-86'), findsOneWidget);
+
+      final phoneField = find.widgetWithText(TextFormField, 'Телефон');
+      await tester.ensureVisible(phoneField);
+
+      // Ввод 10 цифр без +7 → автоподстановка +7 и маски
+      await tester.enterText(phoneField, '9882088888');
+      await tester.pump();
+      expect(find.text('+7 (988) 208-88-88'), findsOneWidget);
+
+      // Ввод с ведущей 8 → замена на +7
+      await tester.enterText(phoneField, '89881112233');
+      await tester.pump();
+      expect(find.text('+7 (988) 111-22-33'), findsOneWidget);
+
+      await tester.tap(find.text('Сохранить изменения'));
+      await tester.pumpAndSettle();
+
+      expect(sentBody, isNotNull);
+      expect(sentBody!['phone_number'], '+79881112233');
+    });
   });
 }

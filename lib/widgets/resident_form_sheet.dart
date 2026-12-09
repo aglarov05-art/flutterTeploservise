@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/ru_phone_formatter.dart';
 import 'create_user_sheet.dart';
 import 'ios_ui.dart';
 import 'live_conflict_guard.dart';
@@ -80,7 +81,9 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
     _lastNameCtrl = TextEditingController(text: e?['last_name']?.toString() ?? '');
     _firstNameCtrl = TextEditingController(text: e?['first_name']?.toString() ?? '');
     _middleNameCtrl = TextEditingController(text: e?['middle_name']?.toString() ?? '');
-    _phoneCtrl = TextEditingController(text: e?['phone_number']?.toString() ?? '');
+    _phoneCtrl = TextEditingController(
+      text: formatRuPhoneDisplay(e?['phone_number']?.toString()),
+    );
     _addressCtrl = TextEditingController(text: e?['address']?.toString() ?? '');
     _apartmentCtrl = TextEditingController(text: e?['apartment']?.toString() ?? '');
     _accountCtrl = TextEditingController(text: e?['account_number']?.toString() ?? '');
@@ -110,7 +113,10 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
         entityId: e['id'],
         initialVersion: e['updated_at']?.toString(),
         readCurrentValues: () => {
-          for (final entry in ctrlMap.entries) entry.key: entry.value.text.trim(),
+          for (final entry in ctrlMap.entries)
+            entry.key: entry.key == 'phone_number'
+                ? (normalizeRuPhoneForApi(entry.value.text) ?? '')
+                : entry.value.text.trim(),
           'promise_to_pay': _promiseToPay,
           'promise_date': _formattedPromiseDateIso,
         },
@@ -120,7 +126,9 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
           try {
             final ctrl = ctrlMap[field];
             if (ctrl != null) {
-              ctrl.text = (val ?? '').toString();
+              final raw = (val ?? '').toString();
+              ctrl.text =
+                  field == 'phone_number' ? formatRuPhoneDisplay(raw) : raw;
             } else if (field == 'promise_to_pay' && val is bool) {
               setState(() => _promiseToPay = val);
             } else if (field == 'promise_date') {
@@ -136,7 +144,10 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
           try {
             for (final entry in ctrlMap.entries) {
               if (data.containsKey(entry.key)) {
-                entry.value.text = (data[entry.key] ?? '').toString();
+                final raw = (data[entry.key] ?? '').toString();
+                entry.value.text = entry.key == 'phone_number'
+                    ? formatRuPhoneDisplay(raw)
+                    : raw;
               }
             }
             setState(() {
@@ -398,7 +409,7 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
     final dio = ref.read(dioProvider);
     final username = _usernameCtrl.text.trim();
     final email = _emailCtrl.text.trim();
-    final phoneNormalized = normalizePhoneForRegister(_phoneCtrl.text);
+    final phoneNormalized = normalizeRuPhoneForApi(_phoneCtrl.text) ?? '';
     final promiseDateIso = _promiseToPay ? _formattedPromiseDateIso : null;
 
     setState(() => _isSaving = true);
@@ -603,12 +614,13 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
                   IosFormInput(
                     controller: _phoneCtrl,
                     label: 'Телефон',
-                    hint: '+7 999 123-45-67',
+                    hint: '+7 (999) 123-45-67',
                     icon: Icons.phone_outlined,
                     keyboardType: TextInputType.phone,
                     textInputAction: TextInputAction.next,
                     autocapitalize: false,
-                    validator: validateFormOptionalPhone,
+                    inputFormatters: const [RuPhoneInputFormatter()],
+                    validator: validateRuPhoneOptional,
                   ),
                 ],
               ),

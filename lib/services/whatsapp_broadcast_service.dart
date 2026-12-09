@@ -1,23 +1,43 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 
 import '../models/whatsapp_broadcast_models.dart';
 import 'base_api_service.dart';
 
 /// Сервис API WhatsApp-рассылок и быстрого обновления телефона Л/С.
 class WhatsappBroadcastService {
+  static const _uuid = Uuid();
   final Dio _dio;
   WhatsappBroadcastService(this._dio);
 
+  Options _retryableOptions({
+    Duration connectTimeout = const Duration(seconds: 20),
+    Duration receiveTimeout = const Duration(seconds: 35),
+  }) {
+    return Options(
+      headers: {'Idempotency-Key': _uuid.v4()},
+      connectTimeout: connectTimeout,
+      receiveTimeout: receiveTimeout,
+    );
+  }
+
   Future<WhatsappSessionStatus> getSessionStatus() async {
-    final resp = await _dio.get('/whatsapp/session/status');
+    final resp = await _dio.get(
+      '/whatsapp/session/status',
+      options: Options(connectTimeout: const Duration(seconds: 20)),
+    );
     return WhatsappSessionStatus.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
     );
   }
 
   Future<WhatsappSessionStatus> connectSession() async {
-    final resp = await _dio.post('/whatsapp/session/connect', data: const {});
+    final resp = await _dio.post(
+      '/whatsapp/session/connect',
+      data: const {},
+      options: _retryableOptions(),
+    );
     return WhatsappSessionStatus.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
     );
@@ -27,6 +47,7 @@ class WhatsappBroadcastService {
     final resp = await _dio.post(
       '/whatsapp/session/disconnect',
       data: {'logout': logout},
+      options: _retryableOptions(),
     );
     return WhatsappSessionStatus.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
@@ -34,7 +55,10 @@ class WhatsappBroadcastService {
   }
 
   Future<WhatsappProxyConfig> getProxyConfig() async {
-    final resp = await _dio.get('/whatsapp/proxy');
+    final resp = await _dio.get(
+      '/whatsapp/proxy',
+      options: Options(connectTimeout: const Duration(seconds: 20)),
+    );
     return WhatsappProxyConfig.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
     );
@@ -50,6 +74,7 @@ class WhatsappBroadcastService {
         if (proxy != null && proxy.trim().isNotEmpty) 'proxy': proxy.trim(),
         'scheme': scheme,
       },
+      options: _retryableOptions(receiveTimeout: const Duration(seconds: 45)),
     );
     return (resp.data as Map).cast<String, dynamic>();
   }
@@ -68,6 +93,7 @@ class WhatsappBroadcastService {
         'test_before_save': testBeforeSave,
         'restart_session': restartSession,
       },
+      options: _retryableOptions(receiveTimeout: const Duration(seconds: 45)),
     );
     return (resp.data as Map).cast<String, dynamic>();
   }
@@ -135,6 +161,7 @@ class WhatsappBroadcastService {
           'period_date': periodDate,
         if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
       },
+      options: _retryableOptions(),
     );
     return WhatsappPreviewResponse.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
@@ -175,6 +202,7 @@ class WhatsappBroadcastService {
         'delay_max_sec': delayMaxSec,
         'start_immediately': startImmediately,
       },
+      options: _retryableOptions(),
     );
     return WhatsappCampaignItem.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
@@ -217,14 +245,20 @@ class WhatsappBroadcastService {
   }
 
   Future<WhatsappCampaignItem> cancelCampaign(int campaignId) async {
-    final resp = await _dio.post('/whatsapp/campaigns/$campaignId/cancel');
+    final resp = await _dio.post(
+      '/whatsapp/campaigns/$campaignId/cancel',
+      options: _retryableOptions(),
+    );
     return WhatsappCampaignItem.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
     );
   }
 
   Future<WhatsappCampaignItem> retryFailed(int campaignId) async {
-    final resp = await _dio.post('/whatsapp/campaigns/$campaignId/retry-failed');
+    final resp = await _dio.post(
+      '/whatsapp/campaigns/$campaignId/retry-failed',
+      options: _retryableOptions(),
+    );
     return WhatsappCampaignItem.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
     );
@@ -238,13 +272,17 @@ class WhatsappBroadcastService {
     final resp = await _dio.patch(
       '/accounts/$accountId/phone',
       data: {'phone': (phone ?? '').trim()},
+      options: _retryableOptions(),
     );
     return (resp.data as Map).cast<String, dynamic>();
   }
 
   /// Подтягивает телефоны всех зарегистрированных жильцов и досье в пустые Л/С.
   Future<Map<String, dynamic>> syncResidentPhones() async {
-    final resp = await _dio.post('/whatsapp/sync-resident-phones');
+    final resp = await _dio.post(
+      '/whatsapp/sync-resident-phones',
+      options: _retryableOptions(),
+    );
     return (resp.data as Map).cast<String, dynamic>();
   }
 

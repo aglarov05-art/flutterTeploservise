@@ -340,6 +340,7 @@ class IosFormInput extends StatelessWidget {
   final bool autocapitalize;
   final int maxLines;
   final Widget? suffix;
+  final List<TextInputFormatter>? inputFormatters;
   final String? Function(String?)? validator;
 
   const IosFormInput({
@@ -354,6 +355,7 @@ class IosFormInput extends StatelessWidget {
     this.autocapitalize = true,
     this.maxLines = 1,
     this.suffix,
+    this.inputFormatters,
     this.validator,
   });
 
@@ -369,6 +371,7 @@ class IosFormInput extends StatelessWidget {
       autocorrect: autocapitalize,
       textCapitalization:
           autocapitalize ? TextCapitalization.words : TextCapitalization.none,
+      inputFormatters: inputFormatters,
       style: TextStyle(color: cs.onSurface, fontSize: 15),
       validator: validator,
       decoration: InputDecoration(
