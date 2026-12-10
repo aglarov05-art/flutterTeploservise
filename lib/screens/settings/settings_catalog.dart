@@ -28,6 +28,10 @@ class SettingsEntry {
   final int badgeCount;
   final bool badgeIsError;
 
+  /// Показывать пункт только в поиске по настройкам (не дублировать внутри
+  /// списка категории, когда он уже находится внутри дочернего экрана).
+  final bool searchOnly;
+
   const SettingsEntry({
     required this.id,
     required this.title,
@@ -42,6 +46,7 @@ class SettingsEntry {
     this.trailingText,
     this.badgeCount = 0,
     this.badgeIsError = false,
+    this.searchOnly = false,
   });
 
   bool get isInlineWidget => customBuilder != null;
@@ -60,6 +65,11 @@ class SettingsSubgroup {
   });
 
   bool get isNotEmpty => entries.isNotEmpty;
+
+  List<SettingsEntry> get visibleEntries =>
+      entries.where((e) => !e.searchOnly).toList(growable: false);
+
+  bool get hasVisibleEntries => entries.any((e) => !e.searchOnly);
 }
 
 /// Категория верхнего уровня на главном экране настроек.

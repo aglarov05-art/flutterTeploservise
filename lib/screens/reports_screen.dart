@@ -23,7 +23,11 @@ import 'reports/report_utils.dart';
 /// Каждый отчёт показывает принципиально разную аналитику,
 /// используя различные данные из API.
 class ReportsScreen extends ConsumerStatefulWidget {
-  const ReportsScreen({super.key});
+  /// Если передан тип отчёта (например, из поиска по настройкам),
+  /// экран сразу открывает выбранный отчёт после загрузки периодов.
+  final String? initialReportType;
+
+  const ReportsScreen({super.key, this.initialReportType});
 
   @override
   ConsumerState<ReportsScreen> createState() => _ReportsScreenState();
@@ -86,6 +90,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
   }
 
   String? _lastReportType;
+  bool _initialReportOpened = false;
 
   @override
   void initState() {
@@ -196,6 +201,19 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
       }
     }
     if (mounted) setState(() => _loadingPeriods = false);
+    if (mounted &&
+        !silent &&
+        !_initialReportOpened &&
+        widget.initialReportType != null &&
+        widget.initialReportType!.isNotEmpty) {
+      _initialReportOpened = true;
+      final type = widget.initialReportType!;
+      final needsPeriod =
+          type != 'benefit_stats' && type != 'monthly' && type != 'debt_aging';
+      if (!needsPeriod || _selectedPeriod != null) {
+        await _loadReport(type);
+      }
+    }
   }
 
   @override

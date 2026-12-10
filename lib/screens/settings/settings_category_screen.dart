@@ -119,7 +119,7 @@ class _SettingsCategoryBodyState extends State<SettingsCategoryBody> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
     final visibleSubgroups =
-        widget.category.subgroups.where((g) => g.isNotEmpty).toList();
+        widget.category.subgroups.where((g) => g.hasVisibleEntries).toList();
 
     return Align(
       alignment: Alignment.topCenter,
@@ -135,12 +135,12 @@ class _SettingsCategoryBodyState extends State<SettingsCategoryBody> {
                 SettingsSectionLabel(visibleSubgroups[gIdx].title!),
               SettingsGlassGroup(
                 dividerIndent: visibleSubgroups[gIdx]
-                        .entries
+                        .visibleEntries
                         .any((e) => e.isInlineWidget)
                     ? 16
                     : 60,
                 children: [
-                  for (final entry in visibleSubgroups[gIdx].entries)
+                  for (final entry in visibleSubgroups[gIdx].visibleEntries)
                     _wrapHighlight(
                       entry: entry,
                       isHighlighted: _activeHighlightId == entry.id,

@@ -329,5 +329,56 @@ void main() {
       // Других категорий на этом экране нет.
       expect(find.text('Биллинг и начисления'), findsNothing);
     });
+
+    testWidgets('поиск в настройках находит все 9 отчётов и реестров по названию, но не дублирует их в категории',
+        (tester) async {
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(buildSettingsApp());
+      await tester.pumpAndSettle();
+
+      const expectedReports = <(String query, String title, String breadcrumb)>[
+        ('оборотная', 'Оборотная ведомость', 'Отчёты и аналитика › Финансовые отчёты'),
+        ('неплательщиков', 'Список неплательщиков', 'Отчёты и аналитика › Финансовые отчёты'),
+        ('сводка по дом', 'Сводка по домам', 'Отчёты и аналитика › Аналитика'),
+        ('помесячная', 'Помесячная динамика', 'Отчёты и аналитика › Аналитика'),
+        ('старение долгов', 'Старение долгов и дисциплина', 'Отчёты и аналитика › Аналитика'),
+        ('реестр оплат', 'Реестр оплат', 'Отчёты и аналитика › Реестры'),
+        ('реестр квитанций', 'Реестр квитанций', 'Отчёты и аналитика › Реестры'),
+        ('статистика льгот', 'Статистика льгот', 'Отчёты и аналитика › Реестры'),
+        ('экспорт в excel', 'Экспорт в Excel', 'Отчёты и аналитика › Экспорт'),
+      ];
+
+      for (final (query, title, breadcrumb) in expectedReports) {
+        await tester.enterText(find.byType(TextField), query);
+        await tester.pumpAndSettle();
+        expect(
+          find.text(title, findRichText: true),
+          findsWidgets,
+          reason: 'Не найден отчёт по запросу "$query"',
+        );
+        expect(
+          find.text(breadcrumb),
+          findsWidgets,
+          reason: 'Неверная крошка для "$query"',
+        );
+      }
+
+      // Сбрасываем поиск и открываем категорию «Отчёты и аналитика»: searchOnly пункты не дублируются
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Отчёты и аналитика'));
+      await tester.pumpAndSettle();
+      expect(find.text('Реестры и отчёты'), findsOneWidget);
+      expect(find.text('Конструктор отчётов'), findsOneWidget);
+      expect(find.text('Реестр оплат'), findsNothing);
+      expect(find.text('Старение долгов и дисциплина'), findsNothing);
+    });
   });
 }

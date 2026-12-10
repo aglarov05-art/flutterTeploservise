@@ -59,6 +59,7 @@ import 'tariffs_screen.dart';
 import 'extra_services_screen.dart';
 import 'billing_screen.dart';
 import 'reports_screen.dart';
+import 'reports/payments_register_screen.dart';
 import 'benefits_screen.dart';
 import 'meters/meters_screen.dart';
 import 'meters/meter_bulk_readings_screen.dart';
@@ -1269,6 +1270,182 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                     feature: 'Конструктор отчётов',
                     child: CustomReportScreen(),
                   ),
+                ),
+              ),
+              SettingsEntry(
+                id: 'report_turnover',
+                title: 'Оборотная ведомость',
+                subtitle: 'Сальдо, начисления, перерасчёты, оплаты и сверка по активным услугам',
+                icon: Icons.table_chart_outlined,
+                iconColor: AppTheme.accent(hostContext),
+                searchOnly: true,
+                keywords: const [
+                  'оборотная ведомость', 'оборотка', 'ведомость', 'сальдо', 'начисления', 'перерасчеты', 'сверка', 'отчет',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const OfflineGuard(
+                    feature: 'Отчёты',
+                    child: ReportsScreen(initialReportType: 'turnover'),
+                  ),
+                ),
+              ),
+              SettingsEntry(
+                id: 'report_debtors',
+                title: 'Список неплательщиков',
+                subtitle: 'Давность неоплаты, суд. приказ, риск СИД >36 мес., хроники и Парето',
+                icon: Icons.warning_amber_rounded,
+                iconColor: AppTheme.red(hostContext),
+                searchOnly: true,
+                keywords: const [
+                  'список неплательщиков', 'неплательщики', 'должники', 'долги', 'просрочка', 'давность неоплаты',
+                  'судебный приказ', 'сид', 'хроники', 'парето', 'отчет',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const OfflineGuard(
+                    feature: 'Отчёты',
+                    child: ReportsScreen(initialReportType: 'debtors'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          SettingsSubgroup(
+            title: 'Аналитика',
+            entries: [
+              SettingsEntry(
+                id: 'report_house_summary',
+                title: 'Сводка по домам',
+                subtitle: 'Текущая собираемость, охват плательщиков и хроники по домам',
+                icon: Icons.home_work,
+                iconColor: AppTheme.orange(hostContext),
+                searchOnly: true,
+                keywords: const [
+                  'сводка по домам', 'дома', 'собираемость', 'охват плательщиков', 'хроники', 'аналитика', 'отчет',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const OfflineGuard(
+                    feature: 'Отчёты',
+                    child: ReportsScreen(initialReportType: 'house_summary'),
+                  ),
+                ),
+              ),
+              SettingsEntry(
+                id: 'report_monthly',
+                title: 'Помесячная динамика',
+                subtitle: 'Честная собираемость, охват ЛС, структура оплат и движение долга',
+                icon: Icons.show_chart,
+                iconColor: Colors.cyan,
+                searchOnly: true,
+                keywords: const [
+                  'помесячная динамика', 'динамика', 'по месяцам', 'собираемость', 'охват лс',
+                  'структура оплат', 'движение долга', 'аналитика', 'отчет',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const OfflineGuard(
+                    feature: 'Отчёты',
+                    child: ReportsScreen(initialReportType: 'monthly'),
+                  ),
+                ),
+              ),
+              SettingsEntry(
+                id: 'report_debt_aging',
+                title: 'Старение долгов и дисциплина',
+                subtitle: 'Сроки неоплаты (1–2, 3–5, 6–11, 12+ мес., никогда), сегменты и Парето',
+                icon: Icons.hourglass_bottom,
+                iconColor: Colors.brown,
+                searchOnly: true,
+                keywords: const [
+                  'старение долгов', 'дисциплина', 'сроки неоплаты', 'сегменты', 'парето', 'долги', 'просрочка', 'аналитика', 'отчет',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const OfflineGuard(
+                    feature: 'Отчёты',
+                    child: ReportsScreen(initialReportType: 'debt_aging'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          SettingsSubgroup(
+            title: 'Реестры',
+            entries: [
+              SettingsEntry(
+                id: 'report_payments_register',
+                title: 'Реестр оплат',
+                subtitle: 'Кто оплатил, когда и за какой период · месяц / период · все дома, котельная или дом',
+                icon: Icons.payments_rounded,
+                iconColor: AppTheme.green(hostContext),
+                searchOnly: true,
+                keywords: const [
+                  'реестр оплат', 'оплаты', 'платежи', 'кто оплатил', 'касса', 'банк', 'котельная', 'реестры', 'отчет',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const OfflineGuard(
+                    feature: 'Реестр оплат',
+                    child: PaymentsRegisterScreen(),
+                  ),
+                ),
+              ),
+              SettingsEntry(
+                id: 'report_receipts',
+                title: 'Реестр квитанций',
+                subtitle: 'Полный список документов с поиском и итоговой строкой',
+                icon: Icons.receipt_long,
+                iconColor: Colors.deepPurple,
+                searchOnly: true,
+                keywords: const [
+                  'реестр квитанций', 'квитанции', 'документы', 'платежные документы', 'реестры', 'отчет',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const OfflineGuard(
+                    feature: 'Отчёты',
+                    child: ReportsScreen(initialReportType: 'receipts'),
+                  ),
+                ),
+              ),
+              SettingsEntry(
+                id: 'report_benefit_stats',
+                title: 'Статистика льгот',
+                subtitle: 'Количество льготников и суммы скидок по категориям',
+                icon: Icons.card_giftcard,
+                iconColor: AppTheme.systemPurple,
+                searchOnly: true,
+                keywords: const [
+                  'статистика льгот', 'льготы', 'льготники', 'скидки', 'категории', 'реестры', 'отчет',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const OfflineGuard(
+                    feature: 'Отчёты',
+                    child: ReportsScreen(initialReportType: 'benefit_stats'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          SettingsSubgroup(
+            title: 'Экспорт',
+            entries: [
+              SettingsEntry(
+                id: 'report_export_xlsx',
+                title: 'Экспорт в Excel',
+                subtitle: 'Выгрузка всех документов за период в XLSX-файл',
+                icon: Icons.table_chart,
+                iconColor: AppTheme.green(hostContext),
+                searchOnly: true,
+                keywords: const [
+                  'экспорт в excel', 'экспорт', 'excel', 'эксель', 'xlsx', 'выгрузка', 'таблица', 'отчет',
+                ],
+                onTap: () => _pushScreen(
+                  hostContext,
+                  const OfflineGuard(feature: 'Отчёты', child: ReportsScreen()),
                 ),
               ),
             ],
