@@ -2952,7 +2952,9 @@ class _WhatsappBroadcastScreenState
               ? 'Ждёт ответ'
               : (row.monthLatestStatus == 'opted_in'
                   ? 'Подтвердил'
-                  : 'В очереди'),
+                  : (row.monthLatestStatus == 'wrong_address_reply'
+                      ? 'Извинение (не живёт)'
+                      : 'В очереди')),
           AppTheme.accent(context)
         ),
       'failed' => ('Ошибка', AppTheme.red(context)),
@@ -3090,6 +3092,10 @@ class _WhatsappBroadcastScreenState
                   'sent' => ('Отправлено', _kWaDarkGreen),
                   'greeting_sent' => ('Приветствие', AppTheme.accent(context)),
                   'opted_in' => ('Подтвердил', _kWaGreen),
+                  'wrong_address_reply' => (
+                      'Извинение (не живёт)',
+                      AppTheme.orange(context)
+                    ),
                   'failed' => ('Ошибка', AppTheme.red(context)),
                   'unsubscribed' => ('Отписался', AppTheme.red(context)),
                   'skipped' || 'cancelled' => ('Пропущено', Colors.grey),
@@ -3691,10 +3697,8 @@ class _WhatsappComposerSheet extends StatefulWidget {
 
 class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   static const String _defaultGreeting =
-      '{Добрый день|Здравствуйте|Приветствую}, {{fio}}!\n'
-      'Пишет {{org_name}} по вашему лицевому счёту {{account_number}} ({{address}}). '
-      '{Подскажите, удобно ли|Вам удобно} получать важные уведомления и квитанции в WhatsApp?\n'
-      'Если неактуально — просто напишите «стоп».';
+      '{Здравствуйте|Добрый день}, вас беспокоит управляющая компания «{{org_name}}», '
+      'вы живёте по адресу {{address_with_apt}}?';
 
   static final RegExp _urlWarnRe = RegExp(
     r'(https?://\S+|\bwww\.[a-z0-9-]+\.[a-z]{2,}|\b(?:t\.me|wa\.me|vk\.com|bit\.ly|clck\.ru)/\S*|(?<!@)\b[a-z0-9-]+\.(?:ru|com|org|net|rf|рф)\b)',
@@ -3745,8 +3749,8 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   static const _templates = <(String, String)>[
     (
       'Напоминание о долге',
-      '*Здравствуйте, {{fio}}!* 😊\n'
-          'Сообщаем вам, что сумма к оплате по адресу: *{{address}}* (Л/С {{account_number}}) за {{period}} составляет *{{sum}} руб.*\n'
+      'Хотели сообщить вам, что у вас задолженность за *{{service_name}}*, '
+          'общий долг на сегодняшний день составляет *{{sum}} рублей*.\n'
           'Просим произвести оплату удобным способом.\n'
           'С уважением,\n*{{org_name}}*',
     ),
@@ -3797,8 +3801,10 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   ];
 
   static const _variables = <(String, String)>[
-    ('{{fio}}', 'ФИО'),
+    ('{{service_name}}', 'Услуга'),
     ('{{sum}}', 'Сумма долга'),
+    ('{{address_with_apt}}', 'Адрес и кв.'),
+    ('{{fio}}', 'ФИО'),
     ('{{sum_words}}', 'Сумма прописью'),
     ('{{address}}', 'Адрес'),
     ('{{house}}', 'Дом'),
@@ -3847,9 +3853,16 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
     final samples = widget.localPreviewCandidates.map((r) {
       final sumStr = r.debtAmount.toStringAsFixed(2).replaceAll('.', ',');
       final house = r.locationName ?? r.address ?? '';
+      final addrWithApt = (r.addressWithApt != null && r.addressWithApt!.trim().isNotEmpty)
+          ? r.addressWithApt!
+          : (r.address ?? house);
       final rendered = tpl
           .replaceAll('{{fio}}', r.fio ?? 'Уважаемый абонент')
+          .replaceAll('{{service_name}}', r.serviceName)
+          .replaceAll('{{service}}', r.serviceName)
+          .replaceAll('{{services}}', r.serviceName)
           .replaceAll('{{sum}}', sumStr)
+          .replaceAll('{{address_with_apt}}', addrWithApt)
           .replaceAll('{{address}}', r.address ?? house)
           .replaceAll('{{house}}', house)
           .replaceAll('{{apartment}}', r.apartment)
@@ -4322,6 +4335,14 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                                   border: OutlineInputBorder(
                                     borderRadius: BorderRadius.circular(12),
                                   ),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Если абонент ответит «нет» / «не живу» / «продал» — уйдёт извинение, номер удалится из Л/С, долг не отправится. На любой другой ответ уйдёт основное сообщение без повторного приветствия.',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: cs.onSurface.withAlpha(165),
                                 ),
                               ),
                               if (_activeGreetingWarnings.isNotEmpty) ...[
@@ -5084,6 +5105,10 @@ class _WhatsappCampaignDetailSheetState
                                         AppTheme.accent(context)
                                       ),
                                     'opted_in' => ('Подтвердил', _kWaGreen),
+                                    'wrong_address_reply' => (
+                                        'Извинение (не живёт)',
+                                        AppTheme.orange(context)
+                                      ),
                                     'sending' => (
                                         'Отправляется...',
                                         AppTheme.accent(context)

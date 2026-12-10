@@ -124,7 +124,9 @@ class WhatsappRecipientItem {
   final String? accountNumber;
   final String? fio;
   final String? address;
+  final String? addressWithApt;
   final String apartment;
+  final String serviceName;
   final int? locationId;
   final String? locationName;
   final int? boilerHouseId;
@@ -152,7 +154,9 @@ class WhatsappRecipientItem {
     this.accountNumber,
     this.fio,
     this.address,
+    this.addressWithApt,
     this.apartment = '',
+    this.serviceName = 'жилищно-коммунальные услуги',
     this.locationId,
     this.locationName,
     this.boilerHouseId,
@@ -182,7 +186,9 @@ class WhatsappRecipientItem {
         accountNumber: j['account_number']?.toString(),
         fio: j['fio']?.toString(),
         address: j['address']?.toString(),
+        addressWithApt: j['address_with_apt']?.toString(),
         apartment: (j['apartment'] ?? '').toString(),
+        serviceName: (j['service_name'] ?? 'жилищно-коммунальные услуги').toString(),
         locationId: j['location_id'] != null ? _toInt(j['location_id']) : null,
         locationName: j['location_name']?.toString(),
         boilerHouseId:
