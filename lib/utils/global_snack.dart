@@ -7,7 +7,7 @@ void showGlobalSnack(String message, {Color? color, Duration? duration}) {
     SnackBar(
       content: Text(message),
       backgroundColor: color,
-      duration: duration ?? const Duration(seconds: 3),
+      duration: duration ?? const Duration(milliseconds: 1500),
     ),
   );
 }

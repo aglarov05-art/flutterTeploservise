@@ -42,6 +42,7 @@ import 'providers/incident_providers.dart';
 import 'services/tenant_service.dart';
 import 'utils/app_logger.dart';
 import 'widgets/connectivity_banner.dart';
+import 'widgets/auto_dismiss_scaffold_messenger.dart';
 
 final GlobalKey<ScaffoldMessengerState> scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
@@ -690,7 +691,6 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       theme: AppTheme.lightTheme,
       darkTheme: AppTheme.darkTheme,
       themeMode: themeMode,
-      scaffoldMessengerKey: scaffoldMessengerKey,
       localizationsDelegates: const [
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
@@ -703,8 +703,13 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       locale: const Locale('ru'),
       builder: (context, child) {
         if (child == null) return const SizedBox.shrink();
-        if (authState.status != AuthStatus.authenticated) return child;
-        return _SafeAreaBannerOverlay(child: child);
+        final content = authState.status == AuthStatus.authenticated
+            ? _SafeAreaBannerOverlay(child: child)
+            : child;
+        return AutoDismissScaffoldMessenger(
+          key: scaffoldMessengerKey,
+          child: content,
+        );
       },
       home: _getHome(authState),
     );
