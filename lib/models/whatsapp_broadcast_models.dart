@@ -137,6 +137,11 @@ class WhatsappRecipientItem {
   final bool waOptedIn;
   final bool waUnsubscribed;
   final String? waLastIncomingAt;
+  final int sentThisMonthCount;
+  final String? lastSentThisMonthAt;
+  final String? lastSentThisMonthCampaign;
+  final String monthStatus; // sent | in_progress | failed | skipped | unsubscribed | not_sent
+  final String? monthLatestStatus;
   final int? paymentDocumentId;
   final String? periodDate;
   final String periodLabel;
@@ -160,6 +165,11 @@ class WhatsappRecipientItem {
     this.waOptedIn = false,
     this.waUnsubscribed = false,
     this.waLastIncomingAt,
+    this.sentThisMonthCount = 0,
+    this.lastSentThisMonthAt,
+    this.lastSentThisMonthCampaign,
+    this.monthStatus = 'not_sent',
+    this.monthLatestStatus,
     this.paymentDocumentId,
     this.periodDate,
     this.periodLabel = '',
@@ -186,6 +196,12 @@ class WhatsappRecipientItem {
         waOptedIn: j['wa_opted_in'] == true,
         waUnsubscribed: j['wa_unsubscribed'] == true,
         waLastIncomingAt: j['wa_last_incoming_at']?.toString(),
+        sentThisMonthCount: _toInt(j['sent_this_month_count']),
+        lastSentThisMonthAt: j['last_sent_this_month_at']?.toString(),
+        lastSentThisMonthCampaign:
+            j['last_sent_this_month_campaign']?.toString(),
+        monthStatus: (j['month_status'] ?? 'not_sent').toString(),
+        monthLatestStatus: j['month_latest_status']?.toString(),
         paymentDocumentId: j['payment_document_id'] != null
             ? _toInt(j['payment_document_id'])
             : null,
@@ -204,6 +220,10 @@ class WhatsappRecipientsPage {
   final int optedInCount;
   final int coldCount;
   final int unsubscribedCount;
+  final String? statsMonth;
+  final String? statsMonthLabel;
+  final int sentThisMonthAccountsCount;
+  final int notSentThisMonthAccountsCount;
 
   const WhatsappRecipientsPage({
     required this.items,
@@ -214,6 +234,10 @@ class WhatsappRecipientsPage {
     this.optedInCount = 0,
     this.coldCount = 0,
     this.unsubscribedCount = 0,
+    this.statsMonth,
+    this.statsMonthLabel,
+    this.sentThisMonthAccountsCount = 0,
+    this.notSentThisMonthAccountsCount = 0,
   });
 
   factory WhatsappRecipientsPage.fromJson(Map<String, dynamic> j) {
@@ -232,6 +256,11 @@ class WhatsappRecipientsPage {
       optedInCount: _toInt(j['opted_in_count']),
       coldCount: _toInt(j['cold_count']),
       unsubscribedCount: _toInt(j['unsubscribed_count']),
+      statsMonth: j['stats_month']?.toString(),
+      statsMonthLabel: j['stats_month_label']?.toString(),
+      sentThisMonthAccountsCount: _toInt(j['sent_this_month_accounts_count']),
+      notSentThisMonthAccountsCount:
+          _toInt(j['not_sent_this_month_accounts_count']),
     );
   }
 }
@@ -640,6 +669,229 @@ class WhatsappCampaignDetail {
               Map<String, dynamic>.from(e),
             ),
           )
+          .toList(),
+    );
+  }
+}
+
+class WhatsappMonthlyDeliveryItem {
+  final int recipientId;
+  final int campaignId;
+  final String campaignTitle;
+  final String sendMode;
+  final bool dryRun;
+  final String status;
+  final String? sentAt;
+  final String? greetingSentAt;
+  final String? optedInAt;
+  final String? eventAt;
+  final String? errorMessage;
+
+  const WhatsappMonthlyDeliveryItem({
+    required this.recipientId,
+    required this.campaignId,
+    required this.campaignTitle,
+    this.sendMode = 'two_step',
+    this.dryRun = false,
+    required this.status,
+    this.sentAt,
+    this.greetingSentAt,
+    this.optedInAt,
+    this.eventAt,
+    this.errorMessage,
+  });
+
+  factory WhatsappMonthlyDeliveryItem.fromJson(Map<String, dynamic> j) =>
+      WhatsappMonthlyDeliveryItem(
+        recipientId: _toInt(j['recipient_id']),
+        campaignId: _toInt(j['campaign_id']),
+        campaignTitle: (j['campaign_title'] ?? '').toString(),
+        sendMode: (j['send_mode'] ?? 'two_step').toString(),
+        dryRun: j['dry_run'] == true,
+        status: (j['status'] ?? 'queued').toString(),
+        sentAt: j['sent_at']?.toString(),
+        greetingSentAt: j['greeting_sent_at']?.toString(),
+        optedInAt: j['opted_in_at']?.toString(),
+        eventAt: j['event_at']?.toString(),
+        errorMessage: j['error_message']?.toString(),
+      );
+}
+
+class WhatsappMonthlyAccountRow {
+  final int accountId;
+  final String? accountNumber;
+  final String? fio;
+  final String? address;
+  final String? locationName;
+  final String? boilerHouseName;
+  final String? phone;
+  final String? phoneDisplay;
+  final double debtAmount;
+  final bool waOptedIn;
+  final bool waUnsubscribed;
+  final String monthStatus; // sent | in_progress | failed | skipped | not_sent | unsubscribed
+  final String? monthLatestStatus;
+  final int sentCount;
+  final int inProgressCount;
+  final int failedCount;
+  final int skippedCount;
+  final String? lastSentAt;
+  final String? lastEventAt;
+  final String? lastCampaignTitle;
+  final String? lastError;
+  final List<WhatsappMonthlyDeliveryItem> deliveries;
+
+  const WhatsappMonthlyAccountRow({
+    required this.accountId,
+    this.accountNumber,
+    this.fio,
+    this.address,
+    this.locationName,
+    this.boilerHouseName,
+    this.phone,
+    this.phoneDisplay,
+    required this.debtAmount,
+    this.waOptedIn = false,
+    this.waUnsubscribed = false,
+    required this.monthStatus,
+    this.monthLatestStatus,
+    this.sentCount = 0,
+    this.inProgressCount = 0,
+    this.failedCount = 0,
+    this.skippedCount = 0,
+    this.lastSentAt,
+    this.lastEventAt,
+    this.lastCampaignTitle,
+    this.lastError,
+    this.deliveries = const [],
+  });
+
+  factory WhatsappMonthlyAccountRow.fromJson(Map<String, dynamic> j) {
+    final rawDel = (j['deliveries'] as List?) ?? const [];
+    return WhatsappMonthlyAccountRow(
+      accountId: _toInt(j['account_id']),
+      accountNumber: j['account_number']?.toString(),
+      fio: j['fio']?.toString(),
+      address: j['address']?.toString(),
+      locationName: j['location_name']?.toString(),
+      boilerHouseName: j['boiler_house_name']?.toString(),
+      phone: j['phone']?.toString(),
+      phoneDisplay: j['phone_display']?.toString(),
+      debtAmount: _toDouble(j['debt_amount']),
+      waOptedIn: j['wa_opted_in'] == true,
+      waUnsubscribed: j['wa_unsubscribed'] == true,
+      monthStatus: (j['month_status'] ?? 'not_sent').toString(),
+      monthLatestStatus: j['month_latest_status']?.toString(),
+      sentCount: _toInt(j['sent_count']),
+      inProgressCount: _toInt(j['in_progress_count']),
+      failedCount: _toInt(j['failed_count']),
+      skippedCount: _toInt(j['skipped_count']),
+      lastSentAt: j['last_sent_at']?.toString(),
+      lastEventAt: j['last_event_at']?.toString(),
+      lastCampaignTitle: j['last_campaign_title']?.toString(),
+      lastError: j['last_error']?.toString(),
+      deliveries: rawDel
+          .whereType<Map>()
+          .map(
+            (e) => WhatsappMonthlyDeliveryItem.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(),
+    );
+  }
+}
+
+class WhatsappMonthlySummary {
+  final int totalWithPhone;
+  final int sentAccountsCount;
+  final int sentMessagesCount;
+  final int notSentCount;
+  final int skippedCount;
+  final int failedCount;
+  final int inProgressCount;
+  final int unsubscribedCount;
+  final int campaignsCount;
+
+  const WhatsappMonthlySummary({
+    this.totalWithPhone = 0,
+    this.sentAccountsCount = 0,
+    this.sentMessagesCount = 0,
+    this.notSentCount = 0,
+    this.skippedCount = 0,
+    this.failedCount = 0,
+    this.inProgressCount = 0,
+    this.unsubscribedCount = 0,
+    this.campaignsCount = 0,
+  });
+
+  factory WhatsappMonthlySummary.fromJson(Map<String, dynamic> j) =>
+      WhatsappMonthlySummary(
+        totalWithPhone: _toInt(j['total_with_phone']),
+        sentAccountsCount: _toInt(j['sent_accounts_count']),
+        sentMessagesCount: _toInt(j['sent_messages_count']),
+        notSentCount: _toInt(j['not_sent_count']),
+        skippedCount: _toInt(j['skipped_count']),
+        failedCount: _toInt(j['failed_count']),
+        inProgressCount: _toInt(j['in_progress_count']),
+        unsubscribedCount: _toInt(j['unsubscribed_count']),
+        campaignsCount: _toInt(j['campaigns_count']),
+      );
+}
+
+class WhatsappMonthlyReport {
+  final String month;
+  final String monthLabel;
+  final List<String> availableMonths;
+  final WhatsappMonthlySummary summary;
+  final List<WhatsappCampaignItem> campaigns;
+  final List<WhatsappMonthlyAccountRow> items;
+  final int total;
+  final List<int> notSentAccountIds;
+
+  const WhatsappMonthlyReport({
+    required this.month,
+    required this.monthLabel,
+    this.availableMonths = const [],
+    required this.summary,
+    this.campaigns = const [],
+    this.items = const [],
+    this.total = 0,
+    this.notSentAccountIds = const [],
+  });
+
+  factory WhatsappMonthlyReport.fromJson(Map<String, dynamic> j) {
+    final rawMonths = (j['available_months'] as List?) ?? const [];
+    final rawCamps = (j['campaigns'] as List?) ?? const [];
+    final rawItems = (j['items'] as List?) ?? const [];
+    final rawNotSent = (j['not_sent_account_ids'] as List?) ?? const [];
+    return WhatsappMonthlyReport(
+      month: (j['month'] ?? '').toString(),
+      monthLabel: (j['month_label'] ?? '').toString(),
+      availableMonths: rawMonths.map((e) => e.toString()).toList(),
+      summary: j['summary'] is Map
+          ? WhatsappMonthlySummary.fromJson(
+              Map<String, dynamic>.from(j['summary'] as Map),
+            )
+          : const WhatsappMonthlySummary(),
+      campaigns: rawCamps
+          .whereType<Map>()
+          .map(
+            (e) => WhatsappCampaignItem.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList(),
+      items: rawItems
+          .whereType<Map>()
+          .map(
+            (e) => WhatsappMonthlyAccountRow.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(),
+      total: _toInt(j['total'], rawItems.length),
+      notSentAccountIds: rawNotSent
+          .map((e) => _toInt(e))
+          .where((id) => id > 0)
           .toList(),
     );
   }

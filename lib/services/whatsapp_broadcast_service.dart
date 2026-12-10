@@ -101,6 +101,8 @@ class WhatsappBroadcastService {
   Future<WhatsappRecipientsPage> fetchRecipients({
     bool onlyWithPhone = true,
     bool onlyDebtors = false,
+    bool onlyNotSentThisMonth = false,
+    String? statsMonth,
     double? debtMin,
     double? debtMax,
     int? boilerHouseId,
@@ -116,6 +118,9 @@ class WhatsappBroadcastService {
       queryParameters: {
         'only_with_phone': onlyWithPhone,
         'only_debtors': onlyDebtors,
+        'only_not_sent_this_month': onlyNotSentThisMonth,
+        if (statsMonth != null && statsMonth.isNotEmpty)
+          'stats_month': statsMonth,
         'debt_min': ?debtMin,
         'debt_max': ?debtMax,
         'boiler_house_id': ?boilerHouseId,
@@ -133,12 +138,41 @@ class WhatsappBroadcastService {
     );
   }
 
+  Future<WhatsappMonthlyReport> fetchMonthlyReport({
+    String? month,
+    String deliveryStatus = 'all',
+    int? boilerHouseId,
+    int? locationId,
+    String? search,
+    bool includeDryRun = false,
+    int skip = 0,
+    int limit = 250,
+  }) async {
+    final resp = await _dio.get(
+      '/whatsapp/monthly-report',
+      queryParameters: {
+        if (month != null && month.isNotEmpty) 'month': month,
+        'delivery_status': deliveryStatus,
+        'boiler_house_id': ?boilerHouseId,
+        'location_id': ?locationId,
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+        'include_dry_run': includeDryRun,
+        'skip': skip,
+        'limit': limit,
+      },
+    );
+    return WhatsappMonthlyReport.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
   Future<WhatsappPreviewResponse> previewCampaign({
     required String messageTemplate,
     String? greetingTemplate,
     String? sendMode,
     List<int>? accountIds,
     bool onlyDebtors = false,
+    bool onlyNotSentThisMonth = false,
     double? debtMin,
     double? debtMax,
     int? boilerHouseId,
@@ -169,6 +203,7 @@ class WhatsappBroadcastService {
         if (accountIds != null && accountIds.isNotEmpty)
           'account_ids': accountIds,
         'only_debtors': onlyDebtors,
+        'only_not_sent_this_month': onlyNotSentThisMonth,
         'debt_min': ?debtMin,
         'debt_max': ?debtMax,
         'boiler_house_id': ?boilerHouseId,
@@ -202,6 +237,7 @@ class WhatsappBroadcastService {
     String? sendMode,
     List<int>? accountIds,
     bool onlyDebtors = false,
+    bool onlyNotSentThisMonth = false,
     double? debtMin,
     double? debtMax,
     int? boilerHouseId,
@@ -236,6 +272,7 @@ class WhatsappBroadcastService {
         if (accountIds != null && accountIds.isNotEmpty)
           'account_ids': accountIds,
         'only_debtors': onlyDebtors,
+        'only_not_sent_this_month': onlyNotSentThisMonth,
         'debt_min': ?debtMin,
         'debt_max': ?debtMax,
         'boiler_house_id': ?boilerHouseId,

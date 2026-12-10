@@ -73,7 +73,7 @@ class WhatsappBroadcastScreen extends ConsumerStatefulWidget {
 class _WhatsappBroadcastScreenState
     extends ConsumerState<WhatsappBroadcastScreen>
     with RealtimeScreenMixin<WhatsappBroadcastScreen> {
-  String _activeTab = 'recipients'; // recipients | campaigns
+  String _activeTab = 'recipients'; // recipients | campaigns | monthly
 
   // ── Сессия WhatsApp ──
   WhatsappSessionStatus? _session;
@@ -88,6 +88,7 @@ class _WhatsappBroadcastScreenState
 
   bool _onlyWithPhone = true;
   bool _onlyDebtors = false;
+  bool _onlyNotSentThisMonth = false;
   double? _debtMin;
   double? _debtMax;
   int? _boilerHouseId;
@@ -111,6 +112,20 @@ class _WhatsappBroadcastScreenState
   Timer? _campaignsPollTimer;
   bool _syncingResidentPhones = false;
 
+  // ── Помесячный отчёт рассылок ──
+  WhatsappMonthlyReport? _monthlyReport;
+  bool _monthlyLoading = false;
+  String? _monthlyError;
+  late String _selectedMonth; // YYYY-MM
+  String _monthlyDeliveryFilter = 'all'; // all | sent | not_sent | skipped_or_failed | in_progress | unsubscribed
+  String _monthlySubTab = 'accounts'; // accounts | campaigns
+  int? _monthlyBoilerHouseId;
+  int? _monthlyLocationId;
+  bool _monthlyIncludeDryRun = false;
+  final TextEditingController _monthlySearchCtrl = TextEditingController();
+  Timer? _monthlySearchDebounce;
+  final Set<int> _expandedMonthlyAccounts = {};
+
   // ── Запомненный черновик сообщения ──
   String? _draftTitle;
   String? _draftMessage;
@@ -121,6 +136,9 @@ class _WhatsappBroadcastScreenState
   @override
   void initState() {
     super.initState();
+    final now = DateTime.now();
+    _selectedMonth =
+        '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}';
     _draftTitle = widget.initialTitle;
     _draftMessage = widget.initialMessage;
     _locationId = widget.initialLocationId;
@@ -145,6 +163,10 @@ class _WhatsappBroadcastScreenState
       onEvents: (events) {
         if (events.any((e) => e.entityType == 'whatsapp_campaign')) {
           _loadCampaigns(silent: true);
+          _loadRecipients(silent: true);
+          if (_activeTab == 'monthly') {
+            _loadMonthlyReport(silent: true);
+          }
         }
         if (events.any((e) => e.entityType == 'account')) {
           _loadRecipients(silent: true);
@@ -156,9 +178,11 @@ class _WhatsappBroadcastScreenState
   @override
   void dispose() {
     _searchDebounce?.cancel();
+    _monthlySearchDebounce?.cancel();
     _sessionPollTimer?.cancel();
     _campaignsPollTimer?.cancel();
     _searchCtrl.dispose();
+    _monthlySearchCtrl.dispose();
     _debtMinCtrl.dispose();
     _debtMaxCtrl.dispose();
     super.dispose();
@@ -250,6 +274,7 @@ class _WhatsappBroadcastScreenState
           await ref.read(whatsappBroadcastServiceProvider).fetchRecipients(
                 onlyWithPhone: _onlyWithPhone,
                 onlyDebtors: _onlyDebtors,
+                onlyNotSentThisMonth: _onlyNotSentThisMonth,
                 debtMin: _debtMin,
                 debtMax: _debtMax,
                 boilerHouseId: _boilerHouseId,
@@ -527,6 +552,103 @@ class _WhatsappBroadcastScreenState
     });
   }
 
+  Future<void> _loadMonthlyReport({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _monthlyLoading = true;
+        _monthlyError = null;
+      });
+    }
+    try {
+      final rep = await ref
+          .read(whatsappBroadcastServiceProvider)
+          .fetchMonthlyReport(
+            month: _selectedMonth,
+            deliveryStatus: _monthlyDeliveryFilter,
+            boilerHouseId: _monthlyBoilerHouseId,
+            locationId: _monthlyLocationId,
+            search: _monthlySearchCtrl.text.trim(),
+            includeDryRun: _monthlyIncludeDryRun,
+            limit: 300,
+          );
+      if (!mounted) return;
+      setState(() {
+        _monthlyReport = rep;
+        _selectedMonth = rep.month.isNotEmpty ? rep.month : _selectedMonth;
+        _monthlyLoading = false;
+        _monthlyError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      if (!silent || _monthlyReport == null) {
+        setState(() {
+          _monthlyLoading = false;
+          _monthlyError = _formatWaNetworkError(
+            e,
+            prefix: 'Ошибка загрузки помесячного отчёта',
+          );
+        });
+      }
+    }
+  }
+
+  void _shiftSelectedMonth(int deltaMonths) {
+    final parts = _selectedMonth.split('-');
+    if (parts.length != 2) return;
+    final y = int.tryParse(parts[0]) ?? DateTime.now().year;
+    final m = int.tryParse(parts[1]) ?? DateTime.now().month;
+    final dt = DateTime(y, m + deltaMonths, 1);
+    setState(() {
+      _selectedMonth =
+          '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}';
+    });
+    _loadMonthlyReport();
+  }
+
+  void _scheduleReloadMonthlyReport() {
+    _monthlySearchDebounce?.cancel();
+    _monthlySearchDebounce = Timer(const Duration(milliseconds: 320), () {
+      if (mounted) _loadMonthlyReport();
+    });
+  }
+
+  Future<void> _openComposerForMonthlyMissing(List<int> accountIds) async {
+    if (accountIds.isEmpty) return;
+    final monthLabel = _monthlyReport?.monthLabel ?? _selectedMonth;
+    final created = await showModalBottomSheet<WhatsappCampaignItem>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _WhatsappComposerSheet(
+        ref: ref,
+        session: _session,
+        onRequestConnectQr: _openQrConnectSheet,
+        initialTitle: 'Доотправка за $monthLabel (${accountIds.length} абон.)',
+        initialMessage: _draftMessage,
+        initialInstantMode: false,
+        accountIds: accountIds,
+        onlyDebtors: false,
+        onlyNotSentThisMonth: false,
+        expectedRecipientsCount: accountIds.length,
+        filterDescription:
+            'Не получали в $monthLabel (${accountIds.length} Л/С)',
+        localPreviewCandidates: const [],
+      ),
+    );
+    if (created != null && mounted) {
+      setState(() => _activeTab = 'campaigns');
+      _toast(
+        'Безопасная рассылка «${created.title}» поставлена в очередь (${created.totalCount} адр.)',
+        _kWaDarkGreen,
+      );
+      await Future.wait([
+        _loadCampaigns(),
+        _loadRecipients(silent: true),
+        _loadMonthlyReport(silent: true),
+      ]);
+    }
+  }
+
   Future<void> _openComposer({
     required bool selective,
     required bool instantMode,
@@ -589,6 +711,7 @@ class _WhatsappBroadcastScreenState
         initialInstantMode: instantMode,
         accountIds: selectedIds,
         onlyDebtors: selective ? false : _onlyDebtors,
+        onlyNotSentThisMonth: selective ? false : _onlyNotSentThisMonth,
         debtMin: selective ? null : _debtMin,
         debtMax: selective ? null : _debtMax,
         boilerHouseId: selective ? null : _boilerHouseId,
@@ -795,6 +918,8 @@ class _WhatsappBroadcastScreenState
               _loadSessionStatus(silent: true);
               if (_activeTab == 'recipients') {
                 _loadRecipients();
+              } else if (_activeTab == 'monthly') {
+                _loadMonthlyReport();
               } else {
                 _loadCampaigns();
               }
@@ -822,14 +947,17 @@ class _WhatsappBroadcastScreenState
                     'recipients':
                         'Получатели${_recipientsPage != null ? ' (${_recipientsPage!.total})' : ''}',
                     'campaigns': activeCount > 0
-                        ? 'Рассылки · $activeCount акт.'
+                        ? 'Рассылки · $activeCount'
                         : 'Рассылки (${_campaigns.length})',
+                    'monthly': 'По месяцам',
                   },
                   selected: _activeTab,
                   onChanged: (val) {
                     setState(() => _activeTab = val);
                     if (val == 'campaigns') {
                       _loadCampaigns();
+                    } else if (val == 'monthly') {
+                      _loadMonthlyReport();
                     }
                   },
                 ),
@@ -841,7 +969,9 @@ class _WhatsappBroadcastScreenState
                         canCreate: canCreate,
                         canEditPhone: canEditPhone,
                       )
-                    : _buildCampaignsTab(canCreate: canCreate),
+                    : _activeTab == 'monthly'
+                        ? _buildMonthlyReportTab(canCreate: canCreate)
+                        : _buildCampaignsTab(canCreate: canCreate),
               ),
             ],
           ),
@@ -1449,6 +1579,30 @@ class _WhatsappBroadcastScreenState
                   _loadRecipients();
                 },
               ),
+              FilterChip(
+                key: const Key('wa_only_not_sent_month_chip'),
+                label: const Text(
+                  'Не получали в этом мес.',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                avatar: Icon(
+                  Icons.mark_chat_unread_rounded,
+                  size: 16,
+                  color: _onlyNotSentThisMonth
+                      ? AppTheme.orange(context)
+                      : cs.onSurface,
+                ),
+                selected: _onlyNotSentThisMonth,
+                selectedColor: AppTheme.orange(context).withAlpha(38),
+                checkmarkColor: AppTheme.orange(context),
+                onSelected: (v) {
+                  setState(() => _onlyNotSentThisMonth = v);
+                  _loadRecipients();
+                },
+              ),
               _scopeDropdown<String>(
                 label: 'Сортировка',
                 value: _sortBy,
@@ -1692,6 +1846,8 @@ class _WhatsappBroadcastScreenState
                     ),
                     if (item.hasPhone)
                       _buildContactWaBadge(item),
+                    if (item.hasPhone && _buildMonthlyReceivedBadge(item) != null)
+                      _buildMonthlyReceivedBadge(item)!,
                     if (item.phoneSource == 'resident' ||
                         item.phoneSource == 'dossier')
                       Text(
@@ -1711,6 +1867,104 @@ class _WhatsappBroadcastScreenState
         ],
       ),
     );
+  }
+
+  Widget? _buildMonthlyReceivedBadge(WhatsappRecipientItem item) {
+    if (item.sentThisMonthCount > 0) {
+      final dtStr = _formatShortDateTime(item.lastSentThisMonthAt);
+      final countPrefix = item.sentThisMonthCount > 1
+          ? 'Получал ${item.sentThisMonthCount}× в этом мес.'
+          : 'Получал в этом мес.';
+      final label = dtStr.isNotEmpty ? '$countPrefix · $dtStr' : countPrefix;
+      return Container(
+        key: Key('wa_sent_month_badge_${item.accountId}'),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+        decoration: BoxDecoration(
+          color: const Color(0xFF0E7490).withAlpha(28),
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(
+            color: const Color(0xFF0E7490).withAlpha(90),
+            width: 0.7,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.mark_chat_read_rounded,
+              size: 11.5,
+              color: Color(0xFF0E7490),
+            ),
+            const SizedBox(width: 3),
+            Text(
+              label,
+              style: const TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF0E7490),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    if (item.monthStatus == 'in_progress') {
+      final lbl = item.monthLatestStatus == 'greeting_sent'
+          ? 'Приветствие в этом мес.'
+          : 'В очереди в этом мес.';
+      final clr = AppTheme.accent(context);
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+        decoration: BoxDecoration(
+          color: clr.withAlpha(22),
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Text(
+          lbl,
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
+            color: clr,
+          ),
+        ),
+      );
+    }
+    if (item.monthStatus == 'failed') {
+      final clr = AppTheme.red(context);
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+        decoration: BoxDecoration(
+          color: clr.withAlpha(22),
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Text(
+          'Ошибка в этом мес.',
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
+            color: clr,
+          ),
+        ),
+      );
+    }
+    if (item.monthStatus == 'skipped') {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+        decoration: BoxDecoration(
+          color: Colors.grey.withAlpha(26),
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: const Text(
+          'Пропущен в этом мес.',
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
+            color: Colors.grey,
+          ),
+        ),
+      );
+    }
+    return null;
   }
 
   Widget _buildContactWaBadge(WhatsappRecipientItem item) {
@@ -2225,6 +2479,682 @@ class _WhatsappBroadcastScreenState
       ),
     );
   }
+  // ── Вкладка «Помесячный отчёт рассылок» ──────────────────────────────────
+
+  Widget _buildMonthlyReportTab({required bool canCreate}) {
+    final cs = Theme.of(context).colorScheme;
+    final rep = _monthlyReport;
+    final summary = rep?.summary;
+    final filteredLocations = _monthlyBoilerHouseId == null
+        ? _locations
+        : _locations
+            .where(
+              (l) =>
+                  (l['boiler_house_id'] as num?)?.toInt() ==
+                  _monthlyBoilerHouseId,
+            )
+            .toList();
+
+    return RefreshIndicator(
+      onRefresh: () => _loadMonthlyReport(),
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 36),
+        children: [
+          // ── Панель выбора месяца + Dry-run ──
+          IosGlassCard(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    IconButton(
+                      key: const Key('wa_month_prev_btn'),
+                      onPressed: () => _shiftSelectedMonth(-1),
+                      icon: const Icon(Icons.chevron_left_rounded),
+                      tooltip: 'Предыдущий месяц',
+                    ),
+                    Expanded(
+                      child: Center(
+                        child: Column(
+                          children: [
+                            Text(
+                              rep?.monthLabel.isNotEmpty == true
+                                  ? rep!.monthLabel
+                                  : _selectedMonth,
+                              key: const Key('wa_monthly_title'),
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            if (summary != null)
+                              Text(
+                                'Кампаний: ${summary.campaignsCount} · Отправлено сообщений: ${summary.sentMessagesCount}',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: cs.onSurface.withAlpha(155),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      key: const Key('wa_month_next_btn'),
+                      onPressed: () => _shiftSelectedMonth(1),
+                      icon: const Icon(Icons.chevron_right_rounded),
+                      tooltip: 'Следующий месяц',
+                    ),
+                  ],
+                ),
+                if (rep != null && rep.availableMonths.length > 1) ...[
+                  const SizedBox(height: 6),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final m in rep.availableMonths)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              label: Text(
+                                m,
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                              selected: m == _selectedMonth,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (_) {
+                                setState(() => _selectedMonth = m);
+                                _loadMonthlyReport();
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    FilterChip(
+                      label: const Text(
+                        'Показывать тесты Dry-run',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                      selected: _monthlyIncludeDryRun,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (v) {
+                        setState(() => _monthlyIncludeDryRun = v);
+                        _loadMonthlyReport();
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+
+          if (_monthlyLoading && rep == null)
+            const Padding(
+              padding: EdgeInsets.all(32),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (_monthlyError != null && rep == null)
+            IosEmptyState(
+              icon: Icons.error_outline_rounded,
+              iconColor: AppTheme.red(context),
+              title: 'Ошибка загрузки отчёта',
+              subtitle: _monthlyError!,
+              action: FilledButton.icon(
+                onPressed: _loadMonthlyReport,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Повторить'),
+              ),
+            )
+          else if (rep != null) ...[
+            // ── Сводка KPI за месяц ──
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _monthlyKpiTile(
+                  label: 'С телефоном',
+                  value: '${summary!.totalWithPhone}',
+                  color: cs.onSurface,
+                  selected: _monthlyDeliveryFilter == 'all',
+                  onTap: () {
+                    setState(() => _monthlyDeliveryFilter = 'all');
+                    _loadMonthlyReport();
+                  },
+                ),
+                _monthlyKpiTile(
+                  key: const Key('wa_kpi_sent'),
+                  label: 'Отправлено',
+                  value: '${summary.sentAccountsCount}',
+                  color: _kWaDarkGreen,
+                  selected: _monthlyDeliveryFilter == 'sent',
+                  onTap: () {
+                    setState(() => _monthlyDeliveryFilter = 'sent');
+                    _loadMonthlyReport();
+                  },
+                ),
+                _monthlyKpiTile(
+                  key: const Key('wa_kpi_not_sent'),
+                  label: 'Не отправляли',
+                  value: '${summary.notSentCount}',
+                  color: AppTheme.orange(context),
+                  selected: _monthlyDeliveryFilter == 'not_sent',
+                  onTap: () {
+                    setState(() => _monthlyDeliveryFilter = 'not_sent');
+                    _loadMonthlyReport();
+                  },
+                ),
+                _monthlyKpiTile(
+                  key: const Key('wa_kpi_skipped_failed'),
+                  label: 'Пропущено / Ошибки',
+                  value: '${summary.skippedCount + summary.failedCount}',
+                  color: AppTheme.red(context),
+                  selected: _monthlyDeliveryFilter == 'skipped_or_failed',
+                  onTap: () {
+                    setState(() => _monthlyDeliveryFilter = 'skipped_or_failed');
+                    _loadMonthlyReport();
+                  },
+                ),
+                if (summary.inProgressCount > 0)
+                  _monthlyKpiTile(
+                    label: 'В процессе',
+                    value: '${summary.inProgressCount}',
+                    color: AppTheme.accent(context),
+                    selected: _monthlyDeliveryFilter == 'in_progress',
+                    onTap: () {
+                      setState(() => _monthlyDeliveryFilter = 'in_progress');
+                      _loadMonthlyReport();
+                    },
+                  ),
+                if (summary.unsubscribedCount > 0)
+                  _monthlyKpiTile(
+                    label: 'Отписались',
+                    value: '${summary.unsubscribedCount}',
+                    color: Colors.grey,
+                    selected: _monthlyDeliveryFilter == 'unsubscribed',
+                    onTap: () {
+                      setState(() => _monthlyDeliveryFilter = 'unsubscribed');
+                      _loadMonthlyReport();
+                    },
+                  ),
+              ],
+            ),
+
+            // ── Быстрая кнопка доотправки тем, кому не отправляли в этом месяце ──
+            if (canCreate && rep.notSentAccountIds.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              IosGlassCard(
+                tintColor: AppTheme.orange(context),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.mark_chat_unread_rounded,
+                      color: AppTheme.orange(context),
+                      size: 20,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Не получали в ${rep.monthLabel}: ${rep.notSentAccountIds.length} абон.',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    FilledButton.icon(
+                      key: const Key('wa_monthly_send_missing_btn'),
+                      onPressed: () =>
+                          _openComposerForMonthlyMissing(rep.notSentAccountIds),
+                      icon: const Icon(Icons.shield_rounded, size: 16),
+                      label: const Text('Отправить им'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: _kWaDarkGreen,
+                        foregroundColor: Colors.white,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+
+            // ── Переключатель: По абонентам / Кампании месяца ──
+            IosSegmentedControl<String>(
+              segments: {
+                'accounts': 'По абонентам (${rep.total})',
+                'campaigns': 'Кампании месяца (${rep.campaigns.length})',
+              },
+              selected: _monthlySubTab,
+              onChanged: (v) => setState(() => _monthlySubTab = v),
+            ),
+            const SizedBox(height: 10),
+
+            if (_monthlySubTab == 'accounts') ...[
+              // Фильтры по поиску / котельной / дому / статусу
+              IosGlassCard(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    IosSearchBar(
+                      controller: _monthlySearchCtrl,
+                      hintText: 'Поиск абонента по ФИО, Л/С, адресу, телефону...',
+                      height: 38,
+                      onChanged: (_) => _scheduleReloadMonthlyReport(),
+                      onClear: () => _loadMonthlyReport(),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (_boilerHouses.isNotEmpty)
+                          _scopeDropdown<int?>(
+                            label: 'Котельная',
+                            value: _monthlyBoilerHouseId,
+                            items: [
+                              const DropdownMenuItem<int?>(
+                                value: null,
+                                child: Text('Все котельные'),
+                              ),
+                              ..._boilerHouses.map(
+                                (b) => DropdownMenuItem<int?>(
+                                  value: (b['id'] as num?)?.toInt(),
+                                  child: Text(
+                                    _formatBoilerHouseLabel(b).isNotEmpty
+                                        ? _formatBoilerHouseLabel(b)
+                                        : 'Котельная',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            onChanged: (v) {
+                              setState(() {
+                                _monthlyBoilerHouseId = v;
+                                _monthlyLocationId = null;
+                              });
+                              _loadMonthlyReport();
+                            },
+                          ),
+                        if (filteredLocations.isNotEmpty)
+                          _scopeDropdown<int?>(
+                            label: 'Дом',
+                            value: _monthlyLocationId,
+                            items: [
+                              const DropdownMenuItem<int?>(
+                                value: null,
+                                child: Text('Все дома'),
+                              ),
+                              ...filteredLocations.map(
+                                (l) => DropdownMenuItem<int?>(
+                                  value: (l['id'] as num?)?.toInt(),
+                                  child: Text(
+                                    (l['name'] ?? 'Дом').toString(),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            onChanged: (v) {
+                              setState(() => _monthlyLocationId = v);
+                              _loadMonthlyReport();
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (final (code, lbl) in const [
+                            ('all', 'Все'),
+                            ('sent', 'Отправлено'),
+                            ('not_sent', 'Не отправляли'),
+                            ('skipped_or_failed', 'Пропущено / Ошибки'),
+                            ('in_progress', 'В процессе'),
+                            ('unsubscribed', 'Отписаны'),
+                          ])
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: ChoiceChip(
+                                label: Text(
+                                  lbl,
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                                selected: _monthlyDeliveryFilter == code,
+                                visualDensity: VisualDensity.compact,
+                                onSelected: (_) {
+                                  setState(
+                                    () => _monthlyDeliveryFilter = code,
+                                  );
+                                  _loadMonthlyReport();
+                                },
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+
+              if (_monthlyLoading)
+                const Padding(
+                  padding: EdgeInsets.all(20),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (rep.items.isEmpty)
+                const IosEmptyState(
+                  icon: Icons.inbox_outlined,
+                  iconColor: Colors.grey,
+                  title: 'Нет записей по фильтру',
+                  subtitle: 'Попробуйте выбрать другой статус или месяц.',
+                )
+              else
+                ...rep.items.map(_buildMonthlyAccountCard),
+            ] else ...[
+              if (rep.campaigns.isEmpty)
+                IosEmptyState(
+                  icon: Icons.event_busy_rounded,
+                  iconColor: Colors.grey,
+                  title: 'В ${rep.monthLabel} кампаний не было',
+                  subtitle:
+                      'Выберите другой месяц или запустите рассылку из вкладки «Получатели».',
+                )
+              else
+                ...rep.campaigns.map(
+                  (c) => Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _buildCampaignCard(c, canCreate: canCreate),
+                  ),
+                ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _monthlyKpiTile({
+    Key? key,
+    required String label,
+    required String value,
+    required Color color,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      key: key,
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? color.withAlpha(32) : color.withAlpha(14),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected ? color : color.withAlpha(70),
+            width: selected ? 1.4 : 0.8,
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              value,
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+                color: color,
+              ),
+            ),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: Theme.of(context).colorScheme.onSurface.withAlpha(170),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMonthlyAccountCard(WhatsappMonthlyAccountRow row) {
+    final cs = Theme.of(context).colorScheme;
+    final expanded = _expandedMonthlyAccounts.contains(row.accountId);
+    final (statusLbl, statusClr) = switch (row.monthStatus) {
+      'sent' => (
+          row.sentCount > 1 ? 'Отправлено (${row.sentCount}×)' : 'Отправлено',
+          _kWaDarkGreen
+        ),
+      'in_progress' => (
+          row.monthLatestStatus == 'greeting_sent'
+              ? 'Ждёт ответ'
+              : (row.monthLatestStatus == 'opted_in'
+                  ? 'Подтвердил'
+                  : 'В очереди'),
+          AppTheme.accent(context)
+        ),
+      'failed' => ('Ошибка', AppTheme.red(context)),
+      'skipped' => ('Пропущено', Colors.grey),
+      'unsubscribed' => ('Отписался', AppTheme.red(context)),
+      _ => ('Не отправляли', AppTheme.orange(context)),
+    };
+
+    final whenStr = _formatShortDateTime(row.lastSentAt ?? row.lastEventAt);
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: IosGlassCard(
+        key: Key('wa_monthly_row_${row.accountId}'),
+        tintColor: row.monthStatus == 'sent'
+            ? _kWaGreen
+            : (row.monthStatus == 'not_sent'
+                ? AppTheme.orange(context)
+                : (row.monthStatus == 'failed'
+                    ? AppTheme.red(context)
+                    : null)),
+        padding: const EdgeInsets.all(12),
+        onTap: row.deliveries.isNotEmpty
+            ? () => setState(() {
+                  if (expanded) {
+                    _expandedMonthlyAccounts.remove(row.accountId);
+                  } else {
+                    _expandedMonthlyAccounts.add(row.accountId);
+                  }
+                })
+            : null,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    row.fio?.isNotEmpty == true ? row.fio! : 'Без ФИО',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 14,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IosStatusPill(label: statusLbl, color: statusClr),
+              ],
+            ),
+            const SizedBox(height: 2),
+            Text(
+              [
+                if (row.accountNumber != null && row.accountNumber!.isNotEmpty)
+                  'Л/С ${row.accountNumber}',
+                if (row.address != null && row.address!.isNotEmpty)
+                  row.address!,
+                if (row.phoneDisplay != null && row.phoneDisplay!.isNotEmpty)
+                  row.phoneDisplay!,
+              ].join(' · '),
+              style: TextStyle(
+                fontSize: 12,
+                color: cs.onSurface.withAlpha(155),
+              ),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(height: 5),
+            if (row.monthStatus == 'not_sent')
+              Text(
+                'В этом месяце рассылки этому абоненту не отправлялись',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.orange(context),
+                ),
+              )
+            else ...[
+              Row(
+                children: [
+                  Icon(
+                    Icons.schedule_rounded,
+                    size: 13.5,
+                    color: statusClr,
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      [
+                        if (whenStr.isNotEmpty) whenStr,
+                        if (row.lastCampaignTitle != null &&
+                            row.lastCampaignTitle!.isNotEmpty)
+                          '«${row.lastCampaignTitle}»',
+                      ].join(' · '),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSurface.withAlpha(200),
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (row.deliveries.isNotEmpty)
+                    Icon(
+                      expanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 18,
+                      color: cs.onSurface.withAlpha(140),
+                    ),
+                ],
+              ),
+              if (row.lastError != null &&
+                  row.lastError!.isNotEmpty &&
+                  row.monthStatus != 'sent') ...[
+                const SizedBox(height: 3),
+                Text(
+                  row.lastError!,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: AppTheme.red(context),
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ],
+            if (expanded && row.deliveries.isNotEmpty) ...[
+              const Divider(height: 14),
+              ...row.deliveries.map((d) {
+                final dWhen = _formatShortDateTime(d.sentAt ?? d.eventAt);
+                final (dLbl, dClr) = switch (d.status) {
+                  'sent' => ('Отправлено', _kWaDarkGreen),
+                  'greeting_sent' => ('Приветствие', AppTheme.accent(context)),
+                  'opted_in' => ('Подтвердил', _kWaGreen),
+                  'failed' => ('Ошибка', AppTheme.red(context)),
+                  'unsubscribed' => ('Отписался', AppTheme.red(context)),
+                  'skipped' || 'cancelled' => ('Пропущено', Colors.grey),
+                  _ => ('В очереди', AppTheme.orange(context)),
+                };
+                return InkWell(
+                  onTap: () => showModalBottomSheet(
+                    context: context,
+                    isScrollControlled: true,
+                    backgroundColor: Colors.transparent,
+                    builder: (_) => _WhatsappCampaignDetailSheet(
+                      ref: ref,
+                      campaignId: d.campaignId,
+                      initialTitle: d.campaignTitle,
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      children: [
+                        IosStatusPill(label: dLbl, color: dClr),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${d.campaignTitle}${dWhen.isNotEmpty ? ' · $dWhen' : ''}',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              if (d.errorMessage != null &&
+                                  d.errorMessage!.isNotEmpty)
+                                Text(
+                                  d.errorMessage!,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: AppTheme.red(context),
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                            ],
+                          ),
+                        ),
+                        Icon(
+                          Icons.open_in_new_rounded,
+                          size: 14,
+                          color: cs.onSurface.withAlpha(130),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 // ============================================================================
@@ -2725,6 +3655,7 @@ class _WhatsappComposerSheet extends StatefulWidget {
   final bool initialInstantMode;
   final List<int>? accountIds;
   final bool onlyDebtors;
+  final bool onlyNotSentThisMonth;
   final double? debtMin;
   final double? debtMax;
   final int? boilerHouseId;
@@ -2743,6 +3674,7 @@ class _WhatsappComposerSheet extends StatefulWidget {
     this.initialInstantMode = false,
     this.accountIds,
     required this.onlyDebtors,
+    this.onlyNotSentThisMonth = false,
     this.debtMin,
     this.debtMax,
     this.boilerHouseId,
@@ -2986,6 +3918,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                 sendMode: _effectiveSendMode,
                 accountIds: widget.accountIds,
                 onlyDebtors: widget.onlyDebtors,
+                onlyNotSentThisMonth: widget.onlyNotSentThisMonth,
                 debtMin: widget.debtMin,
                 debtMax: widget.debtMax,
                 boilerHouseId: widget.boilerHouseId,
@@ -3041,6 +3974,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                 sendMode: _effectiveSendMode,
                 accountIds: widget.accountIds,
                 onlyDebtors: widget.onlyDebtors,
+                onlyNotSentThisMonth: widget.onlyNotSentThisMonth,
                 debtMin: widget.debtMin,
                 debtMax: widget.debtMax,
                 boilerHouseId: widget.boilerHouseId,

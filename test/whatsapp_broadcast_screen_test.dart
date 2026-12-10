@@ -722,4 +722,199 @@ void main() {
       expect(resumedCalled, isTrue);
     },
   );
+
+  testWidgets(
+    'WhatsappBroadcastScreen: бейдж «Получал в этом мес.», фильтр и вкладка «По месяцам»',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      bool onlyNotSentRequested = false;
+      String? lastMonthlyRequestedMonth;
+
+      final adapter = _StubAdapter((opts) {
+        if (opts.path.contains('/whatsapp/session/status')) {
+          return {'org_id': '1', 'status': 'ready', 'phone_number': '+79001112233'};
+        }
+        if (opts.path.contains('/boiler-houses/') || opts.path.contains('/locations/')) {
+          return const [];
+        }
+        if (opts.path.contains('/whatsapp/recipients')) {
+          final onlyNotSent = opts.queryParameters['only_not_sent_this_month'] == true ||
+              opts.queryParameters['only_not_sent_this_month'] == 'true';
+          if (onlyNotSent) onlyNotSentRequested = true;
+          final items = [
+            if (!onlyNotSent)
+              {
+                'account_id': 1,
+                'account_number': 'M001',
+                'fio': 'Уже Получал Иван',
+                'address': 'д. 5, кв. 1',
+                'phone': '+79281110001',
+                'phone_display': '+7 (928) 111-00-01',
+                'has_phone': true,
+                'wa_opted_in': true,
+                'wa_unsubscribed': false,
+                'sent_this_month_count': 1,
+                'last_sent_this_month_at': '2026-12-10T09:15:00+00:00',
+                'last_sent_this_month_campaign': 'Декабрьская рассылка',
+                'month_status': 'sent',
+                'debt_amount': 5000.0,
+              },
+            {
+              'account_id': 2,
+              'account_number': 'M002',
+              'fio': 'Не Получал Али',
+              'address': 'д. 5, кв. 2',
+              'phone': '+79281110002',
+              'phone_display': '+7 (928) 111-00-02',
+              'has_phone': true,
+              'wa_opted_in': false,
+              'wa_unsubscribed': false,
+              'sent_this_month_count': 0,
+              'month_status': 'not_sent',
+              'debt_amount': 8000.0,
+            },
+          ];
+          return {
+            'items': items,
+            'total': items.length,
+            'with_phone_count': items.length,
+            'debtors_count': items.length,
+            'total_debt': 13000.0,
+            'stats_month': '2026-12',
+            'stats_month_label': 'Декабрь 2026',
+            'sent_this_month_accounts_count': onlyNotSent ? 0 : 1,
+            'not_sent_this_month_accounts_count': 1,
+          };
+        }
+        if (opts.path.contains('/whatsapp/monthly-report')) {
+          lastMonthlyRequestedMonth = opts.queryParameters['month']?.toString();
+          return {
+            'month': lastMonthlyRequestedMonth ?? '2026-12',
+            'month_label': lastMonthlyRequestedMonth == '2026-11'
+                ? 'Ноябрь 2026'
+                : 'Декабрь 2026',
+            'available_months': ['2026-12', '2026-11'],
+            'summary': {
+              'total_with_phone': 3,
+              'sent_accounts_count': 1,
+              'sent_messages_count': 1,
+              'not_sent_count': 1,
+              'skipped_count': 1,
+              'failed_count': 0,
+              'in_progress_count': 0,
+              'unsubscribed_count': 0,
+              'campaigns_count': 1,
+            },
+            'campaigns': [
+              {
+                'id': 12,
+                'title': 'Декабрьская рассылка',
+                'message_template': 'Тест',
+                'status': 'completed',
+                'send_mode': 'two_step',
+                'filter_snapshot': const {},
+                'delay_min_sec': 1500,
+                'delay_max_sec': 3900,
+                'total_count': 2,
+                'sent_count': 1,
+                'failed_count': 0,
+                'skipped_count': 1,
+                'pending_count': 0,
+              },
+            ],
+            'items': [
+              {
+                'account_id': 1,
+                'account_number': 'M001',
+                'fio': 'Уже Получал Иван',
+                'address': 'д. 5, кв. 1',
+                'phone': '+79281110001',
+                'phone_display': '+7 (928) 111-00-01',
+                'debt_amount': 5000.0,
+                'month_status': 'sent',
+                'sent_count': 1,
+                'last_sent_at': '2026-12-10T09:15:00+00:00',
+                'last_campaign_title': 'Декабрьская рассылка',
+                'deliveries': [
+                  {
+                    'recipient_id': 100,
+                    'campaign_id': 12,
+                    'campaign_title': 'Декабрьская рассылка',
+                    'status': 'sent',
+                    'sent_at': '2026-12-10T09:15:00+00:00',
+                    'event_at': '2026-12-10T09:15:00+00:00',
+                  },
+                ],
+              },
+              {
+                'account_id': 2,
+                'account_number': 'M002',
+                'fio': 'Не Получал Али',
+                'address': 'д. 5, кв. 2',
+                'phone': '+79281110002',
+                'phone_display': '+7 (928) 111-00-02',
+                'debt_amount': 8000.0,
+                'month_status': 'not_sent',
+                'sent_count': 0,
+                'deliveries': const [],
+              },
+            ],
+            'total': 2,
+            'not_sent_account_ids': [2],
+          };
+        }
+        if (opts.path.contains('/whatsapp/campaigns')) {
+          return {'items': const [], 'total': 0};
+        }
+        return const {};
+      });
+
+      final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'))
+        ..httpClientAdapter = adapter;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            permissionStateProvider.overrideWith(_AllowAllPermissionNotifier.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const WhatsappBroadcastScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. В списке получателей видим бейдж «Получал в этом мес.» на карточке M001
+      expect(find.byKey(const Key('wa_sent_month_badge_1')), findsOneWidget);
+      expect(find.textContaining('Получал в этом мес.'), findsOneWidget);
+
+      // 2. Включаем фильтр «Не получали в этом мес.» -> M001 скрывается, остаётся M002
+      await tester.tap(find.byKey(const Key('wa_only_not_sent_month_chip')));
+      await tester.pumpAndSettle();
+      expect(onlyNotSentRequested, isTrue);
+      expect(find.text('Уже Получал Иван'), findsNothing);
+      expect(find.text('Не Получал Али'), findsOneWidget);
+
+      // 3. Переходим на вкладку «По месяцам» -> видим KPI, строки отчёта и кнопку «Отправить им»
+      await tester.tap(find.text('По месяцам'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('wa_kpi_sent')), findsOneWidget);
+      expect(find.byKey(const Key('wa_kpi_not_sent')), findsOneWidget);
+      expect(find.byKey(const Key('wa_kpi_skipped_failed')), findsOneWidget);
+      expect(find.byKey(const Key('wa_monthly_send_missing_btn')), findsOneWidget);
+      expect(find.byKey(const Key('wa_monthly_row_1')), findsOneWidget);
+      expect(find.byKey(const Key('wa_monthly_row_2')), findsOneWidget);
+
+      // 4. Переключаем месяц назад (<) -> уходит запрос за предыдущий месяц
+      final prevBefore = lastMonthlyRequestedMonth;
+      await tester.tap(find.byKey(const Key('wa_month_prev_btn')));
+      await tester.pumpAndSettle();
+      expect(lastMonthlyRequestedMonth, isNot(equals(prevBefore)));
+    },
+  );
 }
