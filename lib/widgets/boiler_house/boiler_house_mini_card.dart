@@ -1,0 +1,531 @@
+/// Компактная плавающая мини-карточка котельной поверх карты (Шаг 1 двухшагового UX)
+/// и вычисление живых offline-first метрик по `MapDataState`.
+library;
+
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+import '../../models/boiler_house_models.dart';
+import '../../models/heating_network_models.dart';
+import '../../models/incident_models.dart';
+import '../../models/location_models.dart';
+import '../../providers/map_providers.dart';
+import '../../providers/network_editor_controller.dart';
+import '../../utils/app_theme.dart';
+import '../../utils/heating_network_styles.dart';
+
+/// Блокирует ли активный инструмент «Режима конструктора сетей» обычный тап по котельной.
+/// При рисовании / расстановке ТК / правке вершин / «Ножницах» мини-карточка не всплывает,
+/// чтобы не мешать магнитному прилипанию (Snapping 20 pt) и старту трассы от котельной.
+bool isNetworkEditorBlockingBoilerTap(NetworkEditorState editorState) {
+  return editorState.isActive && editorState.tool != NetworkEditorTool.idle;
+}
+
+/// Читаемый заголовок котельной для мини-карточки и полной карточки.
+String boilerHouseDisplayTitle(BoilerHouseResponse bh) {
+  final site = bh.siteNumber?.trim() ?? '';
+  if (site.isNotEmpty) {
+    return 'Котельная • Уч. $site';
+  }
+  return 'Котельная #${bh.id}';
+}
+
+/// Компактное форматирование протяжённости теплотрассы (`420 м` / `1.35 км`).
+String formatNetworkLength(double meters) {
+  if (meters <= 0) return '0 м';
+  if (meters >= 1000.0) {
+    return '${(meters / 1000.0).toStringAsFixed(2)} км';
+  }
+  return '${meters.round()} м';
+}
+
+/// Агрегированные живые метрики котельной из `MapDataState` (работают офлайн из Drift).
+class BoilerHouseMetrics {
+  final List<SavedLocationResponse> linkedHouses;
+  final int totalResidents;
+  final List<IncidentResponse> allIncidents;
+  final List<IncidentResponse> activeIncidents;
+  final String colorStatus; // 'normal' | 'partial' | 'full'
+  final int residentsWithoutHeating;
+  final int residentsWithoutHotWater;
+
+  // Сводка по графу тепловой сети котельной
+  final List<NetworkNodeModel> networkNodes;
+  final List<PipeSegmentModel> pipeSegments;
+  final int chambersCount;
+  final double totalLengthM;
+  final double singlePipeLengthM;
+  final int problematicSegmentsCount;
+
+  const BoilerHouseMetrics({
+    required this.linkedHouses,
+    required this.totalResidents,
+    required this.allIncidents,
+    required this.activeIncidents,
+    required this.colorStatus,
+    required this.residentsWithoutHeating,
+    required this.residentsWithoutHotWater,
+    required this.networkNodes,
+    required this.pipeSegments,
+    required this.chambersCount,
+    required this.totalLengthM,
+    required this.singlePipeLengthM,
+    required this.problematicSegmentsCount,
+  });
+
+  int get housesCount => linkedHouses.length;
+  int get activeIncidentsCount => activeIncidents.length;
+  int get nodesCount => networkNodes.length;
+  int get segmentsCount => pipeSegments.length;
+  bool get hasActiveIncidents => activeIncidents.isNotEmpty;
+  bool get hasNetwork => pipeSegments.isNotEmpty || networkNodes.isNotEmpty;
+
+  factory BoilerHouseMetrics.fromMapData(
+    BoilerHouseResponse bh,
+    MapDataState data,
+  ) {
+    final houses = data.locations
+        .where((loc) => loc.boilerHouseId == bh.id)
+        .toList()
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    final residents = houses.fold<int>(0, (sum, l) => sum + (l.residentsCount ?? 0));
+
+    final bhIncidents = data.incidents
+        .where((inc) => inc.boilerHouseId == bh.id)
+        .toList()
+      ..sort((a, b) => (b.createdAt ?? '').compareTo(a.createdAt ?? ''));
+
+    final activeIncs = bhIncidents
+        .where(
+          (inc) =>
+              inc.status != IncidentStatus.resolved &&
+              inc.status != IncidentStatus.closed &&
+              !inc.isScheduledLocal,
+        )
+        .toList();
+
+    int withoutHeating = 0;
+    int withoutHotWater = 0;
+    final houseById = {for (final l in houses) l.id: l};
+    for (final inc in activeIncs) {
+      int incResidents = 0;
+      if (inc.affectedHouseDetails != null && inc.affectedHouseDetails!.isNotEmpty) {
+        for (final d in inc.affectedHouseDetails!) {
+          incResidents += d.residentsCount ?? houseById[d.savedLocationId]?.residentsCount ?? 0;
+        }
+      } else if (inc.affectedHouseIds != null) {
+        for (final id in inc.affectedHouseIds!) {
+          incResidents += houseById[id]?.residentsCount ?? 0;
+        }
+      }
+      if (inc.resourceHeatingStopped == 1 || inc.supplyFullyStopped == true) {
+        withoutHeating += incResidents;
+      }
+      if (inc.resourceHotWaterStopped == 1 || inc.supplyFullyStopped == true) {
+        withoutHotWater += incResidents;
+      }
+    }
+
+    final nodes = data.networkNodes
+        .where((n) => !n.isDeleted && n.boilerHouseId == bh.id)
+        .toList();
+    final segs = data.pipeSegments
+        .where((s) => !s.isDeleted && s.boilerHouseId == bh.id)
+        .toList();
+
+    final chambers = nodes.where((n) => n.nodeType == NetworkNodeType.heatChamber).length;
+    double lenM = 0.0;
+    double singleLenM = 0.0;
+    int problematic = 0;
+    for (final s in segs) {
+      lenM += s.effectiveLengthM;
+      singleLenM += s.singlePipeLengthM;
+      final isBad = s.conditionStatus == SegmentCondition.dilapidated ||
+          s.conditionStatus == SegmentCondition.preEmergency ||
+          (s.wearPercent != null && s.wearPercent! >= 70) ||
+          s.incidentsCount3y > 0;
+      if (isBad) problematic++;
+    }
+
+    return BoilerHouseMetrics(
+      linkedHouses: houses,
+      totalResidents: residents,
+      allIncidents: bhIncidents,
+      activeIncidents: activeIncs,
+      colorStatus: data.colorStatusForBoilerHouse(bh.id),
+      residentsWithoutHeating: withoutHeating,
+      residentsWithoutHotWater: withoutHotWater,
+      networkNodes: nodes,
+      pipeSegments: segs,
+      chambersCount: chambers,
+      totalLengthM: lenM,
+      singlePipeLengthM: singleLenM,
+      problematicSegmentsCount: problematic,
+    );
+  }
+}
+
+/// Компактная плавающая мини-карточка котельной (квадрат-превью) прямо на карте.
+/// Вся поверхность кликабельна и открывает полную карточку котельной (Шаг 2).
+class BoilerHouseMiniCard extends StatelessWidget {
+  final BoilerHouseResponse boilerHouse;
+  final BoilerHouseMetrics metrics;
+  final VoidCallback onOpenFullCard;
+  final VoidCallback onClose;
+  final bool isFilteredToThisBoiler;
+  final VoidCallback? onToggleFilterNetwork;
+
+  const BoilerHouseMiniCard({
+    super.key,
+    required this.boilerHouse,
+    required this.metrics,
+    required this.onOpenFullCard,
+    required this.onClose,
+    this.isFilteredToThisBoiler = false,
+    this.onToggleFilterNetwork,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final cardWidth = math.min(screenWidth - 32.0, 276.0);
+
+    final statusColor = switch (metrics.colorStatus) {
+      'full' => AppTheme.red(context),
+      'partial' => AppTheme.orange(context),
+      _ => AppTheme.green(context),
+    };
+    final statusLabel = switch (metrics.colorStatus) {
+      'full' => 'Авария',
+      'partial' => 'Инцидент',
+      _ => 'Штатно',
+    };
+    final accent = AppTheme.accent(context);
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        minWidth: math.min(236.0, cardWidth),
+        maxWidth: cardWidth,
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: Container(
+          decoration: BoxDecoration(
+            color: cs.surface.withValues(alpha: isDark ? 0.96 : 0.98),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: metrics.hasActiveIncidents
+                  ? statusColor.withValues(alpha: 0.55)
+                  : AppTheme.glassBorder(context),
+              width: metrics.hasActiveIncidents ? 1.3 : 1.0,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.18),
+                blurRadius: 20,
+                offset: const Offset(0, 8),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(20),
+            child: InkWell(
+              key: const ValueKey('boiler_house_mini_card_surface'),
+              onTap: onOpenFullCard,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(13, 12, 12, 11),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Верхняя строка: иконка + статус + (опц. фильтр сети) + закрыть ×
+                    Row(
+                      children: [
+                        Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: statusColor.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          child: Icon(
+                            Icons.factory_rounded,
+                            size: 17,
+                            color: statusColor,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(
+                                  color: statusColor,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  statusLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: statusColor,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (onToggleFilterNetwork != null)
+                          Tooltip(
+                            message: isFilteredToThisBoiler
+                                ? 'Показать всю карту'
+                                : 'Показать только сеть этой котельной',
+                            child: InkWell(
+                              key: const ValueKey('boiler_mini_card_filter_btn'),
+                              borderRadius: BorderRadius.circular(14),
+                              onTap: onToggleFilterNetwork,
+                              child: Container(
+                                width: 28,
+                                height: 28,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: isFilteredToThisBoiler
+                                      ? HeatingNetworkPalette.steelPpuPe.withValues(alpha: 0.16)
+                                      : cs.surfaceContainerHighest.withValues(alpha: 0.6),
+                                ),
+                                child: Icon(
+                                  isFilteredToThisBoiler
+                                      ? Icons.filter_alt_rounded
+                                      : Icons.filter_alt_outlined,
+                                  size: 16,
+                                  color: isFilteredToThisBoiler
+                                      ? HeatingNetworkPalette.steelPpuPe
+                                      : cs.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ),
+                        const SizedBox(width: 4),
+                        InkWell(
+                          key: const ValueKey('boiler_mini_card_close_btn'),
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: onClose,
+                          child: Container(
+                            width: 28,
+                            height: 28,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: cs.surfaceContainerHighest.withValues(alpha: 0.6),
+                            ),
+                            child: Icon(
+                              Icons.close_rounded,
+                              size: 16,
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 9),
+
+                    // Название котельной и адрес (1–2 строки)
+                    Text(
+                      boilerHouseDisplayTitle(boilerHouse),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: cs.onSurface,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      boilerHouse.address,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.25,
+                        color: cs.onSurface.withAlpha(175),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+
+                    // Компактные живые метрики (2 ячейки в ряд)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _MiniMetricTile(
+                            icon: Icons.home_work_outlined,
+                            color: accent,
+                            label: 'Дома',
+                            value: '${metrics.housesCount}',
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: _MiniMetricTile(
+                            icon: metrics.hasActiveIncidents
+                                ? Icons.warning_amber_rounded
+                                : Icons.check_circle_outline_rounded,
+                            color: metrics.hasActiveIncidents
+                                ? statusColor
+                                : AppTheme.green(context),
+                            label: 'Инциденты',
+                            value: '${metrics.activeIncidentsCount}',
+                            emphasized: metrics.hasActiveIncidents,
+                          ),
+                        ),
+                      ],
+                    ),
+
+                    // Сводка по теплосети (если трассы уже нанесены)
+                    if (metrics.segmentsCount > 0) ...[
+                      const SizedBox(height: 7),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: HeatingNetworkPalette.steelPpuPe.withValues(alpha: 0.10),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.timeline_rounded,
+                              size: 14,
+                              color: HeatingNetworkPalette.steelPpuPe,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'Сеть: ${metrics.segmentsCount} уч. • ${formatNetworkLength(metrics.totalLengthM)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: HeatingNetworkPalette.steelPpuPe,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+
+                    const SizedBox(height: 10),
+                    Divider(height: 1, thickness: 0.7, color: AppTheme.glassBorder(context)),
+                    const SizedBox(height: 8),
+
+                    // Призыв внизу карточки
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Открыть карточку',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: accent,
+                            ),
+                          ),
+                        ),
+                        Icon(
+                          Icons.arrow_forward_rounded,
+                          size: 16,
+                          color: accent,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniMetricTile extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final String label;
+  final String value;
+  final bool emphasized;
+
+  const _MiniMetricTile({
+    required this.icon,
+    required this.color,
+    required this.label,
+    required this.value,
+    this.emphasized = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+      decoration: BoxDecoration(
+        color: emphasized
+            ? color.withValues(alpha: 0.14)
+            : cs.surfaceContainerHighest.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(11),
+        border: emphasized
+            ? Border.all(color: color.withValues(alpha: 0.45), width: 0.9)
+            : null,
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 15, color: color),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: emphasized ? color : cs.onSurface,
+                    height: 1.05,
+                  ),
+                ),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    color: cs.onSurface.withAlpha(150),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

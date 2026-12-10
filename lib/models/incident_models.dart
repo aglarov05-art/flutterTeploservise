@@ -242,6 +242,12 @@ class IncidentResponse {
   final bool? gisAnswerAutoSend;
   final String? gisAnswerAt;
 
+  // ─── ГИС тепловых сетей: привязка инцидента к участку/узлу ───
+  final int? pipeSegmentId;
+  final int? networkNodeId;
+  final double? defectLatitude;
+  final double? defectLongitude;
+
   /// Инцидент пришёл из ГИС ЖКХ — только такие отвечаются и выгружаются.
   bool get isGisAppeal =>
       gisAppealGuid != null && gisAppealGuid!.isNotEmpty;
@@ -307,6 +313,10 @@ class IncidentResponse {
     this.gisAnswerMarkDone,
     this.gisAnswerAutoSend,
     this.gisAnswerAt,
+    this.pipeSegmentId,
+    this.networkNodeId,
+    this.defectLatitude,
+    this.defectLongitude,
   });
 
   /// Проверяет локально, запланирован ли инцидент (startedAt в будущем).
@@ -393,6 +403,12 @@ class IncidentCreate {
   final String? startedAt;
   final String? finishedAt;
   final bool? autoResolveOnFinish;
+  final int? pipeSegmentId;
+  final int? networkNodeId;
+  final String? pipeSegmentLocalUuid;
+  final String? networkNodeLocalUuid;
+  final double? defectLatitude;
+  final double? defectLongitude;
 
   IncidentCreate({
     required this.boilerHouseId,
@@ -412,6 +428,12 @@ class IncidentCreate {
     this.startedAt,
     this.finishedAt,
     this.autoResolveOnFinish,
+    this.pipeSegmentId,
+    this.networkNodeId,
+    this.pipeSegmentLocalUuid,
+    this.networkNodeLocalUuid,
+    this.defectLatitude,
+    this.defectLongitude,
   });
 
   factory IncidentCreate.fromJson(Map<String, dynamic> json) => _$IncidentCreateFromJson(json);
@@ -451,6 +473,12 @@ class IncidentUpdate {
   final String? gisAnswerExecutorName;
   final bool? gisAnswerMarkDone;
   final bool? gisAnswerAutoSend;
+  final int? pipeSegmentId;
+  final int? networkNodeId;
+  final String? pipeSegmentLocalUuid;
+  final String? networkNodeLocalUuid;
+  final double? defectLatitude;
+  final double? defectLongitude;
 
   IncidentUpdate({
     this.id,
@@ -477,6 +505,12 @@ class IncidentUpdate {
     this.gisAnswerExecutorName,
     this.gisAnswerMarkDone,
     this.gisAnswerAutoSend,
+    this.pipeSegmentId,
+    this.networkNodeId,
+    this.pipeSegmentLocalUuid,
+    this.networkNodeLocalUuid,
+    this.defectLatitude,
+    this.defectLongitude,
   });
 
   factory IncidentUpdate.fromJson(Map<String, dynamic> json) => _$IncidentUpdateFromJson(json);

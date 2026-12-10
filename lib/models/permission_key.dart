@@ -102,6 +102,10 @@ class PermissionKey {
   static const meterGisExchange = 'meter.gis_exchange';
   static const meterSettings = 'meter.settings';
 
+  // ─── Тепловые сети (ГИС-трассы) ───
+  static const heatingNetworkRead = 'heating_network.read';
+  static const heatingNetworkWrite = 'heating_network.write';
+
   // ─── Пользователи ───
   static const userRead = 'user.read';
   static const userCreate = 'user.create';
@@ -137,6 +141,7 @@ class PermissionKey {
     legalCaseRead, legalCaseUpdate, legalCaseUploadDecision,
     receiptReconcileRead, receiptReconcileScan, receiptReconcileApply, receiptReconcileUndo,
     meterRead, meterWrite, meterReadings, meterGisExchange, meterSettings,
+    heatingNetworkRead, heatingNetworkWrite,
     managementCompanyRead, managementCompanyCreate, managementCompanyUpdate,
     managementCompanyDelete, managementCompanyImport, managementCompanyExport,
     reportRead, reportCreate, reportApprove,

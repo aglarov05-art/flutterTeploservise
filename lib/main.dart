@@ -107,7 +107,11 @@ void main() async {
 void _syncConstants(ServerManagerState state) {
   AppConstants.baseUrl = state.currentBaseUrl;
   AppConstants.wsBaseUrl = state.currentWsBaseUrl;
-  debugPrint('🖥️ [Main] baseUrl = ${AppConstants.baseUrl}');
+  if (kEnvApiBaseUrl.trim().isNotEmpty) {
+    debugPrint('🖥️ [Main] baseUrl = ${AppConstants.baseUrl} (override via --dart-define=API_BASE_URL)');
+  } else {
+    debugPrint('🖥️ [Main] baseUrl = ${AppConstants.baseUrl}');
+  }
 }
 
 class MyApp extends ConsumerStatefulWidget {

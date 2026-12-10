@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'base_api_service.dart';
@@ -231,6 +232,14 @@ class PermissionService {
 
         lastPermissionLoadError = null;
         _permLog('OK: ${permissions.length} perms, v$version, admin=$isAdmin');
+        if (!permissions.containsKey('heating_network.read') &&
+            !permissions.containsKey('heating_network.write')) {
+          final warn =
+              '⚠️ [Permissions] Бэкенд (${_dio.options.baseUrl}) не вернул ключи '
+              'heating_network.read/write — требуется обновление бэкенда и миграция 202612110001.';
+          debugPrint(warn);
+          _permLog(warn);
+        }
         return snapshot;
       } else {
         lastPermissionLoadError = 'Сервер ответил ${response.statusCode}';

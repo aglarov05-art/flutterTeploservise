@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/heating_network_models.dart';
 import '../models/incident_models.dart';
 import '../providers/incident_form_controller.dart';
 import '../providers/map_providers.dart';
 import '../widgets/base_card.dart';
+import '../widgets/heating_network/network_map_layers.dart';
 import '../widgets/incident_type_picker.dart';
 import '../widgets/ios_ui.dart';
 import '../utils/app_theme.dart';
@@ -22,7 +24,30 @@ class IncidentFormScreen extends ConsumerStatefulWidget {
   /// чтобы не спрашивать одно и то же дважды.
   final String? presetTitle;
 
-  const IncidentFormScreen({super.key, this.initialIncident, this.presetTitle});
+  /// Предустановка при создании инцидента напрямую с карты теплосети
+  /// (из шторки участка `PipeSegmentSheet` или узла `NetworkNodeSheet`).
+  final int? presetBoilerHouseId;
+  final int? presetPipeSegmentId;
+  final String? presetPipeSegmentLocalUuid;
+  final int? presetNetworkNodeId;
+  final String? presetNetworkNodeLocalUuid;
+  final double? presetDefectLatitude;
+  final double? presetDefectLongitude;
+  final bool autoPickDownstream;
+
+  const IncidentFormScreen({
+    super.key,
+    this.initialIncident,
+    this.presetTitle,
+    this.presetBoilerHouseId,
+    this.presetPipeSegmentId,
+    this.presetPipeSegmentLocalUuid,
+    this.presetNetworkNodeId,
+    this.presetNetworkNodeLocalUuid,
+    this.presetDefectLatitude,
+    this.presetDefectLongitude,
+    this.autoPickDownstream = false,
+  });
 
   @override
   ConsumerState<IncidentFormScreen> createState() => _IncidentFormScreenState();
@@ -55,19 +80,47 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     // состояние провайдера во время initState нельзя — Riverpod бросит
     // ошибку о модификации при построении.
     final preset = widget.presetTitle;
-    if (preset != null && preset.isNotEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+    final hasNetworkPreset = widget.presetBoilerHouseId != null ||
+        widget.presetPipeSegmentId != null ||
+        widget.presetNetworkNodeId != null ||
+        widget.presetPipeSegmentLocalUuid != null ||
+        widget.presetNetworkNodeLocalUuid != null;
+    if ((preset != null && preset.isNotEmpty) || hasNetworkPreset) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
         final controller = ref.read(
           incidentFormControllerProvider(widget.initialIncident).notifier,
         );
-        controller.updateTitle(preset);
-        final severity = IncidentTypeCatalog.suggestedSeverity(preset);
-        if (severity != null) controller.updateSeverity(severity);
-        final (heating, hotWater) =
-            IncidentTypeCatalog.suggestedResources(preset);
-        if (heating) controller.updateStopHeating(true);
-        if (hotWater) controller.updateStopHotWater(true);
+        if (preset != null && preset.isNotEmpty) {
+          controller.updateTitle(preset);
+          final severity = IncidentTypeCatalog.suggestedSeverity(preset);
+          if (severity != null) controller.updateSeverity(severity);
+          final (heating, hotWater) =
+              IncidentTypeCatalog.suggestedResources(preset);
+          if (heating) controller.updateStopHeating(true);
+          if (hotWater) controller.updateStopHotWater(true);
+        }
+        if (hasNetworkPreset) {
+          controller.applyNetworkPreset(
+            boilerHouseId: widget.presetBoilerHouseId,
+            pipeSegmentId: widget.presetPipeSegmentId,
+            pipeSegmentLocalUuid: widget.presetPipeSegmentLocalUuid,
+            networkNodeId: widget.presetNetworkNodeId,
+            networkNodeLocalUuid: widget.presetNetworkNodeLocalUuid,
+            defectLatitude: widget.presetDefectLatitude,
+            defectLongitude: widget.presetDefectLongitude,
+          );
+          if (widget.autoPickDownstream) {
+            final mapData = ref.read(mapDataProvider);
+            await controller.pickDownstreamAffectedHouses(
+              localNodes: mapData.networkNodes,
+              localSegments: mapData.pipeSegments,
+              localLocations: mapData.locations,
+              pipeSegmentLocalUuid: widget.presetPipeSegmentLocalUuid,
+              networkNodeLocalUuid: widget.presetNetworkNodeLocalUuid,
+            );
+          }
+        }
       });
     }
   }
@@ -724,6 +777,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                   onChanged: controller.updateStopHeating,
                 ),
                 Divider(color: AppTheme.glassBorder(context)),
+                _buildHeatingNetworkLinkBlock(context, state, controller, mapData),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const IosSquircleIcon(icon: Icons.apartment_rounded, color: AppTheme.systemIndigo, size: 32),
@@ -883,6 +937,240 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
           );
         },
       ),
+    );
+  }
+
+  /// Блок привязки инцидента к участку теплотрассы / ТК и автоподбора
+  /// зависимых домов вниз по графу (онлайн BFS + офлайн fallback).
+  Widget _buildHeatingNetworkLinkBlock(
+    BuildContext context,
+    IncidentFormState state,
+    IncidentFormController controller,
+    MapDataState mapData,
+  ) {
+    final activeSegs = mapData.pipeSegments.where((s) {
+      if (s.isDeleted) return false;
+      if (state.boilerHouseId != null &&
+          s.boilerHouseId != null &&
+          s.boilerHouseId != state.boilerHouseId) {
+        return false;
+      }
+      return true;
+    }).toList();
+
+    final activeNodes = mapData.networkNodes.where((n) {
+      if (n.isDeleted) return false;
+      if (n.nodeType != NetworkNodeType.heatChamber &&
+          n.nodeType != NetworkNodeType.junction &&
+          n.nodeType != NetworkNodeType.tee) {
+        return false;
+      }
+      if (state.boilerHouseId != null &&
+          n.boilerHouseId != null &&
+          n.boilerHouseId != state.boilerHouseId) {
+        return false;
+      }
+      return true;
+    }).toList();
+
+    final hasLocalPreset = state.pipeSegmentLocalUuid != null ||
+        state.networkNodeLocalUuid != null ||
+        widget.presetPipeSegmentLocalUuid != null ||
+        widget.presetNetworkNodeLocalUuid != null;
+    if (activeSegs.isEmpty &&
+        activeNodes.isEmpty &&
+        state.pipeSegmentId == null &&
+        state.networkNodeId == null &&
+        !hasLocalPreset) {
+      return const SizedBox.shrink();
+    }
+
+    final items = <DropdownMenuItem<String?>>[
+      const DropdownMenuItem<String?>(
+        value: null,
+        child: Text('Не привязан к участку теплосети'),
+      ),
+      for (final s in activeSegs)
+        DropdownMenuItem<String?>(
+          value: 'seg:${s.localUuid}',
+          child: Text(
+            'Участок: ${s.name?.isNotEmpty == true ? s.name! : (s.backendId != null ? "#${s.backendId}" : "офлайн")} (${s.shortMapLabel})',
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      for (final n in activeNodes)
+        DropdownMenuItem<String?>(
+          value: 'node:${n.localUuid}',
+          child: Text(
+            'Узел: ${n.displayName} (${n.nodeType.title})',
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+    ];
+
+    String? selectedKey;
+    for (final s in activeSegs) {
+      if ((state.pipeSegmentLocalUuid != null && s.localUuid == state.pipeSegmentLocalUuid) ||
+          (state.pipeSegmentId != null && s.backendId == state.pipeSegmentId)) {
+        selectedKey = 'seg:${s.localUuid}';
+        break;
+      }
+    }
+    if (selectedKey == null) {
+      for (final n in activeNodes) {
+        if ((state.networkNodeLocalUuid != null && n.localUuid == state.networkNodeLocalUuid) ||
+            (state.networkNodeId != null && n.backendId == state.networkNodeId)) {
+          selectedKey = 'node:${n.localUuid}';
+          break;
+        }
+      }
+    }
+
+    final canComputeDownstream = state.pipeSegmentId != null ||
+        state.networkNodeId != null ||
+        hasLocalPreset;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            const IosSquircleIcon(
+              icon: Icons.timeline_rounded,
+              color: Color(0xFF1D6FE2),
+              size: 28,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Участок теплотрассы / ТК',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurface,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13.5,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        DropdownButtonFormField<String?>(
+          key: ValueKey('hn_link_${state.boilerHouseId}_$selectedKey'),
+          initialValue: selectedKey,
+          isExpanded: true,
+          dropdownColor: Theme.of(context).colorScheme.surface,
+          decoration: _inputDecoration('Участок трубы или тепловая камера'),
+          items: items,
+          onChanged: (val) {
+            if (val == null) {
+              controller.updatePipeSegment(null, localUuid: null);
+              controller.updateNetworkNode(null, localUuid: null);
+            } else if (val.startsWith('seg:')) {
+              final uuid = val.substring(4);
+              PipeSegmentModel? matched;
+              for (final s in activeSegs) {
+                if (s.localUuid == uuid) {
+                  matched = s;
+                  break;
+                }
+              }
+              final mid = matched != null ? polylineMidpoint(matched.coordinates) : null;
+              controller.updatePipeSegment(
+                matched?.backendId,
+                localUuid: uuid,
+                defectLatitude: mid?.latitude,
+                defectLongitude: mid?.longitude,
+              );
+            } else if (val.startsWith('node:')) {
+              final uuid = val.substring(5);
+              NetworkNodeModel? matched;
+              for (final n in activeNodes) {
+                if (n.localUuid == uuid) {
+                  matched = n;
+                  break;
+                }
+              }
+              controller.updateNetworkNode(
+                matched?.backendId,
+                localUuid: uuid,
+                defectLatitude: matched?.latitude,
+                defectLongitude: matched?.longitude,
+              );
+            }
+          },
+        ),
+        if (canComputeDownstream) ...[
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 42,
+            child: OutlinedButton.icon(
+              onPressed: state.isComputingDownstream
+                  ? null
+                  : () => controller.pickDownstreamAffectedHouses(
+                        localNodes: mapData.networkNodes,
+                        localSegments: mapData.pipeSegments,
+                        localLocations: mapData.locations,
+                        pipeSegmentLocalUuid: widget.presetPipeSegmentLocalUuid,
+                        networkNodeLocalUuid: widget.presetNetworkNodeLocalUuid,
+                      ),
+              icon: state.isComputingDownstream
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.account_tree_rounded, size: 18),
+              label: const Text(
+                'Подобрать дома по графу ниже порыва',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+        ],
+        if (state.downstreamSummary != null) ...[
+          const SizedBox(height: 10),
+          IosGlassCard(
+            tintColor: const Color(0xFF0D9488),
+            padding: const EdgeInsets.all(10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(
+                  Icons.hub_rounded,
+                  size: 18,
+                  color: Color(0xFF0D9488),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        state.downstreamSummary!,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Диспетчер может скорректировать список домов вручную ниже.',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: Theme.of(context).colorScheme.onSurface.withAlpha(150),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 6),
+        Divider(color: AppTheme.glassBorder(context)),
+      ],
     );
   }
 

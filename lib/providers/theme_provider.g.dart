@@ -41,7 +41,7 @@ final class ThemeControllerProvider
   }
 }
 
-String _$themeControllerHash() => r'75b97216981ac96cd9e62b9c1ab857f8e1ab2b81';
+String _$themeControllerHash() => r'4a6e9419d53e25e5f8c301f805ec7880127bff98';
 
 abstract class _$ThemeController extends $Notifier<ThemePreference> {
   ThemePreference build();

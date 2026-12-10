@@ -201,6 +201,12 @@ class Incidents extends Table {
   BoolColumn get gisAnswerAutoSend => boolean().nullable().withDefault(const Constant(true))();
   TextColumn get gisAnswerAt => text().nullable()();
 
+  // ─── ГИС тепловых сетей: привязка инцидента к участку/узлу ───
+  IntColumn get pipeSegmentId => integer().nullable()();
+  IntColumn get networkNodeId => integer().nullable()();
+  RealColumn get defectLatitude => real().nullable()();
+  RealColumn get defectLongitude => real().nullable()();
+
   // Relationship
   IntColumn get boilerHouseId => integer().nullable().references(BoilerHouses, #backendId)();
 
@@ -586,6 +592,103 @@ class OfflineOutbox extends Table {
 }
 
 // ----------------------------------------------------------------------
+// ГИС-граф тепловых сетей (Offline-First таблицы узлов, участков и фото)
+// ----------------------------------------------------------------------
+
+@TableIndex(name: 'network_nodes_backend_id', columns: {#backendId})
+@TableIndex(name: 'network_nodes_bh_deleted', columns: {#boilerHouseId, #isDeleted})
+@TableIndex(name: 'network_nodes_loc_deleted', columns: {#locationId, #isDeleted})
+@DataClassName('NetworkNodeDb')
+class NetworkNodes extends Table {
+  TextColumn get localUuid => text()();
+  IntColumn get backendId => integer().nullable()();
+  TextColumn get nodeType => text()();
+  TextColumn get name => text().nullable()();
+  IntColumn get boilerHouseId => integer().nullable()();
+  IntColumn get locationId => integer().nullable()();
+  RealColumn get latitude => real()();
+  RealColumn get longitude => real()();
+  TextColumn get valvesJson => text().withDefault(const Constant('[]'))();
+  TextColumn get equipmentJson => text().withDefault(const Constant('{}'))();
+  TextColumn get condition => text().nullable()();
+  TextColumn get notes => text().nullable()();
+  IntColumn get photosCount => integer().withDefault(const Constant(0))();
+  TextColumn get syncStatus => text().withDefault(const Constant('synced'))();
+  TextColumn get createdAt => text().nullable()();
+  TextColumn get updatedAt => text().nullable()();
+  BoolColumn get isDeleted => boolean().withDefault(const Constant(false))();
+
+  @override
+  Set<Column> get primaryKey => {localUuid};
+}
+
+@TableIndex(name: 'pipe_segments_backend_id', columns: {#backendId})
+@TableIndex(name: 'pipe_segments_bh_deleted', columns: {#boilerHouseId, #isDeleted})
+@TableIndex(name: 'pipe_segments_nodes', columns: {#startNodeLocalUuid, #endNodeLocalUuid})
+@DataClassName('PipeSegmentDb')
+class PipeSegments extends Table {
+  TextColumn get localUuid => text()();
+  IntColumn get backendId => integer().nullable()();
+  IntColumn get boilerHouseId => integer().nullable()();
+  IntColumn get startNodeId => integer().nullable()();
+  IntColumn get endNodeId => integer().nullable()();
+  IntColumn get parentSegmentId => integer().nullable()();
+  TextColumn get parentSegmentLocalUuid => text().nullable()();
+  TextColumn get startNodeLocalUuid => text()();
+  TextColumn get endNodeLocalUuid => text()();
+  TextColumn get name => text().nullable()();
+  TextColumn get coordinatesJson => text()();
+  RealColumn get calculatedLengthM => real().withDefault(const Constant(0.0))();
+  RealColumn get manualLengthM => real().nullable()();
+  TextColumn get networkRole => text().withDefault(const Constant('distribution'))();
+  IntColumn get pipeCount => integer().withDefault(const Constant(2))();
+  IntColumn get dnSupplyMm => integer().nullable()();
+  IntColumn get dnReturnMm => integer().nullable()();
+  RealColumn get wallThicknessMm => real().nullable()();
+  TextColumn get material => text().nullable()();
+  TextColumn get insulationType => text().nullable()();
+  TextColumn get layingMethod => text().withDefault(const Constant('channelless'))();
+  TextColumn get hasOdk => text().withDefault(const Constant('none'))();
+  RealColumn get depthM => real().nullable()();
+  TextColumn get surfaceType => text().nullable()();
+  IntColumn get installYear => integer().nullable()();
+  IntColumn get overhaulYear => integer().nullable()();
+  TextColumn get conditionStatus => text().nullable()();
+  IntColumn get wearPercent => integer().nullable()();
+  TextColumn get pressureClass => text().nullable()();
+  TextColumn get tempSchedule => text().nullable()();
+  TextColumn get ownerBalance => text().nullable()();
+  BoolColumn get isDraft => boolean().withDefault(const Constant(false))();
+  TextColumn get notes => text().nullable()();
+  IntColumn get photosCount => integer().withDefault(const Constant(0))();
+  IntColumn get incidentsCount3y => integer().withDefault(const Constant(0))();
+  TextColumn get syncStatus => text().withDefault(const Constant('synced'))();
+  TextColumn get createdAt => text().nullable()();
+  TextColumn get updatedAt => text().nullable()();
+  BoolColumn get isDeleted => boolean().withDefault(const Constant(false))();
+
+  @override
+  Set<Column> get primaryKey => {localUuid};
+}
+
+@TableIndex(name: 'hn_photos_target', columns: {#targetType, #targetLocalUuid})
+@DataClassName('HeatingNetworkPhotoDb')
+class HeatingNetworkPhotosLocal extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get backendId => integer().nullable()();
+  TextColumn get targetType => text()(); // 'network_node' | 'pipe_segment'
+  TextColumn get targetLocalUuid => text()();
+  IntColumn get targetBackendId => integer().nullable()();
+  TextColumn get url => text().nullable()();
+  TextColumn get thumbnailUrl => text().nullable()();
+  TextColumn get caption => text().nullable()();
+  TextColumn get fileName => text().nullable()();
+  BlobColumn get localBytes => blob().nullable()();
+  TextColumn get syncStatus => text().withDefault(const Constant('synced'))();
+  TextColumn get createdAt => text().nullable()();
+}
+
+// ----------------------------------------------------------------------
 // Database Definition
 // ----------------------------------------------------------------------
 @DriftDatabase(tables: [
@@ -607,6 +710,9 @@ class OfflineOutbox extends Table {
   HttpCacheEntries,
   CachedRecords,
   OfflineOutbox,
+  NetworkNodes,
+  PipeSegments,
+  HeatingNetworkPhotosLocal,
 ])
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(_openConnection());
@@ -632,18 +738,29 @@ class AppDatabase extends _$AppDatabase {
   // 22: RESILIENT CHAT: client_message_id и поля вложений в incident_comments.
   // 23: REALTIME: уникальный индекс saved_locations_backend_id для атомарного upsert без DELETE+INSERT.
   // 24: OFF-BALANCE: поля is_off_balance, off_balance_reason, off_balance_manual, off_balance_since в saved_locations.
-  int get schemaVersion => 24;
+  // 25: HEATING NETWORK GIS: таблицы network_nodes, pipe_segments, heating_network_photos_local + привязка инцидентов.
+  int get schemaVersion => 25;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (Migrator m) => m.createAll(),
     onUpgrade: (Migrator m, int from, int to) async {
-      // Destructive migration: drop everything and recreate.
-      // This is safe because the local DB is a cache; all data is
-      // re-fetched from the server on next sync.
-      //
-      // OFFLINE: кроме очередей (pending_changes и offline_outbox). Это НЕ кэш —
-      // это правки и принятые платежи, сделанные без сети и ещё не отправленные.
+      // Инкрементальная неразрушающая миграция v24 -> v25:
+      // сохраняем весь локальный кэш пользователя (котельные, дома, инциденты,
+      // лицевые счета и очереди), создаём только таблицы ГИС-теплосети и
+      // добавляем новые колонки в incidents / pipe_segments.
+      if (from >= 24 && from < 25) {
+        await m.createTable(networkNodes);
+        await m.createTable(pipeSegments);
+        await m.createTable(heatingNetworkPhotosLocal);
+        await _upgradeTableColumns(m, incidents);
+        await _upgradeTableColumns(m, pipeSegments);
+        await _upgradeTableColumns(m, pendingChanges);
+        await _upgradeTableColumns(m, offlineOutbox);
+        return;
+      }
+
+      // Для более старых версий (< 24): пересоздаём кэш, сохраняя очереди офлайн-правок.
       for (final table in allTables) {
         if (table.actualTableName == pendingChanges.actualTableName ||
             table.actualTableName == offlineOutbox.actualTableName) {

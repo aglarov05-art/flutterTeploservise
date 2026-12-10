@@ -1,0 +1,698 @@
+/// Слои отрисовки ГИС-графа тепловых сетей поверх `FlutterMap`:
+/// - полилинии с трёхканальным кодированием и halo-подсветкой выделения;
+/// - маркеры узлов (ТК-квадрат, Стык-ромб, Тройник-круг) с масштабированием граничных узлов;
+/// - подписи вдоль труб `Ду150 • ППУ-ПЭ • 2019` на крупном зуме (`zoom >= 16`);
+/// - пульсирующий слой аварийных участков (резерв красного цвета).
+library;
+
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+
+import '../../models/heating_network_models.dart';
+import '../../models/incident_models.dart';
+import '../../utils/heating_network_geometry.dart';
+import '../../utils/heating_network_styles.dart';
+
+/// Собирает полилинии теплосети (включая halo-свечение под выделенным и hover-сегментом).
+List<Polyline> buildHeatingNetworkPolylines({
+  required List<PipeSegmentModel> segments,
+  required NetworkColorMode colorMode,
+  required Brightness brightness,
+  int? filterBoilerHouseId,
+  String? selectedSegmentLocalUuid,
+  String? hoveredSegmentLocalUuid,
+  Set<int> emergencySegmentIds = const {},
+  Map<int, String> emergencySegmentColorStatuses = const {},
+}) {
+  final hasSelection = selectedSegmentLocalUuid != null;
+  final hasHover = hoveredSegmentLocalUuid != null;
+  final normalPolylines = <Polyline>[];
+  final hoverHaloPolylines = <Polyline>[];
+  final hoverMainPolylines = <Polyline>[];
+  final selectedHaloPolylines = <Polyline>[];
+  final selectedMainPolylines = <Polyline>[];
+
+  for (final seg in segments) {
+    if (seg.isDeleted || seg.coordinates.length < 2) continue;
+    if (filterBoilerHouseId != null &&
+        seg.boilerHouseId != null &&
+        seg.boilerHouseId != filterBoilerHouseId) {
+      continue;
+    }
+
+    final isSelected = seg.localUuid == selectedSegmentLocalUuid;
+    final isHovered = seg.localUuid == hoveredSegmentLocalUuid;
+    final isEmergency = seg.backendId != null && emergencySegmentIds.contains(seg.backendId);
+    final emergencySeverity =
+        (seg.backendId != null ? emergencySegmentColorStatuses[seg.backendId!] : null) ?? 'full';
+
+    final style = resolvePipeStyle(
+      seg,
+      mode: colorMode,
+      isSelected: isSelected,
+      hasAnySelection: hasSelection,
+      isHovered: isHovered,
+      hasAnyHover: hasHover,
+      isEmergency: isEmergency,
+      emergencySeverity: emergencySeverity,
+      brightness: brightness,
+    );
+
+    if (style.selectionHaloColor != null) {
+      final haloPoly = Polyline(
+        points: seg.coordinates,
+        color: isSelected
+            ? style.selectionHaloColor!.withValues(alpha: 0.85)
+            : style.selectionHaloColor!,
+        strokeWidth: style.selectionHaloWidth,
+        strokeCap: StrokeCap.round,
+        strokeJoin: StrokeJoin.round,
+      );
+      if (isSelected) {
+        selectedHaloPolylines.add(haloPoly);
+      } else {
+        hoverHaloPolylines.add(haloPoly);
+      }
+    }
+
+    final poly = Polyline(
+      points: seg.coordinates,
+      color: style.color,
+      strokeWidth: style.strokeWidth,
+      pattern: style.pattern,
+      borderStrokeWidth: style.borderStrokeWidth,
+      borderColor: style.borderColor,
+      strokeCap: StrokeCap.round,
+      strokeJoin: StrokeJoin.round,
+    );
+
+    if (isSelected) {
+      selectedMainPolylines.add(poly);
+    } else if (isHovered) {
+      hoverMainPolylines.add(poly);
+    } else {
+      normalPolylines.add(poly);
+    }
+  }
+
+  return [
+    ...normalPolylines,
+    ...hoverHaloPolylines,
+    ...hoverMainPolylines,
+    ...selectedHaloPolylines,
+    ...selectedMainPolylines,
+  ];
+}
+
+/// Строит компактные ГИС-маркеры узлов теплосети:
+/// - `heat_chamber` / `pavilion`: квадрат с подписью `ТК-14` (`zoom >= 13`, подпись `>= 15`);
+/// - `junction` (Стык): белый ромб с тёмной обводкой (`zoom >= 14`), визуально «разрубает» линию;
+/// - `tee` (Тройник): компактный круг с контрастным центром (`zoom >= 14`).
+/// Начальный и конечный узлы выделенного сегмента показываются всегда и увеличены (`1.35x`).
+List<Marker> buildHeatingNetworkNodeMarkers({
+  required List<NetworkNodeModel> nodes,
+  required double currentZoom,
+  required Brightness brightness,
+  int? filterBoilerHouseId,
+  String? selectedNodeLocalUuid,
+  Set<String> highlightedEndpointUuids = const {},
+  Set<int> emergencyNodeIds = const {},
+  void Function(NetworkNodeModel node)? onNodeTap,
+}) {
+  final markers = <Marker>[];
+  final isDark = brightness == Brightness.dark;
+
+  for (final node in nodes) {
+    if (node.isDeleted) continue;
+    if (filterBoilerHouseId != null &&
+        node.boilerHouseId != null &&
+        node.boilerHouseId != filterBoilerHouseId) {
+      continue;
+    }
+
+    final isSelected = node.localUuid == selectedNodeLocalUuid;
+    final isEndpointHighlight = highlightedEndpointUuids.contains(node.localUuid);
+    final isEmergency = node.backendId != null && emergencyNodeIds.contains(node.backendId);
+    final forceShow = isSelected || isEndpointHighlight || isEmergency;
+
+    // Узлы котельной и ввода в дом перекрываются основными пинами карты —
+    // показываем их только при выделении граничного сегмента или самого узла.
+    if ((node.nodeType == NetworkNodeType.boilerHouse ||
+            node.nodeType == NetworkNodeType.buildingEntry) &&
+        !forceShow) {
+      continue;
+    }
+
+    if (!forceShow) {
+      if ((node.nodeType == NetworkNodeType.heatChamber ||
+              node.nodeType == NetworkNodeType.pavilion) &&
+          currentZoom < 13.0) {
+        continue;
+      }
+      if ((node.nodeType == NetworkNodeType.junction ||
+              node.nodeType == NetworkNodeType.tee) &&
+          currentZoom < 14.0) {
+        continue;
+      }
+    }
+
+    final showChamberLabel = (node.nodeType == NetworkNodeType.heatChamber ||
+            node.nodeType == NetworkNodeType.pavilion) &&
+        (currentZoom >= 15.0 || isSelected || isEndpointHighlight) &&
+        (node.name ?? '').trim().isNotEmpty;
+
+    final double scale = (isSelected || isEndpointHighlight) ? 1.35 : 1.0;
+
+    final Widget iconWidget = _buildNodeGlyph(
+      node: node,
+      scale: scale,
+      isDark: isDark,
+      isSelected: isSelected,
+      isEndpointHighlight: isEndpointHighlight,
+      isEmergency: isEmergency,
+      showLabel: showChamberLabel,
+    );
+
+    markers.add(
+      Marker(
+        key: ValueKey('hn_node_${node.localUuid}'),
+        point: node.latLng,
+        width: showChamberLabel ? 84 : 30 * scale,
+        height: showChamberLabel ? 44 : 30 * scale,
+        alignment: Alignment.center,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onNodeTap != null ? () => onNodeTap(node) : null,
+          child: Center(child: iconWidget),
+        ),
+      ),
+    );
+  }
+
+  return markers;
+}
+
+Widget _buildNodeGlyph({
+  required NetworkNodeModel node,
+  required double scale,
+  required bool isDark,
+  required bool isSelected,
+  required bool isEndpointHighlight,
+  required bool isEmergency,
+  required bool showLabel,
+}) {
+  final Color borderColor = isEmergency
+      ? HeatingNetworkPalette.emergencyFull
+      : (isSelected || isEndpointHighlight)
+          ? (isDark ? Colors.white : const Color(0xFF0F172A))
+          : const Color(0xFF0F172A);
+
+  final Color glowColor = isEmergency
+      ? HeatingNetworkPalette.emergencyFull.withValues(alpha: 0.45)
+      : (isSelected || isEndpointHighlight)
+          ? (isDark
+              ? Colors.white.withValues(alpha: 0.45)
+              : HeatingNetworkPalette.selectionGlowLight.withValues(alpha: 0.7))
+          : Colors.black.withValues(alpha: 0.25);
+
+  Widget shape;
+  switch (node.nodeType) {
+    case NetworkNodeType.heatChamber:
+    case NetworkNodeType.pavilion:
+      final size = 16.0 * scale;
+      shape = Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          color: node.hasClosedValves ? const Color(0xFFFEF3C7) : Colors.white,
+          borderRadius: BorderRadius.circular(3),
+          border: Border.all(color: borderColor, width: isSelected ? 2.4 : 1.8),
+          boxShadow: [BoxShadow(color: glowColor, blurRadius: isSelected ? 8 : 3)],
+        ),
+        child: node.hasClosedValves
+            ? Icon(Icons.lock_rounded, size: 10 * scale, color: const Color(0xFFB45309))
+            : Center(
+                child: Container(
+                  width: 5 * scale,
+                  height: 5 * scale,
+                  decoration: BoxDecoration(
+                    color: borderColor,
+                    borderRadius: BorderRadius.circular(1),
+                  ),
+                ),
+              ),
+      );
+      break;
+
+    case NetworkNodeType.junction:
+      // Белый ромб с тёмной обводкой — визуально «разрубает» соседние участки
+      final size = 11.0 * scale;
+      shape = Transform.rotate(
+        angle: math.pi / 4,
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(1.5),
+            border: Border.all(color: borderColor, width: isSelected ? 2.4 : 1.8),
+            boxShadow: [BoxShadow(color: glowColor, blurRadius: isSelected ? 8 : 2)],
+          ),
+        ),
+      );
+      break;
+
+    case NetworkNodeType.tee:
+      final size = 11.0 * scale;
+      shape = Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: Colors.white,
+          border: Border.all(color: borderColor, width: isSelected ? 2.4 : 2.0),
+          boxShadow: [BoxShadow(color: glowColor, blurRadius: isSelected ? 8 : 2)],
+        ),
+      );
+      break;
+
+    case NetworkNodeType.boilerHouse:
+    case NetworkNodeType.buildingEntry:
+      final size = 13.0 * scale;
+      shape = Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: HeatingNetworkPalette.selectionGlowLight,
+          border: Border.all(color: borderColor, width: 2.2),
+          boxShadow: [BoxShadow(color: glowColor, blurRadius: 8)],
+        ),
+      );
+      break;
+  }
+
+  if (!showLabel) return shape;
+
+  return Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      shape,
+      const SizedBox(height: 2),
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+        decoration: BoxDecoration(
+          color: (isDark ? const Color(0xFF0F172A) : Colors.white).withValues(alpha: 0.92),
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(
+            color: borderColor.withValues(alpha: 0.55),
+            width: 0.8,
+          ),
+        ),
+        child: Text(
+          node.displayName,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 9.5,
+            fontWeight: FontWeight.w700,
+            color: isDark ? Colors.white : const Color(0xFF0F172A),
+            height: 1.1,
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+/// Слой подписей вдоль участков теплотрасс на крупном зуме (`zoom >= 16`).
+/// Рисует компактные повернутые этикетки `Ду150 • ППУ-ПЭ • 2019` без перекрытия.
+class PipeSegmentLabelsLayer extends StatelessWidget {
+  final List<PipeSegmentModel> segments;
+  final int? filterBoilerHouseId;
+  final String? selectedSegmentLocalUuid;
+  final double minZoom;
+
+  const PipeSegmentLabelsLayer({
+    super.key,
+    required this.segments,
+    this.filterBoilerHouseId,
+    this.selectedSegmentLocalUuid,
+    this.minZoom = 16.0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final camera = MapCamera.maybeOf(context);
+    if (camera == null || camera.zoom < minZoom || segments.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return IgnorePointer(
+      child: CustomPaint(
+        painter: _PipeSegmentLabelsPainter(
+          camera: camera,
+          segments: segments,
+          filterBoilerHouseId: filterBoilerHouseId,
+          selectedSegmentLocalUuid: selectedSegmentLocalUuid,
+          isDark: isDark,
+        ),
+        size: Size(camera.size.x, camera.size.y),
+      ),
+    );
+  }
+}
+
+class _PipeSegmentLabelsPainter extends CustomPainter {
+  final MapCamera camera;
+  final List<PipeSegmentModel> segments;
+  final int? filterBoilerHouseId;
+  final String? selectedSegmentLocalUuid;
+  final bool isDark;
+
+  _PipeSegmentLabelsPainter({
+    required this.camera,
+    required this.segments,
+    required this.filterBoilerHouseId,
+    required this.selectedSegmentLocalUuid,
+    required this.isDark,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bgPaint = Paint()
+      ..color = (isDark ? const Color(0xFF0F172A) : Colors.white).withValues(alpha: 0.88)
+      ..style = PaintingStyle.fill;
+    final borderPaint = Paint()
+      ..color = (isDark ? Colors.white : const Color(0xFF0F172A)).withValues(alpha: 0.28)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.8;
+
+    final viewport = Rect.fromLTWH(-40, -40, size.width + 80, size.height + 80);
+    final visibleBounds = camera.visibleBounds;
+
+    for (final seg in segments) {
+      if (seg.isDeleted || seg.coordinates.length < 2) continue;
+      if (filterBoilerHouseId != null &&
+          seg.boilerHouseId != null &&
+          seg.boilerHouseId != filterBoilerHouseId) {
+        continue;
+      }
+
+      // Быстрое BBox-отсечение по camera.visibleBounds до проекций и TextPainter (60 FPS на Web)
+      if (!segmentIntersectsBounds(seg.coordinates, visibleBounds)) {
+        continue;
+      }
+
+      // Находим самое длинное видимое ребро сегмента на экране
+      Offset? bestA;
+      Offset? bestB;
+      double bestLen = 0.0;
+      for (int i = 0; i < seg.coordinates.length - 1; i++) {
+        final pa = camera.latLngToScreenPoint(seg.coordinates[i]);
+        final pb = camera.latLngToScreenPoint(seg.coordinates[i + 1]);
+        final oa = Offset(pa.x, pa.y);
+        final ob = Offset(pb.x, pb.y);
+        final mid = Offset((oa.dx + ob.dx) / 2, (oa.dy + ob.dy) / 2);
+        if (!viewport.contains(mid)) continue;
+        final len = (ob - oa).distance;
+        if (len > bestLen) {
+          bestLen = len;
+          bestA = oa;
+          bestB = ob;
+        }
+      }
+
+      final isSelected = seg.localUuid == selectedSegmentLocalUuid;
+      if (bestA == null || bestB == null || (bestLen < 72.0 && !isSelected)) {
+        continue;
+      }
+
+      final labelText = seg.isPendingSync ? '⏳ ${seg.shortMapLabel}' : seg.shortMapLabel;
+      final tp = TextPainter(
+        text: TextSpan(
+          text: labelText,
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+            color: isDark ? Colors.white : const Color(0xFF0F172A),
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+      )..layout();
+
+      if (!isSelected && tp.width + 16 > bestLen * 1.15) continue;
+
+      final mid = Offset((bestA.dx + bestB.dx) / 2, (bestA.dy + bestB.dy) / 2);
+      double angle = math.atan2(bestB.dy - bestA.dy, bestB.dx - bestA.dx);
+      // Всегда держим текст читаемым слева направо
+      if (angle > math.pi / 2) angle -= math.pi;
+      if (angle < -math.pi / 2) angle += math.pi;
+
+      canvas.save();
+      canvas.translate(mid.dx, mid.dy);
+      canvas.rotate(angle);
+
+      final pillRect = RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: const Offset(0, -11),
+          width: tp.width + 10,
+          height: tp.height + 4,
+        ),
+        const Radius.circular(5),
+      );
+      canvas.drawRRect(pillRect, bgPaint);
+      canvas.drawRRect(pillRect, borderPaint);
+      tp.paint(canvas, Offset(-tp.width / 2, -11 - tp.height / 2));
+      canvas.restore();
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PipeSegmentLabelsPainter oldDelegate) => true;
+}
+
+/// Пульсирующий аварийный слой для сегментов с активным инцидентом (красный резерв).
+class EmergencyPipePulseLayer extends StatefulWidget {
+  final List<PipeSegmentModel> segments;
+  final Set<int> emergencySegmentIds;
+  final Map<int, String> emergencyColorStatuses;
+  final int? filterBoilerHouseId;
+
+  const EmergencyPipePulseLayer({
+    super.key,
+    required this.segments,
+    required this.emergencySegmentIds,
+    this.emergencyColorStatuses = const {},
+    this.filterBoilerHouseId,
+  });
+
+  @override
+  State<EmergencyPipePulseLayer> createState() => _EmergencyPipePulseLayerState();
+}
+
+class _EmergencyPipePulseLayerState extends State<EmergencyPipePulseLayer>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1100),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.emergencySegmentIds.isEmpty) return const SizedBox.shrink();
+
+    final emergencySegs = widget.segments.where((s) {
+      if (s.isDeleted || s.coordinates.length < 2 || s.backendId == null) return false;
+      if (!widget.emergencySegmentIds.contains(s.backendId)) return false;
+      if (widget.filterBoilerHouseId != null &&
+          s.boilerHouseId != null &&
+          s.boilerHouseId != widget.filterBoilerHouseId) {
+        return false;
+      }
+      return true;
+    }).toList();
+
+    if (emergencySegs.isEmpty) return const SizedBox.shrink();
+
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) {
+          final t = _controller.value;
+          final polylines = <Polyline>[];
+          for (final seg in emergencySegs) {
+            final sev = widget.emergencyColorStatuses[seg.backendId!] ?? 'full';
+            final baseColor = sev == 'partial'
+                ? HeatingNetworkPalette.emergencyPartial
+                : HeatingNetworkPalette.emergencyFull;
+            final baseWidth = strokeWidthForDn(seg.dnSupplyMm);
+            polylines.add(
+              Polyline(
+                points: seg.coordinates,
+                color: baseColor.withValues(alpha: 0.22 + 0.36 * t),
+                strokeWidth: baseWidth + 6.0 + 5.0 * t,
+                strokeCap: StrokeCap.round,
+                strokeJoin: StrokeJoin.round,
+              ),
+            );
+          }
+          return PolylineLayer(polylines: polylines);
+        },
+      ),
+    );
+  }
+}
+
+/// Быстрая проверка пересечения географического BBox полилинии с видимой областью карты.
+/// Выполняется в O(N) по float-координатам до проекций и создания `TextPainter` (Flutter Web CanvasKit).
+bool segmentIntersectsBounds(List<LatLng> coords, LatLngBounds bounds) {
+  if (coords.isEmpty) return false;
+  double minLat = coords.first.latitude;
+  double maxLat = minLat;
+  double minLon = coords.first.longitude;
+  double maxLon = minLon;
+  for (int i = 1; i < coords.length; i++) {
+    final p = coords[i];
+    if (p.latitude < minLat) minLat = p.latitude;
+    if (p.latitude > maxLat) maxLat = p.latitude;
+    if (p.longitude < minLon) minLon = p.longitude;
+    if (p.longitude > maxLon) maxLon = p.longitude;
+  }
+  return maxLat >= bounds.south &&
+      minLat <= bounds.north &&
+      maxLon >= bounds.west &&
+      minLon <= bounds.east;
+}
+
+/// Вычисляет геометрическую середину полилинии по длине дуги (в метрах).
+LatLng? polylineMidpoint(List<LatLng> coords) {
+  if (coords.isEmpty) return null;
+  if (coords.length == 1) return coords.first;
+  final totalLen = calculatePolylineLengthM(coords);
+  if (totalLen <= 0.01) return coords[coords.length ~/ 2];
+  final half = totalLen / 2.0;
+  double acc = 0.0;
+  for (int i = 0; i < coords.length - 1; i++) {
+    final a = coords[i];
+    final b = coords[i + 1];
+    final segLen = haversineDistanceM(a, b);
+    if (acc + segLen >= half && segLen > 0) {
+      final frac = ((half - acc) / segLen).clamp(0.0, 1.0);
+      return LatLng(
+        a.latitude + (b.latitude - a.latitude) * frac,
+        a.longitude + (b.longitude - a.longitude) * frac,
+      );
+    }
+    acc += segLen;
+  }
+  return coords[coords.length ~/ 2];
+}
+
+/// Определяет точку маркера порыва на карте:
+/// 1) точные `defectLatitude`/`defectLongitude` инцидента;
+/// 2) середина аварийного сегмента;
+/// 3) координаты аварийного узла / ТК.
+LatLng? resolveIncidentDefectPoint(
+  IncidentResponse incident,
+  List<PipeSegmentModel> segments,
+  List<NetworkNodeModel> nodes,
+) {
+  if (incident.defectLatitude != null && incident.defectLongitude != null) {
+    return LatLng(incident.defectLatitude!, incident.defectLongitude!);
+  }
+  if (incident.pipeSegmentId != null) {
+    for (final seg in segments) {
+      if (!seg.isDeleted && seg.backendId == incident.pipeSegmentId) {
+        return polylineMidpoint(seg.coordinates);
+      }
+    }
+  }
+  if (incident.networkNodeId != null) {
+    for (final node in nodes) {
+      if (!node.isDeleted && node.backendId == incident.networkNodeId) {
+        return node.latLng;
+      }
+    }
+  }
+  return null;
+}
+
+/// Строит кликабельные красные/красно-оранжевые маркеры порывов на карте
+/// для всех активных (не запланированных и не закрытых) инцидентов на сети.
+List<Marker> buildEmergencyDefectMarkers({
+  required List<IncidentResponse> activeIncidents,
+  required List<PipeSegmentModel> segments,
+  required List<NetworkNodeModel> nodes,
+  required void Function(IncidentResponse incident) onTapDefect,
+  int? filterBoilerHouseId,
+}) {
+  final markers = <Marker>[];
+  for (final inc in activeIncidents) {
+    final st = inc.status;
+    if (st != IncidentStatus.open && st != IncidentStatus.inProgress) continue;
+    if (inc.isScheduled == true) continue;
+    if (inc.pipeSegmentId == null && inc.networkNodeId == null) continue;
+    if (filterBoilerHouseId != null && inc.boilerHouseId != filterBoilerHouseId) {
+      continue;
+    }
+
+    final pt = resolveIncidentDefectPoint(inc, segments, nodes);
+    if (pt == null) continue;
+
+    final color = inc.colorStatus == 'partial'
+        ? HeatingNetworkPalette.emergencyPartial
+        : HeatingNetworkPalette.emergencyFull;
+
+    markers.add(
+      Marker(
+        key: ValueKey('defect_pin_${inc.id}'),
+        point: pt,
+        width: 36,
+        height: 36,
+        child: Tooltip(
+          message: 'Порыв: ${inc.title ?? "Инцидент #${inc.id}"}',
+          child: GestureDetector(
+            onTap: () => onTapDefect(inc),
+            child: Container(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: color,
+                border: Border.all(color: Colors.white, width: 2.5),
+                boxShadow: [
+                  BoxShadow(
+                    color: color.withValues(alpha: 0.65),
+                    blurRadius: 10,
+                    spreadRadius: 1.5,
+                  ),
+                ],
+              ),
+              child: const Icon(
+                Icons.bolt_rounded,
+                size: 19,
+                color: Colors.white,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+  return markers;
+}

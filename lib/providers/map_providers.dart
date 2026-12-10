@@ -2,10 +2,12 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../models/boiler_house_models.dart';
+import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
 import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
 import '../services/boiler_house_service.dart';
+import '../services/heating_network_service.dart';
 import '../services/location_service.dart';
 import '../services/incident_service.dart';
 import '../utils/address_search_helper.dart';
@@ -29,6 +31,19 @@ class MapDataState {
   /// Цветовой статус каждого дома: "normal" / "partial" / "full"
   /// Идентично iOS HouseAnnotation — по инцидентам, которые затрагивают конкретный дом
   final Map<int, String> locationColorStatuses;
+  /// Узлы графа тепловой сети (ТК, стыки, тройники, источники, вводы в дома).
+  final List<NetworkNodeModel> networkNodes;
+  /// Разнородные участки теплотрасс (рёбра графа).
+  final List<PipeSegmentModel> pipeSegments;
+  /// ID домов (`SavedLocation.id`), к которым подведён реальный граф `PipeSegment`.
+  /// Для этих домов старые схематические прямые лучи скрываются автоматически.
+  final Set<int> connectedLocationIds;
+  /// ID участков теплотрасс, на которых есть активный не-запланированный инцидент.
+  final Set<int> emergencySegmentIds;
+  /// Цветовой статус аварийного участка (`full` красный / `partial` красно-оранжевый).
+  final Map<int, String> emergencySegmentColorStatuses;
+  /// ID узлов (ТК), на которых есть активный не-запланированный инцидент.
+  final Set<int> emergencyNodeIds;
   final bool isLoading;
   final String? error;
 
@@ -40,6 +55,12 @@ class MapDataState {
     this.locationIdsWithIncidents = const {},
     this.boilerHouseColorStatuses = const {},
     this.locationColorStatuses = const {},
+    this.networkNodes = const [],
+    this.pipeSegments = const [],
+    this.connectedLocationIds = const {},
+    this.emergencySegmentIds = const {},
+    this.emergencySegmentColorStatuses = const {},
+    this.emergencyNodeIds = const {},
     this.isLoading = false,
     this.error,
   });
@@ -52,6 +73,12 @@ class MapDataState {
     Set<int>? locationIdsWithIncidents,
     Map<int, String>? boilerHouseColorStatuses,
     Map<int, String>? locationColorStatuses,
+    List<NetworkNodeModel>? networkNodes,
+    List<PipeSegmentModel>? pipeSegments,
+    Set<int>? connectedLocationIds,
+    Set<int>? emergencySegmentIds,
+    Map<int, String>? emergencySegmentColorStatuses,
+    Set<int>? emergencyNodeIds,
     bool? isLoading,
     Object? error = _sentinel,
   }) {
@@ -63,6 +90,12 @@ class MapDataState {
       locationIdsWithIncidents: locationIdsWithIncidents ?? this.locationIdsWithIncidents,
       boilerHouseColorStatuses: boilerHouseColorStatuses ?? this.boilerHouseColorStatuses,
       locationColorStatuses: locationColorStatuses ?? this.locationColorStatuses,
+      networkNodes: networkNodes ?? this.networkNodes,
+      pipeSegments: pipeSegments ?? this.pipeSegments,
+      connectedLocationIds: connectedLocationIds ?? this.connectedLocationIds,
+      emergencySegmentIds: emergencySegmentIds ?? this.emergencySegmentIds,
+      emergencySegmentColorStatuses: emergencySegmentColorStatuses ?? this.emergencySegmentColorStatuses,
+      emergencyNodeIds: emergencyNodeIds ?? this.emergencyNodeIds,
       isLoading: isLoading ?? this.isLoading,
       error: error == _sentinel ? this.error : (error as String?),
     );
@@ -194,18 +227,52 @@ class MapData extends _$MapData {
         }
       }
 
+      final emergencySegIds = <int>{};
+      final emergencySegColors = <int, String>{};
+      final emergencyNdIds = <int>{};
+      for (final inc in activeIncidents) {
+        final incStatus = _computeIncidentColorStatus(inc);
+        if (incStatus == 'normal') continue;
+        if (inc.pipeSegmentId != null) {
+          emergencySegIds.add(inc.pipeSegmentId!);
+          final cur = emergencySegColors[inc.pipeSegmentId!] ?? 'normal';
+          emergencySegColors[inc.pipeSegmentId!] = _maxColorStatus(cur, incStatus);
+        }
+        if (inc.networkNodeId != null) {
+          emergencyNdIds.add(inc.networkNodeId!);
+        }
+      }
+
       _applyBatchUpdate((s) => s.copyWith(
         incidents: incidents,
         boilerHouseIdsWithIncidents: bhIds,
         locationIdsWithIncidents: locIds,
         boilerHouseColorStatuses: colorStatuses,
         locationColorStatuses: locColorStatuses,
+        emergencySegmentIds: emergencySegIds,
+        emergencySegmentColorStatuses: emergencySegColors,
+        emergencyNodeIds: emergencyNdIds,
         isLoading: false,
       ));
 
     }, onError: (e) {
       state = state.copyWith(error: e.toString(), isLoading: false);
     });
+
+    // 2.5. Подписка на граф тепловых сетей (с тем же 200ms UIUpdateCoalescer)
+    final netNodesSub = syncRepo.watchActiveNetworkNodes().listen((nodes) {
+      _applyBatchUpdate((s) => s.copyWith(
+        networkNodes: nodes,
+        connectedLocationIds: computeConnectedLocationIds(nodes, s.pipeSegments),
+      ));
+    }, onError: (_) {});
+
+    final netSegsSub = syncRepo.watchActivePipeSegments().listen((segments) {
+      _applyBatchUpdate((s) => s.copyWith(
+        pipeSegments: segments,
+        connectedLocationIds: computeConnectedLocationIds(s.networkNodes, segments),
+      ));
+    }, onError: (_) {});
 
     
     ref.onDispose(() {
@@ -221,6 +288,8 @@ class MapData extends _$MapData {
       bhSub.cancel();
       locSub.cancel();
       incSub.cancel();
+      netNodesSub.cancel();
+      netSegsSub.cancel();
     });
 
     // 3. Kick off initial fetch from the backend API to populate the local DB
@@ -284,6 +353,20 @@ class MapData extends _$MapData {
       final bhService = ref.read(boilerHouseServiceProvider);
       final locService = ref.read(locationServiceProvider);
       final incService = ref.read(incidentServiceProvider);
+
+      // Граф теплосети подгружаем параллельно и изолированно: отсутствие права
+      // heating_network.read или недоступность сервиса не блокирует основную карту.
+      HeatingNetworkService? netService;
+      try {
+        netService = ref.read(heatingNetworkServiceProvider);
+      } catch (_) {}
+      if (netService != null) {
+        unawaited(
+          netService.fetchFullNetwork().catchError(
+                (_) => (nodes: const <NetworkNodeModel>[], segments: const <PipeSegmentModel>[]),
+              ),
+        );
+      }
 
       await Future.wait([
         bhService.getAllBoilerHouses(),
@@ -351,6 +434,36 @@ class MapData extends _$MapData {
   static String _maxColorStatus(String a, String b) {
     const priority = {'normal': 0, 'partial': 1, 'full': 2};
     return (priority[a] ?? 0) >= (priority[b] ?? 0) ? a : b;
+  }
+
+  /// Вычисляет ID домов (`SavedLocation.id`), подключённых к реальному графу `PipeSegment`
+  /// через узел `building_entry` (или любой узел с `locationId != null`), имеющий хотя бы
+  /// один активный подключённый участок.
+  static Set<int> computeConnectedLocationIds(
+    List<NetworkNodeModel> nodes,
+    List<PipeSegmentModel> segments,
+  ) {
+    if (nodes.isEmpty || segments.isEmpty) return const {};
+    final connectedNodeUuids = <String>{};
+    final connectedNodeIds = <int>{};
+    for (final seg in segments) {
+      if (seg.isDeleted) continue;
+      if (seg.startNodeLocalUuid.isNotEmpty) connectedNodeUuids.add(seg.startNodeLocalUuid);
+      if (seg.endNodeLocalUuid.isNotEmpty) connectedNodeUuids.add(seg.endNodeLocalUuid);
+      if (seg.startNodeId != null) connectedNodeIds.add(seg.startNodeId!);
+      if (seg.endNodeId != null) connectedNodeIds.add(seg.endNodeId!);
+    }
+
+    final result = <int>{};
+    for (final node in nodes) {
+      if (node.isDeleted || node.locationId == null) continue;
+      final isAttached = connectedNodeUuids.contains(node.localUuid) ||
+          (node.backendId != null && connectedNodeIds.contains(node.backendId));
+      if (isAttached) {
+        result.add(node.locationId!);
+      }
+    }
+    return result;
   }
 }
 

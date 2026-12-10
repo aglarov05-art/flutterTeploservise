@@ -4,6 +4,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:dio/dio.dart';
 
+/// Опциональный override URL API через `--dart-define=API_BASE_URL=http://127.0.0.1:8000/api/v1`
+/// для локальной разработки и отладки без изменения сохранённого списка серверов.
+const String kEnvApiBaseUrl = String.fromEnvironment(
+  'API_BASE_URL',
+  defaultValue: '',
+);
+
 // ============================================================
 // ServerEntry Model
 // ============================================================
@@ -114,11 +121,23 @@ class ServerManagerState {
         );
   }
 
-  String get currentBaseUrl =>
-      activeServer?.url ?? 'https://standart.teploservis05.ru/api/v1';
+  String get currentBaseUrl {
+    if (kEnvApiBaseUrl.trim().isNotEmpty) {
+      return ServerEntry.normalizeURL(kEnvApiBaseUrl);
+    }
+    return activeServer?.url ?? 'https://standart.teploservis05.ru/api/v1';
+  }
 
-  String get currentWsBaseUrl =>
-      activeServer?.wsBaseUrl ?? 'wss://standart.teploservis05.ru/api/v1/sync/ws';
+  String get currentWsBaseUrl {
+    if (kEnvApiBaseUrl.trim().isNotEmpty) {
+      final normalized = ServerEntry.normalizeURL(kEnvApiBaseUrl);
+      final wsUrl = normalized
+          .replaceAll('https://', 'wss://')
+          .replaceAll('http://', 'ws://');
+      return '$wsUrl/sync/ws';
+    }
+    return activeServer?.wsBaseUrl ?? 'wss://standart.teploservis05.ru/api/v1/sync/ws';
+  }
 
   ServerManagerState copyWith({
     List<ServerEntry>? servers,

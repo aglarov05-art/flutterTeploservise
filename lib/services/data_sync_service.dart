@@ -6,6 +6,7 @@ import '../repositories/sync_repository.dart';
 import '../models/api_models.dart';
 import '../models/incident_models.dart';
 import '../models/boiler_house_models.dart';
+import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
 import 'avatar_cache_service.dart';
 import 'boiler_house_service.dart';
@@ -285,6 +286,15 @@ class DataSyncService {
           break;
         case 'saved_location':
           await _handleSavedLocation(actionType, entityIdRaw, entityData);
+          break;
+        case 'network_node':
+          await _handleNetworkNode(actionType, entityIdRaw, entityData);
+          break;
+        case 'pipe_segment':
+          await _handlePipeSegment(actionType, entityIdRaw, entityData);
+          break;
+        case 'heating_network_photo':
+          await _invalidateHttp('/heating-network');
           break;
         case 'incident_photo':
         case 'saved_location_photo':
@@ -1302,6 +1312,54 @@ class DataSyncService {
         dev.log('[DataSync] Failed to upsert photo: $e', name: 'SYNC');
       }
     }
+  }
+
+  Future<void> _handleNetworkNode(
+    String actionType,
+    dynamic entityIdRaw,
+    Map<String, dynamic>? entityData,
+  ) async {
+    final id = _parseInt(entityIdRaw) ?? _parseInt(entityData?['id']);
+    if (actionType == 'delete' || entityData?['deleted_at'] != null) {
+      if (id != null && id > 0) {
+        await _syncRepo.deleteServerNetworkNodeById(id);
+      }
+      await _invalidateHttp('/heating-network');
+      return;
+    }
+    if (entityData != null && (entityData['local_uuid'] ?? '').toString().isNotEmpty) {
+      try {
+        final node = NetworkNodeModel.fromJson(entityData);
+        await _syncRepo.upsertSingleServerNetworkNode(node);
+      } catch (e) {
+        dev.log('[DataSync] Failed to upsert network_node: $e', name: 'SYNC');
+      }
+    }
+    await _invalidateHttp('/heating-network');
+  }
+
+  Future<void> _handlePipeSegment(
+    String actionType,
+    dynamic entityIdRaw,
+    Map<String, dynamic>? entityData,
+  ) async {
+    final id = _parseInt(entityIdRaw) ?? _parseInt(entityData?['id']);
+    if (actionType == 'delete' || entityData?['deleted_at'] != null) {
+      if (id != null && id > 0) {
+        await _syncRepo.deleteServerPipeSegmentById(id);
+      }
+      await _invalidateHttp('/heating-network');
+      return;
+    }
+    if (entityData != null && (entityData['local_uuid'] ?? '').toString().isNotEmpty) {
+      try {
+        final seg = PipeSegmentModel.fromJson(entityData);
+        await _syncRepo.upsertSingleServerPipeSegment(seg);
+      } catch (e) {
+        dev.log('[DataSync] Failed to upsert pipe_segment: $e', name: 'SYNC');
+      }
+    }
+    await _invalidateHttp('/heating-network');
   }
 
   // ---------------------------------------------------------------------------

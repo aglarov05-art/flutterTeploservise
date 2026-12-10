@@ -5,13 +5,32 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/api_models.dart';
+import '../models/heating_network_models.dart';
 import '../services/file_export_helper.dart';
+import '../services/heating_network_service.dart';
 import '../services/incident_report_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/heating_network_styles.dart';
 import '../widgets/ios_ui.dart';
+
+final emergencySegmentsAnalyticsProvider =
+    FutureProvider.family<List<EmergencySegmentAnalyticsModel>, int>((ref, years) async {
+  ref.watch(currentOrganizationProvider);
+  final bus = ref.read(realtimeEventBusProvider);
+  final sub = bus
+      .onEntitiesCoalesced(
+        {'incident', 'pipe_segment'},
+        window: const Duration(milliseconds: 250),
+      )
+      .listen((_) => ref.invalidateSelf());
+  ref.onDispose(sub.cancel);
+  return ref
+      .watch(heatingNetworkServiceProvider)
+      .getEmergencySegmentsAnalytics(years: years);
+});
 
 final shiftsProvider = FutureProvider<List<ShiftInfo>>((ref) async {
   ref.watch(currentOrganizationProvider); // сброс кэша при смене организации
@@ -39,7 +58,9 @@ final reportStaffProvider = Provider<AsyncValue<List<APIUserResponse>>>((ref) {
 /// и должен отчитаться главному инженеру, что происходило за смену. Поэтому
 /// кнопка отчёта за текущую смену стоит первой и не требует настроек.
 class IncidentReportsScreen extends ConsumerStatefulWidget {
-  const IncidentReportsScreen({super.key});
+  final void Function(int segmentId)? onFocusSegment;
+
+  const IncidentReportsScreen({super.key, this.onFocusSegment});
 
   @override
   ConsumerState<IncidentReportsScreen> createState() =>
@@ -50,6 +71,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
   bool _busy = false;
   DateTimeRange? _range;
   String? _statusFilter;
+  int _analyticsYears = 3;
 
   /// Кто подписывает отчёт. Выбирается из списка сотрудников: выгрузить
   /// может один человек, а подписывают дежурный и инженер.
@@ -326,7 +348,12 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
             tooltip: 'Обновить',
-            onPressed: _busy ? null : () => ref.invalidate(shiftsProvider),
+            onPressed: _busy
+                ? null
+                : () {
+                    ref.invalidate(shiftsProvider);
+                    ref.invalidate(emergencySegmentsAnalyticsProvider(_analyticsYears));
+                  },
           ),
           const SizedBox(width: 12),
         ],
@@ -366,6 +393,12 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                   const SizedBox(height: 22),
                   const IosSectionHeader('Отчёт за период', padding: EdgeInsets.fromLTRB(4, 0, 4, 8)),
                   _periodCard(cs),
+                  const SizedBox(height: 22),
+                  const IosSectionHeader(
+                    'Аварийность участков теплосети',
+                    padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+                  ),
+                  _emergencyNetworkAnalyticsCard(cs),
                   const SizedBox(height: 24),
                 ],
               ),
@@ -686,6 +719,264 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _emergencyNetworkAnalyticsCard(ColorScheme cs) {
+    final analyticsAsync =
+        ref.watch(emergencySegmentsAnalyticsProvider(_analyticsYears));
+
+    return IosGlassCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const IosSquircleIcon(
+                icon: Icons.analytics_outlined,
+                color: HeatingNetworkPalette.ageDilapidated,
+                size: 30,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Рейтинг аварийных участков (план перекладок)',
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Сортировка по числу порывов и удельной аварийности на 100 м трассы',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: cs.onSurface.withAlpha(155),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          IosSegmentedControl<int>(
+            segments: const {
+              1: '1 год',
+              3: '3 года',
+              5: '5 лет',
+            },
+            selected: _analyticsYears,
+            onChanged: (y) => setState(() => _analyticsYears = y),
+          ),
+          const SizedBox(height: 12),
+          analyticsAsync.when(
+            loading: () => const Padding(
+              padding: EdgeInsets.symmetric(vertical: 20),
+              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+            ),
+            error: (e, _) => Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Не удалось загрузить аналитику: ${_errorText(e)}',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: cs.onSurface.withAlpha(165),
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => ref.invalidate(
+                      emergencySegmentsAnalyticsProvider(_analyticsYears),
+                    ),
+                    child: const Text('Повторить'),
+                  ),
+                ],
+              ),
+            ),
+            data: (items) {
+              if (items.isEmpty) {
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  child: Text(
+                    'За последние $_analyticsYears г. зафиксированных порывов на участках теплосети нет.',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: cs.onSurface.withAlpha(155),
+                    ),
+                  ),
+                );
+              }
+              return Column(
+                children: [
+                  for (int i = 0; i < items.length; i++) ...[
+                    if (i > 0) const Divider(height: 14),
+                    _emergencySegmentRow(items[i], i + 1, cs),
+                  ],
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _emergencySegmentRow(
+    EmergencySegmentAnalyticsModel item,
+    int rank,
+    ColorScheme cs,
+  ) {
+    final isCandidate = item.incidentsCount >= 2;
+    final accent = isCandidate
+        ? HeatingNetworkPalette.ageDilapidated
+        : HeatingNetworkPalette.ageOld;
+    final title = (item.name != null && item.name!.isNotEmpty)
+        ? item.name!
+        : 'Участок #${item.segmentId}';
+    final matParts = <String>[
+      if (item.dnSupplyMm != null) 'Ду${item.dnSupplyMm}',
+      if (item.material != null) item.material!.shortTitle,
+      if (item.insulationType != null) item.insulationType!.shortTitle,
+    ];
+    final ageParts = <String>[
+      '${item.effectiveLengthM.toStringAsFixed(0)} м',
+      if (item.installYear != null) '${item.installYear} г.',
+      if (item.wearPercent != null) 'износ ${item.wearPercent}%',
+    ];
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: widget.onFocusSegment == null
+          ? null
+          : () {
+              Navigator.of(context).pop();
+              widget.onFocusSegment!(item.segmentId);
+            },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 26,
+              height: 26,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: accent.withValues(alpha: 0.45)),
+              ),
+              child: Text(
+                '$rank',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: accent,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          title,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: cs.onSurface,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          '${item.incidentsCount} пор. • ${item.incidentsPer100m.toStringAsFixed(2)}/100м',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: accent,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (item.boilerHouseAddress != null &&
+                      item.boilerHouseAddress!.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        item.boilerHouseAddress!,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: cs.onSurface.withAlpha(165),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Text(
+                      [
+                        if (matParts.isNotEmpty) matParts.join(' • '),
+                        ageParts.join(' • '),
+                      ].join('  |  '),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: cs.onSurface.withAlpha(150),
+                      ),
+                    ),
+                  ),
+                  if (isCandidate)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        'Кандидат на перекладку',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: accent,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (widget.onFocusSegment != null) ...[
+              const SizedBox(width: 4),
+              Icon(
+                Icons.map_outlined,
+                size: 18,
+                color: cs.onSurface.withAlpha(120),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

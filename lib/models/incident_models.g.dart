@@ -182,6 +182,10 @@ IncidentResponse _$IncidentResponseFromJson(
   gisAnswerMarkDone: json['gis_answer_mark_done'] as bool?,
   gisAnswerAutoSend: json['gis_answer_auto_send'] as bool?,
   gisAnswerAt: json['gis_answer_at'] as String?,
+  pipeSegmentId: (json['pipe_segment_id'] as num?)?.toInt(),
+  networkNodeId: (json['network_node_id'] as num?)?.toInt(),
+  defectLatitude: (json['defect_latitude'] as num?)?.toDouble(),
+  defectLongitude: (json['defect_longitude'] as num?)?.toDouble(),
 );
 
 Map<String, dynamic> _$IncidentResponseToJson(IncidentResponse instance) =>
@@ -237,6 +241,10 @@ Map<String, dynamic> _$IncidentResponseToJson(IncidentResponse instance) =>
       'gis_answer_mark_done': instance.gisAnswerMarkDone,
       'gis_answer_auto_send': instance.gisAnswerAutoSend,
       'gis_answer_at': instance.gisAnswerAt,
+      'pipe_segment_id': instance.pipeSegmentId,
+      'network_node_id': instance.networkNodeId,
+      'defect_latitude': instance.defectLatitude,
+      'defect_longitude': instance.defectLongitude,
     };
 
 const _$IncidentStatusEnumMap = {
@@ -310,6 +318,12 @@ IncidentCreate _$IncidentCreateFromJson(Map<String, dynamic> json) =>
       startedAt: json['started_at'] as String?,
       finishedAt: json['finished_at'] as String?,
       autoResolveOnFinish: json['auto_resolve_on_finish'] as bool?,
+      pipeSegmentId: (json['pipe_segment_id'] as num?)?.toInt(),
+      networkNodeId: (json['network_node_id'] as num?)?.toInt(),
+      pipeSegmentLocalUuid: json['pipe_segment_local_uuid'] as String?,
+      networkNodeLocalUuid: json['network_node_local_uuid'] as String?,
+      defectLatitude: (json['defect_latitude'] as num?)?.toDouble(),
+      defectLongitude: (json['defect_longitude'] as num?)?.toDouble(),
     );
 
 Map<String, dynamic> _$IncidentCreateToJson(IncidentCreate instance) =>
@@ -331,6 +345,12 @@ Map<String, dynamic> _$IncidentCreateToJson(IncidentCreate instance) =>
       'started_at': instance.startedAt,
       'finished_at': instance.finishedAt,
       'auto_resolve_on_finish': instance.autoResolveOnFinish,
+      'pipe_segment_id': instance.pipeSegmentId,
+      'network_node_id': instance.networkNodeId,
+      'pipe_segment_local_uuid': instance.pipeSegmentLocalUuid,
+      'network_node_local_uuid': instance.networkNodeLocalUuid,
+      'defect_latitude': instance.defectLatitude,
+      'defect_longitude': instance.defectLongitude,
     };
 
 IncidentUpdate _$IncidentUpdateFromJson(Map<String, dynamic> json) =>
@@ -371,6 +391,12 @@ IncidentUpdate _$IncidentUpdateFromJson(Map<String, dynamic> json) =>
       gisAnswerExecutorName: json['gis_answer_executor_name'] as String?,
       gisAnswerMarkDone: json['gis_answer_mark_done'] as bool?,
       gisAnswerAutoSend: json['gis_answer_auto_send'] as bool?,
+      pipeSegmentId: (json['pipe_segment_id'] as num?)?.toInt(),
+      networkNodeId: (json['network_node_id'] as num?)?.toInt(),
+      pipeSegmentLocalUuid: json['pipe_segment_local_uuid'] as String?,
+      networkNodeLocalUuid: json['network_node_local_uuid'] as String?,
+      defectLatitude: (json['defect_latitude'] as num?)?.toDouble(),
+      defectLongitude: (json['defect_longitude'] as num?)?.toDouble(),
     );
 
 Map<String, dynamic> _$IncidentUpdateToJson(IncidentUpdate instance) =>
@@ -399,6 +425,12 @@ Map<String, dynamic> _$IncidentUpdateToJson(IncidentUpdate instance) =>
       'gis_answer_executor_name': ?instance.gisAnswerExecutorName,
       'gis_answer_mark_done': ?instance.gisAnswerMarkDone,
       'gis_answer_auto_send': ?instance.gisAnswerAutoSend,
+      'pipe_segment_id': ?instance.pipeSegmentId,
+      'network_node_id': ?instance.networkNodeId,
+      'pipe_segment_local_uuid': ?instance.pipeSegmentLocalUuid,
+      'network_node_local_uuid': ?instance.networkNodeLocalUuid,
+      'defect_latitude': ?instance.defectLatitude,
+      'defect_longitude': ?instance.defectLongitude,
     };
 
 IncidentCommentAuthor _$IncidentCommentAuthorFromJson(

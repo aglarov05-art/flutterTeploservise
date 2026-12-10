@@ -9,6 +9,9 @@ import '../database/database.dart';
 import '../models/incident_models.dart';
 import '../models/boiler_house_models.dart';
 import '../models/location_models.dart';
+import '../models/heating_network_models.dart';
+import '../utils/heating_network_geometry.dart';
+import 'package:latlong2/latlong.dart';
 import '../utils/constants.dart';
 import '../utils/app_logger.dart';
 import '../utils/platform_info.dart';
@@ -548,6 +551,10 @@ class SyncRepository {
           autoResolveOnFinish: Value(create.autoResolveOnFinish ?? false),
           inactiveBoilerNumbers: Value(jsonEncode(create.inactiveBoilerNumbers ?? [])),
           supplyFullyStopped: Value(create.supplyFullyStopped ?? false),
+          pipeSegmentId: Value(create.pipeSegmentId),
+          networkNodeId: Value(create.networkNodeId),
+          defectLatitude: Value(create.defectLatitude),
+          defectLongitude: Value(create.defectLongitude),
           localPendingAck: const Value(true),
         ),
         mode: InsertMode.insertOrReplace,
@@ -630,6 +637,10 @@ class SyncRepository {
             ? Value(jsonEncode(update.inactiveBoilerNumbers))
             : const Value.absent(),
         supplyFullyStopped: Value.absentIfNull(update.supplyFullyStopped),
+        pipeSegmentId: Value.absentIfNull(update.pipeSegmentId),
+        networkNodeId: Value.absentIfNull(update.networkNodeId),
+        defectLatitude: Value.absentIfNull(update.defectLatitude),
+        defectLongitude: Value.absentIfNull(update.defectLongitude),
         lastLocalEditAt: Value(now),
         localPendingAck: const Value(true),
       ));
@@ -1817,6 +1828,10 @@ class SyncRepository {
       gisAnswerMarkDone: incident.gisAnswerMarkDone,
       gisAnswerAutoSend: incident.gisAnswerAutoSend,
       gisAnswerAt: incident.gisAnswerAt,
+      pipeSegmentId: incident.pipeSegmentId,
+      networkNodeId: incident.networkNodeId,
+      defectLatitude: incident.defectLatitude,
+      defectLongitude: incident.defectLongitude,
     );
   }
 
@@ -1945,6 +1960,898 @@ class SyncRepository {
           lastLocalEditAt: Value(DateTime.now()),
         ));
   }
+
+  // ----------------------------------------------------------------------
+  // ГИС-граф тепловых сетей (Offline-First: NetworkNodes, PipeSegments)
+  // ----------------------------------------------------------------------
+
+  Stream<List<NetworkNodeModel>> watchActiveNetworkNodes() {
+    return (_db.select(_db.networkNodes)
+          ..where((t) => t.isDeleted.equals(false))
+          ..orderBy([(t) => OrderingTerm.asc(t.localUuid)]))
+        .watch()
+        .map((rows) => rows.map(_mapNetworkNodeDb).toList());
+  }
+
+  Stream<List<PipeSegmentModel>> watchActivePipeSegments() {
+    return (_db.select(_db.pipeSegments)
+          ..where((t) => t.isDeleted.equals(false))
+          ..orderBy([(t) => OrderingTerm.asc(t.localUuid)]))
+        .watch()
+        .map((rows) => rows.map(_mapPipeSegmentDb).toList());
+  }
+
+  Future<List<NetworkNodeModel>> getActiveNetworkNodes() async {
+    final rows = await (_db.select(_db.networkNodes)
+          ..where((t) => t.isDeleted.equals(false)))
+        .get();
+    return rows.map(_mapNetworkNodeDb).toList();
+  }
+
+  Future<List<PipeSegmentModel>> getActivePipeSegments() async {
+    final rows = await (_db.select(_db.pipeSegments)
+          ..where((t) => t.isDeleted.equals(false)))
+        .get();
+    return rows.map(_mapPipeSegmentDb).toList();
+  }
+
+  Future<
+      ({
+        List<NetworkNodeModel> pendingNodes,
+        List<PipeSegmentModel> pendingSegments,
+        List<String> deletedNodeUuids,
+        List<String> deletedSegmentUuids,
+      })> getPendingHeatingNetworkChanges() async {
+    final nodeRows = await (_db.select(_db.networkNodes)
+          ..where((t) => t.syncStatus.equals('pending')))
+        .get();
+    final segRows = await (_db.select(_db.pipeSegments)
+          ..where((t) => t.syncStatus.equals('pending')))
+        .get();
+
+    final pendingNodes = <NetworkNodeModel>[];
+    final deletedNodeUuids = <String>[];
+    for (final r in nodeRows) {
+      if (r.isDeleted) {
+        deletedNodeUuids.add(r.localUuid);
+      } else {
+        pendingNodes.add(_mapNetworkNodeDb(r));
+      }
+    }
+
+    final pendingSegments = <PipeSegmentModel>[];
+    final deletedSegmentUuids = <String>[];
+    for (final r in segRows) {
+      if (r.isDeleted) {
+        deletedSegmentUuids.add(r.localUuid);
+      } else {
+        pendingSegments.add(_mapPipeSegmentDb(r));
+      }
+    }
+
+    return (
+      pendingNodes: pendingNodes,
+      pendingSegments: pendingSegments,
+      deletedNodeUuids: deletedNodeUuids,
+      deletedSegmentUuids: deletedSegmentUuids,
+    );
+  }
+
+  /// Полное или дельта-слияние графа с сервера без затирания локальных `pending`-правок.
+  Future<void> upsertServerNetworkGraph(
+    List<NetworkNodeModel> nodes,
+    List<PipeSegmentModel> segments, {
+    bool reconcileMissing = false,
+  }) async {
+    await _db.transaction(() async {
+      final pendingNodeRows = await (_db.select(_db.networkNodes)
+            ..where((t) => t.syncStatus.equals('pending')))
+          .get();
+      final pendingNodeUuids = pendingNodeRows.map((e) => e.localUuid).toSet();
+
+      final pendingSegRows = await (_db.select(_db.pipeSegments)
+            ..where((t) => t.syncStatus.equals('pending')))
+          .get();
+      final pendingSegUuids = pendingSegRows.map((e) => e.localUuid).toSet();
+
+      final nodeUuidById = <int, String>{};
+      for (final n in nodes) {
+        if (n.backendId != null) nodeUuidById[n.backendId!] = n.localUuid;
+      }
+
+      await _db.batch((batch) {
+        for (final node in nodes) {
+          if (pendingNodeUuids.contains(node.localUuid)) continue;
+          batch.insert(
+            _db.networkNodes,
+            _networkNodeCompanion(node.copyWith(syncStatus: 'synced')),
+            mode: InsertMode.insertOrReplace,
+          );
+        }
+        for (final seg in segments) {
+          if (pendingSegUuids.contains(seg.localUuid)) continue;
+          final resolvedStartUuid = seg.startNodeLocalUuid.isNotEmpty
+              ? seg.startNodeLocalUuid
+              : (seg.startNodeId != null ? (nodeUuidById[seg.startNodeId!] ?? '') : '');
+          final resolvedEndUuid = seg.endNodeLocalUuid.isNotEmpty
+              ? seg.endNodeLocalUuid
+              : (seg.endNodeId != null ? (nodeUuidById[seg.endNodeId!] ?? '') : '');
+          batch.insert(
+            _db.pipeSegments,
+            _pipeSegmentCompanion(
+              seg.copyWith(
+                startNodeLocalUuid: resolvedStartUuid,
+                endNodeLocalUuid: resolvedEndUuid,
+                syncStatus: 'synced',
+              ),
+            ),
+            mode: InsertMode.insertOrReplace,
+          );
+        }
+      });
+
+      if (reconcileMissing) {
+        final serverNodeUuids = nodes.map((e) => e.localUuid).toSet();
+        final serverSegUuids = segments.map((e) => e.localUuid).toSet();
+
+        final existingSyncedSegs = await (_db.select(_db.pipeSegments)
+              ..where((t) => t.syncStatus.equals('synced')))
+            .get();
+        for (final row in existingSyncedSegs) {
+          if (!serverSegUuids.contains(row.localUuid)) {
+            await (_db.delete(_db.pipeSegments)
+                  ..where((t) => t.localUuid.equals(row.localUuid)))
+                .go();
+          }
+        }
+
+        final existingSyncedNodes = await (_db.select(_db.networkNodes)
+              ..where((t) => t.syncStatus.equals('synced')))
+            .get();
+        for (final row in existingSyncedNodes) {
+          if (!serverNodeUuids.contains(row.localUuid)) {
+            await (_db.delete(_db.networkNodes)
+                  ..where((t) => t.localUuid.equals(row.localUuid)))
+                .go();
+          }
+        }
+      }
+    });
+  }
+
+  Future<void> upsertSingleServerNetworkNode(NetworkNodeModel node) async {
+    final existing = await (_db.select(_db.networkNodes)
+          ..where((t) => t.localUuid.equals(node.localUuid)))
+        .getSingleOrNull();
+    if (existing != null && existing.syncStatus == 'pending') return;
+    await _db.into(_db.networkNodes).insert(
+          _networkNodeCompanion(node.copyWith(syncStatus: 'synced')),
+          mode: InsertMode.insertOrReplace,
+        );
+  }
+
+  Future<void> deleteServerNetworkNodeById(int backendId) async {
+    await (_db.delete(_db.networkNodes)
+          ..where((t) => t.backendId.equals(backendId) & t.syncStatus.equals('synced')))
+        .go();
+  }
+
+  Future<void> upsertSingleServerPipeSegment(PipeSegmentModel seg) async {
+    final existing = await (_db.select(_db.pipeSegments)
+          ..where((t) => t.localUuid.equals(seg.localUuid)))
+        .getSingleOrNull();
+    if (existing != null && existing.syncStatus == 'pending') return;
+
+    var startUuid = seg.startNodeLocalUuid;
+    var endUuid = seg.endNodeLocalUuid;
+    if (startUuid.isEmpty && seg.startNodeId != null) {
+      final n = await (_db.select(_db.networkNodes)
+            ..where((t) => t.backendId.equals(seg.startNodeId!)))
+          .getSingleOrNull();
+      startUuid = n?.localUuid ?? '';
+    }
+    if (endUuid.isEmpty && seg.endNodeId != null) {
+      final n = await (_db.select(_db.networkNodes)
+            ..where((t) => t.backendId.equals(seg.endNodeId!)))
+          .getSingleOrNull();
+      endUuid = n?.localUuid ?? '';
+    }
+    await _db.into(_db.pipeSegments).insert(
+          _pipeSegmentCompanion(
+            seg.copyWith(
+              startNodeLocalUuid: startUuid,
+              endNodeLocalUuid: endUuid,
+              syncStatus: 'synced',
+            ),
+          ),
+          mode: InsertMode.insertOrReplace,
+        );
+  }
+
+  Future<void> deleteServerPipeSegmentById(int backendId) async {
+    await (_db.delete(_db.pipeSegments)
+          ..where((t) => t.backendId.equals(backendId) & t.syncStatus.equals('synced')))
+        .go();
+  }
+
+  /// Optimistic UI: мгновенно применяет локальные изменения в Drift (`syncStatus = 'pending'`)
+  /// и ставит в `PendingChanges` пакетную задачу `heating_network_batch`.
+  /// При сдвиге существующего узла (изменение lat/lon) автоматически подтягивает
+  /// крайние координаты и длину всех примыкающих активных сегментов в той же транзакции.
+  Future<void> saveLocalNetworkMutation({
+    List<NetworkNodeModel> upsertNodes = const [],
+    List<PipeSegmentModel> upsertSegments = const [],
+    List<String> deleteNodeUuids = const [],
+    List<String> deleteSegmentUuids = const [],
+  }) async {
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    await _db.transaction(() async {
+      // Фиксируем узлы, у которых изменились координаты, чтобы синхронизировать концы труб
+      final movedNodes = <NetworkNodeModel>[];
+      for (final node in upsertNodes) {
+        final existing = await (_db.select(_db.networkNodes)
+              ..where((t) => t.localUuid.equals(node.localUuid)))
+            .getSingleOrNull();
+        if (existing != null &&
+            ((existing.latitude - node.latitude).abs() > 1e-8 ||
+                (existing.longitude - node.longitude).abs() > 1e-8)) {
+          movedNodes.add(node);
+        }
+      }
+
+      await _db.batch((batch) {
+        for (final node in upsertNodes) {
+          batch.insert(
+            _db.networkNodes,
+            _networkNodeCompanion(
+              node.copyWith(
+                syncStatus: 'pending',
+                updatedAt: nowIso,
+                isDeleted: false,
+              ),
+            ),
+            mode: InsertMode.insertOrReplace,
+          );
+        }
+        for (final seg in upsertSegments) {
+          batch.insert(
+            _db.pipeSegments,
+            _pipeSegmentCompanion(
+              seg.copyWith(
+                syncStatus: 'pending',
+                updatedAt: nowIso,
+                isDeleted: false,
+              ),
+            ),
+            mode: InsertMode.insertOrReplace,
+          );
+        }
+      });
+
+      // Подтягиваем крайние точки и длину всех смежных сегментов сдвинутых узлов
+      if (movedNodes.isNotEmpty) {
+        final delSet = deleteSegmentUuids.toSet();
+        for (final moved in movedNodes) {
+          final adjRows = await (_db.select(_db.pipeSegments)
+                ..where((t) =>
+                    t.isDeleted.equals(false) &
+                    (t.startNodeLocalUuid.equals(moved.localUuid) |
+                        t.endNodeLocalUuid.equals(moved.localUuid))))
+              .get();
+          for (final row in adjRows) {
+            if (delSet.contains(row.localUuid)) continue;
+            final seg = _mapPipeSegmentDb(row);
+            if (seg.coordinates.length < 2) continue;
+            final pts = List<LatLng>.from(seg.coordinates);
+            if (seg.startNodeLocalUuid == moved.localUuid) {
+              pts[0] = LatLng(moved.latitude, moved.longitude);
+            }
+            if (seg.endNodeLocalUuid == moved.localUuid) {
+              pts[pts.length - 1] = LatLng(moved.latitude, moved.longitude);
+            }
+            final newLen = calculatePolylineLengthM(pts);
+            await (_db.update(_db.pipeSegments)
+                  ..where((t) => t.localUuid.equals(seg.localUuid)))
+                .write(
+              PipeSegmentsCompanion(
+                coordinatesJson: Value(
+                  jsonEncode(pts.map((p) => [p.latitude, p.longitude]).toList()),
+                ),
+                calculatedLengthM: Value(newLen),
+                syncStatus: const Value('pending'),
+                updatedAt: Value(nowIso),
+              ),
+            );
+          }
+        }
+      }
+
+      for (final segUuid in deleteSegmentUuids) {
+        final existing = await (_db.select(_db.pipeSegments)
+              ..where((t) => t.localUuid.equals(segUuid)))
+            .getSingleOrNull();
+        if (existing == null) continue;
+        if (existing.backendId == null) {
+          // Ещё не отправлен на сервер — удаляем локально без следа
+          await (_db.delete(_db.pipeSegments)..where((t) => t.localUuid.equals(segUuid))).go();
+        } else {
+          await (_db.update(_db.pipeSegments)..where((t) => t.localUuid.equals(segUuid))).write(
+            PipeSegmentsCompanion(
+              isDeleted: const Value(true),
+              syncStatus: const Value('pending'),
+              updatedAt: Value(nowIso),
+            ),
+          );
+        }
+      }
+
+      for (final nodeUuid in deleteNodeUuids) {
+        final existing = await (_db.select(_db.networkNodes)
+              ..where((t) => t.localUuid.equals(nodeUuid)))
+            .getSingleOrNull();
+        if (existing == null) continue;
+        if (existing.backendId == null) {
+          await (_db.delete(_db.networkNodes)..where((t) => t.localUuid.equals(nodeUuid))).go();
+        } else {
+          await (_db.update(_db.networkNodes)..where((t) => t.localUuid.equals(nodeUuid))).write(
+            NetworkNodesCompanion(
+              isDeleted: const Value(true),
+              syncStatus: const Value('pending'),
+              updatedAt: Value(nowIso),
+            ),
+          );
+        }
+      }
+
+      // Коалесинг очереди: достаточно одной актуальной pending-задачи heating_network_batch
+      final existingTask = await (_db.select(_db.pendingChanges)
+            ..where((t) =>
+                t.entityType.equals('heating_network_batch') &
+                t.syncStatus.equals('pending')))
+          .getSingleOrNull();
+      if (existingTask == null) {
+        await enqueueChange(
+          entityType: 'heating_network_batch',
+          entityId: 0,
+          actionType: 'create',
+          payload: {
+            'batch_marker': nowIso,
+            idempotencyField: const Uuid().v4(),
+          },
+          priority: 2,
+        );
+      } else {
+        // Новый ключ идемпотентности, т.к. состав пакета в Drift изменился
+        await (_db.update(_db.pendingChanges)
+              ..where((t) => t.id.equals(existingTask.id)))
+            .write(
+          PendingChangesCompanion(
+            payload: Value(
+              encodePayload({
+                'batch_marker': nowIso,
+                idempotencyField: const Uuid().v4(),
+              }),
+            ),
+          ),
+        );
+      }
+    });
+  }
+
+  /// Локальный офлайн-разрез участка («Ножницы»): создаёт 1–2 узла-стыка и 2–3 новых сегмента,
+  /// копируя свойства исходного участка, и ставит всё одним пакетом в `PendingChanges`.
+  Future<({List<NetworkNodeModel> createdNodes, List<PipeSegmentModel> createdSegments})>
+      splitSegmentOffline({
+    required PipeSegmentModel segment,
+    required List<LatLng> cutPoints,
+    List<NetworkNodeType>? cutNodeTypes,
+    List<String?>? cutNodeNames,
+  }) async {
+    final splitRes = splitPolylineAtPoints(segment.coordinates, cutPoints);
+    final uuidGen = const Uuid();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    final createdNodes = <NetworkNodeModel>[];
+    for (int i = 0; i < splitRes.sortedCuts.length; i++) {
+      final cut = splitRes.sortedCuts[i];
+      final nodeType =
+          (cutNodeTypes != null && i < cutNodeTypes.length) ? cutNodeTypes[i] : NetworkNodeType.junction;
+      final customName = (cutNodeNames != null && i < cutNodeNames.length) ? cutNodeNames[i] : null;
+      createdNodes.add(
+        NetworkNodeModel(
+          localUuid: uuidGen.v4(),
+          nodeType: nodeType,
+          name: (customName != null && customName.trim().isNotEmpty)
+              ? customName.trim()
+              : '${nodeType.shortTitle}-${i + 1}',
+          boilerHouseId: segment.boilerHouseId,
+          latitude: cut.point.latitude,
+          longitude: cut.point.longitude,
+          syncStatus: 'pending',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        ),
+      );
+    }
+
+    final nodeUuids = <String>[
+      segment.startNodeLocalUuid,
+      ...createdNodes.map((n) => n.localUuid),
+      segment.endNodeLocalUuid,
+    ];
+    final nodeIds = <int?>[
+      segment.startNodeId,
+      ...List<int?>.filled(createdNodes.length, null),
+      segment.endNodeId,
+    ];
+
+    final pieceLengths = splitRes.pieces.map(calculatePolylineLengthM).toList();
+    final totalLen = pieceLengths.fold<double>(0.0, (a, b) => a + b);
+
+    final createdSegments = <PipeSegmentModel>[];
+    for (int i = 0; i < splitRes.pieces.length; i++) {
+      final pieceLen = pieceLengths[i];
+      final manualPart = (segment.manualLengthM != null && totalLen > 0)
+          ? double.parse((segment.manualLengthM! * (pieceLen / totalLen)).toStringAsFixed(2))
+          : null;
+      createdSegments.add(
+        segment.copyWith(
+          backendId: null,
+          localUuid: uuidGen.v4(),
+          startNodeId: nodeIds[i],
+          endNodeId: nodeIds[i + 1],
+          parentSegmentId: segment.backendId,
+          parentSegmentLocalUuid: segment.localUuid,
+          startNodeLocalUuid: nodeUuids[i],
+          endNodeLocalUuid: nodeUuids[i + 1],
+          name: segment.name != null ? '${segment.name} (${i + 1}/${splitRes.pieces.length})' : null,
+          coordinates: splitRes.pieces[i],
+          calculatedLengthM: pieceLen,
+          manualLengthM: manualPart,
+          clearManualLength: manualPart == null,
+          syncStatus: 'pending',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          isDeleted: false,
+        ),
+      );
+    }
+
+    await saveLocalNetworkMutation(
+      upsertNodes: createdNodes,
+      upsertSegments: createdSegments,
+      deleteSegmentUuids: [segment.localUuid],
+    );
+
+    // Сохраняем локальные фото шурфов, перепривязав их к самому длинному дочернему сегменту
+    if (createdSegments.isNotEmpty) {
+      final longest = createdSegments.reduce(
+        (a, b) => a.calculatedLengthM >= b.calculatedLengthM ? a : b,
+      );
+      await (_db.update(_db.heatingNetworkPhotosLocal)
+            ..where((t) =>
+                t.targetType.equals('pipe_segment') &
+                t.targetLocalUuid.equals(segment.localUuid)))
+          .write(
+        HeatingNetworkPhotosLocalCompanion(
+          targetLocalUuid: Value(longest.localUuid),
+          targetBackendId: Value(longest.backendId),
+        ),
+      );
+    }
+
+    return (createdNodes: createdNodes, createdSegments: createdSegments);
+  }
+
+  /// Применяет серверный ответ `POST /heating-network/segments/{id}/split` в Drift
+  /// и перепривязывает локально закэшированные инциденты и фото к новым дочерним сегментам.
+  Future<void> applyServerSplitResult({
+    required int deletedSegmentId,
+    required List<NetworkNodeModel> createdNodes,
+    required List<PipeSegmentModel> createdSegments,
+  }) async {
+    await _db.transaction(() async {
+      final deletedRow = await (_db.select(_db.pipeSegments)
+            ..where((t) => t.backendId.equals(deletedSegmentId)))
+          .getSingleOrNull();
+      await (_db.delete(_db.pipeSegments)
+            ..where((t) => t.backendId.equals(deletedSegmentId)))
+          .go();
+      await _db.batch((batch) {
+        for (final node in createdNodes) {
+          batch.insert(
+            _db.networkNodes,
+            _networkNodeCompanion(node.copyWith(syncStatus: 'synced')),
+            mode: InsertMode.insertOrReplace,
+          );
+        }
+        for (final seg in createdSegments) {
+          batch.insert(
+            _db.pipeSegments,
+            _pipeSegmentCompanion(seg.copyWith(syncStatus: 'synced')),
+            mode: InsertMode.insertOrReplace,
+          );
+        }
+      });
+
+      if (createdSegments.isNotEmpty) {
+        final longest = createdSegments.reduce(
+          (a, b) => a.calculatedLengthM >= b.calculatedLengthM ? a : b,
+        );
+        // Перепривязываем локальные инциденты (ближайший дочерний по defectLat/Lon, иначе самый длинный)
+        final affectedIncs = await (_db.select(_db.incidents)
+              ..where((t) => t.pipeSegmentId.equals(deletedSegmentId)))
+            .get();
+        for (final inc in affectedIncs) {
+          var target = longest;
+          if (inc.defectLatitude != null && inc.defectLongitude != null) {
+            final pt = LatLng(inc.defectLatitude!, inc.defectLongitude!);
+            var bestDist = double.infinity;
+            for (final child in createdSegments) {
+              if (child.coordinates.length >= 2) {
+                final proj = projectPointOntoPolyline(pt, child.coordinates);
+                if (proj.offsetM < bestDist) {
+                  bestDist = proj.offsetM;
+                  target = child;
+                }
+              }
+            }
+          }
+          if (target.backendId != null) {
+            await (_db.update(_db.incidents)
+                  ..where((t) => t.backendId.equals(inc.backendId)))
+                .write(
+              IncidentsCompanion(pipeSegmentId: Value(target.backendId)),
+            );
+          }
+        }
+
+        if (deletedRow != null) {
+          await (_db.update(_db.heatingNetworkPhotosLocal)
+                ..where((t) =>
+                    t.targetType.equals('pipe_segment') &
+                    t.targetLocalUuid.equals(deletedRow.localUuid)))
+              .write(
+            HeatingNetworkPhotosLocalCompanion(
+              targetLocalUuid: Value(longest.localUuid),
+              targetBackendId: Value(longest.backendId),
+            ),
+          );
+        }
+      }
+    });
+  }
+
+  /// Сливает ответ `POST /heating-network/batch-sync` (`local_uuid -> backend_id`),
+  /// переводит синхронизированные сущности в `'synced'` и удаляет мягко удалённые.
+  Future<void> reconcileBatchSyncResult(
+    NetworkBatchSyncResult result, {
+    List<String> deletedNodeUuids = const [],
+    List<String> deletedSegmentUuids = const [],
+  }) async {
+    await _db.transaction(() async {
+      await _db.batch((batch) {
+        for (final node in result.nodes) {
+          batch.insert(
+            _db.networkNodes,
+            _networkNodeCompanion(node.copyWith(syncStatus: 'synced')),
+            mode: InsertMode.insertOrReplace,
+          );
+        }
+        for (final seg in result.segments) {
+          batch.insert(
+            _db.pipeSegments,
+            _pipeSegmentCompanion(seg.copyWith(syncStatus: 'synced')),
+            mode: InsertMode.insertOrReplace,
+          );
+        }
+      });
+
+      // Проставляем реальные targetBackendId для отложенных фото шурфов/ТК
+      for (final entry in result.nodeIdMap.entries) {
+        await (_db.update(_db.heatingNetworkPhotosLocal)
+              ..where((t) =>
+                  t.targetType.equals('network_node') &
+                  t.targetLocalUuid.equals(entry.key)))
+            .write(HeatingNetworkPhotosLocalCompanion(targetBackendId: Value(entry.value)));
+      }
+      for (final entry in result.segmentIdMap.entries) {
+        await (_db.update(_db.heatingNetworkPhotosLocal)
+              ..where((t) =>
+                  t.targetType.equals('pipe_segment') &
+                  t.targetLocalUuid.equals(entry.key)))
+            .write(HeatingNetworkPhotosLocalCompanion(targetBackendId: Value(entry.value)));
+      }
+
+      // Проставляем реальные pipe_segment_id / network_node_id в отложенных инцидентах
+      if (result.segmentIdMap.isNotEmpty || result.nodeIdMap.isNotEmpty) {
+        final pendingIncs = await (_db.select(_db.pendingChanges)
+              ..where((t) =>
+                  t.entityType.equals('incident') & t.syncStatus.equals('pending')))
+            .get();
+        for (final row in pendingIncs) {
+          final p = decodePayload(row);
+          var changed = false;
+          final segUuid = p['pipe_segment_local_uuid']?.toString();
+          if (p['pipe_segment_id'] == null &&
+              segUuid != null &&
+              result.segmentIdMap.containsKey(segUuid)) {
+            p['pipe_segment_id'] = result.segmentIdMap[segUuid];
+            changed = true;
+          }
+          final nodeUuid = p['network_node_local_uuid']?.toString();
+          if (p['network_node_id'] == null &&
+              nodeUuid != null &&
+              result.nodeIdMap.containsKey(nodeUuid)) {
+            p['network_node_id'] = result.nodeIdMap[nodeUuid];
+            changed = true;
+          }
+          if (changed) {
+            await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(row.id))).write(
+              PendingChangesCompanion(payload: Value(encodePayload(p))),
+            );
+            if (row.entityId != null) {
+              await (_db.update(_db.incidents)
+                    ..where((t) => t.backendId.equals(row.entityId!)))
+                  .write(
+                IncidentsCompanion(
+                  pipeSegmentId: p['pipe_segment_id'] is int
+                      ? Value(p['pipe_segment_id'] as int)
+                      : const Value.absent(),
+                  networkNodeId: p['network_node_id'] is int
+                      ? Value(p['network_node_id'] as int)
+                      : const Value.absent(),
+                ),
+              );
+            }
+          }
+        }
+      }
+
+      for (final segUuid in deletedSegmentUuids) {
+        await (_db.delete(_db.pipeSegments)
+              ..where((t) => t.localUuid.equals(segUuid) & t.isDeleted.equals(true)))
+            .go();
+      }
+      for (final nodeUuid in deletedNodeUuids) {
+        await (_db.delete(_db.networkNodes)
+              ..where((t) => t.localUuid.equals(nodeUuid) & t.isDeleted.equals(true)))
+            .go();
+      }
+    });
+  }
+
+  /// Постановка фото шурфа/ТК в офлайн-очередь (дожидается получения серверного ID).
+  Future<int> queueNetworkPhotoUpload({
+    required String targetType,
+    required String targetLocalUuid,
+    int? targetBackendId,
+    required Uint8List bytes,
+    required String fileName,
+    String? caption,
+  }) async {
+    return _db.into(_db.heatingNetworkPhotosLocal).insert(
+          HeatingNetworkPhotosLocalCompanion.insert(
+            targetType: targetType,
+            targetLocalUuid: targetLocalUuid,
+            targetBackendId: Value(targetBackendId),
+            fileName: Value(fileName),
+            caption: Value(caption),
+            localBytes: Value(bytes),
+            syncStatus: const Value('pending'),
+            createdAt: Value(DateTime.now().toUtc().toIso8601String()),
+          ),
+        );
+  }
+
+  Future<int?> getPipeSegmentBackendIdByUuid(String localUuid) async {
+    final row = await (_db.select(_db.pipeSegments)
+          ..where((t) => t.localUuid.equals(localUuid)))
+        .getSingleOrNull();
+    return row?.backendId;
+  }
+
+  Future<int?> getNetworkNodeBackendIdByUuid(String localUuid) async {
+    final row = await (_db.select(_db.networkNodes)
+          ..where((t) => t.localUuid.equals(localUuid)))
+        .getSingleOrNull();
+    return row?.backendId;
+  }
+
+  Future<bool> hasPendingHeatingNetworkBatch() async {
+    final row = await (_db.select(_db.pendingChanges)
+          ..where((t) =>
+              t.entityType.equals('heating_network_batch') &
+              t.syncStatus.equals('pending'))
+          ..limit(1))
+        .getSingleOrNull();
+    return row != null;
+  }
+
+  Future<List<HeatingNetworkPhotoDb>> getPendingNetworkPhotos() {
+    return (_db.select(_db.heatingNetworkPhotosLocal)
+          ..where((t) => t.syncStatus.equals('pending')))
+        .get();
+  }
+
+  Future<void> markNetworkPhotoSynced(int localPhotoId, HeatingNetworkPhotoModel serverPhoto) async {
+    await (_db.update(_db.heatingNetworkPhotosLocal)
+          ..where((t) => t.id.equals(localPhotoId)))
+        .write(
+      HeatingNetworkPhotosLocalCompanion(
+        backendId: Value(serverPhoto.id),
+        url: Value(serverPhoto.url),
+        thumbnailUrl: Value(serverPhoto.thumbnailUrl),
+        localBytes: const Value(null),
+        syncStatus: const Value('synced'),
+      ),
+    );
+  }
+
+  NetworkNodesCompanion _networkNodeCompanion(NetworkNodeModel node) {
+    return NetworkNodesCompanion.insert(
+      localUuid: node.localUuid,
+      backendId: Value(node.backendId),
+      nodeType: node.nodeType.wire,
+      name: Value(node.name),
+      boilerHouseId: Value(node.boilerHouseId),
+      locationId: Value(node.locationId),
+      latitude: node.latitude,
+      longitude: node.longitude,
+      valvesJson: Value(jsonEncode(node.valves.map((v) => v.toJson()).toList())),
+      equipmentJson: Value(jsonEncode(node.equipment.toJson())),
+      condition: Value(node.condition?.wire),
+      notes: Value(node.notes),
+      photosCount: Value(node.photosCount),
+      syncStatus: Value(node.syncStatus),
+      createdAt: Value(node.createdAt),
+      updatedAt: Value(node.updatedAt),
+      isDeleted: Value(node.isDeleted),
+    );
+  }
+
+  PipeSegmentsCompanion _pipeSegmentCompanion(PipeSegmentModel seg) {
+    return PipeSegmentsCompanion.insert(
+      localUuid: seg.localUuid,
+      backendId: Value(seg.backendId),
+      boilerHouseId: Value(seg.boilerHouseId),
+      startNodeId: Value(seg.startNodeId),
+      endNodeId: Value(seg.endNodeId),
+      parentSegmentId: Value(seg.parentSegmentId),
+      parentSegmentLocalUuid: Value(seg.parentSegmentLocalUuid),
+      startNodeLocalUuid: seg.startNodeLocalUuid,
+      endNodeLocalUuid: seg.endNodeLocalUuid,
+      name: Value(seg.name),
+      coordinatesJson: jsonEncode(
+        seg.coordinates.map((p) => [p.latitude, p.longitude]).toList(),
+      ),
+      calculatedLengthM: Value(seg.calculatedLengthM),
+      manualLengthM: Value(seg.manualLengthM),
+      networkRole: Value(seg.networkRole.wire),
+      pipeCount: Value(seg.pipeCount),
+      dnSupplyMm: Value(seg.dnSupplyMm),
+      dnReturnMm: Value(seg.dnReturnMm),
+      wallThicknessMm: Value(seg.wallThicknessMm),
+      material: Value(seg.material?.wire),
+      insulationType: Value(seg.insulationType?.wire),
+      layingMethod: Value(seg.layingMethod.wire),
+      hasOdk: Value(seg.hasOdk.wire),
+      depthM: Value(seg.depthM),
+      surfaceType: Value(seg.surfaceType?.wire),
+      installYear: Value(seg.installYear),
+      overhaulYear: Value(seg.overhaulYear),
+      conditionStatus: Value(seg.conditionStatus?.wire),
+      wearPercent: Value(seg.wearPercent),
+      pressureClass: Value(seg.pressureClass?.wire),
+      tempSchedule: Value(seg.tempSchedule?.wire),
+      ownerBalance: Value(seg.ownerBalance?.wire),
+      isDraft: Value(seg.isDraft),
+      notes: Value(seg.notes),
+      photosCount: Value(seg.photosCount),
+      incidentsCount3y: Value(seg.incidentsCount3y),
+      syncStatus: Value(seg.syncStatus),
+      createdAt: Value(seg.createdAt),
+      updatedAt: Value(seg.updatedAt),
+      isDeleted: Value(seg.isDeleted),
+    );
+  }
+
+  NetworkNodeModel _mapNetworkNodeDb(NetworkNodeDb row) {
+    List<ValveItem> valves = const [];
+    try {
+      final decoded = jsonDecode(row.valvesJson);
+      if (decoded is List) {
+        valves = decoded
+            .whereType<Map>()
+            .map((m) => ValveItem.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+      }
+    } catch (_) {}
+
+    NodeEquipment equip = const NodeEquipment();
+    try {
+      final decoded = jsonDecode(row.equipmentJson);
+      if (decoded is Map) {
+        equip = NodeEquipment.fromJson(Map<String, dynamic>.from(decoded));
+      }
+    } catch (_) {}
+
+    return NetworkNodeModel(
+      backendId: row.backendId,
+      localUuid: row.localUuid,
+      nodeType: NetworkNodeType.fromWire(row.nodeType),
+      name: row.name,
+      boilerHouseId: row.boilerHouseId,
+      locationId: row.locationId,
+      latitude: row.latitude,
+      longitude: row.longitude,
+      valves: valves,
+      equipment: equip,
+      condition: NetworkNodeCondition.fromWire(row.condition),
+      notes: row.notes,
+      photosCount: row.photosCount,
+      syncStatus: row.syncStatus,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      isDeleted: row.isDeleted,
+    );
+  }
+
+  PipeSegmentModel _mapPipeSegmentDb(PipeSegmentDb row) {
+    final coords = <LatLng>[];
+    try {
+      final decoded = jsonDecode(row.coordinatesJson);
+      if (decoded is List) {
+        for (final pt in decoded) {
+          if (pt is List && pt.length >= 2) {
+            coords.add(LatLng((pt[0] as num).toDouble(), (pt[1] as num).toDouble()));
+          }
+        }
+      }
+    } catch (_) {}
+
+    return PipeSegmentModel(
+      backendId: row.backendId,
+      localUuid: row.localUuid,
+      boilerHouseId: row.boilerHouseId,
+      startNodeId: row.startNodeId,
+      endNodeId: row.endNodeId,
+      parentSegmentId: row.parentSegmentId,
+      parentSegmentLocalUuid: row.parentSegmentLocalUuid,
+      startNodeLocalUuid: row.startNodeLocalUuid,
+      endNodeLocalUuid: row.endNodeLocalUuid,
+      name: row.name,
+      coordinates: coords,
+      calculatedLengthM: row.calculatedLengthM,
+      manualLengthM: row.manualLengthM,
+      networkRole: NetworkRole.fromWire(row.networkRole),
+      pipeCount: row.pipeCount,
+      dnSupplyMm: row.dnSupplyMm,
+      dnReturnMm: row.dnReturnMm,
+      wallThicknessMm: row.wallThicknessMm,
+      material: PipeMaterial.fromWire(row.material),
+      insulationType: InsulationType.fromWire(row.insulationType),
+      layingMethod: LayingMethod.fromWire(row.layingMethod),
+      hasOdk: OdkStatus.fromWire(row.hasOdk),
+      depthM: row.depthM,
+      surfaceType: SurfaceType.fromWire(row.surfaceType),
+      installYear: row.installYear,
+      overhaulYear: row.overhaulYear,
+      conditionStatus: SegmentCondition.fromWire(row.conditionStatus),
+      wearPercent: row.wearPercent,
+      pressureClass: PressureClass.fromWire(row.pressureClass),
+      tempSchedule: TempSchedule.fromWire(row.tempSchedule),
+      ownerBalance: OwnerBalance.fromWire(row.ownerBalance),
+      isDraft: row.isDraft,
+      notes: row.notes,
+      photosCount: row.photosCount,
+      incidentsCount3y: row.incidentsCount3y,
+      syncStatus: row.syncStatus,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      isDeleted: row.isDeleted,
+    );
+  }
 }
 
 extension IncidentsCompanionExtension on $IncidentsTable {
@@ -1997,6 +2904,10 @@ extension IncidentsCompanionExtension on $IncidentsTable {
       gisAnswerMarkDone: Value(incident.gisAnswerMarkDone),
       gisAnswerAutoSend: Value(incident.gisAnswerAutoSend),
       gisAnswerAt: Value(incident.gisAnswerAt),
+      pipeSegmentId: Value(incident.pipeSegmentId),
+      networkNodeId: Value(incident.networkNodeId),
+      defectLatitude: Value(incident.defectLatitude),
+      defectLongitude: Value(incident.defectLongitude),
     );
   }
 }

@@ -42,7 +42,7 @@ final class MapTileSourceNotifierProvider
 }
 
 String _$mapTileSourceNotifierHash() =>
-    r'56a56760de6b39cce2be21ba744612b6834159dc';
+    r'4084b154c0b1a109f7274d3e1b0c22c017e97885';
 
 abstract class _$MapTileSourceNotifier extends $Notifier<MapTileSource> {
   MapTileSource build();
@@ -102,4 +102,4 @@ final class ResolvedMapTileSourceProvider
 }
 
 String _$resolvedMapTileSourceHash() =>
-    r'7706fc9db0dc9af4437120ab04080c77c342d4c6';
+    r'c7e1587cc74007850d418f20c037a0b1ac7b6033';

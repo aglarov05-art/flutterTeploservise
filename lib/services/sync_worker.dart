@@ -13,6 +13,7 @@ import '../models/management_company_models.dart';
 import 'base_api_service.dart';
 import 'boiler_house_service.dart';
 import 'comment_service.dart';
+import 'heating_network_service.dart';
 import 'incident_service.dart';
 import 'location_service.dart';
 import 'management_company_service.dart';
@@ -33,6 +34,7 @@ final syncWorkerProvider = Provider<SyncWorker>((ref) {
     locationService: ref.watch(locationServiceProvider),
     mcService: ref.watch(managementCompanyServiceProvider),
     commentService: ref.watch(commentServiceProvider),
+    heatingNetworkService: ref.watch(heatingNetworkServiceProvider),
     cacheStore: ref.watch(offlineCacheStoreProvider),
     dio: ref.watch(dioProvider),
     isServerUnreachable: () => ref.read(isOfflineProvider),
@@ -77,6 +79,7 @@ class SyncWorker {
   final LocationService _locationService;
   final ManagementCompanyService _mcService;
   final CommentService _commentService;
+  final HeatingNetworkService? _heatingNetworkService;
   final OfflineCacheStore _cacheStore;
   final Dio _dio;
   final bool Function() _isServerUnreachable;
@@ -104,6 +107,7 @@ class SyncWorker {
     required LocationService locationService,
     required ManagementCompanyService mcService,
     required CommentService commentService,
+    HeatingNetworkService? heatingNetworkService,
     required OfflineCacheStore cacheStore,
     required Dio dio,
     required bool Function() isServerUnreachable,
@@ -114,6 +118,7 @@ class SyncWorker {
         _locationService = locationService,
         _mcService = mcService,
         _commentService = commentService,
+        _heatingNetworkService = heatingNetworkService,
         _cacheStore = cacheStore,
         _dio = dio,
         _isServerUnreachable = isServerUnreachable;
@@ -232,6 +237,8 @@ class SyncWorker {
         return 1;
       case 'saved_location':
         return 2;
+      case 'heating_network_batch':
+        return 3;
       case 'account':
         return 3;
       case 'incident':
@@ -310,6 +317,9 @@ class SyncWorker {
           break;
         case 'account':
           await _processAccountChange(change, payload);
+          break;
+        case 'heating_network_batch':
+          await _processHeatingNetworkBatch();
           break;
         default:
           throw UnsupportedError('Unsupported entity type: ${change.entityType}');
@@ -397,6 +407,7 @@ class SyncWorker {
       'saved_location': 'Дом',
       'management_company': 'УК',
       'account': 'Лицевой счёт',
+      'heating_network_batch': 'Тепловая сеть',
     };
     final name = names[c.entityType] ?? c.entityType;
     final id = c.entityId;
@@ -473,9 +484,33 @@ class SyncWorker {
     }
   }
 
+  /// Резолвит `pipe_segment_local_uuid` / `network_node_local_uuid` из Drift
+  /// прямо перед отправкой офлайн-инцидента, чтобы не улетело `pipe_segment_id: null`.
+  Future<void> _resolveIncidentNetworkRefsFromDrift(Map<String, dynamic> payload) async {
+    final segUuid = payload['pipe_segment_local_uuid']?.toString();
+    if (payload['pipe_segment_id'] == null && segUuid != null && segUuid.isNotEmpty) {
+      final resolved = await _repository.getPipeSegmentBackendIdByUuid(segUuid);
+      if (resolved != null && resolved > 0) {
+        payload['pipe_segment_id'] = resolved;
+      } else if (await _repository.hasPendingHeatingNetworkBatch()) {
+        throw const _DependencyNotReady();
+      }
+    }
+    final nodeUuid = payload['network_node_local_uuid']?.toString();
+    if (payload['network_node_id'] == null && nodeUuid != null && nodeUuid.isNotEmpty) {
+      final resolved = await _repository.getNetworkNodeBackendIdByUuid(nodeUuid);
+      if (resolved != null && resolved > 0) {
+        payload['network_node_id'] = resolved;
+      } else if (await _repository.hasPendingHeatingNetworkBatch()) {
+        throw const _DependencyNotReady();
+      }
+    }
+  }
+
   Future<void> _processIncidentChange(PendingChangeDb change, Map<String, dynamic> payload) async {
     switch (change.actionType) {
       case 'create':
+        await _resolveIncidentNetworkRefsFromDrift(payload);
         final incidentCreate = IncidentCreate.fromJson(payload);
         final result = await _incidentService.createIncident(incidentCreate, idempotencyKey: _idemKey);
         if (change.entityId != null && change.entityId! < 0 && result.id > 0) {
@@ -487,6 +522,7 @@ class SyncWorker {
         final id = change.entityId;
         if (id == null || id == 0) break;
         if (id < 0) throw const _DependencyNotReady();
+        await _resolveIncidentNetworkRefsFromDrift(payload);
         // Возобновление закрытого инцидента: обычное обновление не может
         // стереть finishedAt (поля null не сериализуются).
         var base = _baseVersion;
@@ -710,6 +746,51 @@ class SyncWorker {
         await _locationService.deleteAccount(id, idempotencyKey: _idemKey);
         await _cacheStore.deleteRecord(OfflineCollections.account, '$id');
         break;
+    }
+  }
+
+  /// Атомарная пакетная выгрузка всех pending узлов, участков и удалений теплосети
+  /// (Nodes -> Segments -> Soft-delete), затем догрузка ожидающих фото шурфов/ТК.
+  Future<void> _processHeatingNetworkBatch() async {
+    final service = _heatingNetworkService;
+    if (service == null) return;
+
+    final pending = await _repository.getPendingHeatingNetworkChanges();
+    final hasGraphChanges = pending.pendingNodes.isNotEmpty ||
+        pending.pendingSegments.isNotEmpty ||
+        pending.deletedNodeUuids.isNotEmpty ||
+        pending.deletedSegmentUuids.isNotEmpty;
+
+    if (hasGraphChanges) {
+      await service.batchSync(
+        nodes: pending.pendingNodes,
+        segments: pending.pendingSegments,
+        deletedNodeUuids: pending.deletedNodeUuids,
+        deletedSegmentUuids: pending.deletedSegmentUuids,
+        idempotencyKey: _idemKey,
+      );
+    }
+
+    // Догружаем фото, для которых уже получен серверный targetBackendId
+    final pendingPhotos = await _repository.getPendingNetworkPhotos();
+    for (final p in pendingPhotos) {
+      final targetId = p.targetBackendId;
+      final bytes = p.localBytes;
+      if (targetId == null || targetId <= 0 || bytes == null || bytes.isEmpty) continue;
+      final uploaded = p.targetType == 'network_node'
+          ? await service.uploadNodePhotoBytes(
+              nodeId: targetId,
+              bytes: bytes,
+              filename: p.fileName ?? 'node_${p.id}.jpg',
+              caption: p.caption,
+            )
+          : await service.uploadSegmentPhotoBytes(
+              segmentId: targetId,
+              bytes: bytes,
+              filename: p.fileName ?? 'segment_${p.id}.jpg',
+              caption: p.caption,
+            );
+      await _repository.markNetworkPhotoSynced(p.id, uploaded);
     }
   }
 }

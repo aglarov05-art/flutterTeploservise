@@ -4,11 +4,15 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:dio/dio.dart';
 import 'package:uuid/uuid.dart';
 import '../models/incident_models.dart';
+import '../models/heating_network_models.dart';
+import '../models/location_models.dart';
+import '../services/heating_network_service.dart';
 import '../services/incident_service.dart';
 import '../providers/offline_edit_permission.dart';
 import '../providers/connectivity_provider.dart';
 import '../repositories/sync_repository.dart';
 import '../utils/global_snack.dart';
+import '../utils/heating_network_geometry.dart';
 import '../utils/offline_files.dart';
 import '../utils/offline_write.dart';
 import 'incident_form_state.dart';
@@ -53,6 +57,10 @@ class IncidentFormController extends _$IncidentFormController {
         notificationConfig: initialIncident.notificationConfig,
         inactiveBoilers: inactive,
         supplyFullyStopped: initialIncident.supplyFullyStopped ?? false,
+        pipeSegmentId: initialIncident.pipeSegmentId,
+        networkNodeId: initialIncident.networkNodeId,
+        defectLatitude: initialIncident.defectLatitude,
+        defectLongitude: initialIncident.defectLongitude,
       );
     }
     return IncidentFormState(
@@ -106,7 +114,183 @@ class IncidentFormController extends _$IncidentFormController {
   void updateStopHeating(bool value) {
     state = state.copyWith(stopHeating: value);
   }
-  void updateBoilerHouse(int? id) => state = state.copyWith(boilerHouseId: id);
+  void updateBoilerHouse(int? id) => state = state.copyWith(
+        boilerHouseId: id,
+        pipeSegmentId: state.boilerHouseId == id ? state.pipeSegmentId : null,
+        networkNodeId: state.boilerHouseId == id ? state.networkNodeId : null,
+        pipeSegmentLocalUuid: state.boilerHouseId == id ? state.pipeSegmentLocalUuid : null,
+        networkNodeLocalUuid: state.boilerHouseId == id ? state.networkNodeLocalUuid : null,
+        downstreamSummary: state.boilerHouseId == id ? state.downstreamSummary : null,
+      );
+
+  void updatePipeSegment(
+    int? segmentId, {
+    String? localUuid,
+    double? defectLatitude,
+    double? defectLongitude,
+  }) {
+    final hasAny = segmentId != null || (localUuid != null && localUuid.isNotEmpty);
+    state = state.copyWith(
+      pipeSegmentId: segmentId,
+      pipeSegmentLocalUuid: localUuid,
+      networkNodeId: hasAny ? null : state.networkNodeId,
+      networkNodeLocalUuid: hasAny ? null : state.networkNodeLocalUuid,
+      defectLatitude: defectLatitude ?? state.defectLatitude,
+      defectLongitude: defectLongitude ?? state.defectLongitude,
+      downstreamSummary: null,
+      downstreamHousesCount: null,
+      downstreamResidentsCount: null,
+    );
+  }
+
+  void updateNetworkNode(
+    int? nodeId, {
+    String? localUuid,
+    double? defectLatitude,
+    double? defectLongitude,
+  }) {
+    final hasAny = nodeId != null || (localUuid != null && localUuid.isNotEmpty);
+    state = state.copyWith(
+      networkNodeId: nodeId,
+      networkNodeLocalUuid: localUuid,
+      pipeSegmentId: hasAny ? null : state.pipeSegmentId,
+      pipeSegmentLocalUuid: hasAny ? null : state.pipeSegmentLocalUuid,
+      defectLatitude: defectLatitude ?? state.defectLatitude,
+      defectLongitude: defectLongitude ?? state.defectLongitude,
+      downstreamSummary: null,
+      downstreamHousesCount: null,
+      downstreamResidentsCount: null,
+    );
+  }
+
+  void applyNetworkPreset({
+    int? boilerHouseId,
+    int? pipeSegmentId,
+    String? pipeSegmentLocalUuid,
+    int? networkNodeId,
+    String? networkNodeLocalUuid,
+    double? defectLatitude,
+    double? defectLongitude,
+    Set<int>? affectedHouseIds,
+    String? downstreamSummary,
+    int? downstreamHousesCount,
+    int? downstreamResidentsCount,
+  }) {
+    state = state.copyWith(
+      boilerHouseId: boilerHouseId ?? state.boilerHouseId,
+      pipeSegmentId: pipeSegmentId ?? state.pipeSegmentId,
+      pipeSegmentLocalUuid: pipeSegmentLocalUuid ?? state.pipeSegmentLocalUuid,
+      networkNodeId: networkNodeId ?? state.networkNodeId,
+      networkNodeLocalUuid: networkNodeLocalUuid ?? state.networkNodeLocalUuid,
+      defectLatitude: defectLatitude ?? state.defectLatitude,
+      defectLongitude: defectLongitude ?? state.defectLongitude,
+      affectedHouseIds: affectedHouseIds ?? state.affectedHouseIds,
+      downstreamSummary: downstreamSummary ?? state.downstreamSummary,
+      downstreamHousesCount: downstreamHousesCount ?? state.downstreamHousesCount,
+      downstreamResidentsCount: downstreamResidentsCount ?? state.downstreamResidentsCount,
+    );
+  }
+
+  /// Подбирает дома вниз по потоку от выбранного участка трубы или узла ТК.
+  /// Онлайн: `GET /api/v1/heating-network/downstream-impact`;
+  /// Офлайн / при обрыве связи: мгновенный локальный BFS `findDownstreamImpactLocal`.
+  Future<DownstreamImpactModel?> pickDownstreamAffectedHouses({
+    required List<NetworkNodeModel> localNodes,
+    required List<PipeSegmentModel> localSegments,
+    required List<SavedLocationResponse> localLocations,
+    String? pipeSegmentLocalUuid,
+    String? networkNodeLocalUuid,
+    bool respectClosedValves = true,
+  }) async {
+    final segId = state.pipeSegmentId;
+    final nodeId = state.networkNodeId;
+    final segUuid = pipeSegmentLocalUuid ?? state.pipeSegmentLocalUuid;
+    final nodeUuid = networkNodeLocalUuid ?? state.networkNodeLocalUuid;
+    if (segId == null && nodeId == null && segUuid == null && nodeUuid == null) {
+      return null;
+    }
+
+    state = state.copyWith(isComputingDownstream: true);
+    try {
+      DownstreamImpactModel? impact;
+      final isOffline = ref.read(isOfflineProvider);
+
+      if (!isOffline &&
+          ((segId != null && segId > 0) || (nodeId != null && nodeId > 0))) {
+        try {
+          impact = await ref.read(heatingNetworkServiceProvider).getDownstreamImpact(
+                pipeSegmentId: segId != null && segId > 0 ? segId : null,
+                networkNodeId: nodeId != null && nodeId > 0 ? nodeId : null,
+                respectClosedValves: respectClosedValves,
+              );
+        } catch (e) {
+          logDebug('⚠️ [IncidentForm] downstream-impact online failed, fallback to local BFS: $e');
+        }
+      }
+
+      if (impact == null) {
+        final localRes = findDownstreamImpactLocal(
+          nodes: localNodes,
+          segments: localSegments,
+          pipeSegmentId: segId,
+          pipeSegmentLocalUuid: segUuid,
+          networkNodeId: nodeId,
+          networkNodeLocalUuid: nodeUuid,
+          respectClosedValves: respectClosedValves,
+        );
+        final locById = {for (final l in localLocations) l.id: l};
+        // Исключаем дома вне баланса (isOffBalance == true), как и на сервере
+        final activeIds =
+            localRes.houseIds.where((id) => locById[id]?.isOffBalance != true).toList();
+        int residents = 0;
+        for (final id in activeIds) {
+          residents += locById[id]?.residentsCount ?? 0;
+        }
+        impact = DownstreamImpactModel(
+          hasSource: localRes.hasSource,
+          sourceBoilerHouseId: state.boilerHouseId,
+          pipeSegmentId: segId,
+          networkNodeId: nodeId,
+          affectedHouseIds: activeIds,
+          totalResidents: residents,
+        );
+      }
+
+      final housesCount = impact.affectedHouseIds.length;
+      final residentsCount = impact.totalResidents;
+      final noSourceNote = impact.hasSource
+          ? ''
+          : ' (в ветке нет привязанной котельной — резервный обход)';
+      final summary = housesCount > 0
+          ? 'По графу теплотрассы ниже участка затронуто: $housesCount ${_pluralHouses(housesCount)}'
+              '${residentsCount > 0 ? ' ($residentsCount чел.)' : ''}$noSourceNote'
+          : 'По графу теплотрассы отключённых домов нет (есть резервное питание / кольцо или нет подключённых домов)$noSourceNote';
+
+      state = state.copyWith(
+        isComputingDownstream: false,
+        boilerHouseId: state.boilerHouseId ?? impact.sourceBoilerHouseId,
+        affectedHouseIds: impact.affectedHouseIds.isNotEmpty
+            ? impact.affectedHouseIds.toSet()
+            : state.affectedHouseIds,
+        downstreamSummary: summary,
+        downstreamHousesCount: housesCount,
+        downstreamResidentsCount: residentsCount,
+      );
+      return impact;
+    } catch (e) {
+      state = state.copyWith(isComputingDownstream: false);
+      return null;
+    }
+  }
+
+  static String _pluralHouses(int n) {
+    final mod100 = n % 100;
+    final mod10 = n % 10;
+    if (mod100 >= 11 && mod100 <= 14) return 'домов';
+    if (mod10 == 1) return 'дом';
+    if (mod10 >= 2 && mod10 <= 4) return 'дома';
+    return 'домов';
+  }
   void updateCreatedAt(DateTime time) => state = state.copyWith(createdAt: time);
   void updateResolvedAt(DateTime? time) => state = state.copyWith(resolvedAt: time);
   void updateStartedAt(DateTime time) => state = state.copyWith(startedAt: time);
@@ -324,6 +508,12 @@ class IncidentFormController extends _$IncidentFormController {
           autoResolveOnFinish: state.autoResolveOnFinish,
           inactiveBoilerNumbers: state.inactiveBoilers.toList(),
           supplyFullyStopped: state.supplyFullyStopped,
+          pipeSegmentId: state.pipeSegmentId,
+          networkNodeId: state.networkNodeId,
+          pipeSegmentLocalUuid: state.pipeSegmentLocalUuid,
+          networkNodeLocalUuid: state.networkNodeLocalUuid,
+          defectLatitude: state.defectLatitude,
+          defectLongitude: state.defectLongitude,
         );
 
         // OFFLINE: без сети (или связь пропала в момент сохранения) правка
@@ -357,6 +547,12 @@ class IncidentFormController extends _$IncidentFormController {
           autoResolveOnFinish: state.autoResolveOnFinish,
           inactiveBoilerNumbers: state.inactiveBoilers.isEmpty ? null : state.inactiveBoilers.toList(),
           supplyFullyStopped: state.supplyFullyStopped,
+          pipeSegmentId: state.pipeSegmentId,
+          networkNodeId: state.networkNodeId,
+          pipeSegmentLocalUuid: state.pipeSegmentLocalUuid,
+          networkNodeLocalUuid: state.networkNodeLocalUuid,
+          defectLatitude: state.defectLatitude,
+          defectLongitude: state.defectLongitude,
         );
 
         IncidentResponse? createdIncident;

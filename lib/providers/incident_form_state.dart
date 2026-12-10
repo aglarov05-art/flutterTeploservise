@@ -41,6 +41,19 @@ abstract class IncidentFormState with _$IncidentFormState {
     @Default(false) bool supplyFullyStoppedIsDerived,
     /// Локальные пути к фото, выбранным до сохранения инцидента
     @Default([]) List<String> pendingPhotoPaths,
+    /// Привязка к графу теплосети (участок трубы / узел ТК и координаты порыва)
+    int? pipeSegmentId,
+    int? networkNodeId,
+    String? pipeSegmentLocalUuid,
+    String? networkNodeLocalUuid,
+    double? defectLatitude,
+    double? defectLongitude,
+    /// Выполняется ли сейчас расчёт затронутых домов вниз по графу теплосети
+    @Default(false) bool isComputingDownstream,
+    /// Информативный баннер с результатом графового расчёта зоны отключения
+    String? downstreamSummary,
+    int? downstreamHousesCount,
+    int? downstreamResidentsCount,
   }) = _IncidentFormState;
 }
 
