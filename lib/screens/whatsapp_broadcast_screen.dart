@@ -3719,6 +3719,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   int _dailyLimit = 20;
   bool _sendStopConfirmation = false;
   bool _dryRun = false;
+  bool _forceGreeting = false;
 
   WhatsappPreviewResponse? _preview;
   bool _previewLoading = false;
@@ -3943,6 +3944,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                 workEndHour: _workEndHour,
                 skipWeekends: _skipWeekends,
                 dailyLimit: _dailyLimit,
+                forceGreeting: _forceGreeting,
                 sampleLimit: 3,
               );
       if (!mounted) return;
@@ -4001,6 +4003,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                 dailyLimit: _dailyLimit,
                 sendStopConfirmation: _sendStopConfirmation,
                 dryRun: _dryRun,
+                forceGreeting: _forceGreeting,
                 startImmediately: true,
               );
       if (!mounted) return;
@@ -4343,6 +4346,31 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                                 style: TextStyle(
                                   fontSize: 11,
                                   color: cs.onSurface.withAlpha(165),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              SwitchListTile.adaptive(
+                                key: const Key('wa_force_greeting_switch'),
+                                contentPadding: EdgeInsets.zero,
+                                dense: true,
+                                value: _forceGreeting,
+                                onChanged: (v) {
+                                  setState(() => _forceGreeting = v);
+                                  _loadPreview();
+                                },
+                                title: const Text(
+                                  'Отправлять Шаг 1 даже подтверждённым',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  'Подтверждённые контакты обычно получают сразу Шаг 2 с «Здравствуйте!». Включите, чтобы сначала снова спросить адрес.',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: cs.onSurface.withAlpha(155),
+                                  ),
                                 ),
                               ),
                               if (_activeGreetingWarnings.isNotEmpty) ...[
@@ -4707,7 +4735,46 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                                   color: isDark ? Colors.white70 : _kWaDarkGreen,
                                 ),
                               ),
-                              const SizedBox(height: 4),
+                              if (s.greetingMessage != null &&
+                                  s.greetingMessage!.trim().isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Шаг 1 (вопрос по адресу):',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.accent(context),
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  s.greetingMessage!,
+                                  style: const TextStyle(fontSize: 12.5, height: 1.3),
+                                ),
+                                const Divider(height: 12),
+                                Text(
+                                  'Шаг 2 (после ответа абонента):',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: isDark ? Colors.white70 : _kWaDarkGreen,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                              ] else if (_effectiveSendMode == 'two_step' &&
+                                  s.waOptedIn) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  'Уже подтверждённый контакт — уйдёт сразу основное сообщение:',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: isDark ? Colors.white60 : _kWaDarkGreen,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                              ] else
+                                const SizedBox(height: 4),
                               Text(
                                 s.renderedMessage,
                                 style: const TextStyle(fontSize: 13, height: 1.35),

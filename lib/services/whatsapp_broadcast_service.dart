@@ -190,6 +190,7 @@ class WhatsappBroadcastService {
     String timezone = 'Europe/Moscow',
     bool skipWeekends = false,
     int dailyLimit = 20,
+    bool forceGreeting = false,
     int sampleLimit = 5,
   }) async {
     final resp = await _dio.post(
@@ -222,6 +223,7 @@ class WhatsappBroadcastService {
         'timezone': timezone,
         'skip_weekends': skipWeekends,
         'daily_limit': dailyLimit,
+        'force_greeting': forceGreeting,
       },
       options: _retryableOptions(),
     );
@@ -259,6 +261,7 @@ class WhatsappBroadcastService {
     bool sendStopConfirmation = false,
     bool dryRun = false,
     int replyTtlDays = 7,
+    bool forceGreeting = false,
     bool startImmediately = true,
   }) async {
     final resp = await _dio.post(
@@ -295,6 +298,7 @@ class WhatsappBroadcastService {
         'send_stop_confirmation': sendStopConfirmation,
         'dry_run': dryRun,
         'reply_ttl_days': replyTtlDays,
+        'force_greeting': forceGreeting,
         'start_immediately': startImmediately,
       },
       options: _retryableOptions(),
