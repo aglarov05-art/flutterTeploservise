@@ -78,6 +78,7 @@ class _WhatsappBroadcastScreenState
   // ── Сессия WhatsApp ──
   WhatsappSessionStatus? _session;
   bool _sessionLoading = true;
+  Timer? _sessionPollTimer;
 
   // ── Фильтры получателей ──
   final TextEditingController _searchCtrl = TextEditingController();
@@ -155,6 +156,7 @@ class _WhatsappBroadcastScreenState
   @override
   void dispose() {
     _searchDebounce?.cancel();
+    _sessionPollTimer?.cancel();
     _campaignsPollTimer?.cancel();
     _searchCtrl.dispose();
     _debtMinCtrl.dispose();
@@ -201,16 +203,31 @@ class _WhatsappBroadcastScreenState
         _session = st;
         _sessionLoading = false;
       });
+      _syncSessionPolling(st);
     } catch (e) {
       if (!mounted) return;
+      final offline = WhatsappSessionStatus(
+        orgId: '',
+        status: 'gateway_offline',
+        lastError: 'Не удалось получить статус WhatsApp: $e',
+      );
       setState(() {
         _sessionLoading = false;
-        _session = WhatsappSessionStatus(
-          orgId: '',
-          status: 'gateway_offline',
-          lastError: 'Не удалось получить статус WhatsApp: $e',
-        );
+        _session = offline;
       });
+      _syncSessionPolling(offline);
+    }
+  }
+
+  void _syncSessionPolling(WhatsappSessionStatus st) {
+    if (st.isConnecting) {
+      _sessionPollTimer ??= Timer.periodic(
+        const Duration(seconds: 2),
+        (_) => _loadSessionStatus(silent: true),
+      );
+    } else {
+      _sessionPollTimer?.cancel();
+      _sessionPollTimer = null;
     }
   }
 
@@ -870,7 +887,7 @@ class _WhatsappBroadcastScreenState
         accent = AppTheme.accent(context);
         icon = Icons.hourglass_top_rounded;
         title = 'Подключение к WhatsApp...';
-        subtitle = 'Инициализация сессии браузера';
+        subtitle = 'Восстановление соединения с сервером WhatsApp';
       } else if (st.isGatewayOffline) {
         accent = AppTheme.red(context);
         icon = Icons.cloud_off_rounded;
