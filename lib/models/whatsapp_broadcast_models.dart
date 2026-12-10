@@ -902,3 +902,210 @@ class WhatsappMonthlyReport {
     );
   }
 }
+
+class WhatsappBotSummary {
+  final bool botEnabled;
+  final int totalDialogs;
+  final int needsOperatorCount;
+  final int ownerPhonesPendingCount;
+  final int botActiveCount;
+  final int totalUnreadCount;
+
+  const WhatsappBotSummary({
+    this.botEnabled = false,
+    this.totalDialogs = 0,
+    this.needsOperatorCount = 0,
+    this.ownerPhonesPendingCount = 0,
+    this.botActiveCount = 0,
+    this.totalUnreadCount = 0,
+  });
+
+  int get attentionCount =>
+      needsOperatorCount > ownerPhonesPendingCount
+          ? needsOperatorCount
+          : ownerPhonesPendingCount;
+
+  factory WhatsappBotSummary.fromJson(Map<String, dynamic> j) =>
+      WhatsappBotSummary(
+        botEnabled: j['bot_enabled'] == true,
+        totalDialogs: _toInt(j['total_dialogs']),
+        needsOperatorCount: _toInt(j['needs_operator_count']),
+        ownerPhonesPendingCount: _toInt(j['owner_phones_pending_count']),
+        botActiveCount: _toInt(j['bot_active_count']),
+        totalUnreadCount: _toInt(j['total_unread_count']),
+      );
+}
+
+class WhatsappDialogMessage {
+  final int id;
+  final String direction; // in | out
+  final String senderType; // resident | bot | campaign | operator
+  final int? senderUserId;
+  final String text;
+  final String? intent;
+  final String deliveryStatus; // received | queued | sending | sent | failed
+  final String? scheduledSendAt;
+  final String? errorMessage;
+  final String? createdAt;
+
+  const WhatsappDialogMessage({
+    required this.id,
+    required this.direction,
+    required this.senderType,
+    this.senderUserId,
+    required this.text,
+    this.intent,
+    required this.deliveryStatus,
+    this.scheduledSendAt,
+    this.errorMessage,
+    this.createdAt,
+  });
+
+  bool get isIncoming => direction == 'in';
+
+  factory WhatsappDialogMessage.fromJson(Map<String, dynamic> j) =>
+      WhatsappDialogMessage(
+        id: _toInt(j['id']),
+        direction: (j['direction'] ?? 'in').toString(),
+        senderType: (j['sender_type'] ?? 'resident').toString(),
+        senderUserId: j['sender_user_id'] == null
+            ? null
+            : _toInt(j['sender_user_id']),
+        text: (j['text'] ?? '').toString(),
+        intent: j['intent']?.toString(),
+        deliveryStatus: (j['delivery_status'] ?? 'received').toString(),
+        scheduledSendAt: j['scheduled_send_at']?.toString(),
+        errorMessage: j['error_message']?.toString(),
+        createdAt: j['created_at']?.toString(),
+      );
+}
+
+class WhatsappDialogItem {
+  final int id;
+  final int? accountId;
+  final int? campaignId;
+  final String phone;
+  final String? phoneDisplay;
+  final String canonicalPhone;
+  final String? contactName;
+  final String? address;
+  final String? accountNumber;
+  final String state;
+  final bool botPaused;
+  final bool needsOperator;
+  final String? operatorReason;
+  final String? extractedOwnerPhone;
+  final String? extractedOwnerPhoneDisplay;
+  final String? extractedOwnerNote;
+  final bool ownerPhoneApplied;
+  final String? previousAccountPhone;
+  final String? previousAccountPhoneDisplay;
+  final int autoReplyCount;
+  final int unreadCount;
+  final String? lastMessageText;
+  final String? lastMessageDirection;
+  final String? lastMessageAt;
+  final String? createdAt;
+  final List<WhatsappDialogMessage> messages;
+
+  const WhatsappDialogItem({
+    required this.id,
+    this.accountId,
+    this.campaignId,
+    required this.phone,
+    this.phoneDisplay,
+    required this.canonicalPhone,
+    this.contactName,
+    this.address,
+    this.accountNumber,
+    required this.state,
+    this.botPaused = false,
+    this.needsOperator = false,
+    this.operatorReason,
+    this.extractedOwnerPhone,
+    this.extractedOwnerPhoneDisplay,
+    this.extractedOwnerNote,
+    this.ownerPhoneApplied = false,
+    this.previousAccountPhone,
+    this.previousAccountPhoneDisplay,
+    this.autoReplyCount = 0,
+    this.unreadCount = 0,
+    this.lastMessageText,
+    this.lastMessageDirection,
+    this.lastMessageAt,
+    this.createdAt,
+    this.messages = const [],
+  });
+
+  bool get hasPendingOwnerPhone =>
+      extractedOwnerPhone != null &&
+      extractedOwnerPhone!.isNotEmpty &&
+      !ownerPhoneApplied;
+
+  factory WhatsappDialogItem.fromJson(Map<String, dynamic> j) {
+    final rawMsgs = (j['messages'] as List?) ?? const [];
+    return WhatsappDialogItem(
+      id: _toInt(j['id']),
+      accountId: j['account_id'] == null ? null : _toInt(j['account_id']),
+      campaignId: j['campaign_id'] == null ? null : _toInt(j['campaign_id']),
+      phone: (j['phone'] ?? '').toString(),
+      phoneDisplay: j['phone_display']?.toString(),
+      canonicalPhone: (j['canonical_phone'] ?? '').toString(),
+      contactName: j['contact_name']?.toString(),
+      address: j['address']?.toString(),
+      accountNumber: j['account_number']?.toString(),
+      state: (j['state'] ?? 'bot_active').toString(),
+      botPaused: j['bot_paused'] == true,
+      needsOperator: j['needs_operator'] == true,
+      operatorReason: j['operator_reason']?.toString(),
+      extractedOwnerPhone: j['extracted_owner_phone']?.toString(),
+      extractedOwnerPhoneDisplay: j['extracted_owner_phone_display']?.toString(),
+      extractedOwnerNote: j['extracted_owner_note']?.toString(),
+      ownerPhoneApplied: j['owner_phone_applied'] == true,
+      previousAccountPhone: j['previous_account_phone']?.toString(),
+      previousAccountPhoneDisplay: j['previous_account_phone_display']?.toString(),
+      autoReplyCount: _toInt(j['auto_reply_count']),
+      unreadCount: _toInt(j['unread_count']),
+      lastMessageText: j['last_message_text']?.toString(),
+      lastMessageDirection: j['last_message_direction']?.toString(),
+      lastMessageAt: j['last_message_at']?.toString(),
+      createdAt: j['created_at']?.toString(),
+      messages: rawMsgs
+          .whereType<Map>()
+          .map(
+            (e) => WhatsappDialogMessage.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList(),
+    );
+  }
+}
+
+class WhatsappDialogsPage {
+  final List<WhatsappDialogItem> items;
+  final int total;
+  final WhatsappBotSummary summary;
+
+  const WhatsappDialogsPage({
+    this.items = const [],
+    this.total = 0,
+    this.summary = const WhatsappBotSummary(),
+  });
+
+  factory WhatsappDialogsPage.fromJson(Map<String, dynamic> j) {
+    final raw = (j['items'] as List?) ?? const [];
+    return WhatsappDialogsPage(
+      items: raw
+          .whereType<Map>()
+          .map(
+            (e) => WhatsappDialogItem.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList(),
+      total: _toInt(j['total'], raw.length),
+      summary: j['summary'] is Map
+          ? WhatsappBotSummary.fromJson(
+              Map<String, dynamic>.from(j['summary'] as Map),
+            )
+          : const WhatsappBotSummary(),
+    );
+  }
+}

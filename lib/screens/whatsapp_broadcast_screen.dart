@@ -16,6 +16,7 @@ import '../utils/network_errors.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/account_phone_dialog.dart';
 import '../widgets/ios_ui.dart';
+import 'whatsapp_dialog_chat_sheet.dart';
 
 const Color _kWaGreen = Color(0xFF25D366);
 const Color _kWaDarkGreen = Color(0xFF128C7E);
@@ -74,7 +75,7 @@ class WhatsappBroadcastScreen extends ConsumerStatefulWidget {
 class _WhatsappBroadcastScreenState
     extends ConsumerState<WhatsappBroadcastScreen>
     with RealtimeScreenMixin<WhatsappBroadcastScreen> {
-  String _activeTab = 'recipients'; // recipients | campaigns | monthly
+  String _activeTab = 'recipients'; // recipients | campaigns | dialogs | monthly
 
   // ── Сессия WhatsApp ──
   WhatsappSessionStatus? _session;
@@ -127,6 +128,17 @@ class _WhatsappBroadcastScreenState
   final TextEditingController _monthlySearchCtrl = TextEditingController();
   Timer? _monthlySearchDebounce;
   final Set<int> _expandedMonthlyAccounts = {};
+
+  // ── Встроенный бот и вкладка «Диалоги» ──
+  WhatsappDialogsPage? _dialogsPage;
+  WhatsappBotSummary _botSummary = const WhatsappBotSummary();
+  bool _dialogsLoading = false;
+  String? _dialogsError;
+  String _dialogsFilter = 'all'; // all | needs_operator | owner_phone | bot_active | closed
+  final TextEditingController _dialogsSearchCtrl = TextEditingController();
+  Timer? _dialogsSearchDebounce;
+  Timer? _dialogsPollTimer;
+  bool _togglingBot = false;
 
   // ── Запомненный черновик сообщения ──
   String? _draftTitle;
@@ -181,10 +193,13 @@ class _WhatsappBroadcastScreenState
   void dispose() {
     _searchDebounce?.cancel();
     _monthlySearchDebounce?.cancel();
+    _dialogsSearchDebounce?.cancel();
     _sessionPollTimer?.cancel();
     _campaignsPollTimer?.cancel();
+    _dialogsPollTimer?.cancel();
     _searchCtrl.dispose();
     _monthlySearchCtrl.dispose();
+    _dialogsSearchCtrl.dispose();
     _debtMinCtrl.dispose();
     _debtMaxCtrl.dispose();
     super.dispose();
@@ -199,7 +214,153 @@ class _WhatsappBroadcastScreenState
       _loadScopeDictionaries(),
       _loadRecipients(),
       _loadCampaigns(silent: true),
+      _loadBotSummarySilent(),
     ]);
+  }
+
+  Future<void> _loadBotSummarySilent() async {
+    try {
+      final sum =
+          await ref.read(whatsappBroadcastServiceProvider).getBotSettings();
+      if (!mounted) return;
+      setState(() => _botSummary = sum);
+    } catch (_) {
+      // Не блокируем основной экран при отсутствии данных бота
+    }
+  }
+
+  Future<void> _loadDialogs({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _dialogsLoading = true;
+        _dialogsError = null;
+      });
+    }
+    try {
+      final page =
+          await ref.read(whatsappBroadcastServiceProvider).listDialogs(
+                filter: _dialogsFilter,
+                search: _dialogsSearchCtrl.text,
+              );
+      if (!mounted) return;
+      setState(() {
+        _dialogsPage = page;
+        _botSummary = page.summary;
+        _dialogsLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _dialogsLoading = false;
+        if (!silent) {
+          _dialogsError =
+              _formatWaNetworkError(e, prefix: 'Не удалось загрузить диалоги');
+        }
+      });
+    }
+  }
+
+  void _syncDialogsPolling(bool active) {
+    if (!active) {
+      _dialogsPollTimer?.cancel();
+      _dialogsPollTimer = null;
+      return;
+    }
+    _dialogsPollTimer ??= Timer.periodic(
+      const Duration(seconds: 12),
+      (_) {
+        if (!mounted || _activeTab != 'dialogs') {
+          _dialogsPollTimer?.cancel();
+          _dialogsPollTimer = null;
+          return;
+        }
+        _loadDialogs(silent: true);
+      },
+    );
+  }
+
+  Future<void> _toggleBotEnabled(bool nextVal) async {
+    if (_togglingBot) return;
+    setState(() => _togglingBot = true);
+    try {
+      final sum = await ref
+          .read(whatsappBroadcastServiceProvider)
+          .updateBotSettings(botEnabled: nextVal);
+      if (!mounted) return;
+      setState(() {
+        _botSummary = sum;
+        _togglingBot = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            nextVal
+                ? 'Умный бот WhatsApp включён'
+                : 'Умный бот WhatsApp поставлен на паузу (сообщения продолжают сохраняться)',
+          ),
+          backgroundColor: nextVal ? _kWaDarkGreen : AppTheme.orange(context),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _togglingBot = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(_formatWaNetworkError(e, prefix: 'Ошибка настройки бота')),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+    }
+  }
+
+  Future<void> _quickApplyOwnerPhone(WhatsappDialogItem d) async {
+    try {
+      final res = await ref
+          .read(whatsappBroadcastServiceProvider)
+          .applyOwnerPhone(d.id);
+      if (!mounted) return;
+      final newDisp = res['new_phone_display']?.toString() ??
+          d.extractedOwnerPhoneDisplay ??
+          d.extractedOwnerPhone ??
+          '';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Номер собственника $newDisp подставлен в Л/С'),
+          backgroundColor: _kWaDarkGreen,
+        ),
+      );
+      await _loadDialogs(silent: true);
+      _loadRecipients(silent: true);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(_formatWaNetworkError(e, prefix: 'Не удалось подставить номер')),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+    }
+  }
+
+  Future<void> _openDialogChat(
+    WhatsappDialogItem d, {
+    required bool canCreate,
+  }) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => WhatsappDialogChatSheet(
+        ref: ref,
+        conversationId: d.id,
+        initialDialog: d,
+        canCreate: canCreate,
+        onChanged: () {
+          _loadDialogs(silent: true);
+          _loadRecipients(silent: true);
+        },
+      ),
+    );
   }
 
   Future<void> _loadScopeDictionaries() async {
@@ -920,6 +1081,8 @@ class _WhatsappBroadcastScreenState
               _loadSessionStatus(silent: true);
               if (_activeTab == 'recipients') {
                 _loadRecipients();
+              } else if (_activeTab == 'dialogs') {
+                _loadDialogs();
               } else if (_activeTab == 'monthly') {
                 _loadMonthlyReport();
               } else {
@@ -951,13 +1114,19 @@ class _WhatsappBroadcastScreenState
                     'campaigns': activeCount > 0
                         ? 'Рассылки · $activeCount'
                         : 'Рассылки (${_campaigns.length})',
+                    'dialogs': _botSummary.attentionCount > 0
+                        ? 'Диалоги · ${_botSummary.attentionCount}'
+                        : 'Диалоги',
                     'monthly': 'По месяцам',
                   },
                   selected: _activeTab,
                   onChanged: (val) {
                     setState(() => _activeTab = val);
+                    _syncDialogsPolling(val == 'dialogs');
                     if (val == 'campaigns') {
                       _loadCampaigns();
+                    } else if (val == 'dialogs') {
+                      _loadDialogs();
                     } else if (val == 'monthly') {
                       _loadMonthlyReport();
                     }
@@ -971,9 +1140,11 @@ class _WhatsappBroadcastScreenState
                         canCreate: canCreate,
                         canEditPhone: canEditPhone,
                       )
-                    : _activeTab == 'monthly'
-                        ? _buildMonthlyReportTab(canCreate: canCreate)
-                        : _buildCampaignsTab(canCreate: canCreate),
+                    : _activeTab == 'dialogs'
+                        ? _buildDialogsTab(canCreate: canCreate)
+                        : _activeTab == 'monthly'
+                            ? _buildMonthlyReportTab(canCreate: canCreate)
+                            : _buildCampaignsTab(canCreate: canCreate),
               ),
             ],
           ),
@@ -3046,6 +3217,473 @@ class _WhatsappBroadcastScreenState
       ),
     );
   }
+  // ── Вкладка «Диалоги и встроенный бот» ───────────────────────────────────
+
+  Widget _buildDialogsTab({required bool canCreate}) {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final successClr = _waSuccessColor(context);
+    final infoClr = _waInfoColor(context);
+    final page = _dialogsPage;
+    final items = page?.items ?? const <WhatsappDialogItem>[];
+    final sum = _botSummary;
+
+    return RefreshIndicator(
+      onRefresh: () => _loadDialogs(),
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 36),
+        children: [
+          // ── Панель управления встроенным ботом (0 RAM) ──
+          IosGlassCard(
+            key: const Key('wa_bot_toggle_card'),
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        color: (sum.botEnabled ? successClr : Colors.grey)
+                            .withAlpha(28),
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: Icon(
+                        Icons.smart_toy_rounded,
+                        color: sum.botEnabled ? successClr : Colors.grey,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            sum.botEnabled
+                                ? 'Умный бот WhatsApp включён'
+                                : 'Умный бот WhatsApp на паузе',
+                            style: const TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Извлекает номер собственника от квартирантов, отвечает по долгу и реквизитам из БД; сложные вопросы передаёт оператору.',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: cs.onSurface.withAlpha(155),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (canCreate)
+                      Switch.adaptive(
+                        key: const Key('wa_bot_enabled_switch'),
+                        value: sum.botEnabled,
+                        activeTrackColor: _kWaGreen,
+                        onChanged: _togglingBot ? null : _toggleBotEnabled,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    _buildCampaignStatPill(
+                      label: 'Нужен оператор: ${sum.needsOperatorCount}',
+                      color: sum.needsOperatorCount > 0
+                          ? AppTheme.red(context)
+                          : cs.onSurface.withAlpha(160),
+                      bold: sum.needsOperatorCount > 0,
+                    ),
+                    _buildCampaignStatPill(
+                      label: 'Номера собств.: ${sum.ownerPhonesPendingCount}',
+                      color: sum.ownerPhonesPendingCount > 0
+                          ? AppTheme.orange(context)
+                          : cs.onSurface.withAlpha(160),
+                      bold: sum.ownerPhonesPendingCount > 0,
+                    ),
+                    _buildCampaignStatPill(
+                      label: 'Ведёт бот: ${sum.botActiveCount}',
+                      color: successClr,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+
+          // ── Поиск и фильтры диалогов ──
+          IosGlassCard(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: _dialogsSearchCtrl,
+                  onChanged: (_) {
+                    _dialogsSearchDebounce?.cancel();
+                    _dialogsSearchDebounce = Timer(
+                      const Duration(milliseconds: 300),
+                      () => _loadDialogs(),
+                    );
+                  },
+                  decoration: InputDecoration(
+                    hintText: 'Поиск по ФИО, Л/С, адресу, телефону или тексту...',
+                    prefixIcon: const Icon(Icons.search_rounded, size: 19),
+                    suffixIcon: _dialogsSearchCtrl.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                            onPressed: () {
+                              _dialogsSearchCtrl.clear();
+                              _loadDialogs();
+                            },
+                          )
+                        : null,
+                    isDense: true,
+                    filled: true,
+                    fillColor: cs.surfaceContainerHighest
+                        .withAlpha(isDark ? 95 : 130),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final (code, lbl, clr) in [
+                      ('all', 'Все', cs.onSurface),
+                      ('needs_operator', 'Нужен оператор', AppTheme.red(context)),
+                      (
+                        'owner_phone',
+                        'Номера собств.',
+                        AppTheme.orange(context)
+                      ),
+                      ('bot_active', 'Ведёт бот', successClr),
+                      ('closed', 'Закрытые', infoClr),
+                    ])
+                      ChoiceChip(
+                        key: Key('wa_dialog_filter_$code'),
+                        label: Text(
+                          lbl,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: _dialogsFilter == code
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                            color: _dialogsFilter == code
+                                ? clr
+                                : cs.onSurface.withAlpha(190),
+                          ),
+                        ),
+                        selected: _dialogsFilter == code,
+                        selectedColor: clr.withAlpha(28),
+                        side: BorderSide(
+                          color: _dialogsFilter == code
+                              ? clr.withAlpha(115)
+                              : cs.onSurface.withAlpha(30),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) {
+                          setState(() => _dialogsFilter = code);
+                          _loadDialogs();
+                        },
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+
+          if (_dialogsLoading && page == null)
+            const Padding(
+              padding: EdgeInsets.all(32),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (_dialogsError != null && page == null)
+            IosEmptyState(
+              icon: Icons.error_outline_rounded,
+              iconColor: AppTheme.red(context),
+              title: 'Ошибка загрузки диалогов',
+              subtitle: _dialogsError!,
+              action: FilledButton.icon(
+                onPressed: _loadDialogs,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Повторить'),
+              ),
+            )
+          else if (items.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 28),
+              child: IosEmptyState(
+                icon: Icons.forum_outlined,
+                iconColor: _kWaDarkGreen,
+                title: 'Диалогов пока нет',
+                subtitle:
+                    'Здесь появятся переписки бота с жильцами, присланные номера собственников и обращения к оператору.',
+              ),
+            )
+          else
+            ...items.map(
+              (d) => Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: _buildDialogCard(d, canCreate: canCreate),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDialogCard(
+    WhatsappDialogItem d, {
+    required bool canCreate,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final successClr = _waSuccessColor(context);
+    final infoClr = _waInfoColor(context);
+
+    final (statusLbl, statusClr) = switch (d.state) {
+      'owner_phone_received' => (
+          d.ownerPhoneApplied ? 'Номер внесён' : 'Прислал номер собств.',
+          d.ownerPhoneApplied ? successClr : AppTheme.orange(context)
+        ),
+      'needs_operator' => ('Нужен оператор', AppTheme.red(context)),
+      'awaiting_no_clarification' => ('Уточняет статус', AppTheme.orange(context)),
+      'awaiting_owner_phone' => ('Ждёт номер собств.', AppTheme.orange(context)),
+      'awaiting_owner_confirm' => ('Ждёт ответ', infoClr),
+      'closed' => ('Закрыт', Colors.grey),
+      _ => (d.botPaused ? 'На паузе' : 'Ведёт бот', d.botPaused ? Colors.grey : successClr),
+    };
+
+    final whenStr = _formatShortDateTime(d.lastMessageAt ?? d.createdAt);
+
+    return Material(
+      key: Key('wa_dialog_${d.id}'),
+      color: isDark ? cs.surfaceContainerHighest.withAlpha(88) : cs.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: d.hasPendingOwnerPhone
+              ? AppTheme.orange(context).withAlpha(130)
+              : (d.needsOperator && d.state != 'closed'
+                  ? AppTheme.red(context).withAlpha(115)
+                  : cs.onSurface.withAlpha(isDark ? 24 : 20)),
+          width: (d.hasPendingOwnerPhone || d.needsOperator) ? 1.05 : 0.8,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _openDialogChat(d, canCreate: canCreate),
+        child: IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(width: 3.5, color: statusClr),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              d.contactName?.isNotEmpty == true
+                                  ? d.contactName!
+                                  : (d.phoneDisplay ?? d.phone),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (d.unreadCount > 0) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppTheme.red(context),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '${d.unreadCount}',
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: statusClr.withAlpha(24),
+                              borderRadius: BorderRadius.circular(9),
+                              border: Border.all(
+                                color: statusClr.withAlpha(80),
+                                width: 0.7,
+                              ),
+                            ),
+                            child: Text(
+                              statusLbl,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: statusClr,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        [
+                          if (d.accountNumber != null &&
+                              d.accountNumber!.isNotEmpty)
+                            'Л/С ${d.accountNumber}',
+                          if (d.address != null && d.address!.isNotEmpty)
+                            d.address!,
+                          d.phoneDisplay ?? d.phone,
+                          if (whenStr.isNotEmpty) whenStr,
+                        ].join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: cs.onSurface.withAlpha(155),
+                        ),
+                      ),
+                      if (d.operatorReason != null &&
+                          d.operatorReason!.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          d.operatorReason!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: d.hasPendingOwnerPhone
+                                ? AppTheme.orange(context)
+                                : AppTheme.red(context),
+                          ),
+                        ),
+                      ],
+                      if (d.lastMessageText != null &&
+                          d.lastMessageText!.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          '${d.lastMessageDirection == 'in' ? 'Жилец: ' : 'Вы: '}${d.lastMessageText}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: cs.onSurface.withAlpha(205),
+                            height: 1.3,
+                          ),
+                        ),
+                      ],
+                      if (d.hasPendingOwnerPhone && canCreate) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppTheme.orange(context).withAlpha(22),
+                            borderRadius: BorderRadius.circular(11),
+                            border: Border.all(
+                              color: AppTheme.orange(context).withAlpha(90),
+                              width: 0.8,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.contact_phone_rounded,
+                                size: 17,
+                                color: AppTheme.orange(context),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Собственник: ${d.extractedOwnerPhoneDisplay ?? d.extractedOwnerPhone}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              if (d.accountId != null) ...[
+                                const SizedBox(width: 8),
+                                FilledButton(
+                                  key: Key('wa_quick_apply_owner_${d.id}'),
+                                  onPressed: () => _quickApplyOwnerPhone(d),
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: _kWaDarkGreen,
+                                    foregroundColor: Colors.white,
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                  ),
+                                  child: const Text(
+                                    'Подставить в Л/С',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   // ── Вкладка «Помесячный отчёт рассылок» ──────────────────────────────────
 
   Widget _buildMonthlyReportTab({required bool canCreate}) {
@@ -3660,8 +4298,10 @@ class _WhatsappBroadcastScreenState
               : (row.monthLatestStatus == 'opted_in'
                   ? 'Подтвердил'
                   : (row.monthLatestStatus == 'wrong_address_reply'
-                      ? 'Извинение (не живёт)'
-                      : 'В очереди')),
+                      ? 'Извинение (не собств.)'
+                      : (row.monthLatestStatus == 'tenant_reply'
+                          ? 'Запрос номера собств.'
+                          : 'В очереди'))),
           infoClr
         ),
       'failed' => ('Ошибка', AppTheme.red(context)),
@@ -3831,7 +4471,11 @@ class _WhatsappBroadcastScreenState
                               'greeting_sent' => ('Приветствие', infoClr),
                               'opted_in' => ('Подтвердил', _kWaGreen),
                               'wrong_address_reply' => (
-                                  'Извинение (не живёт)',
+                                  'Извинение (не собств.)',
+                                  AppTheme.orange(context)
+                                ),
+                              'tenant_reply' => (
+                                  'Запрос номера собств.',
                                   AppTheme.orange(context)
                                 ),
                               'failed' => ('Ошибка', AppTheme.red(context)),
@@ -4450,7 +5094,7 @@ class _WhatsappComposerSheet extends StatefulWidget {
 class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   static const String _defaultGreeting =
       '{Здравствуйте|Добрый день}, вас беспокоит управляющая компания «{{org_name}}», '
-      'вы живёте по адресу {{address_with_apt}}?';
+      'вы являетесь собственником квартиры по адресу {{address_with_apt}}?';
 
   static final RegExp _urlWarnRe = RegExp(
     r'(https?://\S+|\bwww\.[a-z0-9-]+\.[a-z]{2,}|\b(?:t\.me|wa\.me|vk\.com|bit\.ly|clck\.ru)/\S*|(?<!@)\b[a-z0-9-]+\.(?:ru|com|org|net|rf|рф)\b)',
@@ -5094,7 +5738,10 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                               ),
                               const SizedBox(height: 6),
                               Text(
-                                'Если абонент ответит «нет» / «не живу» / «продал» — уйдёт извинение, номер удалится из Л/С, долг не отправится. На любой другой ответ уйдёт основное сообщение без повторного приветствия.',
+                                'Если ответит, что квартирант / снимает — запросим номер собственника (долг не отправим). '
+                                'На короткое «Нет» — уточним, снимает или ошибочный номер. '
+                                'На «продал / ошиблись / не живу» — извинение и передача оператору. '
+                                'На любой другой ответ уйдёт основное сообщение без повторного приветствия.',
                                 style: TextStyle(
                                   fontSize: 11,
                                   color: cs.onSurface.withAlpha(165),
@@ -5118,7 +5765,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                                   ),
                                 ),
                                 subtitle: Text(
-                                  'Подтверждённые контакты обычно получают сразу Шаг 2 с «Здравствуйте!». Включите, чтобы сначала снова спросить адрес.',
+                                  'Подтверждённые контакты обычно получают сразу Шаг 2 с «Здравствуйте!». Включите, чтобы сначала снова уточнить собственника.',
                                   style: TextStyle(
                                     fontSize: 11,
                                     color: cs.onSurface.withAlpha(155),
@@ -5925,7 +6572,11 @@ class _WhatsappCampaignDetailSheetState
                                       ),
                                     'opted_in' => ('Подтвердил', _kWaGreen),
                                     'wrong_address_reply' => (
-                                        'Извинение (не живёт)',
+                                        'Извинение (не собств.)',
+                                        AppTheme.orange(context)
+                                      ),
+                                    'tenant_reply' => (
+                                        'Запрос номера собств.',
                                         AppTheme.orange(context)
                                       ),
                                     'sending' => (

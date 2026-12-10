@@ -432,6 +432,109 @@ class WhatsappBroadcastService {
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
   }
+
+  // ── Встроенный WhatsApp-бот и вкладка «Диалоги» ──
+
+  Future<WhatsappBotSummary> getBotSettings() async {
+    final resp = await _dio.get('/whatsapp/bot/settings');
+    return WhatsappBotSummary.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappBotSummary> updateBotSettings({
+    required bool botEnabled,
+  }) async {
+    final resp = await _dio.patch(
+      '/whatsapp/bot/settings',
+      data: {'bot_enabled': botEnabled},
+      options: _retryableOptions(),
+    );
+    return WhatsappBotSummary.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappDialogsPage> listDialogs({
+    String filter = 'all',
+    String? search,
+    int limit = 100,
+  }) async {
+    final resp = await _dio.get(
+      '/whatsapp/dialogs',
+      queryParameters: {
+        'filter': filter,
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+        'limit': limit,
+      },
+    );
+    return WhatsappDialogsPage.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappDialogItem> getDialogDetail(int conversationId) async {
+    final resp = await _dio.get('/whatsapp/dialogs/$conversationId');
+    return WhatsappDialogItem.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappDialogItem> replyDialog(
+    int conversationId,
+    String text,
+  ) async {
+    final resp = await _dio.post(
+      '/whatsapp/dialogs/$conversationId/reply',
+      data: {'text': text.trim()},
+      options: _retryableOptions(),
+    );
+    return WhatsappDialogItem.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappDialogItem> updateDialogState(
+    int conversationId, {
+    bool? botPaused,
+    bool? needsOperator,
+    String? state,
+  }) async {
+    final resp = await _dio.patch(
+      '/whatsapp/dialogs/$conversationId',
+      data: {
+        'bot_paused': ?botPaused,
+        'needs_operator': ?needsOperator,
+        'state': ?state,
+      },
+      options: _retryableOptions(),
+    );
+    return WhatsappDialogItem.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<Map<String, dynamic>> applyOwnerPhone(
+    int conversationId, {
+    String? phone,
+  }) async {
+    final resp = await _dio.post(
+      '/whatsapp/dialogs/$conversationId/apply-owner-phone',
+      data: {
+        if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
+      },
+      options: _retryableOptions(),
+    );
+    return (resp.data as Map).cast<String, dynamic>();
+  }
+
+  Future<Map<String, dynamic>> revertOwnerPhone(int conversationId) async {
+    final resp = await _dio.post(
+      '/whatsapp/dialogs/$conversationId/revert-owner-phone',
+      options: _retryableOptions(),
+    );
+    return (resp.data as Map).cast<String, dynamic>();
+  }
 }
 
 final whatsappBroadcastServiceProvider =

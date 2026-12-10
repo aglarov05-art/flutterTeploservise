@@ -1140,4 +1140,223 @@ void main() {
       expect(find.byKey(const Key('wa_monthly_row_1')), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'WhatsappBroadcastScreen: вкладка «Диалоги», переключатель бота, чат и подстановка номера собственника',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      bool botEnabled = true;
+      bool ownerApplied = false;
+      String? lastReplyText;
+
+      final adapter = _StubAdapter((opts) {
+        if (opts.path.contains('/whatsapp/session/status')) {
+          return {'org_id': '1', 'status': 'ready', 'phone_number': '+79001112233'};
+        }
+        if (opts.path.contains('/boiler-houses/') || opts.path.contains('/locations/')) {
+          return const [];
+        }
+        if (opts.path.contains('/whatsapp/recipients')) {
+          return {'items': const [], 'total': 0};
+        }
+        if (opts.path.contains('/whatsapp/campaigns')) {
+          return {'items': const [], 'total': 0};
+        }
+        if (opts.path.contains('/whatsapp/bot/settings')) {
+          if (opts.method == 'PATCH' && opts.data is Map) {
+            botEnabled = (opts.data as Map)['bot_enabled'] == true;
+          }
+          return {
+            'bot_enabled': botEnabled,
+            'total_dialogs': 1,
+            'needs_operator_count': ownerApplied ? 0 : 1,
+            'owner_phones_pending_count': ownerApplied ? 0 : 1,
+            'bot_active_count': 0,
+            'total_unread_count': ownerApplied ? 0 : 1,
+          };
+        }
+        if (opts.path.endsWith('/apply-owner-phone')) {
+          ownerApplied = true;
+          return {
+            'applied': true,
+            'account_id': 77,
+            'new_phone': '+79887776655',
+            'new_phone_display': '+7 (988) 777-66-55',
+            'conversation': {
+              'id': 501,
+              'account_id': 77,
+              'phone': '+79281000001',
+              'phone_display': '+7 (928) 100-00-01',
+              'canonical_phone': '79281000001',
+              'contact_name': 'Иванов Иван',
+              'address': 'ул. Гамидова, д. 10, кв. 1',
+              'account_number': 'S001',
+              'state': 'closed',
+              'bot_paused': true,
+              'needs_operator': false,
+              'extracted_owner_phone': '+79887776655',
+              'extracted_owner_phone_display': '+7 (988) 777-66-55',
+              'owner_phone_applied': true,
+              'messages': const [],
+            },
+          };
+        }
+        if (opts.path.endsWith('/reply')) {
+          lastReplyText = (opts.data as Map)['text']?.toString();
+          return {
+            'id': 501,
+            'account_id': 77,
+            'phone': '+79281000001',
+            'phone_display': '+7 (928) 100-00-01',
+            'canonical_phone': '79281000001',
+            'contact_name': 'Иванов Иван',
+            'address': 'ул. Гамидова, д. 10, кв. 1',
+            'account_number': 'S001',
+            'state': 'owner_phone_received',
+            'bot_paused': true,
+            'needs_operator': false,
+            'extracted_owner_phone': '+79887776655',
+            'extracted_owner_phone_display': '+7 (988) 777-66-55',
+            'owner_phone_applied': ownerApplied,
+            'messages': [
+              {
+                'id': 1,
+                'direction': 'in',
+                'sender_type': 'resident',
+                'text': 'Вот номер хозяина: +7 988 777-66-55',
+                'delivery_status': 'received',
+                'created_at': '2026-12-10T10:00:00+00:00',
+              },
+              {
+                'id': 2,
+                'direction': 'out',
+                'sender_type': 'operator',
+                'text': lastReplyText ?? '',
+                'delivery_status': 'sent',
+                'created_at': '2026-12-10T10:02:00+00:00',
+              },
+            ],
+          };
+        }
+        if (opts.path.contains('/whatsapp/dialogs/501')) {
+          return {
+            'id': 501,
+            'account_id': 77,
+            'phone': '+79281000001',
+            'phone_display': '+7 (928) 100-00-01',
+            'canonical_phone': '79281000001',
+            'contact_name': 'Иванов Иван',
+            'address': 'ул. Гамидова, д. 10, кв. 1',
+            'account_number': 'S001',
+            'state': ownerApplied ? 'closed' : 'owner_phone_received',
+            'bot_paused': true,
+            'needs_operator': !ownerApplied,
+            'operator_reason': 'Квартирант прислал номер собственника: +7 (988) 777-66-55',
+            'extracted_owner_phone': '+79887776655',
+            'extracted_owner_phone_display': '+7 (988) 777-66-55',
+            'extracted_owner_note': 'Вот номер хозяина: +7 988 777-66-55',
+            'owner_phone_applied': ownerApplied,
+            'messages': [
+              {
+                'id': 1,
+                'direction': 'in',
+                'sender_type': 'resident',
+                'text': 'Вот номер хозяина: +7 988 777-66-55',
+                'delivery_status': 'received',
+                'created_at': '2026-12-10T10:00:00+00:00',
+              },
+            ],
+          };
+        }
+        if (opts.path.contains('/whatsapp/dialogs')) {
+          return {
+            'items': [
+              {
+                'id': 501,
+                'account_id': 77,
+                'phone': '+79281000001',
+                'phone_display': '+7 (928) 100-00-01',
+                'canonical_phone': '79281000001',
+                'contact_name': 'Иванов Иван',
+                'address': 'ул. Гамидова, д. 10, кв. 1',
+                'account_number': 'S001',
+                'state': ownerApplied ? 'closed' : 'owner_phone_received',
+                'bot_paused': true,
+                'needs_operator': !ownerApplied,
+                'operator_reason': 'Квартирант прислал номер собственника: +7 (988) 777-66-55',
+                'extracted_owner_phone': '+79887776655',
+                'extracted_owner_phone_display': '+7 (988) 777-66-55',
+                'owner_phone_applied': ownerApplied,
+                'unread_count': ownerApplied ? 0 : 1,
+                'last_message_text': 'Вот номер хозяина: +7 988 777-66-55',
+                'last_message_direction': 'in',
+                'last_message_at': '2026-12-10T10:00:00+00:00',
+              },
+            ],
+            'total': 1,
+            'summary': {
+              'bot_enabled': botEnabled,
+              'total_dialogs': 1,
+              'needs_operator_count': ownerApplied ? 0 : 1,
+              'owner_phones_pending_count': ownerApplied ? 0 : 1,
+              'bot_active_count': 0,
+              'total_unread_count': ownerApplied ? 0 : 1,
+            },
+          };
+        }
+        return const {};
+      });
+
+      final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'))
+        ..httpClientAdapter = adapter;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            permissionStateProvider.overrideWith(_AllowAllPermissionNotifier.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: const WhatsappBroadcastScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Видим бейдж «Диалоги · 1» и переходим во вкладку
+      expect(find.text('Диалоги · 1'), findsOneWidget);
+      await tester.tap(find.text('Диалоги · 1'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('wa_bot_toggle_card')), findsOneWidget);
+      expect(find.byKey(const Key('wa_dialog_501')), findsOneWidget);
+      expect(find.byKey(const Key('wa_quick_apply_owner_501')), findsOneWidget);
+
+      // 2. Переключаем бота на паузу
+      await tester.tap(find.byKey(const Key('wa_bot_enabled_switch')));
+      await tester.pumpAndSettle();
+      expect(botEnabled, isFalse);
+
+      // 3. Открываем чат диалога, отправляем ручной ответ и подставляем номер собственника в Л/С
+      await tester.tap(find.byKey(const Key('wa_dialog_501')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('wa_apply_owner_phone_btn')), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const Key('wa_dialog_reply_input')),
+        'Спасибо, свяжемся с собственником!',
+      );
+      await tester.tap(find.byKey(const Key('wa_dialog_reply_send_btn')));
+      await tester.pumpAndSettle();
+      expect(lastReplyText, 'Спасибо, свяжемся с собственником!');
+
+      await tester.tap(find.byKey(const Key('wa_apply_owner_phone_btn')));
+      await tester.pumpAndSettle();
+      expect(ownerApplied, isTrue);
+    },
+  );
 }
