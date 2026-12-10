@@ -384,13 +384,32 @@ void main() {
       await tester.pumpAndSettle();
       expect(syncResidentPhonesCalled, isTrue);
 
-      // 8. Настройка прокси прямо из приложения (формат ip:port:login:pass)
+      // 8. Настройка прокси прямо из приложения (MTproto защита + формат ip:port:login:pass + шпаргалка)
       await tester.tap(find.byKey(const Key('wa_proxy_settings_btn')));
       await tester.pumpAndSettle();
+
+      // Раскрываем подсказку «какой прокси подходит»
+      await tester.tap(find.byKey(const Key('wa_proxy_help_toggle')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Поддерживаемые форматы строки'), findsOneWidget);
+
+      // Если вставить Telegram MTproto — сразу предупреждение до отправки на сервер
+      await tester.enterText(
+        find.byKey(const Key('wa_proxy_input')),
+        'tg://proxy?server=192.166.81.160&port=443&secret=7vDWAHM9Ua0h3egv',
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Telegram MTproto'), findsWidgets);
+
+      // Вставляем корректный IPv4 прокси — живой разбор показывает сервер и логин
       await tester.enterText(
         find.byKey(const Key('wa_proxy_input')),
         '170.246.55.161:9084:qk3K3Q:p0SwN9',
       );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Распознано:'), findsOneWidget);
+      expect(find.textContaining('логин qk3K3Q'), findsOneWidget);
+
       await tester.tap(find.byKey(const Key('wa_proxy_test_btn')));
       await tester.pumpAndSettle();
       expect(find.textContaining('240 мс'), findsOneWidget);
@@ -681,7 +700,7 @@ void main() {
 
       // 1. Видим бейджи статусов; чекбокс отписанного контакта выключен и недоступен
       expect(find.text('Подтверждён'), findsOneWidget);
-      expect(find.text('Новый (2 шага)'), findsOneWidget);
+      expect(find.text('Новый · 2 шага'), findsOneWidget);
       expect(find.text('Отписан'), findsOneWidget);
       final unsubCb = tester.widget<Checkbox>(find.byKey(const Key('wa_check_3')));
       expect(unsubCb.value, isFalse);
@@ -791,6 +810,47 @@ void main() {
         }
         if (opts.path.contains('/whatsapp/monthly-report')) {
           lastMonthlyRequestedMonth = opts.queryParameters['month']?.toString();
+          final statusFilter = opts.queryParameters['delivery_status']?.toString();
+          final allItems = [
+            {
+              'account_id': 1,
+              'account_number': 'M001',
+              'fio': 'Уже Получал Иван',
+              'address': 'д. 5, кв. 1',
+              'phone': '+79281110001',
+              'phone_display': '+7 (928) 111-00-01',
+              'debt_amount': 5000.0,
+              'month_status': 'sent',
+              'sent_count': 1,
+              'last_sent_at': '2026-12-10T09:15:00+00:00',
+              'last_campaign_title': 'Декабрьская рассылка',
+              'deliveries': [
+                {
+                  'recipient_id': 100,
+                  'campaign_id': 12,
+                  'campaign_title': 'Декабрьская рассылка',
+                  'status': 'sent',
+                  'sent_at': '2026-12-10T09:15:00+00:00',
+                  'event_at': '2026-12-10T09:15:00+00:00',
+                },
+              ],
+            },
+            {
+              'account_id': 2,
+              'account_number': 'M002',
+              'fio': 'Не Получал Али',
+              'address': 'д. 5, кв. 2',
+              'phone': '+79281110002',
+              'phone_display': '+7 (928) 111-00-02',
+              'debt_amount': 8000.0,
+              'month_status': 'not_sent',
+              'sent_count': 0,
+              'deliveries': const [],
+            },
+          ];
+          final filteredItems = (statusFilter == null || statusFilter == 'all')
+              ? allItems
+              : allItems.where((it) => it['month_status'] == statusFilter).toList();
           return {
             'month': lastMonthlyRequestedMonth ?? '2026-12',
             'month_label': lastMonthlyRequestedMonth == '2026-11'
@@ -825,44 +885,8 @@ void main() {
                 'pending_count': 0,
               },
             ],
-            'items': [
-              {
-                'account_id': 1,
-                'account_number': 'M001',
-                'fio': 'Уже Получал Иван',
-                'address': 'д. 5, кв. 1',
-                'phone': '+79281110001',
-                'phone_display': '+7 (928) 111-00-01',
-                'debt_amount': 5000.0,
-                'month_status': 'sent',
-                'sent_count': 1,
-                'last_sent_at': '2026-12-10T09:15:00+00:00',
-                'last_campaign_title': 'Декабрьская рассылка',
-                'deliveries': [
-                  {
-                    'recipient_id': 100,
-                    'campaign_id': 12,
-                    'campaign_title': 'Декабрьская рассылка',
-                    'status': 'sent',
-                    'sent_at': '2026-12-10T09:15:00+00:00',
-                    'event_at': '2026-12-10T09:15:00+00:00',
-                  },
-                ],
-              },
-              {
-                'account_id': 2,
-                'account_number': 'M002',
-                'fio': 'Не Получал Али',
-                'address': 'д. 5, кв. 2',
-                'phone': '+79281110002',
-                'phone_display': '+7 (928) 111-00-02',
-                'debt_amount': 8000.0,
-                'month_status': 'not_sent',
-                'sent_count': 0,
-                'deliveries': const [],
-              },
-            ],
-            'total': 2,
+            'items': filteredItems,
+            'total': filteredItems.length,
             'not_sent_account_ids': [2],
           };
         }
@@ -900,14 +924,22 @@ void main() {
       expect(find.text('Уже Получал Иван'), findsNothing);
       expect(find.text('Не Получал Али'), findsOneWidget);
 
-      // 3. Переходим на вкладку «По месяцам» -> видим KPI, строки отчёта и кнопку «Отправить им»
+      // 3. Переходим на вкладку «По месяцам» -> видим KPI, предложный падеж, строки отчёта и кнопку «Отправить им»
       await tester.tap(find.text('По месяцам'));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('wa_kpi_sent')), findsOneWidget);
       expect(find.byKey(const Key('wa_kpi_not_sent')), findsOneWidget);
       expect(find.byKey(const Key('wa_kpi_skipped_failed')), findsOneWidget);
+      expect(find.text('Не получали в декабре 2026: 1 абон.'), findsOneWidget);
       expect(find.byKey(const Key('wa_monthly_send_missing_btn')), findsOneWidget);
       expect(find.byKey(const Key('wa_monthly_row_1')), findsOneWidget);
+      expect(find.byKey(const Key('wa_monthly_row_2')), findsOneWidget);
+
+      // Клик по KPI «Не отправляли» включает активный фильтр-чип
+      await tester.tap(find.byKey(const Key('wa_kpi_not_sent')));
+      await tester.pumpAndSettle();
+      expect(find.text('Фильтр: Не отправляли'), findsOneWidget);
+      expect(find.byKey(const Key('wa_monthly_row_1')), findsNothing);
       expect(find.byKey(const Key('wa_monthly_row_2')), findsOneWidget);
 
       // 4. Переключаем месяц назад (<) -> уходит запрос за предыдущий месяц
@@ -915,6 +947,197 @@ void main() {
       await tester.tap(find.byKey(const Key('wa_month_prev_btn')));
       await tester.pumpAndSettle();
       expect(lastMonthlyRequestedMonth, isNot(equals(prevBefore)));
+    },
+  );
+
+  testWidgets(
+    'WhatsappBroadcastScreen: тёмная тема и узкий экран (390px) — 3 вкладки без overflow и фильтр статусов кампаний',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final adapter = _StubAdapter((opts) {
+        if (opts.path.contains('/whatsapp/session/status')) {
+          return {
+            'org_id': '1',
+            'status': 'ready',
+            'phone_number': '+79001112233',
+          };
+        }
+        if (opts.path.contains('/boiler-houses/')) {
+          return [
+            {'id': 1, 'name': 'Котельная №1'},
+          ];
+        }
+        if (opts.path.contains('/locations/')) {
+          return [
+            {'id': 10, 'address': 'ул. Красноярская, д. 31', 'boiler_house_id': 1},
+          ];
+        }
+        if (opts.path.contains('/whatsapp/recipients')) {
+          return {
+            'items': [
+              {
+                'account_id': 1,
+                'account_number': '00103100070',
+                'fio': 'Амирбеков Гапиз Г',
+                'address': 'ул. КРАСНОЯРСКАЯ, д. 31, кв. 7',
+                'phone': '+79896584059',
+                'phone_display': '+7 (989) 658-40-59',
+                'has_phone': true,
+                'wa_opted_in': true,
+                'wa_unsubscribed': false,
+                'sent_this_month_count': 5,
+                'last_sent_this_month_at': '2026-12-10T11:24:00+00:00',
+                'month_status': 'sent',
+                'debt_amount': 116798.81,
+                'period': 'Декабрь 2026',
+              },
+            ],
+            'total': 1,
+            'with_phone_count': 1,
+            'debtors_count': 1,
+            'total_debt': 116798.81,
+            'stats_month': '2026-12',
+            'stats_month_label': 'Декабрь 2026',
+          };
+        }
+        if (opts.path.contains('/whatsapp/campaigns')) {
+          return {
+            'items': [
+              {
+                'id': 101,
+                'title': 'Должники от 2000 ₽',
+                'message_template':
+                    'Хотели сообщить, что у вас долг за *{{service_name}}*, всего *{{sum}} рублей*.',
+                'status': 'queued',
+                'send_mode': 'two_step',
+                'filter_snapshot': const {},
+                'delay_min_sec': 1500,
+                'delay_max_sec': 3900,
+                'daily_limit': 20,
+                'work_start_hour': 9,
+                'work_end_hour': 19,
+                'total_count': 58,
+                'sent_count': 0,
+                'failed_count': 0,
+                'skipped_count': 0,
+                'pending_count': 58,
+                'next_send_at': '2026-12-10T12:24:00+00:00',
+                'created_at': '2026-12-10T11:42:00+00:00',
+              },
+              {
+                'id': 102,
+                'title': 'Завершённая рассылка',
+                'message_template': 'Оплатите долг *{{sum}} ₽*',
+                'status': 'completed',
+                'send_mode': 'two_step',
+                'filter_snapshot': const {},
+                'delay_min_sec': 1500,
+                'delay_max_sec': 3900,
+                'daily_limit': 20,
+                'work_start_hour': 9,
+                'work_end_hour': 19,
+                'total_count': 1,
+                'sent_count': 1,
+                'failed_count': 0,
+                'skipped_count': 0,
+                'pending_count': 0,
+                'created_at': '2026-12-09T10:00:00+00:00',
+              },
+            ],
+            'total': 2,
+          };
+        }
+        if (opts.path.contains('/whatsapp/monthly-report')) {
+          return {
+            'month': '2026-12',
+            'month_label': 'Декабрь 2026',
+            'available_months': ['2026-12'],
+            'summary': {
+              'total_with_phone': 83,
+              'sent_accounts_count': 1,
+              'sent_messages_count': 5,
+              'not_sent_count': 17,
+              'skipped_count': 0,
+              'failed_count': 0,
+              'in_progress_count': 65,
+              'unsubscribed_count': 0,
+              'campaigns_count': 7,
+            },
+            'campaigns': const [],
+            'items': [
+              {
+                'account_id': 1,
+                'account_number': '00103100070',
+                'fio': 'Амирбеков Гапиз Г',
+                'address': 'ул. КРАСНОЯРСКАЯ, д. 31, кв. 7',
+                'phone': '+79896584059',
+                'phone_display': '+7 (989) 658-40-59',
+                'debt_amount': 116798.81,
+                'month_status': 'sent',
+                'sent_count': 5,
+                'last_sent_at': '2026-12-10T11:24:00+00:00',
+                'last_campaign_title': 'Безопасная рассылка (1 абон.)',
+                'deliveries': const [],
+              },
+            ],
+            'total': 1,
+            'not_sent_account_ids': [2, 3],
+          };
+        }
+        return const {};
+      });
+
+      final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'))
+        ..httpClientAdapter = adapter;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            permissionStateProvider.overrideWith(_AllowAllPermissionNotifier.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: const WhatsappBroadcastScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Вкладка «Получатели» отрендерилась без overflow на 390px (скроллим до карточки)
+      await tester.scrollUntilVisible(
+        find.text('Амирбеков Гапиз Г'),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Амирбеков Гапиз Г'), findsOneWidget);
+
+      // 2. Переход во вкладку «Рассылки»: чистый превью шаблона + фильтр по статусам
+      await tester.tap(find.textContaining('Рассылки'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('[услуга]'), findsOneWidget);
+      expect(find.text('Все (2)'), findsOneWidget);
+      expect(find.text('Активные (1)'), findsOneWidget);
+      expect(find.text('Завершённые (1)'), findsOneWidget);
+
+      await tester.tap(find.text('Завершённые (1)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Завершённая рассылка'), findsOneWidget);
+      expect(find.text('Должники от 2000 ₽'), findsNothing);
+
+      // 3. Переход во вкладку «По месяцам» на узком экране (390px)
+      await tester.tap(find.text('По месяцам'));
+      await tester.pumpAndSettle();
+      expect(find.text('Не получали в декабре 2026: 2 абон.'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('wa_monthly_row_1')),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.byKey(const Key('wa_monthly_row_1')), findsOneWidget);
     },
   );
 }
