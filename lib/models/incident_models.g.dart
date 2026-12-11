@@ -191,6 +191,11 @@ IncidentResponse _$IncidentResponseFromJson(
   temporaryRepairResolvedAt: json['temporary_repair_resolved_at'] as String?,
   equipmentUnitId: (json['equipment_unit_id'] as num?)?.toInt(),
   boilerStopped: json['boiler_stopped'] as bool? ?? false,
+  powerLossPercent: (json['power_loss_percent'] as num?)?.toDouble(),
+  powerLossMw: (json['power_loss_mw'] as num?)?.toDouble(),
+  powerLossGcalH: (json['power_loss_gcal_h'] as num?)?.toDouble(),
+  boilerOperatingMode: json['boiler_operating_mode'] as String?,
+  rootCauseSummary: json['root_cause_summary'] as String?,
   equipmentUnit: json['equipment_unit'] == null
       ? null
       : EquipmentUnitBrief.fromJson(
@@ -269,6 +274,11 @@ Map<String, dynamic> _$IncidentResponseToJson(IncidentResponse instance) =>
       'temporary_repair_resolved_at': instance.temporaryRepairResolvedAt,
       'equipment_unit_id': instance.equipmentUnitId,
       'boiler_stopped': instance.boilerStopped,
+      'power_loss_percent': instance.powerLossPercent,
+      'power_loss_mw': instance.powerLossMw,
+      'power_loss_gcal_h': instance.powerLossGcalH,
+      'boiler_operating_mode': instance.boilerOperatingMode,
+      'root_cause_summary': instance.rootCauseSummary,
       'equipment_unit': instance.equipmentUnit,
       'equipment_defects': instance.equipmentDefects,
     };
@@ -356,6 +366,11 @@ IncidentCreate _$IncidentCreateFromJson(
   equipmentUnitId: (json['equipment_unit_id'] as num?)?.toInt(),
   equipmentUnitLocalUuid: json['equipment_unit_local_uuid'] as String?,
   boilerStopped: json['boiler_stopped'] as bool?,
+  powerLossPercent: (json['power_loss_percent'] as num?)?.toDouble(),
+  powerLossMw: (json['power_loss_mw'] as num?)?.toDouble(),
+  powerLossGcalH: (json['power_loss_gcal_h'] as num?)?.toDouble(),
+  boilerOperatingMode: json['boiler_operating_mode'] as String?,
+  rootCauseSummary: json['root_cause_summary'] as String?,
   equipmentDefects: (json['equipment_defects'] as List<dynamic>?)
       ?.map(
         (e) => IncidentEquipmentDefectDraft.fromJson(e as Map<String, dynamic>),
@@ -394,6 +409,11 @@ Map<String, dynamic> _$IncidentCreateToJson(IncidentCreate instance) =>
       'equipment_unit_id': instance.equipmentUnitId,
       'equipment_unit_local_uuid': instance.equipmentUnitLocalUuid,
       'boiler_stopped': instance.boilerStopped,
+      'power_loss_percent': instance.powerLossPercent,
+      'power_loss_mw': instance.powerLossMw,
+      'power_loss_gcal_h': instance.powerLossGcalH,
+      'boiler_operating_mode': instance.boilerOperatingMode,
+      'root_cause_summary': instance.rootCauseSummary,
       'equipment_defects': instance.equipmentDefects,
     };
 
@@ -447,6 +467,11 @@ IncidentUpdate _$IncidentUpdateFromJson(
   equipmentUnitId: (json['equipment_unit_id'] as num?)?.toInt(),
   equipmentUnitLocalUuid: json['equipment_unit_local_uuid'] as String?,
   boilerStopped: json['boiler_stopped'] as bool?,
+  powerLossPercent: (json['power_loss_percent'] as num?)?.toDouble(),
+  powerLossMw: (json['power_loss_mw'] as num?)?.toDouble(),
+  powerLossGcalH: (json['power_loss_gcal_h'] as num?)?.toDouble(),
+  boilerOperatingMode: json['boiler_operating_mode'] as String?,
+  rootCauseSummary: json['root_cause_summary'] as String?,
   equipmentDefects: (json['equipment_defects'] as List<dynamic>?)
       ?.map(
         (e) => IncidentEquipmentDefectDraft.fromJson(e as Map<String, dynamic>),
@@ -492,6 +517,11 @@ Map<String, dynamic> _$IncidentUpdateToJson(IncidentUpdate instance) =>
       'equipment_unit_id': ?instance.equipmentUnitId,
       'equipment_unit_local_uuid': ?instance.equipmentUnitLocalUuid,
       'boiler_stopped': ?instance.boilerStopped,
+      'power_loss_percent': ?instance.powerLossPercent,
+      'power_loss_mw': ?instance.powerLossMw,
+      'power_loss_gcal_h': ?instance.powerLossGcalH,
+      'boiler_operating_mode': ?instance.boilerOperatingMode,
+      'root_cause_summary': ?instance.rootCauseSummary,
       'equipment_defects': ?instance.equipmentDefects,
     };
 

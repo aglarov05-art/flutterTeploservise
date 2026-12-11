@@ -150,7 +150,7 @@ void main() {
         ]),
       );
 
-      // Проверяем новые колонки в incidents
+      // Проверяем новые колонки в incidents (v29 + v30)
       final cols = (await v28Db.customSelect('PRAGMA table_info(incidents)').get())
           .map((r) => r.read<String>('name'))
           .toSet();
@@ -159,6 +159,11 @@ void main() {
         containsAll(<String>[
           'equipment_unit_id',
           'boiler_stopped',
+          'power_loss_percent',
+          'power_loss_mw',
+          'power_loss_gcal_h',
+          'boiler_operating_mode',
+          'root_cause_summary',
           'equipment_unit_json',
           'equipment_defects_json',
         ]),

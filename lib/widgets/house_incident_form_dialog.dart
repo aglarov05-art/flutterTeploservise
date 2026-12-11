@@ -11,10 +11,12 @@ import '../models/user_role.dart';
 import '../providers/incident_form_controller.dart';
 import '../providers/map_providers.dart';
 import '../providers/user_presence_provider.dart';
+import '../services/equipment_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/media_permission_helper.dart';
 import '../utils/incident_types.dart';
+import 'equipment/incident_equipment_defect_picker.dart';
 import 'incident_type_picker.dart';
 import 'ios_ui.dart';
 
@@ -1711,7 +1713,7 @@ class _HouseIncidentFormDialogState
         : null;
     final totalBoilers = selectedBh?.totalBoilersCount ?? 0;
 
-    if (totalBoilers == 0) return const SizedBox.shrink();
+    if (state.boilerHouseId == null) return const SizedBox.shrink();
 
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -1721,112 +1723,189 @@ class _HouseIncidentFormDialogState
     return Padding(
       padding: const EdgeInsets.only(top: 16),
       child: IosGroupedSection(
-        header: 'Состояние котлов',
+        header: 'Состояние котлов и оборудования',
         dividerIndent: 16,
         children: [
-          // ── Чипы котлов ──
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: List.generate(totalBoilers, (index) {
-                final boilerNumber = index + 1;
-                final isInactive =
-                    state.inactiveBoilers.contains(boilerNumber);
-                final chipColor = isInactive ? red : green;
-                return Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(18),
-                    onTap: () => controller.toggleBoiler(
-                      boilerNumber,
-                      totalBoilers: totalBoilers,
-                    ),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOutCubic,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: chipColor.withAlpha(isDark ? 42 : 24),
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(
-                          color: chipColor.withAlpha(isInactive ? 190 : 120),
-                          width: isInactive ? 1.2 : 0.9,
+          if (totalBoilers > 0) ...[
+            // ── Чипы котлов ──
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: List.generate(totalBoilers, (index) {
+                  final boilerNumber = index + 1;
+                  final isInactive =
+                      state.inactiveBoilers.contains(boilerNumber);
+                  final chipColor = isInactive ? red : green;
+                  return Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(18),
+                      onTap: () {
+                        final wasInactive =
+                            state.inactiveBoilers.contains(boilerNumber);
+                        controller.toggleBoiler(
+                          boilerNumber,
+                          totalBoilers: totalBoilers,
+                        );
+                        if (!wasInactive && state.boilerHouseId != null) {
+                          final summary = ref
+                              .read(
+                                boilerHouseEquipmentSummaryProvider(
+                                  state.boilerHouseId!,
+                                ),
+                              )
+                              .asData
+                              ?.value;
+                          final match = summary?.units
+                              .where(
+                                (u) => u.isBoiler && u.boilerNumber == boilerNumber,
+                              )
+                              .firstOrNull;
+                          if (match != null && state.equipmentUnitId == null) {
+                            controller.updateEquipmentUnit(
+                              match.id,
+                              localUuid: match.localUuid,
+                            );
+                            controller.updateBoilerOperatingMode(
+                              'stopped',
+                              boilerNumber: boilerNumber,
+                              unitPowerMw: match.effectivePowerMw > 0
+                                  ? match.effectivePowerMw
+                                  : null,
+                            );
+                          }
+                        }
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: chipColor.withAlpha(isDark ? 42 : 24),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: chipColor.withAlpha(isInactive ? 190 : 120),
+                            width: isInactive ? 1.2 : 0.9,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isInactive
+                                  ? Icons.power_off_rounded
+                                  : Icons.local_fire_department_rounded,
+                              size: 15,
+                              color: chipColor,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              'Котёл $boilerNumber',
+                              style: TextStyle(
+                                color: chipColor,
+                                fontSize: 13,
+                                fontWeight: isInactive
+                                    ? FontWeight.w700
+                                    : FontWeight.w600,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            isInactive
-                                ? Icons.power_off_rounded
-                                : Icons.local_fire_department_rounded,
-                            size: 15,
-                            color: chipColor,
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            'Котёл $boilerNumber',
-                            style: TextStyle(
-                              color: chipColor,
-                              fontSize: 13,
-                              fontWeight: isInactive
-                                  ? FontWeight.w700
-                                  : FontWeight.w600,
-                            ),
-                          ),
-                        ],
+                    ),
+                  );
+                }),
+              ),
+            ),
+
+            // ── Тумблер «Услуги поступают» (инверсный) ──
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: Row(
+                children: [
+                  IosSquircleIcon(
+                    icon: state.supplyFullyStopped
+                        ? Icons.cancel_rounded
+                        : Icons.check_circle_rounded,
+                    color: state.supplyFullyStopped ? red : green,
+                    size: 28,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Услуги поступают',
+                      style: TextStyle(
+                        color: cs.onSurface,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                   ),
-                );
-              }),
-            ),
-          ),
-
-          // ── Тумблер «Услуги поступают» (инверсный) ──
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            child: Row(
-              children: [
-                IosSquircleIcon(
-                  icon: state.supplyFullyStopped
-                      ? Icons.cancel_rounded
-                      : Icons.check_circle_rounded,
-                  color: state.supplyFullyStopped ? red : green,
-                  size: 28,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    'Услуги поступают',
-                    style: TextStyle(
-                      color: cs.onSurface,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w500,
-                    ),
+                  Switch.adaptive(
+                    value: !state.supplyFullyStopped,
+                    onChanged: (state.inactiveBoilers.length >= totalBoilers &&
+                            totalBoilers > 0)
+                        ? null
+                        : (value) => controller.updateSupplyFullyStopped(
+                              !value,
+                              totalBoilers: totalBoilers,
+                            ),
                   ),
-                ),
-                Switch.adaptive(
-                  value: !state.supplyFullyStopped,
-                  onChanged: (state.inactiveBoilers.length >= totalBoilers &&
-                          totalBoilers > 0)
-                      ? null
-                      : (value) => controller.updateSupplyFullyStopped(
-                            !value,
-                            totalBoilers: totalBoilers,
-                          ),
-                ),
-              ],
+                ],
+              ),
+            ),
+
+            // ── Статус-индикатор ──
+            _buildBoilerStatusBanner(state, totalBoilers),
+          ],
+
+          // ── Детализация по котлу, запчастям, причинам, замене и снижению мощности ──
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+            child: IncidentEquipmentDefectPicker(
+              boilerHouseId: state.boilerHouseId!,
+              selectedUnitId: state.equipmentUnitId,
+              selectedUnitLocalUuid: state.equipmentUnitLocalUuid,
+              boilerStopped: state.boilerStopped,
+              boilerOperatingMode: state.boilerOperatingMode,
+              powerLossPercent: state.powerLossPercent,
+              powerLossMw: state.powerLossMw,
+              powerLossGcalH: state.powerLossGcalH,
+              rootCauseSummary: state.rootCauseSummary,
+              defects: state.equipmentDefects,
+              onUnitChanged: (unitId, {localUuid}) =>
+                  controller.updateEquipmentUnit(unitId, localUuid: localUuid),
+              onBoilerStoppedChanged: (stopped, {boilerNumber}) =>
+                  controller.updateBoilerStopped(
+                stopped,
+                boilerNumber: boilerNumber,
+              ),
+              onOperatingModeChanged: (mode, {boilerNumber, unitPowerMw}) =>
+                  controller.updateBoilerOperatingMode(
+                mode,
+                boilerNumber: boilerNumber,
+                unitPowerMw: unitPowerMw,
+              ),
+              onPowerLossChanged:
+                  ({percent, mw, gcalH, unitPowerMw, clear = false}) =>
+                      controller.updatePowerLoss(
+                percent: percent,
+                mw: mw,
+                gcalH: gcalH,
+                unitPowerMw: unitPowerMw,
+                clear: clear,
+              ),
+              onRootCauseChanged: controller.updateRootCauseSummary,
+              onAddDefect: controller.addEquipmentDefect,
+              onUpdateDefect: controller.updateEquipmentDefect,
+              onRemoveDefect: controller.removeEquipmentDefect,
             ),
           ),
-
-          // ── Статус-индикатор ──
-          _buildBoilerStatusBanner(state, totalBoilers),
         ],
       ),
     );

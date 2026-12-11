@@ -67,6 +67,11 @@ class IncidentFormController extends _$IncidentFormController {
         temporaryRepairResolvedAt: initialIncident.temporaryRepairResolvedAt,
         equipmentUnitId: initialIncident.equipmentUnitId,
         boilerStopped: initialIncident.boilerStopped,
+        powerLossPercent: initialIncident.powerLossPercent,
+        powerLossMw: initialIncident.powerLossMw,
+        powerLossGcalH: initialIncident.powerLossGcalH,
+        boilerOperatingMode: initialIncident.boilerOperatingMode,
+        rootCauseSummary: initialIncident.rootCauseSummary,
         equipmentDefects: initialIncident.equipmentDefects
             .map(
               (d) => IncidentEquipmentDefectDraft(
@@ -78,6 +83,14 @@ class IncidentFormController extends _$IncidentFormController {
                 failureMode: d.failureMode,
                 requiredAction: d.requiredAction,
                 defectNotes: d.defectNotes,
+                affectedProperty: d.affectedProperty,
+                propertyBefore: d.propertyBefore,
+                propertyAfter: d.propertyAfter,
+                powerLossPercent: d.powerLossPercent,
+                powerLossMw: d.powerLossMw,
+                urgency: d.urgency,
+                replacementNeededSpec: d.replacementNeededSpec,
+                replacementQuantity: d.replacementQuantity,
                 displaySlotName: d.componentSlotName,
                 modelHint: d.model,
                 articleSkuHint: d.articleSku,
@@ -169,19 +182,25 @@ class IncidentFormController extends _$IncidentFormController {
       equipmentUnitId: changed ? null : state.equipmentUnitId,
       equipmentUnitLocalUuid: changed ? null : state.equipmentUnitLocalUuid,
       boilerStopped: changed ? false : state.boilerStopped,
+      powerLossPercent: changed ? null : state.powerLossPercent,
+      powerLossMw: changed ? null : state.powerLossMw,
+      powerLossGcalH: changed ? null : state.powerLossGcalH,
+      boilerOperatingMode: changed ? null : state.boilerOperatingMode,
       equipmentDefects: changed ? const [] : state.equipmentDefects,
       errorMessage: null,
     );
   }
 
   void updateEquipmentUnit(int? unitId, {String? localUuid}) {
+    final cleared = unitId == null && (localUuid == null || localUuid.isEmpty);
     state = state.copyWith(
       equipmentUnitId: unitId,
       equipmentUnitLocalUuid: localUuid,
-      boilerStopped:
-          (unitId == null && (localUuid == null || localUuid.isEmpty))
-              ? false
-              : state.boilerStopped,
+      boilerStopped: cleared ? false : state.boilerStopped,
+      boilerOperatingMode: cleared ? null : state.boilerOperatingMode,
+      powerLossPercent: cleared ? null : state.powerLossPercent,
+      powerLossMw: cleared ? null : state.powerLossMw,
+      powerLossGcalH: cleared ? null : state.powerLossGcalH,
     );
   }
 
@@ -196,7 +215,131 @@ class IncidentFormController extends _$IncidentFormController {
     }
     state = state.copyWith(
       boilerStopped: stopped,
+      boilerOperatingMode: stopped
+          ? 'stopped'
+          : (state.boilerOperatingMode == 'stopped'
+              ? null
+              : state.boilerOperatingMode),
+      powerLossPercent: stopped
+          ? 100.0
+          : (state.boilerOperatingMode == 'stopped'
+              ? null
+              : state.powerLossPercent),
       inactiveBoilers: nextInactive,
+    );
+  }
+
+  /// Выбирает режим работы аварийного котла и автоматически пересчитывает потерю мощности.
+  void updateBoilerOperatingMode(
+    String? mode, {
+    int? boilerNumber,
+    double? unitPowerMw,
+  }) {
+    final nextInactive = Set<int>.from(state.inactiveBoilers);
+    final isStopped = mode == 'stopped';
+    if (boilerNumber != null && boilerNumber > 0) {
+      if (isStopped) {
+        nextInactive.add(boilerNumber);
+      } else {
+        nextInactive.remove(boilerNumber);
+      }
+    }
+    double? nextPct;
+    double? nextMw;
+    double? nextGcal;
+    if (mode == 'stopped') {
+      nextPct = 100.0;
+      if (unitPowerMw != null && unitPowerMw > 0) {
+        nextMw = double.parse(unitPowerMw.toStringAsFixed(3));
+        nextGcal = mwToGcalH(nextMw);
+      }
+    } else if (mode == 'reduced_power') {
+      nextPct = (state.powerLossPercent != null &&
+              state.powerLossPercent! > 0 &&
+              state.powerLossPercent! < 100)
+          ? state.powerLossPercent
+          : 25.0;
+      if (unitPowerMw != null && unitPowerMw > 0) {
+        nextMw = double.parse((unitPowerMw * nextPct! / 100.0).toStringAsFixed(3));
+        nextGcal = mwToGcalH(nextMw);
+      }
+    } else {
+      nextPct = null;
+      nextMw = null;
+      nextGcal = null;
+    }
+
+    state = state.copyWith(
+      boilerOperatingMode: mode,
+      boilerStopped: isStopped,
+      inactiveBoilers: nextInactive,
+      powerLossPercent: nextPct,
+      powerLossMw: nextMw,
+      powerLossGcalH: nextGcal,
+    );
+  }
+
+  /// Обновляет снижение мощности (синхронизирует `% ↔ МВт ↔ Гкал/ч`).
+  void updatePowerLoss({
+    double? percent,
+    double? mw,
+    double? gcalH,
+    double? unitPowerMw,
+    bool clear = false,
+  }) {
+    if (clear) {
+      state = state.copyWith(
+        powerLossPercent: null,
+        powerLossMw: null,
+        powerLossGcalH: null,
+      );
+      return;
+    }
+    double? nextPct = percent;
+    double? nextMw = mw;
+    double? nextGcal = gcalH;
+
+    if (nextPct != null) {
+      nextPct = nextPct.clamp(0.0, 100.0);
+      if (unitPowerMw != null && unitPowerMw > 0) {
+        nextMw = double.parse((unitPowerMw * nextPct / 100.0).toStringAsFixed(3));
+        nextGcal = mwToGcalH(nextMw);
+      }
+    } else if (nextMw != null) {
+      nextMw = nextMw < 0 ? 0.0 : double.parse(nextMw.toStringAsFixed(3));
+      nextGcal = mwToGcalH(nextMw);
+      if (unitPowerMw != null && unitPowerMw > 0) {
+        nextPct = double.parse(((nextMw / unitPowerMw) * 100.0).clamp(0.0, 100.0).toStringAsFixed(1));
+      }
+    } else if (nextGcal != null) {
+      nextGcal = nextGcal < 0 ? 0.0 : double.parse(nextGcal.toStringAsFixed(3));
+      nextMw = gcalHToMw(nextGcal);
+      if (unitPowerMw != null && unitPowerMw > 0) {
+        nextPct = double.parse(((nextMw / unitPowerMw) * 100.0).clamp(0.0, 100.0).toStringAsFixed(1));
+      }
+    }
+
+    state = state.copyWith(
+      powerLossPercent: nextPct,
+      powerLossMw: nextMw,
+      powerLossGcalH: nextGcal,
+      boilerOperatingMode: (nextPct != null && nextPct >= 99.9)
+          ? 'stopped'
+          : ((nextPct != null && nextPct > 0) || (nextMw != null && nextMw > 0))
+              ? (state.boilerOperatingMode == 'stopped'
+                  ? 'reduced_power'
+                  : (state.boilerOperatingMode ?? 'reduced_power'))
+              : state.boilerOperatingMode,
+      boilerStopped: (nextPct != null && nextPct >= 99.9)
+          ? true
+          : (state.boilerOperatingMode == 'stopped' ? false : state.boilerStopped),
+    );
+  }
+
+  void updateRootCauseSummary(String? summary) {
+    final trimmed = summary?.trim();
+    state = state.copyWith(
+      rootCauseSummary: (trimmed == null || trimmed.isEmpty) ? null : trimmed,
     );
   }
 
@@ -644,6 +787,11 @@ class IncidentFormController extends _$IncidentFormController {
           equipmentUnitId: hasBoilerHouse ? state.equipmentUnitId : null,
           equipmentUnitLocalUuid: hasBoilerHouse ? state.equipmentUnitLocalUuid : null,
           boilerStopped: hasBoilerHouse ? state.boilerStopped : false,
+          powerLossPercent: hasBoilerHouse ? state.powerLossPercent : null,
+          powerLossMw: hasBoilerHouse ? state.powerLossMw : null,
+          powerLossGcalH: hasBoilerHouse ? state.powerLossGcalH : null,
+          boilerOperatingMode: hasBoilerHouse ? state.boilerOperatingMode : null,
+          rootCauseSummary: state.rootCauseSummary,
           equipmentDefects: hasBoilerHouse ? state.equipmentDefects : const [],
         );
 
@@ -694,6 +842,11 @@ class IncidentFormController extends _$IncidentFormController {
           equipmentUnitId: hasBoilerHouse ? state.equipmentUnitId : null,
           equipmentUnitLocalUuid: hasBoilerHouse ? state.equipmentUnitLocalUuid : null,
           boilerStopped: hasBoilerHouse ? state.boilerStopped : false,
+          powerLossPercent: hasBoilerHouse ? state.powerLossPercent : null,
+          powerLossMw: hasBoilerHouse ? state.powerLossMw : null,
+          powerLossGcalH: hasBoilerHouse ? state.powerLossGcalH : null,
+          boilerOperatingMode: hasBoilerHouse ? state.boilerOperatingMode : null,
+          rootCauseSummary: state.rootCauseSummary,
           equipmentDefects: hasBoilerHouse && state.equipmentDefects.isNotEmpty
               ? state.equipmentDefects
               : null,

@@ -98,6 +98,42 @@ class EquipmentCatalogs {
     'replacement_photo': 'Фото замены',
   };
 
+  static const Map<String, String> boilerOperatingModeLabels = {
+    'stopped': 'Аварийный останов (−100%)',
+    'reduced_power': 'Снижена мощность',
+    'standby_switched': 'Переведён на резерв',
+    'running_with_defect': 'В работе с дефектом',
+  };
+
+  static const Map<String, String> affectedPropertyLabels = {
+    'thermal_power': 'Тепловая мощность',
+    'gas_pressure': 'Давление газа / топлива',
+    'water_pressure': 'Давление теплоносителя',
+    'supply_temperature': 'Температура подачи',
+    'draft_combustion': 'Тяга / горение / дымосос',
+    'tightness_leak': 'Герметичность / течь',
+    'electrical_drive': 'Электрика / двигатель / ПЧ',
+    'automation_control': 'Автоматика / датчики / КИПиА',
+    'heat_exchange_sections': 'Секции / теплообмен / накипь',
+    'safety_valve': 'Арматура / клапаны',
+  };
+
+  static const Map<String, String> urgencyLabels = {
+    'emergency': 'Аварийно (сейчас)',
+    'urgent': 'Срочно (24 ч)',
+    'planned': 'Планово',
+  };
+
+  static const List<String> rootCauseQuickPresets = [
+    'Скачок напряжения',
+    'Падение давления газа',
+    'Гидроудар',
+    'Износ детали',
+    'Накипь / зашлаковка',
+    'Отказ автоматики',
+    'Прогар / течь',
+  ];
+
   static const Map<String, String> failureModeLabels = {
     'leak_rupture': 'Течь / свищ / разрыв',
     'burnout_crack': 'Прогар / трещина / обмуровка',
@@ -846,6 +882,14 @@ class IncidentEquipmentDefectModel {
   final String failureMode;
   final String requiredAction;
   final String? defectNotes;
+  final String? affectedProperty;
+  final String? propertyBefore;
+  final String? propertyAfter;
+  final double? powerLossPercent;
+  final double? powerLossMw;
+  final String? urgency;
+  final String? replacementNeededSpec;
+  final double? replacementQuantity;
   final bool isResolved;
   final String? resolvedAt;
   final int? resolvedChangeLogId;
@@ -866,6 +910,14 @@ class IncidentEquipmentDefectModel {
     this.failureMode = 'other',
     this.requiredAction = 'repair',
     this.defectNotes,
+    this.affectedProperty,
+    this.propertyBefore,
+    this.propertyAfter,
+    this.powerLossPercent,
+    this.powerLossMw,
+    this.urgency,
+    this.replacementNeededSpec,
+    this.replacementQuantity,
     this.isResolved = false,
     this.resolvedAt,
     this.resolvedChangeLogId,
@@ -896,6 +948,14 @@ class IncidentEquipmentDefectModel {
       failureMode: (json['failure_mode'] ?? 'other').toString(),
       requiredAction: (json['required_action'] ?? 'repair').toString(),
       defectNotes: json['defect_notes']?.toString(),
+      affectedProperty: json['affected_property']?.toString(),
+      propertyBefore: json['property_before']?.toString(),
+      propertyAfter: json['property_after']?.toString(),
+      powerLossPercent: _toDouble(json['power_loss_percent']),
+      powerLossMw: _toDouble(json['power_loss_mw']),
+      urgency: json['urgency']?.toString(),
+      replacementNeededSpec: json['replacement_needed_spec']?.toString(),
+      replacementQuantity: _toDouble(json['replacement_quantity']),
       isResolved: json['is_resolved'] == true,
       resolvedAt: json['resolved_at']?.toString(),
       resolvedChangeLogId: _toInt(json['resolved_change_log_id']),
@@ -918,6 +978,14 @@ class IncidentEquipmentDefectModel {
         'failure_mode': failureMode,
         'required_action': requiredAction,
         'defect_notes': defectNotes,
+        'affected_property': affectedProperty,
+        'property_before': propertyBefore,
+        'property_after': propertyAfter,
+        'power_loss_percent': powerLossPercent,
+        'power_loss_mw': powerLossMw,
+        'urgency': urgency,
+        'replacement_needed_spec': replacementNeededSpec,
+        'replacement_quantity': replacementQuantity,
         'is_resolved': isResolved,
         'resolved_at': resolvedAt,
         'resolved_change_log_id': resolvedChangeLogId,
@@ -937,6 +1005,14 @@ class IncidentEquipmentDefectDraft {
   final String failureMode;
   final String requiredAction;
   final String? defectNotes;
+  final String? affectedProperty;
+  final String? propertyBefore;
+  final String? propertyAfter;
+  final double? powerLossPercent;
+  final double? powerLossMw;
+  final String? urgency;
+  final String? replacementNeededSpec;
+  final double? replacementQuantity;
   // Подсказки для UI (не отправляются в POST, но видны в форме)
   final String? displaySlotName;
   final String? modelHint;
@@ -954,6 +1030,14 @@ class IncidentEquipmentDefectDraft {
     this.failureMode = 'other',
     this.requiredAction = 'repair',
     this.defectNotes,
+    this.affectedProperty,
+    this.propertyBefore,
+    this.propertyAfter,
+    this.powerLossPercent,
+    this.powerLossMw,
+    this.urgency,
+    this.replacementNeededSpec,
+    this.replacementQuantity,
     this.displaySlotName,
     this.modelHint,
     this.articleSkuHint,
@@ -972,6 +1056,14 @@ class IncidentEquipmentDefectDraft {
       failureMode: (json['failure_mode'] ?? 'other').toString(),
       requiredAction: (json['required_action'] ?? 'repair').toString(),
       defectNotes: json['defect_notes']?.toString(),
+      affectedProperty: json['affected_property']?.toString(),
+      propertyBefore: json['property_before']?.toString(),
+      propertyAfter: json['property_after']?.toString(),
+      powerLossPercent: _toDouble(json['power_loss_percent']),
+      powerLossMw: _toDouble(json['power_loss_mw']),
+      urgency: json['urgency']?.toString(),
+      replacementNeededSpec: json['replacement_needed_spec']?.toString(),
+      replacementQuantity: _toDouble(json['replacement_quantity']),
     );
   }
 
@@ -991,7 +1083,22 @@ class IncidentEquipmentDefectDraft {
         'required_action': requiredAction,
         if (defectNotes != null && defectNotes!.isNotEmpty)
           'defect_notes': defectNotes,
+        if (affectedProperty != null && affectedProperty!.isNotEmpty)
+          'affected_property': affectedProperty,
+        if (propertyBefore != null && propertyBefore!.isNotEmpty)
+          'property_before': propertyBefore,
+        if (propertyAfter != null && propertyAfter!.isNotEmpty)
+          'property_after': propertyAfter,
+        if (powerLossPercent != null) 'power_loss_percent': powerLossPercent,
+        if (powerLossMw != null) 'power_loss_mw': powerLossMw,
+        if (urgency != null && urgency!.isNotEmpty) 'urgency': urgency,
+        if (replacementNeededSpec != null && replacementNeededSpec!.isNotEmpty)
+          'replacement_needed_spec': replacementNeededSpec,
+        if (replacementQuantity != null && replacementQuantity! > 0)
+          'replacement_quantity': replacementQuantity,
       };
+
+  static const Object _keep = Object();
 
   IncidentEquipmentDefectDraft copyWith({
     int? equipmentUnitId,
@@ -1003,7 +1110,15 @@ class IncidentEquipmentDefectDraft {
     bool? addToPassport,
     String? failureMode,
     String? requiredAction,
-    String? defectNotes,
+    Object? defectNotes = _keep,
+    Object? affectedProperty = _keep,
+    Object? propertyBefore = _keep,
+    Object? propertyAfter = _keep,
+    Object? powerLossPercent = _keep,
+    Object? powerLossMw = _keep,
+    Object? urgency = _keep,
+    Object? replacementNeededSpec = _keep,
+    Object? replacementQuantity = _keep,
     String? displaySlotName,
     String? modelHint,
     String? articleSkuHint,
@@ -1020,7 +1135,30 @@ class IncidentEquipmentDefectDraft {
       addToPassport: addToPassport ?? this.addToPassport,
       failureMode: failureMode ?? this.failureMode,
       requiredAction: requiredAction ?? this.requiredAction,
-      defectNotes: defectNotes ?? this.defectNotes,
+      defectNotes:
+          identical(defectNotes, _keep) ? this.defectNotes : defectNotes as String?,
+      affectedProperty: identical(affectedProperty, _keep)
+          ? this.affectedProperty
+          : affectedProperty as String?,
+      propertyBefore: identical(propertyBefore, _keep)
+          ? this.propertyBefore
+          : propertyBefore as String?,
+      propertyAfter: identical(propertyAfter, _keep)
+          ? this.propertyAfter
+          : propertyAfter as String?,
+      powerLossPercent: identical(powerLossPercent, _keep)
+          ? this.powerLossPercent
+          : powerLossPercent as double?,
+      powerLossMw: identical(powerLossMw, _keep)
+          ? this.powerLossMw
+          : powerLossMw as double?,
+      urgency: identical(urgency, _keep) ? this.urgency : urgency as String?,
+      replacementNeededSpec: identical(replacementNeededSpec, _keep)
+          ? this.replacementNeededSpec
+          : replacementNeededSpec as String?,
+      replacementQuantity: identical(replacementQuantity, _keep)
+          ? this.replacementQuantity
+          : replacementQuantity as double?,
       displaySlotName: displaySlotName ?? this.displaySlotName,
       modelHint: modelHint ?? this.modelHint,
       articleSkuHint: articleSkuHint ?? this.articleSkuHint,

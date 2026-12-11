@@ -20,6 +20,7 @@ import 'package:teploservice_flutter/services/equipment_service.dart';
 import 'package:teploservice_flutter/services/incident_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
+import 'package:teploservice_flutter/widgets/equipment/incident_equipment_defect_picker.dart';
 import 'package:teploservice_flutter/widgets/equipment/incident_equipment_defects_card.dart';
 import 'package:teploservice_flutter/widgets/incident_detail/boiler_house_info_card.dart';
 
@@ -354,6 +355,204 @@ void main() {
       expect(find.textContaining('КПД 92.5%'), findsWidgets);
       expect(find.byKey(const ValueKey('incident_defect_card_boiler_specs')), findsOneWidget);
       expect(find.byKey(const ValueKey('incident_defect_open_boiler_props_btn')), findsOneWidget);
+    });
+
+    test('IncidentFormController calculates power loss (% <-> MW <-> Gcal/h) and saves offline', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = SyncRepository(db);
+
+      final container = ProviderContainer(
+        overrides: [
+          syncRepositoryProvider.overrideWithValue(repo),
+          incidentServiceProvider.overrideWithValue(
+            IncidentService(Dio(), repo, DeviceIdService(SecureStorageService())),
+          ),
+          isOfflineProvider.overrideWithValue(true),
+          writeAccessProvider.overrideWithValue(true),
+          canEditOfflineProvider.overrideWithValue(true),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(incidentFormControllerProvider(null).notifier);
+      ctrl.updateBoilerHouse(42);
+      ctrl.updateTitle('Снижение мощности Котла №1');
+      ctrl.toggleHouse(10);
+      ctrl.updateEquipmentUnit(101, localUuid: 'u-101');
+      ctrl.updateBoilerOperatingMode('reduced_power', boilerNumber: 1, unitPowerMw: 1.8);
+      ctrl.updatePowerLoss(percent: 50, unitPowerMw: 1.8);
+      ctrl.updateRootCauseSummary('Падение давления газа');
+      ctrl.addEquipmentDefect(
+        const IncidentEquipmentDefectDraft(
+          localUuid: 'def-1',
+          equipmentUnitId: 101,
+          componentCategory: 'burner',
+          customPartName: 'Горелка Riello',
+          failureMode: 'ignition_flame_failure',
+          requiredAction: 'replace',
+          affectedProperty: 'thermal_power',
+          propertyBefore: '1.8 МВт',
+          propertyAfter: '0.9 МВт',
+          urgency: 'emergency',
+          replacementNeededSpec: 'Горелка Riello RS 190',
+          replacementQuantity: 1,
+        ),
+      );
+
+      final st = container.read(incidentFormControllerProvider(null));
+      expect(st.boilerOperatingMode, 'reduced_power');
+      expect(st.powerLossPercent, 50.0);
+      expect(st.powerLossMw, closeTo(0.9, 0.01));
+      expect(st.powerLossGcalH, closeTo(0.7739, 0.01));
+      expect(st.rootCauseSummary, 'Падение давления газа');
+
+      expect(await ctrl.save(), isTrue);
+      final saved = await db.select(db.incidents).getSingle();
+      expect(saved.powerLossPercent, 50.0);
+      expect(saved.powerLossMw, closeTo(0.9, 0.01));
+      expect(saved.boilerOperatingMode, 'reduced_power');
+      expect(saved.rootCauseSummary, 'Падение давления газа');
+    });
+
+    testWidgets('IncidentEquipmentDefectPicker allows choosing mode, power loss, quick part & replacement spec', (tester) async {
+      const unit = BoilerEquipmentUnitModel(
+        id: 101,
+        localUuid: 'u-101',
+        boilerHouseId: 42,
+        unitType: 'boiler',
+        boilerNumber: 1,
+        name: 'Котёл №1',
+        manufacturer: 'Buderus',
+        model: 'SK755',
+        status: 'active',
+        actualThermalPowerMw: 2.0,
+        actualThermalPowerGcalH: 1.72,
+      );
+      final summary = BoilerHouseEquipmentSummaryModel(
+        boilerHouseId: 42,
+        boilersTotal: 1,
+        installedThermalPowerMw: 2.0,
+        installedThermalPowerGcalH: 1.72,
+        availableThermalPowerMw: 2.0,
+        availableThermalPowerGcalH: 1.72,
+        housesTotalHeatLoadGcalH: 1.5,
+        units: const [unit],
+      );
+
+      String? mode;
+      double? lossPct;
+      final defects = <IncidentEquipmentDefectDraft>[];
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            boilerHouseEquipmentSummaryProvider(42).overrideWith((ref) async => summary),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (ctx, setState) => SingleChildScrollView(
+                  child: IncidentEquipmentDefectPicker(
+                    boilerHouseId: 42,
+                    selectedUnitId: 101,
+                    boilerStopped: false,
+                    boilerOperatingMode: mode,
+                    powerLossPercent: lossPct,
+                    powerLossMw: lossPct != null ? 2.0 * lossPct! / 100.0 : null,
+                    defects: defects,
+                    onUnitChanged: (id, {localUuid}) {},
+                    onBoilerStoppedChanged: (s, {boilerNumber}) {},
+                    onOperatingModeChanged: (m, {boilerNumber, unitPowerMw}) {
+                      setState(() {
+                        mode = m;
+                        if (m == 'reduced_power') lossPct = 25;
+                      });
+                    },
+                    onPowerLossChanged: ({percent, mw, gcalH, unitPowerMw, clear = false}) {
+                      setState(() => lossPct = clear ? null : percent);
+                    },
+                    onRootCauseChanged: (_) {},
+                    onAddDefect: (d) => setState(() => defects.add(d)),
+                    onUpdateDefect: (i, d) => setState(() => defects[i] = d),
+                    onRemoveDefect: (i) => setState(() => defects.removeAt(i)),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Переключаем в режим сниженной мощности и жмём −50%
+      await tester.tap(find.byKey(const ValueKey('incident_boiler_mode_reduced_power')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('incident_power_loss_card')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('incident_power_loss_pct_50')));
+      await tester.pumpAndSettle();
+      expect(lossPct, 50.0);
+
+      // Быстрое добавление горелки в 1 клик
+      await tester.ensureVisible(find.byKey(const ValueKey('incident_quick_cat_burner')));
+      await tester.tap(find.byKey(const ValueKey('incident_quick_cat_burner')));
+      await tester.pumpAndSettle();
+      expect(defects.length, 1);
+      expect(defects.first.componentCategory, 'burner');
+      expect(find.byKey(const ValueKey('incident_defect_draft_card_0')), findsOneWidget);
+    });
+
+    testWidgets('IncidentEquipmentDefectsCard displays power loss banner, root cause, property before/after and replacement spec', (tester) async {
+      final incident = IncidentResponse(
+        id: 501,
+        boilerHouseId: 42,
+        title: 'Снижение мощности',
+        boilerOperatingMode: 'reduced_power',
+        powerLossPercent: 50.0,
+        powerLossMw: 0.9,
+        powerLossGcalH: 0.77,
+        rootCauseSummary: 'Падение давления газа на рампе',
+        equipmentDefects: const [
+          IncidentEquipmentDefectModel(
+            id: 1,
+            localUuid: 'd-1',
+            incidentId: 501,
+            componentCategory: 'burner',
+            customPartName: 'Основная горелка',
+            failureMode: 'ignition_flame_failure',
+            requiredAction: 'replace',
+            affectedProperty: 'thermal_power',
+            propertyBefore: '1.8 МВт',
+            propertyAfter: '0.9 МВт',
+            urgency: 'emergency',
+            replacementNeededSpec: 'Горелка Riello RS 190',
+            replacementQuantity: 1,
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: IncidentEquipmentDefectsCard(
+                  incident: incident,
+                  canAct: false,
+                  onUpdated: () async {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('incident_detail_power_loss_banner')), findsOneWidget);
+      expect(find.byKey(const ValueKey('incident_detail_root_cause_box')), findsOneWidget);
+      expect(find.textContaining('−50%'), findsWidgets);
+      expect(find.textContaining('1.8 МВт → 0.9 МВт'), findsOneWidget);
+      expect(find.textContaining('Горелка Riello RS 190'), findsOneWidget);
     });
   });
 }

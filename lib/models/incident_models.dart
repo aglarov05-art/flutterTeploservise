@@ -259,6 +259,11 @@ class IncidentResponse {
   final int? equipmentUnitId;
   @JsonKey(defaultValue: false)
   final bool boilerStopped;
+  final double? powerLossPercent;
+  final double? powerLossMw;
+  final double? powerLossGcalH;
+  final String? boilerOperatingMode;
+  final String? rootCauseSummary;
   final EquipmentUnitBrief? equipmentUnit;
   @JsonKey(defaultValue: <IncidentEquipmentDefectModel>[])
   final List<IncidentEquipmentDefectModel> equipmentDefects;
@@ -342,6 +347,11 @@ class IncidentResponse {
     this.temporaryRepairResolvedAt,
     this.equipmentUnitId,
     this.boilerStopped = false,
+    this.powerLossPercent,
+    this.powerLossMw,
+    this.powerLossGcalH,
+    this.boilerOperatingMode,
+    this.rootCauseSummary,
     this.equipmentUnit,
     this.equipmentDefects = const [],
   });
@@ -442,6 +452,11 @@ class IncidentCreate {
   final int? equipmentUnitId;
   final String? equipmentUnitLocalUuid;
   final bool? boilerStopped;
+  final double? powerLossPercent;
+  final double? powerLossMw;
+  final double? powerLossGcalH;
+  final String? boilerOperatingMode;
+  final String? rootCauseSummary;
   final List<IncidentEquipmentDefectDraft>? equipmentDefects;
 
   IncidentCreate({
@@ -474,6 +489,11 @@ class IncidentCreate {
     this.equipmentUnitId,
     this.equipmentUnitLocalUuid,
     this.boilerStopped,
+    this.powerLossPercent,
+    this.powerLossMw,
+    this.powerLossGcalH,
+    this.boilerOperatingMode,
+    this.rootCauseSummary,
     this.equipmentDefects,
   });
 
@@ -526,6 +546,11 @@ class IncidentUpdate {
   final int? equipmentUnitId;
   final String? equipmentUnitLocalUuid;
   final bool? boilerStopped;
+  final double? powerLossPercent;
+  final double? powerLossMw;
+  final double? powerLossGcalH;
+  final String? boilerOperatingMode;
+  final String? rootCauseSummary;
   final List<IncidentEquipmentDefectDraft>? equipmentDefects;
   @JsonKey(includeFromJson: false, includeToJson: false)
   final bool clearBoilerHouse;
@@ -568,6 +593,11 @@ class IncidentUpdate {
     this.equipmentUnitId,
     this.equipmentUnitLocalUuid,
     this.boilerStopped,
+    this.powerLossPercent,
+    this.powerLossMw,
+    this.powerLossGcalH,
+    this.boilerOperatingMode,
+    this.rootCauseSummary,
     this.equipmentDefects,
   });
 

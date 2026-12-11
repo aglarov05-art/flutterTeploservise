@@ -564,6 +564,11 @@ class SyncRepository {
           temporaryRepairResolvedAt: Value(create.temporaryRepairResolvedAt),
           equipmentUnitId: Value(create.equipmentUnitId),
           boilerStopped: Value(create.boilerStopped ?? false),
+          powerLossPercent: Value(create.powerLossPercent),
+          powerLossMw: Value(create.powerLossMw),
+          powerLossGcalH: Value(create.powerLossGcalH),
+          boilerOperatingMode: Value(create.boilerOperatingMode),
+          rootCauseSummary: Value(create.rootCauseSummary),
           equipmentDefectsJson: Value(
             create.equipmentDefects != null
                 ? jsonEncode(create.equipmentDefects!.map((d) => d.toJson()).toList())
@@ -666,6 +671,19 @@ class SyncRepository {
         boilerStopped: update.clearBoilerHouse
             ? const Value(false)
             : Value.absentIfNull(update.boilerStopped),
+        powerLossPercent: update.clearBoilerHouse
+            ? const Value(null)
+            : Value.absentIfNull(update.powerLossPercent),
+        powerLossMw: update.clearBoilerHouse
+            ? const Value(null)
+            : Value.absentIfNull(update.powerLossMw),
+        powerLossGcalH: update.clearBoilerHouse
+            ? const Value(null)
+            : Value.absentIfNull(update.powerLossGcalH),
+        boilerOperatingMode: update.clearBoilerHouse
+            ? const Value(null)
+            : Value.absentIfNull(update.boilerOperatingMode),
+        rootCauseSummary: Value.absentIfNull(update.rootCauseSummary),
         equipmentDefectsJson: update.equipmentDefects != null
             ? Value(jsonEncode(update.equipmentDefects!.map((d) => d.toJson()).toList()))
             : const Value.absent(),
@@ -1867,6 +1885,11 @@ class SyncRepository {
       temporaryRepairResolvedAt: incident.temporaryRepairResolvedAt,
       equipmentUnitId: incident.equipmentUnitId,
       boilerStopped: incident.boilerStopped,
+      powerLossPercent: incident.powerLossPercent,
+      powerLossMw: incident.powerLossMw,
+      powerLossGcalH: incident.powerLossGcalH,
+      boilerOperatingMode: incident.boilerOperatingMode,
+      rootCauseSummary: incident.rootCauseSummary,
       equipmentUnit: _decodeEquipmentUnitBrief(incident.equipmentUnitJson),
       equipmentDefects: _decodeIncidentEquipmentDefects(incident.equipmentDefectsJson),
     );
@@ -3219,6 +3242,11 @@ extension IncidentsCompanionExtension on $IncidentsTable {
       temporaryRepairResolvedAt: Value(incident.temporaryRepairResolvedAt),
       equipmentUnitId: Value(incident.equipmentUnitId),
       boilerStopped: Value(incident.boilerStopped),
+      powerLossPercent: Value(incident.powerLossPercent),
+      powerLossMw: Value(incident.powerLossMw),
+      powerLossGcalH: Value(incident.powerLossGcalH),
+      boilerOperatingMode: Value(incident.boilerOperatingMode),
+      rootCauseSummary: Value(incident.rootCauseSummary),
       equipmentUnitJson: Value(
         incident.equipmentUnit != null
             ? jsonEncode(incident.equipmentUnit!.toJson())

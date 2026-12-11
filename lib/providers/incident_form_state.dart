@@ -63,6 +63,12 @@ abstract class IncidentFormState with _$IncidentFormState {
     int? equipmentUnitId,
     String? equipmentUnitLocalUuid,
     @Default(false) bool boilerStopped,
+    /// Режим работы котла и снижение мощности (опционально)
+    double? powerLossPercent,
+    double? powerLossMw,
+    double? powerLossGcalH,
+    String? boilerOperatingMode,
+    String? rootCauseSummary,
     @Default([]) List<IncidentEquipmentDefectDraft> equipmentDefects,
   }) = _IncidentFormState;
 }

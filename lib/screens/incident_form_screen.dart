@@ -12,6 +12,7 @@ import '../widgets/incident_type_picker.dart';
 import '../widgets/ios_ui.dart';
 import '../utils/app_theme.dart';
 import '../utils/incident_types.dart';
+import '../services/equipment_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/user_service.dart';
 import '../models/user_role.dart';
@@ -1402,7 +1403,32 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                     state.inactiveBoilers.contains(boilerNumber);
                 final chipColor = isInactive ? AppTheme.red(context) : AppTheme.green(context);
                 return GestureDetector(
-                  onTap: () => controller.toggleBoiler(boilerNumber, totalBoilers: totalBoilers),
+                  onTap: () {
+                    final wasInactive = state.inactiveBoilers.contains(boilerNumber);
+                    controller.toggleBoiler(boilerNumber, totalBoilers: totalBoilers);
+                    if (!wasInactive && state.boilerHouseId != null) {
+                      final summary = ref
+                          .read(boilerHouseEquipmentSummaryProvider(state.boilerHouseId!))
+                          .asData
+                          ?.value;
+                      final match = summary?.units
+                          .where((u) => u.isBoiler && u.boilerNumber == boilerNumber)
+                          .firstOrNull;
+                      if (match != null && state.equipmentUnitId == null) {
+                        controller.updateEquipmentUnit(
+                          match.id,
+                          localUuid: match.localUuid,
+                        );
+                        controller.updateBoilerOperatingMode(
+                          'stopped',
+                          boilerNumber: boilerNumber,
+                          unitPowerMw: match.effectivePowerMw > 0
+                              ? match.effectivePowerMw
+                              : null,
+                        );
+                      }
+                    }
+                  },
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 180),
                     curve: Curves.easeInOut,
@@ -1476,6 +1502,11 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
               selectedUnitId: state.equipmentUnitId,
               selectedUnitLocalUuid: state.equipmentUnitLocalUuid,
               boilerStopped: state.boilerStopped,
+              boilerOperatingMode: state.boilerOperatingMode,
+              powerLossPercent: state.powerLossPercent,
+              powerLossMw: state.powerLossMw,
+              powerLossGcalH: state.powerLossGcalH,
+              rootCauseSummary: state.rootCauseSummary,
               defects: state.equipmentDefects,
               onUnitChanged: (unitId, {localUuid}) =>
                   controller.updateEquipmentUnit(unitId, localUuid: localUuid),
@@ -1484,6 +1515,21 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                 stopped,
                 boilerNumber: boilerNumber,
               ),
+              onOperatingModeChanged: (mode, {boilerNumber, unitPowerMw}) =>
+                  controller.updateBoilerOperatingMode(
+                mode,
+                boilerNumber: boilerNumber,
+                unitPowerMw: unitPowerMw,
+              ),
+              onPowerLossChanged: ({percent, mw, gcalH, unitPowerMw, clear = false}) =>
+                  controller.updatePowerLoss(
+                percent: percent,
+                mw: mw,
+                gcalH: gcalH,
+                unitPowerMw: unitPowerMw,
+                clear: clear,
+              ),
+              onRootCauseChanged: controller.updateRootCauseSummary,
               onAddDefect: controller.addEquipmentDefect,
               onUpdateDefect: controller.updateEquipmentDefect,
               onRemoveDefect: controller.removeEquipmentDefect,

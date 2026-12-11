@@ -215,6 +215,11 @@ class Incidents extends Table {
   // ─── Оборудование котельной: котёл и дефектные узлы/запчасти ───
   IntColumn get equipmentUnitId => integer().nullable()();
   BoolColumn get boilerStopped => boolean().withDefault(const Constant(false))();
+  RealColumn get powerLossPercent => real().nullable()();
+  RealColumn get powerLossMw => real().nullable()();
+  RealColumn get powerLossGcalH => real().nullable()();
+  TextColumn get boilerOperatingMode => text().nullable()();
+  TextColumn get rootCauseSummary => text().nullable()();
   TextColumn get equipmentUnitJson => text().nullable()();
   TextColumn get equipmentDefectsJson => text().nullable()();
 
@@ -947,16 +952,17 @@ class AppDatabase extends _$AppDatabase {
   // 28: HEATING NETWORK RSO PHASE 3: тепловые нагрузки (Гкал/ч) в saved_locations.
   // 29: BOILER EQUIPMENT & DEFECTS: таблицы boiler_equipment_units_local, equipment_components_local,
   //     equipment_change_logs_local, equipment_documents_local + поля дефектов котла в incidents.
-  int get schemaVersion => 29;
+  // 30: INCIDENT POWER LOSS & BOILER MODE: поля power_loss_percent/mw/gcal_h, boiler_operating_mode, root_cause_summary в incidents.
+  int get schemaVersion => 30;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (Migrator m) => m.createAll(),
     onUpgrade: (Migrator m, int from, int to) async {
-      // Инкрементальная неразрушающая миграция v24..v28 -> v29:
+      // Инкрементальная неразрушающая миграция v24..v29 -> v30:
       // сохраняем весь локальный кэш пользователя (котельные, дома, инциденты,
       // теплосети, оборудование, лицевые счета и очереди).
-      if (from >= 24 && from < 29) {
+      if (from >= 24 && from < 30) {
         if (from < 25) {
           await m.createTable(networkNodes);
           await m.createTable(pipeSegments);

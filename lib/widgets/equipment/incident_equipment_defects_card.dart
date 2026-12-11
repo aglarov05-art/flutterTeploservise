@@ -203,7 +203,12 @@ class _IncidentEquipmentDefectsCardState
     final inc = widget.incident;
     final unit = inc.equipmentUnit;
     final defects = inc.equipmentDefects;
-    if (unit == null && defects.isEmpty) {
+    final hasPowerLoss = (inc.powerLossPercent != null && inc.powerLossPercent! > 0) ||
+        (inc.powerLossMw != null && inc.powerLossMw! > 0) ||
+        (inc.powerLossGcalH != null && inc.powerLossGcalH! > 0);
+    final hasMode = (inc.boilerOperatingMode ?? '').trim().isNotEmpty;
+    final hasRootCause = (inc.rootCauseSummary ?? '').trim().isNotEmpty;
+    if (unit == null && defects.isEmpty && !hasPowerLoss && !hasMode && !hasRootCause) {
       return const SizedBox.shrink();
     }
     final cs = Theme.of(context).colorScheme;
@@ -303,6 +308,92 @@ class _IncidentEquipmentDefectsCardState
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
                         color: Color(0xFFDC2626),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
+          if (hasMode || hasPowerLoss) ...[
+            const SizedBox(height: 8),
+            Container(
+              key: const ValueKey('incident_detail_power_loss_banner'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: (inc.boilerStopped
+                        ? const Color(0xFFDC2626)
+                        : const Color(0xFFD97706))
+                    .withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: (inc.boilerStopped
+                          ? const Color(0xFFDC2626)
+                          : const Color(0xFFD97706))
+                      .withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.trending_down_rounded,
+                    size: 16,
+                    color: inc.boilerStopped
+                        ? const Color(0xFFDC2626)
+                        : const Color(0xFFD97706),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      [
+                        if (hasMode)
+                          EquipmentCatalogs
+                                  .boilerOperatingModeLabels[inc.boilerOperatingMode] ??
+                              inc.boilerOperatingMode!,
+                        if (inc.powerLossPercent != null && inc.powerLossPercent! > 0)
+                          '−${inc.powerLossPercent!.round()}%',
+                        if (inc.powerLossMw != null && inc.powerLossMw! > 0)
+                          '−${inc.powerLossMw!.toStringAsFixed(2)} МВт',
+                        if (inc.powerLossGcalH != null && inc.powerLossGcalH! > 0)
+                          '−${inc.powerLossGcalH!.toStringAsFixed(2)} Гкал/ч',
+                      ].join(' • '),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: inc.boilerStopped
+                            ? const Color(0xFFDC2626)
+                            : const Color(0xFFB45309),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
+          if (hasRootCause) ...[
+            const SizedBox(height: 8),
+            Container(
+              key: const ValueKey('incident_detail_root_cause_box'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppTheme.glassBorder(context)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.troubleshoot_rounded, size: 15, color: cs.onSurfaceVariant),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Причина: ${inc.rootCauseSummary!}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSurface,
                       ),
                     ),
                   ),
@@ -436,10 +527,59 @@ class _IncidentEquipmentDefectsCardState
             ],
           ),
           const SizedBox(height: 4),
+          if ((d.affectedProperty ?? '').isNotEmpty ||
+              (d.propertyBefore ?? '').isNotEmpty ||
+              (d.propertyAfter ?? '').isNotEmpty) ...[
+            Text(
+              [
+                if ((d.affectedProperty ?? '').isNotEmpty)
+                  'Свойство: ${EquipmentCatalogs.affectedPropertyLabels[d.affectedProperty] ?? d.affectedProperty!}',
+                if ((d.propertyBefore ?? '').isNotEmpty ||
+                    (d.propertyAfter ?? '').isNotEmpty)
+                  '(${d.propertyBefore ?? '—'} → ${d.propertyAfter ?? '—'})',
+              ].join(' '),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: cs.onSurface,
+              ),
+            ),
+            const SizedBox(height: 2),
+          ],
           Text(
             'Неисправность: ${EquipmentCatalogs.failureModeLabels[d.failureMode] ?? d.failureMode}',
             style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
           ),
+          if ((d.urgency ?? '').isNotEmpty ||
+              (d.replacementNeededSpec ?? '').isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: (d.urgency == 'emergency'
+                        ? const Color(0xFFDC2626)
+                        : const Color(0xFFD97706))
+                    .withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                [
+                  if ((d.urgency ?? '').isNotEmpty)
+                    EquipmentCatalogs.urgencyLabels[d.urgency] ?? d.urgency!,
+                  if ((d.replacementNeededSpec ?? '').isNotEmpty)
+                    'К замене: ${d.replacementNeededSpec!}'
+                        '${d.replacementQuantity != null && d.replacementQuantity! > 0 ? ' × ${d.replacementQuantity! == d.replacementQuantity!.roundToDouble() ? d.replacementQuantity!.round() : d.replacementQuantity}' : ''}',
+                ].join(' • '),
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: d.urgency == 'emergency'
+                      ? const Color(0xFFDC2626)
+                      : const Color(0xFFB45309),
+                ),
+              ),
+            ),
+          ],
           if (hasSupplyInfo) ...[
             const SizedBox(height: 4),
             Container(

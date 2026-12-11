@@ -9221,6 +9221,61 @@ class $IncidentsTable extends Incidents
     ),
     defaultValue: const Constant(false),
   );
+  static const VerificationMeta _powerLossPercentMeta = const VerificationMeta(
+    'powerLossPercent',
+  );
+  @override
+  late final GeneratedColumn<double> powerLossPercent = GeneratedColumn<double>(
+    'power_loss_percent',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _powerLossMwMeta = const VerificationMeta(
+    'powerLossMw',
+  );
+  @override
+  late final GeneratedColumn<double> powerLossMw = GeneratedColumn<double>(
+    'power_loss_mw',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _powerLossGcalHMeta = const VerificationMeta(
+    'powerLossGcalH',
+  );
+  @override
+  late final GeneratedColumn<double> powerLossGcalH = GeneratedColumn<double>(
+    'power_loss_gcal_h',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _boilerOperatingModeMeta =
+      const VerificationMeta('boilerOperatingMode');
+  @override
+  late final GeneratedColumn<String> boilerOperatingMode =
+      GeneratedColumn<String>(
+        'boiler_operating_mode',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _rootCauseSummaryMeta = const VerificationMeta(
+    'rootCauseSummary',
+  );
+  @override
+  late final GeneratedColumn<String> rootCauseSummary = GeneratedColumn<String>(
+    'root_cause_summary',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _equipmentUnitJsonMeta = const VerificationMeta(
     'equipmentUnitJson',
   );
@@ -9315,6 +9370,11 @@ class $IncidentsTable extends Incidents
     temporaryRepairResolvedAt,
     equipmentUnitId,
     boilerStopped,
+    powerLossPercent,
+    powerLossMw,
+    powerLossGcalH,
+    boilerOperatingMode,
+    rootCauseSummary,
     equipmentUnitJson,
     equipmentDefectsJson,
     boilerHouseId,
@@ -9790,6 +9850,51 @@ class $IncidentsTable extends Incidents
         ),
       );
     }
+    if (data.containsKey('power_loss_percent')) {
+      context.handle(
+        _powerLossPercentMeta,
+        powerLossPercent.isAcceptableOrUnknown(
+          data['power_loss_percent']!,
+          _powerLossPercentMeta,
+        ),
+      );
+    }
+    if (data.containsKey('power_loss_mw')) {
+      context.handle(
+        _powerLossMwMeta,
+        powerLossMw.isAcceptableOrUnknown(
+          data['power_loss_mw']!,
+          _powerLossMwMeta,
+        ),
+      );
+    }
+    if (data.containsKey('power_loss_gcal_h')) {
+      context.handle(
+        _powerLossGcalHMeta,
+        powerLossGcalH.isAcceptableOrUnknown(
+          data['power_loss_gcal_h']!,
+          _powerLossGcalHMeta,
+        ),
+      );
+    }
+    if (data.containsKey('boiler_operating_mode')) {
+      context.handle(
+        _boilerOperatingModeMeta,
+        boilerOperatingMode.isAcceptableOrUnknown(
+          data['boiler_operating_mode']!,
+          _boilerOperatingModeMeta,
+        ),
+      );
+    }
+    if (data.containsKey('root_cause_summary')) {
+      context.handle(
+        _rootCauseSummaryMeta,
+        rootCauseSummary.isAcceptableOrUnknown(
+          data['root_cause_summary']!,
+          _rootCauseSummaryMeta,
+        ),
+      );
+    }
     if (data.containsKey('equipment_unit_json')) {
       context.handle(
         _equipmentUnitJsonMeta,
@@ -10046,6 +10151,26 @@ class $IncidentsTable extends Incidents
         DriftSqlType.bool,
         data['${effectivePrefix}boiler_stopped'],
       )!,
+      powerLossPercent: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}power_loss_percent'],
+      ),
+      powerLossMw: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}power_loss_mw'],
+      ),
+      powerLossGcalH: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}power_loss_gcal_h'],
+      ),
+      boilerOperatingMode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}boiler_operating_mode'],
+      ),
+      rootCauseSummary: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}root_cause_summary'],
+      ),
       equipmentUnitJson: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}equipment_unit_json'],
@@ -10123,6 +10248,11 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
   final String? temporaryRepairResolvedAt;
   final int? equipmentUnitId;
   final bool boilerStopped;
+  final double? powerLossPercent;
+  final double? powerLossMw;
+  final double? powerLossGcalH;
+  final String? boilerOperatingMode;
+  final String? rootCauseSummary;
   final String? equipmentUnitJson;
   final String? equipmentDefectsJson;
   final int? boilerHouseId;
@@ -10182,6 +10312,11 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     this.temporaryRepairResolvedAt,
     this.equipmentUnitId,
     required this.boilerStopped,
+    this.powerLossPercent,
+    this.powerLossMw,
+    this.powerLossGcalH,
+    this.boilerOperatingMode,
+    this.rootCauseSummary,
     this.equipmentUnitJson,
     this.equipmentDefectsJson,
     this.boilerHouseId,
@@ -10360,6 +10495,21 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       map['equipment_unit_id'] = Variable<int>(equipmentUnitId);
     }
     map['boiler_stopped'] = Variable<bool>(boilerStopped);
+    if (!nullToAbsent || powerLossPercent != null) {
+      map['power_loss_percent'] = Variable<double>(powerLossPercent);
+    }
+    if (!nullToAbsent || powerLossMw != null) {
+      map['power_loss_mw'] = Variable<double>(powerLossMw);
+    }
+    if (!nullToAbsent || powerLossGcalH != null) {
+      map['power_loss_gcal_h'] = Variable<double>(powerLossGcalH);
+    }
+    if (!nullToAbsent || boilerOperatingMode != null) {
+      map['boiler_operating_mode'] = Variable<String>(boilerOperatingMode);
+    }
+    if (!nullToAbsent || rootCauseSummary != null) {
+      map['root_cause_summary'] = Variable<String>(rootCauseSummary);
+    }
     if (!nullToAbsent || equipmentUnitJson != null) {
       map['equipment_unit_json'] = Variable<String>(equipmentUnitJson);
     }
@@ -10534,6 +10684,21 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
           ? const Value.absent()
           : Value(equipmentUnitId),
       boilerStopped: Value(boilerStopped),
+      powerLossPercent: powerLossPercent == null && nullToAbsent
+          ? const Value.absent()
+          : Value(powerLossPercent),
+      powerLossMw: powerLossMw == null && nullToAbsent
+          ? const Value.absent()
+          : Value(powerLossMw),
+      powerLossGcalH: powerLossGcalH == null && nullToAbsent
+          ? const Value.absent()
+          : Value(powerLossGcalH),
+      boilerOperatingMode: boilerOperatingMode == null && nullToAbsent
+          ? const Value.absent()
+          : Value(boilerOperatingMode),
+      rootCauseSummary: rootCauseSummary == null && nullToAbsent
+          ? const Value.absent()
+          : Value(rootCauseSummary),
       equipmentUnitJson: equipmentUnitJson == null && nullToAbsent
           ? const Value.absent()
           : Value(equipmentUnitJson),
@@ -10645,6 +10810,13 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       ),
       equipmentUnitId: serializer.fromJson<int?>(json['equipmentUnitId']),
       boilerStopped: serializer.fromJson<bool>(json['boilerStopped']),
+      powerLossPercent: serializer.fromJson<double?>(json['powerLossPercent']),
+      powerLossMw: serializer.fromJson<double?>(json['powerLossMw']),
+      powerLossGcalH: serializer.fromJson<double?>(json['powerLossGcalH']),
+      boilerOperatingMode: serializer.fromJson<String?>(
+        json['boilerOperatingMode'],
+      ),
+      rootCauseSummary: serializer.fromJson<String?>(json['rootCauseSummary']),
       equipmentUnitJson: serializer.fromJson<String?>(
         json['equipmentUnitJson'],
       ),
@@ -10735,6 +10907,11 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       ),
       'equipmentUnitId': serializer.toJson<int?>(equipmentUnitId),
       'boilerStopped': serializer.toJson<bool>(boilerStopped),
+      'powerLossPercent': serializer.toJson<double?>(powerLossPercent),
+      'powerLossMw': serializer.toJson<double?>(powerLossMw),
+      'powerLossGcalH': serializer.toJson<double?>(powerLossGcalH),
+      'boilerOperatingMode': serializer.toJson<String?>(boilerOperatingMode),
+      'rootCauseSummary': serializer.toJson<String?>(rootCauseSummary),
       'equipmentUnitJson': serializer.toJson<String?>(equipmentUnitJson),
       'equipmentDefectsJson': serializer.toJson<String?>(equipmentDefectsJson),
       'boilerHouseId': serializer.toJson<int?>(boilerHouseId),
@@ -10797,6 +10974,11 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     Value<String?> temporaryRepairResolvedAt = const Value.absent(),
     Value<int?> equipmentUnitId = const Value.absent(),
     bool? boilerStopped,
+    Value<double?> powerLossPercent = const Value.absent(),
+    Value<double?> powerLossMw = const Value.absent(),
+    Value<double?> powerLossGcalH = const Value.absent(),
+    Value<String?> boilerOperatingMode = const Value.absent(),
+    Value<String?> rootCauseSummary = const Value.absent(),
     Value<String?> equipmentUnitJson = const Value.absent(),
     Value<String?> equipmentDefectsJson = const Value.absent(),
     Value<int?> boilerHouseId = const Value.absent(),
@@ -10926,6 +11108,19 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
         ? equipmentUnitId.value
         : this.equipmentUnitId,
     boilerStopped: boilerStopped ?? this.boilerStopped,
+    powerLossPercent: powerLossPercent.present
+        ? powerLossPercent.value
+        : this.powerLossPercent,
+    powerLossMw: powerLossMw.present ? powerLossMw.value : this.powerLossMw,
+    powerLossGcalH: powerLossGcalH.present
+        ? powerLossGcalH.value
+        : this.powerLossGcalH,
+    boilerOperatingMode: boilerOperatingMode.present
+        ? boilerOperatingMode.value
+        : this.boilerOperatingMode,
+    rootCauseSummary: rootCauseSummary.present
+        ? rootCauseSummary.value
+        : this.rootCauseSummary,
     equipmentUnitJson: equipmentUnitJson.present
         ? equipmentUnitJson.value
         : this.equipmentUnitJson,
@@ -11087,6 +11282,21 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       boilerStopped: data.boilerStopped.present
           ? data.boilerStopped.value
           : this.boilerStopped,
+      powerLossPercent: data.powerLossPercent.present
+          ? data.powerLossPercent.value
+          : this.powerLossPercent,
+      powerLossMw: data.powerLossMw.present
+          ? data.powerLossMw.value
+          : this.powerLossMw,
+      powerLossGcalH: data.powerLossGcalH.present
+          ? data.powerLossGcalH.value
+          : this.powerLossGcalH,
+      boilerOperatingMode: data.boilerOperatingMode.present
+          ? data.boilerOperatingMode.value
+          : this.boilerOperatingMode,
+      rootCauseSummary: data.rootCauseSummary.present
+          ? data.rootCauseSummary.value
+          : this.rootCauseSummary,
       equipmentUnitJson: data.equipmentUnitJson.present
           ? data.equipmentUnitJson.value
           : this.equipmentUnitJson,
@@ -11157,6 +11367,11 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
           ..write('temporaryRepairResolvedAt: $temporaryRepairResolvedAt, ')
           ..write('equipmentUnitId: $equipmentUnitId, ')
           ..write('boilerStopped: $boilerStopped, ')
+          ..write('powerLossPercent: $powerLossPercent, ')
+          ..write('powerLossMw: $powerLossMw, ')
+          ..write('powerLossGcalH: $powerLossGcalH, ')
+          ..write('boilerOperatingMode: $boilerOperatingMode, ')
+          ..write('rootCauseSummary: $rootCauseSummary, ')
           ..write('equipmentUnitJson: $equipmentUnitJson, ')
           ..write('equipmentDefectsJson: $equipmentDefectsJson, ')
           ..write('boilerHouseId: $boilerHouseId')
@@ -11221,6 +11436,11 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     temporaryRepairResolvedAt,
     equipmentUnitId,
     boilerStopped,
+    powerLossPercent,
+    powerLossMw,
+    powerLossGcalH,
+    boilerOperatingMode,
+    rootCauseSummary,
     equipmentUnitJson,
     equipmentDefectsJson,
     boilerHouseId,
@@ -11284,6 +11504,11 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
           other.temporaryRepairResolvedAt == this.temporaryRepairResolvedAt &&
           other.equipmentUnitId == this.equipmentUnitId &&
           other.boilerStopped == this.boilerStopped &&
+          other.powerLossPercent == this.powerLossPercent &&
+          other.powerLossMw == this.powerLossMw &&
+          other.powerLossGcalH == this.powerLossGcalH &&
+          other.boilerOperatingMode == this.boilerOperatingMode &&
+          other.rootCauseSummary == this.rootCauseSummary &&
           other.equipmentUnitJson == this.equipmentUnitJson &&
           other.equipmentDefectsJson == this.equipmentDefectsJson &&
           other.boilerHouseId == this.boilerHouseId);
@@ -11345,6 +11570,11 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
   final Value<String?> temporaryRepairResolvedAt;
   final Value<int?> equipmentUnitId;
   final Value<bool> boilerStopped;
+  final Value<double?> powerLossPercent;
+  final Value<double?> powerLossMw;
+  final Value<double?> powerLossGcalH;
+  final Value<String?> boilerOperatingMode;
+  final Value<String?> rootCauseSummary;
   final Value<String?> equipmentUnitJson;
   final Value<String?> equipmentDefectsJson;
   final Value<int?> boilerHouseId;
@@ -11404,6 +11634,11 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     this.temporaryRepairResolvedAt = const Value.absent(),
     this.equipmentUnitId = const Value.absent(),
     this.boilerStopped = const Value.absent(),
+    this.powerLossPercent = const Value.absent(),
+    this.powerLossMw = const Value.absent(),
+    this.powerLossGcalH = const Value.absent(),
+    this.boilerOperatingMode = const Value.absent(),
+    this.rootCauseSummary = const Value.absent(),
     this.equipmentUnitJson = const Value.absent(),
     this.equipmentDefectsJson = const Value.absent(),
     this.boilerHouseId = const Value.absent(),
@@ -11464,6 +11699,11 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     this.temporaryRepairResolvedAt = const Value.absent(),
     this.equipmentUnitId = const Value.absent(),
     this.boilerStopped = const Value.absent(),
+    this.powerLossPercent = const Value.absent(),
+    this.powerLossMw = const Value.absent(),
+    this.powerLossGcalH = const Value.absent(),
+    this.boilerOperatingMode = const Value.absent(),
+    this.rootCauseSummary = const Value.absent(),
     this.equipmentUnitJson = const Value.absent(),
     this.equipmentDefectsJson = const Value.absent(),
     this.boilerHouseId = const Value.absent(),
@@ -11524,6 +11764,11 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     Expression<String>? temporaryRepairResolvedAt,
     Expression<int>? equipmentUnitId,
     Expression<bool>? boilerStopped,
+    Expression<double>? powerLossPercent,
+    Expression<double>? powerLossMw,
+    Expression<double>? powerLossGcalH,
+    Expression<String>? boilerOperatingMode,
+    Expression<String>? rootCauseSummary,
     Expression<String>? equipmentUnitJson,
     Expression<String>? equipmentDefectsJson,
     Expression<int>? boilerHouseId,
@@ -11600,6 +11845,12 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
         'temporary_repair_resolved_at': temporaryRepairResolvedAt,
       if (equipmentUnitId != null) 'equipment_unit_id': equipmentUnitId,
       if (boilerStopped != null) 'boiler_stopped': boilerStopped,
+      if (powerLossPercent != null) 'power_loss_percent': powerLossPercent,
+      if (powerLossMw != null) 'power_loss_mw': powerLossMw,
+      if (powerLossGcalH != null) 'power_loss_gcal_h': powerLossGcalH,
+      if (boilerOperatingMode != null)
+        'boiler_operating_mode': boilerOperatingMode,
+      if (rootCauseSummary != null) 'root_cause_summary': rootCauseSummary,
       if (equipmentUnitJson != null) 'equipment_unit_json': equipmentUnitJson,
       if (equipmentDefectsJson != null)
         'equipment_defects_json': equipmentDefectsJson,
@@ -11663,6 +11914,11 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     Value<String?>? temporaryRepairResolvedAt,
     Value<int?>? equipmentUnitId,
     Value<bool>? boilerStopped,
+    Value<double?>? powerLossPercent,
+    Value<double?>? powerLossMw,
+    Value<double?>? powerLossGcalH,
+    Value<String?>? boilerOperatingMode,
+    Value<String?>? rootCauseSummary,
     Value<String?>? equipmentUnitJson,
     Value<String?>? equipmentDefectsJson,
     Value<int?>? boilerHouseId,
@@ -11734,6 +11990,11 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
           temporaryRepairResolvedAt ?? this.temporaryRepairResolvedAt,
       equipmentUnitId: equipmentUnitId ?? this.equipmentUnitId,
       boilerStopped: boilerStopped ?? this.boilerStopped,
+      powerLossPercent: powerLossPercent ?? this.powerLossPercent,
+      powerLossMw: powerLossMw ?? this.powerLossMw,
+      powerLossGcalH: powerLossGcalH ?? this.powerLossGcalH,
+      boilerOperatingMode: boilerOperatingMode ?? this.boilerOperatingMode,
+      rootCauseSummary: rootCauseSummary ?? this.rootCauseSummary,
       equipmentUnitJson: equipmentUnitJson ?? this.equipmentUnitJson,
       equipmentDefectsJson: equipmentDefectsJson ?? this.equipmentDefectsJson,
       boilerHouseId: boilerHouseId ?? this.boilerHouseId,
@@ -11936,6 +12197,23 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     if (boilerStopped.present) {
       map['boiler_stopped'] = Variable<bool>(boilerStopped.value);
     }
+    if (powerLossPercent.present) {
+      map['power_loss_percent'] = Variable<double>(powerLossPercent.value);
+    }
+    if (powerLossMw.present) {
+      map['power_loss_mw'] = Variable<double>(powerLossMw.value);
+    }
+    if (powerLossGcalH.present) {
+      map['power_loss_gcal_h'] = Variable<double>(powerLossGcalH.value);
+    }
+    if (boilerOperatingMode.present) {
+      map['boiler_operating_mode'] = Variable<String>(
+        boilerOperatingMode.value,
+      );
+    }
+    if (rootCauseSummary.present) {
+      map['root_cause_summary'] = Variable<String>(rootCauseSummary.value);
+    }
     if (equipmentUnitJson.present) {
       map['equipment_unit_json'] = Variable<String>(equipmentUnitJson.value);
     }
@@ -12008,6 +12286,11 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
           ..write('temporaryRepairResolvedAt: $temporaryRepairResolvedAt, ')
           ..write('equipmentUnitId: $equipmentUnitId, ')
           ..write('boilerStopped: $boilerStopped, ')
+          ..write('powerLossPercent: $powerLossPercent, ')
+          ..write('powerLossMw: $powerLossMw, ')
+          ..write('powerLossGcalH: $powerLossGcalH, ')
+          ..write('boilerOperatingMode: $boilerOperatingMode, ')
+          ..write('rootCauseSummary: $rootCauseSummary, ')
           ..write('equipmentUnitJson: $equipmentUnitJson, ')
           ..write('equipmentDefectsJson: $equipmentDefectsJson, ')
           ..write('boilerHouseId: $boilerHouseId')
@@ -38478,6 +38761,11 @@ typedef $$IncidentsTableCreateCompanionBuilder =
       Value<String?> temporaryRepairResolvedAt,
       Value<int?> equipmentUnitId,
       Value<bool> boilerStopped,
+      Value<double?> powerLossPercent,
+      Value<double?> powerLossMw,
+      Value<double?> powerLossGcalH,
+      Value<String?> boilerOperatingMode,
+      Value<String?> rootCauseSummary,
       Value<String?> equipmentUnitJson,
       Value<String?> equipmentDefectsJson,
       Value<int?> boilerHouseId,
@@ -38539,6 +38827,11 @@ typedef $$IncidentsTableUpdateCompanionBuilder =
       Value<String?> temporaryRepairResolvedAt,
       Value<int?> equipmentUnitId,
       Value<bool> boilerStopped,
+      Value<double?> powerLossPercent,
+      Value<double?> powerLossMw,
+      Value<double?> powerLossGcalH,
+      Value<String?> boilerOperatingMode,
+      Value<String?> rootCauseSummary,
       Value<String?> equipmentUnitJson,
       Value<String?> equipmentDefectsJson,
       Value<int?> boilerHouseId,
@@ -38923,6 +39216,31 @@ class $$IncidentsTableFilterComposer
 
   ColumnFilters<bool> get boilerStopped => $composableBuilder(
     column: $table.boilerStopped,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get powerLossPercent => $composableBuilder(
+    column: $table.powerLossPercent,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get powerLossMw => $composableBuilder(
+    column: $table.powerLossMw,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get powerLossGcalH => $composableBuilder(
+    column: $table.powerLossGcalH,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get boilerOperatingMode => $composableBuilder(
+    column: $table.boilerOperatingMode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get rootCauseSummary => $composableBuilder(
+    column: $table.rootCauseSummary,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -39319,6 +39637,31 @@ class $$IncidentsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<double> get powerLossPercent => $composableBuilder(
+    column: $table.powerLossPercent,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get powerLossMw => $composableBuilder(
+    column: $table.powerLossMw,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get powerLossGcalH => $composableBuilder(
+    column: $table.powerLossGcalH,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get boilerOperatingMode => $composableBuilder(
+    column: $table.boilerOperatingMode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get rootCauseSummary => $composableBuilder(
+    column: $table.rootCauseSummary,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get equipmentUnitJson => $composableBuilder(
     column: $table.equipmentUnitJson,
     builder: (column) => ColumnOrderings(column),
@@ -39621,6 +39964,31 @@ class $$IncidentsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<double> get powerLossPercent => $composableBuilder(
+    column: $table.powerLossPercent,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get powerLossMw => $composableBuilder(
+    column: $table.powerLossMw,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get powerLossGcalH => $composableBuilder(
+    column: $table.powerLossGcalH,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get boilerOperatingMode => $composableBuilder(
+    column: $table.boilerOperatingMode,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get rootCauseSummary => $composableBuilder(
+    column: $table.rootCauseSummary,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get equipmentUnitJson => $composableBuilder(
     column: $table.equipmentUnitJson,
     builder: (column) => column,
@@ -39818,6 +40186,11 @@ class $$IncidentsTableTableManager
                 Value<String?> temporaryRepairResolvedAt = const Value.absent(),
                 Value<int?> equipmentUnitId = const Value.absent(),
                 Value<bool> boilerStopped = const Value.absent(),
+                Value<double?> powerLossPercent = const Value.absent(),
+                Value<double?> powerLossMw = const Value.absent(),
+                Value<double?> powerLossGcalH = const Value.absent(),
+                Value<String?> boilerOperatingMode = const Value.absent(),
+                Value<String?> rootCauseSummary = const Value.absent(),
                 Value<String?> equipmentUnitJson = const Value.absent(),
                 Value<String?> equipmentDefectsJson = const Value.absent(),
                 Value<int?> boilerHouseId = const Value.absent(),
@@ -39877,6 +40250,11 @@ class $$IncidentsTableTableManager
                 temporaryRepairResolvedAt: temporaryRepairResolvedAt,
                 equipmentUnitId: equipmentUnitId,
                 boilerStopped: boilerStopped,
+                powerLossPercent: powerLossPercent,
+                powerLossMw: powerLossMw,
+                powerLossGcalH: powerLossGcalH,
+                boilerOperatingMode: boilerOperatingMode,
+                rootCauseSummary: rootCauseSummary,
                 equipmentUnitJson: equipmentUnitJson,
                 equipmentDefectsJson: equipmentDefectsJson,
                 boilerHouseId: boilerHouseId,
@@ -39938,6 +40316,11 @@ class $$IncidentsTableTableManager
                 Value<String?> temporaryRepairResolvedAt = const Value.absent(),
                 Value<int?> equipmentUnitId = const Value.absent(),
                 Value<bool> boilerStopped = const Value.absent(),
+                Value<double?> powerLossPercent = const Value.absent(),
+                Value<double?> powerLossMw = const Value.absent(),
+                Value<double?> powerLossGcalH = const Value.absent(),
+                Value<String?> boilerOperatingMode = const Value.absent(),
+                Value<String?> rootCauseSummary = const Value.absent(),
                 Value<String?> equipmentUnitJson = const Value.absent(),
                 Value<String?> equipmentDefectsJson = const Value.absent(),
                 Value<int?> boilerHouseId = const Value.absent(),
@@ -39997,6 +40380,11 @@ class $$IncidentsTableTableManager
                 temporaryRepairResolvedAt: temporaryRepairResolvedAt,
                 equipmentUnitId: equipmentUnitId,
                 boilerStopped: boilerStopped,
+                powerLossPercent: powerLossPercent,
+                powerLossMw: powerLossMw,
+                powerLossGcalH: powerLossGcalH,
+                boilerOperatingMode: boilerOperatingMode,
+                rootCauseSummary: rootCauseSummary,
                 equipmentUnitJson: equipmentUnitJson,
                 equipmentDefectsJson: equipmentDefectsJson,
                 boilerHouseId: boilerHouseId,

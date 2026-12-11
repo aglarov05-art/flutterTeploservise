@@ -818,7 +818,13 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                         ),
                       ],
                       if (incident.equipmentUnit != null ||
-                          incident.equipmentDefects.isNotEmpty) ...[
+                          incident.equipmentDefects.isNotEmpty ||
+                          (incident.powerLossPercent != null &&
+                              incident.powerLossPercent! > 0) ||
+                          (incident.powerLossMw != null &&
+                              incident.powerLossMw! > 0) ||
+                          (incident.boilerOperatingMode ?? '').isNotEmpty ||
+                          (incident.rootCauseSummary ?? '').isNotEmpty) ...[
                         const SizedBox(height: 14),
                         IncidentEquipmentDefectsCard(
                           incident: incident,
