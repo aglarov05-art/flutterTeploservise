@@ -761,7 +761,15 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                       ],
                       if (incident.boilerHouse != null) ...[
                         const SizedBox(height: 14),
-                        BoilerHouseInfoCard(boilerHouse: incident.boilerHouse!),
+                        BoilerHouseInfoCard(
+                          boilerHouse: incident.boilerHouse!,
+                          inactiveBoilerNumbers: incident.inactiveBoilerNumbers,
+                          highlightedUnitId: incident.equipmentUnitId,
+                          canReadEquipment: ref
+                              .watch(permissionStateProvider)
+                              .hasPermission(PermissionKey.equipmentRead),
+                          onEquipmentChanged: _refresh,
+                        ),
                       ] else if (incident.boilerHouseId == null) ...[
                         const SizedBox(height: 14),
                         IosGlassCard(

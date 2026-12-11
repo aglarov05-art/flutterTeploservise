@@ -16,6 +16,7 @@ import 'package:uuid/uuid.dart';
 import '../../models/equipment_models.dart';
 import '../../services/equipment_service.dart';
 import '../../utils/app_theme.dart';
+import 'equipment_unit_detail_sheet.dart';
 
 class IncidentEquipmentDefectPicker extends ConsumerStatefulWidget {
   final int boilerHouseId;
@@ -304,6 +305,15 @@ class _IncidentEquipmentDefectPickerState
           },
         ),
 
+        // 1b. Превью свойств выбранного котла прямо в форме инцидента
+        if (selectedUnit != null) ...[
+          const SizedBox(height: 8),
+          _SelectedBoilerSpecsPreview(
+            unit: selectedUnit,
+            boilerHouseId: widget.boilerHouseId,
+          ),
+        ],
+
         // 2. Тумблер «Котёл остановлен»
         if (widget.selectedUnitId != null ||
             (widget.selectedUnitLocalUuid?.isNotEmpty ?? false)) ...[
@@ -380,6 +390,121 @@ class _IncidentEquipmentDefectPickerState
           ),
         ],
       ],
+    );
+  }
+}
+
+class _SelectedBoilerSpecsPreview extends StatelessWidget {
+  final BoilerEquipmentUnitModel unit;
+  final int boilerHouseId;
+
+  const _SelectedBoilerSpecsPreview({
+    required this.unit,
+    required this.boilerHouseId,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final statusColor = EquipmentCatalogs.unitStatusColor(unit.status);
+    final chips = <String>[
+      if ((unit.manufacturer ?? '').trim().isNotEmpty) unit.manufacturer!.trim(),
+      if ((unit.model ?? '').trim().isNotEmpty) unit.model!.trim(),
+      if (unit.effectivePowerMw > 0 || unit.effectivePowerGcalH > 0)
+        '${unit.effectivePowerMw.toStringAsFixed(2)} МВт (${unit.effectivePowerGcalH.toStringAsFixed(2)} Гкал/ч)',
+      if ((unit.fuelType ?? '').trim().isNotEmpty)
+        EquipmentCatalogs.fuelTypeLabels[unit.fuelType] ?? unit.fuelType!,
+      if (unit.efficiencyPercent != null && unit.efficiencyPercent! > 0)
+        'КПД ${unit.efficiencyPercent!.toStringAsFixed(1)}%',
+      if (unit.workingPressureMpa != null && unit.workingPressureMpa! > 0)
+        '${unit.workingPressureMpa!.toStringAsFixed(2)} МПа',
+      if (unit.sectionsCount != null && unit.sectionsCount! > 0)
+        '${unit.sectionsCount} секц.',
+      if (unit.componentsCount > 0) 'Узлов: ${unit.componentsCount}',
+    ];
+
+    return Container(
+      key: const ValueKey('incident_form_boiler_specs_card'),
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: AppTheme.glassBorder(context)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                EquipmentCatalogs.unitTypeIcon(unit.unitType),
+                size: 15,
+                color: statusColor,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Свойства: ${unit.name}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                ),
+              ),
+              if (unit.id != null && unit.id! > 0)
+                TextButton.icon(
+                  key: const ValueKey('incident_form_open_boiler_props_btn'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    minimumSize: const Size(0, 28),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () {
+                    showEquipmentUnitDetailSheet(
+                      context,
+                      unitId: unit.id!,
+                      boilerHouseId: boilerHouseId,
+                    );
+                  },
+                  icon: const Icon(Icons.open_in_new_rounded, size: 14),
+                  label: const Text(
+                    'Паспорт',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                ),
+            ],
+          ),
+          if (chips.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: chips
+                  .map(
+                    (c) => Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                      decoration: BoxDecoration(
+                        color: cs.surface.withValues(alpha: 0.85),
+                        borderRadius: BorderRadius.circular(7),
+                        border: Border.all(
+                          color: AppTheme.glassBorder(context),
+                          width: 0.7,
+                        ),
+                      ),
+                      child: Text(
+                        c,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  )
+                  .toList(),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

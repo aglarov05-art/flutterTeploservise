@@ -210,6 +210,34 @@ class _IncidentEquipmentDefectsCardState
     final unitStatusColor = unit != null
         ? EquipmentCatalogs.unitStatusColor(unit.status)
         : const Color(0xFFD97706);
+    final summary = (unit != null && inc.boilerHouseId != null)
+        ? ref.watch(boilerHouseEquipmentSummaryProvider(inc.boilerHouseId!)).asData?.value
+        : null;
+    final fullUnit = unit != null
+        ? summary?.units.where((u) => u.id == unit.id).firstOrNull
+        : null;
+    final specChips = <String>[
+      if (fullUnit != null && (fullUnit.manufacturer ?? '').trim().isNotEmpty)
+        fullUnit.manufacturer!.trim(),
+      if ((fullUnit?.model ?? unit?.model ?? '').trim().isNotEmpty)
+        (fullUnit?.model ?? unit!.model!).trim(),
+      if ((fullUnit?.effectivePowerMw ?? unit?.actualThermalPowerMw ?? 0) > 0 ||
+          (fullUnit?.effectivePowerGcalH ?? unit?.actualThermalPowerGcalH ?? 0) > 0)
+        '${(fullUnit?.effectivePowerMw ?? unit?.actualThermalPowerMw ?? 0).toStringAsFixed(2)} МВт '
+            '(${(fullUnit?.effectivePowerGcalH ?? unit?.actualThermalPowerGcalH ?? 0).toStringAsFixed(2)} Гкал/ч)',
+      if (fullUnit != null && (fullUnit.fuelType ?? '').trim().isNotEmpty)
+        EquipmentCatalogs.fuelTypeLabels[fullUnit.fuelType] ?? fullUnit.fuelType!,
+      if (fullUnit?.efficiencyPercent != null && fullUnit!.efficiencyPercent! > 0)
+        'КПД ${fullUnit.efficiencyPercent!.toStringAsFixed(1)}%',
+      if (fullUnit?.workingPressureMpa != null && fullUnit!.workingPressureMpa! > 0)
+        '${fullUnit.workingPressureMpa!.toStringAsFixed(2)} МПа',
+      if (fullUnit?.sectionsCount != null && fullUnit!.sectionsCount! > 0)
+        '${fullUnit.sectionsCount} секц.',
+      if (fullUnit != null && fullUnit.componentsCount > 0)
+        'Узлов: ${fullUnit.componentsCount}',
+      if ((fullUnit?.primarySchematicUrl ?? unit?.primarySchematicUrl ?? '').isNotEmpty)
+        'Есть схема',
+    ];
 
     return BaseCard(
       key: const ValueKey('incident_equipment_defects_card'),
@@ -283,11 +311,47 @@ class _IncidentEquipmentDefectsCardState
             ),
           ],
 
+          if (unit != null && specChips.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              key: const ValueKey('incident_defect_card_boiler_specs'),
+              spacing: 6,
+              runSpacing: 5,
+              children: specChips
+                  .map(
+                    (label) => Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: AppTheme.glassBorder(context),
+                          width: 0.7,
+                        ),
+                      ),
+                      child: Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                    ),
+                  )
+                  .toList(),
+            ),
+          ],
+
           if (unit != null && inc.boilerHouseId != null) ...[
             const SizedBox(height: 6),
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
+                key: const ValueKey('incident_defect_open_boiler_props_btn'),
                 onPressed: () {
                   showEquipmentUnitDetailSheet(
                     context,
@@ -297,7 +361,7 @@ class _IncidentEquipmentDefectsCardState
                   );
                 },
                 icon: const Icon(Icons.open_in_new_rounded, size: 15),
-                label: const Text('Открыть паспорт и схему котла'),
+                label: const Text('Свойства, паспорт и схема котла'),
               ),
             ),
           ],

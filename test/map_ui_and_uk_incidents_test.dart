@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
+import 'package:teploservice_flutter/models/equipment_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
@@ -15,9 +16,12 @@ import 'package:teploservice_flutter/providers/map_providers.dart';
 import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
+import 'package:teploservice_flutter/services/equipment_service.dart';
 import 'package:teploservice_flutter/services/incident_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
+import 'package:teploservice_flutter/widgets/equipment/incident_equipment_defects_card.dart';
+import 'package:teploservice_flutter/widgets/incident_detail/boiler_house_info_card.dart';
 
 void main() {
   group('Optional boilerHouseId on UK / house-only incidents', () {
@@ -249,6 +253,107 @@ void main() {
         expect(rect.top, greaterThan(96.0));
       }
       await tester.binding.setSurfaceSize(null);
+    });
+  });
+
+  group('Boiler properties inside Incident screens', () {
+    testWidgets('BoilerHouseInfoCard and IncidentEquipmentDefectsCard show boiler specs inline', (tester) async {
+      const unit = BoilerEquipmentUnitModel(
+        id: 101,
+        localUuid: 'u-101',
+        boilerHouseId: 42,
+        unitType: 'boiler',
+        boilerNumber: 1,
+        name: 'Котёл №1',
+        manufacturer: 'Buderus',
+        model: 'Logano SK755',
+        status: 'faulty',
+        fuelType: 'natural_gas',
+        actualThermalPowerMw: 1.8,
+        actualThermalPowerGcalH: 1.55,
+        efficiencyPercent: 92.5,
+        workingPressureMpa: 0.6,
+        sectionsCount: 12,
+        componentsCount: 4,
+      );
+      final summary = BoilerHouseEquipmentSummaryModel(
+        boilerHouseId: 42,
+        boilersTotal: 1,
+        boilersByStatus: const {'faulty': 1},
+        installedThermalPowerMw: 1.8,
+        installedThermalPowerGcalH: 1.55,
+        availableThermalPowerMw: 0.0,
+        availableThermalPowerGcalH: 0.0,
+        units: const [unit],
+      );
+
+      final bhSummary = BoilerHouseSummary(
+        id: 42,
+        address: 'ул. Тепловая, 1',
+        siteNumber: '2',
+        latitude: 42.98,
+        longitude: 47.50,
+        hasActiveIncidents: 1,
+        activeIncidentsCount: 1,
+        totalBoilersCount: 1,
+      );
+      final incident = IncidentResponse(
+        id: 500,
+        boilerHouseId: 42,
+        title: 'Отказ горелки',
+        boilerHouse: bhSummary,
+        inactiveBoilerNumbers: const [1],
+        equipmentUnitId: 101,
+        boilerStopped: true,
+        equipmentUnit: const EquipmentUnitBrief(
+          id: 101,
+          localUuid: 'u-101',
+          unitType: 'boiler',
+          boilerNumber: 1,
+          name: 'Котёл №1',
+          model: 'Logano SK755',
+          status: 'faulty',
+          actualThermalPowerMw: 1.8,
+          actualThermalPowerGcalH: 1.55,
+        ),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            boilerHouseEquipmentSummaryProvider(42).overrideWith((ref) async => summary),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: Column(
+                  children: [
+                    BoilerHouseInfoCard(
+                      boilerHouse: bhSummary,
+                      inactiveBoilerNumbers: const [1],
+                      highlightedUnitId: 101,
+                    ),
+                    IncidentEquipmentDefectsCard(
+                      incident: incident,
+                      canAct: false,
+                      onUpdated: () async {},
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('incident_boiler_properties_section')), findsOneWidget);
+      expect(find.byKey(const ValueKey('incident_boiler_unit_tile_101')), findsOneWidget);
+      expect(find.textContaining('Buderus'), findsWidgets);
+      expect(find.textContaining('1.80 МВт (1.55 Гкал/ч)'), findsWidgets);
+      expect(find.textContaining('КПД 92.5%'), findsWidgets);
+      expect(find.byKey(const ValueKey('incident_defect_card_boiler_specs')), findsOneWidget);
+      expect(find.byKey(const ValueKey('incident_defect_open_boiler_props_btn')), findsOneWidget);
     });
   });
 }
