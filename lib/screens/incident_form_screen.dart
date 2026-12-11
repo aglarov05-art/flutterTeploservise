@@ -33,6 +33,7 @@ class IncidentFormScreen extends ConsumerStatefulWidget {
   final String? presetPipeSegmentLocalUuid;
   final int? presetNetworkNodeId;
   final String? presetNetworkNodeLocalUuid;
+  final PipeContour? presetContour;
   final double? presetDefectLatitude;
   final double? presetDefectLongitude;
   final bool autoPickDownstream;
@@ -46,6 +47,7 @@ class IncidentFormScreen extends ConsumerStatefulWidget {
     this.presetPipeSegmentLocalUuid,
     this.presetNetworkNodeId,
     this.presetNetworkNodeLocalUuid,
+    this.presetContour,
     this.presetDefectLatitude,
     this.presetDefectLongitude,
     this.autoPickDownstream = false,
@@ -105,6 +107,18 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
             controller.updateBoilerHouse(null);
           }
         }
+        // Если инцидент создаётся с конкретного контура трубы (ГВС / Отопление / 4-трубная),
+        // выставляем ровно те ресурсы, которые несёт этот контур.
+        if (widget.presetContour == PipeContour.dhw) {
+          controller.updateStopHeating(false);
+          controller.updateStopHotWater(true);
+        } else if (widget.presetContour == PipeContour.heating) {
+          controller.updateStopHeating(true);
+          controller.updateStopHotWater(false);
+        } else if (widget.presetContour == PipeContour.combined) {
+          controller.updateStopHeating(true);
+          controller.updateStopHotWater(true);
+        }
         if (hasNetworkPreset) {
           controller.applyNetworkPreset(
             boilerHouseId: widget.presetBoilerHouseId,
@@ -123,6 +137,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
               localLocations: mapData.locations,
               pipeSegmentLocalUuid: widget.presetPipeSegmentLocalUuid,
               networkNodeLocalUuid: widget.presetNetworkNodeLocalUuid,
+              contour: widget.presetContour,
             );
           }
         }

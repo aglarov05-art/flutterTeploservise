@@ -15,6 +15,8 @@ import '../repositories/sync_repository.dart';
 import '../utils/offline_write.dart';
 import 'base_api_service.dart';
 import 'device_id_service.dart';
+import 'realtime_event_bus.dart';
+import 'tenant_service.dart';
 
 final equipmentServiceProvider = Provider<EquipmentService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -23,9 +25,27 @@ final equipmentServiceProvider = Provider<EquipmentService>((ref) {
   return EquipmentService(dio, syncRepo, deviceIdService);
 });
 
-/// Реактивная сводка оборудования котельной (онлайн с авто-кэшем в Drift и офлайн-фолбэком).
+/// Реактивная сводка оборудования котельной (онлайн с авто-кэшем в Drift,
+/// офлайн-фолбэком и авто-инвалидацией по WebSocket / смене организации).
 final boilerHouseEquipmentSummaryProvider = FutureProvider.autoDispose
     .family<BoilerHouseEquipmentSummaryModel, int>((ref, boilerHouseId) async {
+  ref.watch(currentOrganizationProvider);
+  final bus = ref.read(realtimeEventBusProvider);
+  final sub = bus
+      .onEntitiesCoalesced(
+        const {
+          'boiler_equipment_unit',
+          'equipment_component',
+          'equipment_document',
+          'equipment_change_log',
+          'incident',
+          'saved_location',
+          'boiler_house',
+        },
+        window: const Duration(milliseconds: 250),
+      )
+      .listen((_) => ref.invalidateSelf());
+  ref.onDispose(sub.cancel);
   final service = ref.watch(equipmentServiceProvider);
   return service.getBoilerHouseSummary(boilerHouseId);
 });
@@ -198,35 +218,51 @@ class EquipmentService {
     String? idempotencyKey,
   }) async {
     final devId = await _getDeviceId();
-    final resp = await _dio.put(
-      '/equipment/units/$unitId',
-      data: {
-        ...patch,
-        if (devId != null && devId.isNotEmpty) 'device_id': devId,
-      },
-      options: _writeOptions(
-        idempotencyKey: idempotencyKey,
-        ifUnmodifiedSince: ifUnmodifiedSince,
-        deviceId: devId,
-      ),
-    );
-    final updated = BoilerEquipmentUnitModel.fromJson(
-      Map<String, dynamic>.from(resp.data as Map),
-    );
-    await _syncRepository.upsertSingleEquipmentUnit(updated);
-    return updated;
+    try {
+      final resp = await _dio.put(
+        '/equipment/units/$unitId',
+        data: {
+          ...patch,
+          if (devId != null && devId.isNotEmpty) 'device_id': devId,
+        },
+        options: _writeOptions(
+          idempotencyKey: idempotencyKey,
+          ifUnmodifiedSince: ifUnmodifiedSince,
+          deviceId: devId,
+        ),
+      );
+      final updated = BoilerEquipmentUnitModel.fromJson(
+        Map<String, dynamic>.from(resp.data as Map),
+      );
+      await _syncRepository.upsertSingleEquipmentUnit(updated);
+      return updated;
+    } on DioException catch (e) {
+      if (_isConnectivityIssue(e)) {
+        final offline = await _syncRepository.updateEquipmentUnitOffline(unitId, patch);
+        if (offline != null) return offline;
+      }
+      rethrow;
+    }
   }
 
   Future<void> deleteUnit(int unitId) async {
     final devId = await _getDeviceId();
-    await _dio.delete(
-      '/equipment/units/$unitId',
-      queryParameters: {
-        if (devId != null && devId.isNotEmpty) 'device_id': devId,
-      },
-      options: _writeOptions(deviceId: devId),
-    );
-    await _syncRepository.deleteEquipmentUnitByBackendId(unitId);
+    try {
+      await _dio.delete(
+        '/equipment/units/$unitId',
+        queryParameters: {
+          if (devId != null && devId.isNotEmpty) 'device_id': devId,
+        },
+        options: _writeOptions(deviceId: devId),
+      );
+      await _syncRepository.deleteEquipmentUnitByBackendId(unitId);
+    } on DioException catch (e) {
+      if (_isConnectivityIssue(e)) {
+        await _syncRepository.deleteEquipmentUnitOffline(unitId);
+        return;
+      }
+      rethrow;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -269,35 +305,52 @@ class EquipmentService {
     String? idempotencyKey,
   }) async {
     final devId = await _getDeviceId();
-    final resp = await _dio.put(
-      '/equipment/components/$componentId',
-      data: {
-        ...patch,
-        if (devId != null && devId.isNotEmpty) 'device_id': devId,
-      },
-      options: _writeOptions(
-        idempotencyKey: idempotencyKey,
-        ifUnmodifiedSince: ifUnmodifiedSince,
-        deviceId: devId,
-      ),
-    );
-    final updated = EquipmentComponentModel.fromJson(
-      Map<String, dynamic>.from(resp.data as Map),
-    );
-    await _syncRepository.upsertSingleEquipmentComponent(updated);
-    return updated;
+    try {
+      final resp = await _dio.put(
+        '/equipment/components/$componentId',
+        data: {
+          ...patch,
+          if (devId != null && devId.isNotEmpty) 'device_id': devId,
+        },
+        options: _writeOptions(
+          idempotencyKey: idempotencyKey,
+          ifUnmodifiedSince: ifUnmodifiedSince,
+          deviceId: devId,
+        ),
+      );
+      final updated = EquipmentComponentModel.fromJson(
+        Map<String, dynamic>.from(resp.data as Map),
+      );
+      await _syncRepository.upsertSingleEquipmentComponent(updated);
+      return updated;
+    } on DioException catch (e) {
+      if (_isConnectivityIssue(e)) {
+        final offline =
+            await _syncRepository.updateEquipmentComponentOffline(componentId, patch);
+        if (offline != null) return offline;
+      }
+      rethrow;
+    }
   }
 
   Future<void> deleteComponent(int componentId) async {
     final devId = await _getDeviceId();
-    await _dio.delete(
-      '/equipment/components/$componentId',
-      queryParameters: {
-        if (devId != null && devId.isNotEmpty) 'device_id': devId,
-      },
-      options: _writeOptions(deviceId: devId),
-    );
-    await _syncRepository.deleteEquipmentComponentByBackendId(componentId);
+    try {
+      await _dio.delete(
+        '/equipment/components/$componentId',
+        queryParameters: {
+          if (devId != null && devId.isNotEmpty) 'device_id': devId,
+        },
+        options: _writeOptions(deviceId: devId),
+      );
+      await _syncRepository.deleteEquipmentComponentByBackendId(componentId);
+    } on DioException catch (e) {
+      if (_isConnectivityIssue(e)) {
+        await _syncRepository.deleteEquipmentComponentOffline(componentId);
+        return;
+      }
+      rethrow;
+    }
   }
 
   /// Транзакционная замена / модернизация запчасти («Было → Стало»).

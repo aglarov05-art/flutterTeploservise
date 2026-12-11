@@ -31,6 +31,7 @@ void main() {
         backendId: 1,
         localUuid: 'n-bh',
         nodeType: NetworkNodeType.boilerHouse,
+        boilerHouseId: 1,
         name: 'Котельная №1',
         latitude: 42.980,
         longitude: 47.500,
@@ -167,6 +168,7 @@ void main() {
         NetworkNodeModel(
           localUuid: 'n-bh',
           nodeType: NetworkNodeType.boilerHouse,
+          boilerHouseId: 1,
           latitude: 42.980,
           longitude: 47.500,
         ),

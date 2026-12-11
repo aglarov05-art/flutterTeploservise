@@ -662,33 +662,51 @@ class SyncRepository {
         inactiveBoilerNumbers: update.inactiveBoilerNumbers != null
             ? Value(jsonEncode(update.inactiveBoilerNumbers))
             : const Value.absent(),
-        supplyFullyStopped: Value.absentIfNull(update.supplyFullyStopped),
-        pipeSegmentId: Value.absentIfNull(update.pipeSegmentId),
-        networkNodeId: Value.absentIfNull(update.networkNodeId),
-        defectLatitude: Value.absentIfNull(update.defectLatitude),
-        defectLongitude: Value.absentIfNull(update.defectLongitude),
-        isTemporaryRepair: Value.absentIfNull(update.isTemporaryRepair),
-        temporaryRepairType: Value.absentIfNull(update.temporaryRepairType),
-        temporaryRepairResolvedAt: Value.absentIfNull(update.temporaryRepairResolvedAt),
-        equipmentUnitId: update.clearBoilerHouse
+        supplyFullyStopped: update.clearBoilerHouse
+            ? const Value(false)
+            : Value.absentIfNull(update.supplyFullyStopped),
+        pipeSegmentId: (update.clearBoilerHouse || update.clearPipeSegment)
+            ? const Value(null)
+            : Value.absentIfNull(update.pipeSegmentId),
+        networkNodeId: (update.clearBoilerHouse || update.clearNetworkNode)
+            ? const Value(null)
+            : Value.absentIfNull(update.networkNodeId),
+        defectLatitude: (update.clearBoilerHouse || update.clearPipeSegment)
+            ? const Value(null)
+            : Value.absentIfNull(update.defectLatitude),
+        defectLongitude: (update.clearBoilerHouse || update.clearPipeSegment)
+            ? const Value(null)
+            : Value.absentIfNull(update.defectLongitude),
+        isTemporaryRepair: (update.clearBoilerHouse || update.clearTemporaryRepair)
+            ? const Value(false)
+            : Value.absentIfNull(update.isTemporaryRepair),
+        temporaryRepairType: (update.clearBoilerHouse || update.clearTemporaryRepair)
+            ? const Value(null)
+            : Value.absentIfNull(update.temporaryRepairType),
+        temporaryRepairResolvedAt: (update.clearBoilerHouse || update.clearTemporaryRepair)
+            ? const Value(null)
+            : Value.absentIfNull(update.temporaryRepairResolvedAt),
+        equipmentUnitId: (update.clearBoilerHouse || update.clearEquipmentUnit)
             ? const Value(null)
             : Value.absentIfNull(update.equipmentUnitId),
         boilerStopped: update.clearBoilerHouse
             ? const Value(false)
             : Value.absentIfNull(update.boilerStopped),
-        powerLossPercent: update.clearBoilerHouse
+        powerLossPercent: (update.clearBoilerHouse || update.clearPowerLoss)
             ? const Value(null)
             : Value.absentIfNull(update.powerLossPercent),
-        powerLossMw: update.clearBoilerHouse
+        powerLossMw: (update.clearBoilerHouse || update.clearPowerLoss)
             ? const Value(null)
             : Value.absentIfNull(update.powerLossMw),
-        powerLossGcalH: update.clearBoilerHouse
+        powerLossGcalH: (update.clearBoilerHouse || update.clearPowerLoss)
             ? const Value(null)
             : Value.absentIfNull(update.powerLossGcalH),
-        boilerOperatingMode: update.clearBoilerHouse
+        boilerOperatingMode: (update.clearBoilerHouse || update.clearBoilerOperatingMode)
             ? const Value(null)
             : Value.absentIfNull(update.boilerOperatingMode),
-        rootCauseSummary: Value.absentIfNull(update.rootCauseSummary),
+        rootCauseSummary: update.clearRootCauseSummary
+            ? const Value(null)
+            : Value.absentIfNull(update.rootCauseSummary),
         equipmentUnitImpactsJson: update.clearBoilerHouse
             ? const Value(null)
             : (update.equipmentUnitImpacts != null
@@ -2516,9 +2534,12 @@ class SyncRepository {
       createdSegments.add(
         segment.copyWith(
           backendId: null,
+          clearBackendId: true,
           localUuid: uuidGen.v4(),
           startNodeId: nodeIds[i],
+          clearStartNodeId: nodeIds[i] == null,
           endNodeId: nodeIds[i + 1],
+          clearEndNodeId: nodeIds[i + 1] == null,
           parentSegmentId: segment.backendId,
           parentSegmentLocalUuid: segment.localUuid,
           startNodeLocalUuid: nodeUuids[i],
@@ -2587,7 +2608,8 @@ class SyncRepository {
       deleteSegmentUuids: [segment.localUuid],
     );
 
-    // Сохраняем локальные фото шурфов, перепривязав их к самому длинному дочернему сегменту
+    // Сохраняем локальные фото шурфов, опрессовки и отложенные инциденты,
+    // перепривязав их к дочерним сегментам (по координатам дефекта или к самому длинному куску).
     if (createdSegments.isNotEmpty) {
       final longest = createdSegments.reduce(
         (a, b) => a.calculatedLengthM >= b.calculatedLengthM ? a : b,
@@ -2602,6 +2624,50 @@ class SyncRepository {
           targetBackendId: Value(longest.backendId),
         ),
       );
+      await (_db.update(_db.pipeInspectionsLocal)
+            ..where((t) =>
+                t.pipeSegmentLocalUuid.equals(segment.localUuid) |
+                (segment.backendId != null
+                    ? t.pipeSegmentId.equals(segment.backendId!)
+                    : const Constant(false))))
+          .write(
+        PipeInspectionsLocalCompanion(
+          pipeSegmentLocalUuid: Value(longest.localUuid),
+          pipeSegmentId: Value(longest.backendId),
+        ),
+      );
+      // Перепривязываем отложенные офлайн-инциденты в PendingChanges, ссылавшиеся на разрезанный сегмент
+      final pendingIncs = await (_db.select(_db.pendingChanges)
+            ..where((t) =>
+                t.entityType.equals('incident') & t.syncStatus.equals('pending')))
+          .get();
+      for (final pc in pendingIncs) {
+        final p = decodePayload(pc);
+        final matchesUuid = p['pipe_segment_local_uuid']?.toString() == segment.localUuid;
+        final matchesId = segment.backendId != null && p['pipe_segment_id'] == segment.backendId;
+        if (!matchesUuid && !matchesId) continue;
+        var target = longest;
+        final dLat = (p['defect_latitude'] as num?)?.toDouble();
+        final dLon = (p['defect_longitude'] as num?)?.toDouble();
+        if (dLat != null && dLon != null) {
+          final pt = LatLng(dLat, dLon);
+          var bestDist = double.infinity;
+          for (final child in createdSegments) {
+            if (child.coordinates.length >= 2) {
+              final proj = projectPointOntoPolyline(pt, child.coordinates);
+              if (proj.offsetM < bestDist) {
+                bestDist = proj.offsetM;
+                target = child;
+              }
+            }
+          }
+        }
+        p['pipe_segment_local_uuid'] = target.localUuid;
+        p['pipe_segment_id'] = target.backendId;
+        await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(pc.id))).write(
+          PendingChangesCompanion(payload: Value(encodePayload(p))),
+        );
+      }
     }
 
     return (createdNodes: createdNodes, createdSegments: createdSegments);
@@ -2726,6 +2792,9 @@ class SyncRepository {
                   t.targetType.equals('pipe_segment') &
                   t.targetLocalUuid.equals(entry.key)))
             .write(HeatingNetworkPhotosLocalCompanion(targetBackendId: Value(entry.value)));
+        await (_db.update(_db.pipeInspectionsLocal)
+              ..where((t) => t.pipeSegmentLocalUuid.equals(entry.key)))
+            .write(PipeInspectionsLocalCompanion(pipeSegmentId: Value(entry.value)));
       }
 
       // Проставляем реальные pipe_segment_id / network_node_id в отложенных инцидентах
@@ -2891,6 +2960,78 @@ class SyncRepository {
           _pipeInspectionCompanion(item),
           mode: InsertMode.insertOrReplace,
         );
+  }
+
+  /// Сохраняет опрессовку/шурфовку офлайн в Drift (`syncStatus='pending'`)
+  /// и гарантирует наличие задачи `heating_network_batch` в `PendingChanges`.
+  Future<void> savePipeInspectionOffline(PipeInspectionModel item) async {
+    await _db.transaction(() async {
+      await _db.into(_db.pipeInspectionsLocal).insert(
+            _pipeInspectionCompanion(
+              PipeInspectionModel(
+                backendId: item.backendId,
+                localUuid: item.localUuid,
+                pipeSegmentId: item.pipeSegmentId,
+                pipeSegmentLocalUuid: item.pipeSegmentLocalUuid,
+                inspectionType: item.inspectionType,
+                inspectedAt: item.inspectedAt,
+                testPressureMpa: item.testPressureMpa,
+                result: item.result,
+                residualWallMm: item.residualWallMm,
+                residualWallPercent: item.residualWallPercent,
+                corrosionState: item.corrosionState,
+                insulationState: item.insulationState,
+                notes: item.notes,
+                createdBy: item.createdBy,
+                createdAt: item.createdAt ?? DateTime.now().toUtc().toIso8601String(),
+                updatedAt: DateTime.now().toUtc().toIso8601String(),
+                syncStatus: 'pending',
+                isDeleted: false,
+              ),
+            ),
+            mode: InsertMode.insertOrReplace,
+          );
+      final existingBatch = await (_db.select(_db.pendingChanges)
+            ..where((t) =>
+                t.entityType.equals('heating_network_batch') &
+                t.syncStatus.equals('pending'))
+            ..limit(1))
+          .getSingleOrNull();
+      if (existingBatch == null) {
+        await enqueueChange(
+          entityType: 'heating_network_batch',
+          entityId: null,
+          actionType: 'sync',
+          payload: {'kind': 'heating_network_batch'},
+        );
+      }
+    });
+  }
+
+  Future<List<PipeInspectionModel>> getPendingPipeInspections() async {
+    final rows = await (_db.select(_db.pipeInspectionsLocal)
+          ..where((t) =>
+              t.syncStatus.equals('pending') & t.isDeleted.equals(false))
+          ..orderBy([(t) => OrderingTerm.asc(t.createdAt)]))
+        .get();
+    return rows.map(_mapPipeInspectionDb).toList();
+  }
+
+  Future<void> markPipeInspectionSynced(
+    String localUuid,
+    PipeInspectionModel serverItem,
+  ) async {
+    await (_db.update(_db.pipeInspectionsLocal)
+          ..where((t) => t.localUuid.equals(localUuid)))
+        .write(
+      PipeInspectionsLocalCompanion(
+        backendId: Value(serverItem.backendId),
+        pipeSegmentId: Value(serverItem.pipeSegmentId),
+        residualWallPercent: Value(serverItem.residualWallPercent),
+        syncStatus: const Value('synced'),
+        updatedAt: Value(serverItem.updatedAt ?? DateTime.now().toUtc().toIso8601String()),
+      ),
+    );
   }
 
   Future<void> deletePipeInspectionByBackendId(int backendId) async {
@@ -3350,6 +3491,50 @@ extension SyncRepositoryEquipmentExtension on SyncRepository {
       heatSum += loc.heatLoadHeatingGcalH ?? 0.0;
       dhwSum += loc.heatLoadDhwGcalH ?? 0.0;
     }
+
+    // Учитываем частичные потери мощности по активным незапланированным инцидентам котельной
+    final nowUtc = DateTime.now().toUtc();
+    final incRows = await (_db.select(_db.incidents)
+          ..where((t) => t.boilerHouseId.equals(boilerHouseId)))
+        .get();
+    final activeImpacts = <OfflineIncidentPowerImpact>[];
+    for (final row in incRows) {
+      final st = (row.status ?? 'open').toLowerCase();
+      if (st == 'resolved' || st == 'closed') continue;
+      if (row.startedAt != null && row.startedAt!.toUtc().isAfter(nowUtc)) continue;
+      List<IncidentEquipmentUnitImpact> parsedImpacts = const [];
+      final rawJson = row.equipmentUnitImpactsJson;
+      if (rawJson != null && rawJson.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawJson);
+          if (decoded is List) {
+            parsedImpacts = decoded
+                .whereType<Map>()
+                .map((e) => IncidentEquipmentUnitImpact.fromJson(
+                      Map<String, dynamic>.from(e),
+                    ))
+                .toList();
+          }
+        } catch (_) {}
+      }
+      if (parsedImpacts.isEmpty &&
+          row.powerLossMw == null &&
+          row.powerLossGcalH == null &&
+          row.powerLossPercent == null) {
+        continue;
+      }
+      activeImpacts.add(
+        OfflineIncidentPowerImpact(
+          equipmentUnitId: row.equipmentUnitId,
+          boilerStopped: row.boilerStopped,
+          powerLossPercent: row.powerLossPercent,
+          powerLossMw: row.powerLossMw,
+          powerLossGcalH: row.powerLossGcalH,
+          unitImpacts: parsedImpacts,
+        ),
+      );
+    }
+
     return BoilerHouseEquipmentSummaryModel.computeOffline(
       boilerHouseId: boilerHouseId,
       units: units,
@@ -3357,6 +3542,7 @@ extension SyncRepositoryEquipmentExtension on SyncRepository {
       connectedHousesCount: locs.length,
       housesHeatLoadHeatingGcalH: heatSum,
       housesHeatLoadDhwGcalH: dhwSum,
+      activeIncidentImpacts: activeImpacts,
     );
   }
 
@@ -3517,6 +3703,78 @@ extension SyncRepositoryEquipmentExtension on SyncRepository {
           _equipmentComponentCompanion(comp, syncStatusOverride: 'pending'),
           mode: InsertMode.insertOrReplace,
         );
+    await _ensureEquipmentBatchPending();
+  }
+
+  /// Офлайн-обновление агрегата/котла в Drift + постановка в `equipment_batch`.
+  Future<BoilerEquipmentUnitModel?> updateEquipmentUnitOffline(
+    int unitId,
+    Map<String, dynamic> patch,
+  ) async {
+    final row = await (_db.select(_db.boilerEquipmentUnitsLocal)
+          ..where((t) => t.backendId.equals(unitId) & t.isDeleted.equals(false)))
+        .getSingleOrNull();
+    if (row == null) return null;
+    final current = _mapEquipmentUnitRow(row);
+    final merged = BoilerEquipmentUnitModel.fromJson({
+      ...current.toCreateJson(),
+      'id': current.id,
+      'local_uuid': current.localUuid,
+      'boiler_house_id': current.boilerHouseId,
+      ...patch,
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    });
+    await saveEquipmentUnitOffline(merged);
+    return merged;
+  }
+
+  /// Офлайн-удаление агрегата/котла (soft-delete в Drift + постановка в `equipment_batch`).
+  Future<void> deleteEquipmentUnitOffline(int unitId) async {
+    await (_db.update(_db.boilerEquipmentUnitsLocal)
+          ..where((t) => t.backendId.equals(unitId)))
+        .write(
+      BoilerEquipmentUnitsLocalCompanion(
+        isDeleted: const Value(true),
+        syncStatus: const Value('pending'),
+        updatedAt: Value(DateTime.now().toUtc().toIso8601String()),
+      ),
+    );
+    await _ensureEquipmentBatchPending();
+  }
+
+  /// Офлайн-обновление запчасти/узла в Drift + постановка в `equipment_batch`.
+  Future<EquipmentComponentModel?> updateEquipmentComponentOffline(
+    int componentId,
+    Map<String, dynamic> patch,
+  ) async {
+    final row = await (_db.select(_db.equipmentComponentsLocal)
+          ..where((t) => t.backendId.equals(componentId) & t.isDeleted.equals(false)))
+        .getSingleOrNull();
+    if (row == null) return null;
+    final current = _mapEquipmentComponentRow(row);
+    final merged = EquipmentComponentModel.fromJson({
+      ...current.toCreateJson(),
+      'id': current.id,
+      'local_uuid': current.localUuid,
+      'boiler_house_id': current.boilerHouseId,
+      ...patch,
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    });
+    await saveEquipmentComponentOffline(merged);
+    return merged;
+  }
+
+  /// Офлайн-удаление запчасти/узла (soft-delete в Drift + постановка в `equipment_batch`).
+  Future<void> deleteEquipmentComponentOffline(int componentId) async {
+    await (_db.update(_db.equipmentComponentsLocal)
+          ..where((t) => t.backendId.equals(componentId)))
+        .write(
+      EquipmentComponentsLocalCompanion(
+        isDeleted: const Value(true),
+        syncStatus: const Value('pending'),
+        updatedAt: Value(DateTime.now().toUtc().toIso8601String()),
+      ),
+    );
     await _ensureEquipmentBatchPending();
   }
 

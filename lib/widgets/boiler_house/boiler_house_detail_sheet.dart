@@ -374,7 +374,7 @@ class _BoilerHouseDetailSheetState
                             icon: Icons.local_fire_department_rounded,
                             color: AppTheme.orange(context),
                             label: 'Котлов',
-                            value: '${bh.totalBoilersCount ?? 1}',
+                            value: '${eqSummary?.boilersTotal ?? bh.totalBoilersCount ?? 1}',
                           ),
                         ),
                         const SizedBox(width: 8),

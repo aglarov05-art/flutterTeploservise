@@ -1155,10 +1155,13 @@ class PipeSegmentModel {
 
   PipeSegmentModel copyWith({
     int? backendId,
+    bool clearBackendId = false,
     String? localUuid,
     int? boilerHouseId,
     int? startNodeId,
+    bool clearStartNodeId = false,
     int? endNodeId,
+    bool clearEndNodeId = false,
     int? parentSegmentId,
     String? parentSegmentLocalUuid,
     String? startNodeLocalUuid,
@@ -1210,11 +1213,11 @@ class PipeSegmentModel {
     bool? isDeleted,
   }) {
     return PipeSegmentModel(
-      backendId: backendId ?? this.backendId,
+      backendId: clearBackendId ? null : (backendId ?? this.backendId),
       localUuid: localUuid ?? this.localUuid,
       boilerHouseId: boilerHouseId ?? this.boilerHouseId,
-      startNodeId: startNodeId ?? this.startNodeId,
-      endNodeId: endNodeId ?? this.endNodeId,
+      startNodeId: clearStartNodeId ? null : (startNodeId ?? this.startNodeId),
+      endNodeId: clearEndNodeId ? null : (endNodeId ?? this.endNodeId),
       parentSegmentId: parentSegmentId ?? this.parentSegmentId,
       parentSegmentLocalUuid: parentSegmentLocalUuid ?? this.parentSegmentLocalUuid,
       startNodeLocalUuid: startNodeLocalUuid ?? this.startNodeLocalUuid,

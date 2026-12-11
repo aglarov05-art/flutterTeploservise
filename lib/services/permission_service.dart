@@ -82,13 +82,18 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   }
 
   Future<void> _loadCached() async {
-    final service = ref.read(permissionServiceProvider);
-    final cached = await service.loadCachedPermissions();
-    if (cached == null) return;
-    // Кэш читается асинхронно и может прийти ПОСЛЕ ответа сервера. Тогда
-    // применять его нельзя: вернули бы старые права поверх свежих.
-    if (state.isLoaded) return;
-    state = cached;
+    try {
+      final service = ref.read(permissionServiceProvider);
+      final cached = await service.loadCachedPermissions();
+      if (cached == null) return;
+      // Кэш читается асинхронно и может прийти ПОСЛЕ ответа сервера. Тогда
+      // применять его нельзя: вернули бы старые права поверх свежих.
+      if (state.isLoaded) return;
+      state = cached;
+    } catch (_) {
+      // В изолированных unit-тестах или при недоступном хранилище кэш прав
+      // может быть недоступен — не роняем необработанным Future.
+    }
   }
 
   /// Гарантирует, что права загружены (либо с сервера, либо из кэша),

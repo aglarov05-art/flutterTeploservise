@@ -5,11 +5,13 @@ import '../models/boiler_house_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
 import '../models/incident_models.dart';
+import '../models/permission_key.dart';
 import '../repositories/sync_repository.dart';
 import '../services/boiler_house_service.dart';
 import '../services/heating_network_service.dart';
 import '../services/location_service.dart';
 import '../services/incident_service.dart';
+import '../services/permission_service.dart';
 import '../utils/address_search_helper.dart';
 import '../utils/app_logger.dart';
 import '../utils/ui_update_coalescer.dart';
@@ -354,12 +356,21 @@ class MapData extends _$MapData {
       final locService = ref.read(locationServiceProvider);
       final incService = ref.read(incidentServiceProvider);
 
-      // Граф теплосети подгружаем параллельно и изолированно: отсутствие права
-      // heating_network.read или недоступность сервиса не блокирует основную карту.
-      HeatingNetworkService? netService;
+      // Граф теплосети подгружаем параллельно и изолированно только если есть право
+      // heating_network.read (либо права ещё не загружены), чтобы не слать лишний 403.
+      bool canReadNetwork = true;
       try {
-        netService = ref.read(heatingNetworkServiceProvider);
+        final perms = ref.read(permissionStateProvider);
+        if (perms.isLoaded && !perms.hasPermission(PermissionKey.heatingNetworkRead)) {
+          canReadNetwork = false;
+        }
       } catch (_) {}
+      HeatingNetworkService? netService;
+      if (canReadNetwork) {
+        try {
+          netService = ref.read(heatingNetworkServiceProvider);
+        } catch (_) {}
+      }
       if (netService != null) {
         unawaited(
           netService.fetchFullNetwork().catchError(

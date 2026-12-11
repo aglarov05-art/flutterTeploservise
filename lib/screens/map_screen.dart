@@ -1964,13 +1964,17 @@ class _MapScreenState extends ConsumerState<MapScreen>
   /// затронутых домов вниз по графу теплосети.
   void _openCreateIncidentFromSegment(PipeSegmentModel seg) {
     final mid = polylineMidpoint(seg.coordinates);
+    final defaultTitle = seg.contour == PipeContour.dhw
+        ? 'Отключение ГВС (порыв на теплотрассе)'
+        : 'Порыв на теплотрассе';
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => IncidentFormScreen(
-          presetTitle: 'Порыв на теплотрассе',
+          presetTitle: defaultTitle,
           presetBoilerHouseId: seg.boilerHouseId,
           presetPipeSegmentId: seg.backendId,
           presetPipeSegmentLocalUuid: seg.localUuid,
+          presetContour: seg.contour,
           presetDefectLatitude: mid?.latitude,
           presetDefectLongitude: mid?.longitude,
           autoPickDownstream: true,

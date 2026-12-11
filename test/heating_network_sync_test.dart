@@ -269,6 +269,7 @@ void main() {
       const nBh = NetworkNodeModel(
         localUuid: 'bh',
         nodeType: NetworkNodeType.boilerHouse,
+        boilerHouseId: 1,
         latitude: 42.9800,
         longitude: 47.5000,
       );

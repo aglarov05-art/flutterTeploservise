@@ -400,6 +400,9 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                 : () {
                     ref.invalidate(shiftsProvider);
                     ref.invalidate(emergencySegmentsAnalyticsProvider(_analyticsYears));
+                    ref.invalidate(activeTemporaryRepairsProvider);
+                    ref.invalidate(summary1TepProvider);
+                    ref.invalidate(networkHeatLoadsProvider);
                   },
           ),
           const SizedBox(width: 12),
@@ -440,12 +443,16 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                   const SizedBox(height: 22),
                   const IosSectionHeader('Отчёт за период', padding: EdgeInsets.fromLTRB(4, 0, 4, 8)),
                   _periodCard(cs),
-                  const SizedBox(height: 22),
-                  const IosSectionHeader(
-                    'Аварийность участков теплосети',
-                    padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
-                  ),
-                  _emergencyNetworkAnalyticsCard(cs),
+                  if (!ref.watch(permissionStateProvider).isLoaded ||
+                      ref.watch(permissionStateProvider).hasPermission(PermissionKey.heatingNetworkRead) ||
+                      ref.watch(permissionStateProvider).hasPermission(PermissionKey.incidentRead)) ...[
+                    const SizedBox(height: 22),
+                    const IosSectionHeader(
+                      'Аварийность участков теплосети',
+                      padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+                    ),
+                    _emergencyNetworkAnalyticsCard(cs),
+                  ],
                   const SizedBox(height: 24),
                 ],
               ),

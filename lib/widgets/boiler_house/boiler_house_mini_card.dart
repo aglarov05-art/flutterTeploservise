@@ -87,7 +87,7 @@ class BoilerHouseMetrics {
     MapDataState data,
   ) {
     final houses = data.locations
-        .where((loc) => loc.boilerHouseId == bh.id)
+        .where((loc) => loc.boilerHouseId == bh.id && loc.isOffBalance != true)
         .toList()
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     final residents = houses.fold<int>(0, (sum, l) => sum + (l.residentsCount ?? 0));

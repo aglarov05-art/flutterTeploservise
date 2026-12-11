@@ -1339,6 +1339,26 @@ class IncidentEquipmentDefectDraft {
   }
 }
 
+/// Офлайн-описание частичной потери мощности из активного инцидента
+/// (для паритета `BoilerHouseEquipmentSummaryModel.computeOffline` с серверным `power_engine.py`).
+class OfflineIncidentPowerImpact {
+  final int? equipmentUnitId;
+  final bool boilerStopped;
+  final double? powerLossPercent;
+  final double? powerLossMw;
+  final double? powerLossGcalH;
+  final List<IncidentEquipmentUnitImpact> unitImpacts;
+
+  const OfflineIncidentPowerImpact({
+    this.equipmentUnitId,
+    this.boilerStopped = false,
+    this.powerLossPercent,
+    this.powerLossMw,
+    this.powerLossGcalH,
+    this.unitImpacts = const [],
+  });
+}
+
 /// Сводка оборудования котельной + баланс мощности с подключёнными домами.
 class BoilerHouseEquipmentSummaryModel {
   final int boilerHouseId;
@@ -1456,7 +1476,8 @@ class BoilerHouseEquipmentSummaryModel {
     );
   }
 
-  /// Офлайн-расчёт сводки котельной из локального кэша Drift.
+  /// Офлайн-расчёт сводки котельной из локального кэша Drift
+  /// (с вычетом частичных потерь мощности по активным инцидентам — паритет с `power_engine.py`).
   factory BoilerHouseEquipmentSummaryModel.computeOffline({
     required int boilerHouseId,
     required List<BoilerEquipmentUnitModel> units,
@@ -1464,6 +1485,7 @@ class BoilerHouseEquipmentSummaryModel {
     required int connectedHousesCount,
     required double housesHeatLoadHeatingGcalH,
     required double housesHeatLoadDhwGcalH,
+    List<OfflineIncidentPowerImpact> activeIncidentImpacts = const [],
   }) {
     final byStatus = <String, int>{
       'active': 0,
@@ -1477,6 +1499,45 @@ class BoilerHouseEquipmentSummaryModel {
     double instMw = 0, instGcal = 0;
     double availMw = 0, availGcal = 0;
     double runMw = 0, runGcal = 0;
+
+    // Считаем частичные потери мощности на котел / на всю котельную из активных инцидентов
+    double unattachedPartialLossMw = 0.0;
+    final partialImpactsByUnit = <String, List<({double? mw, double? gcal, double? pct})>>{};
+    for (final inc in activeIncidentImpacts) {
+      if (inc.unitImpacts.isNotEmpty) {
+        for (final imp in inc.unitImpacts) {
+          if (imp.isStopped) continue;
+          final key = imp.equipmentUnitId != null
+              ? 'id:${imp.equipmentUnitId}'
+              : (imp.equipmentUnitLocalUuid != null && imp.equipmentUnitLocalUuid!.isNotEmpty
+                  ? 'uuid:${imp.equipmentUnitLocalUuid}'
+                  : (imp.boilerNumber != null ? 'num:${imp.boilerNumber}' : ''));
+          if (key.isEmpty) {
+            final loss = imp.powerLossMw ??
+                (imp.powerLossGcalH != null ? gcalHToMw(imp.powerLossGcalH!) : 0.0);
+            if (loss > 0) unattachedPartialLossMw += loss;
+          } else {
+            (partialImpactsByUnit[key] ??= []).add((
+              mw: imp.powerLossMw,
+              gcal: imp.powerLossGcalH,
+              pct: imp.powerLossPercent,
+            ));
+          }
+        }
+      } else if (!inc.boilerStopped) {
+        if (inc.equipmentUnitId != null) {
+          (partialImpactsByUnit['id:${inc.equipmentUnitId}'] ??= []).add((
+            mw: inc.powerLossMw,
+            gcal: inc.powerLossGcalH,
+            pct: inc.powerLossPercent,
+          ));
+        } else {
+          final loss = inc.powerLossMw ??
+              (inc.powerLossGcalH != null ? gcalHToMw(inc.powerLossGcalH!) : 0.0);
+          if (loss > 0) unattachedPartialLossMw += loss;
+        }
+      }
+    }
 
     for (final u in units) {
       if (u.isBoiler) {
@@ -1492,22 +1553,54 @@ class BoilerHouseEquipmentSummaryModel {
             (u.actualThermalPowerGcalH != null
                 ? gcalHToMw(u.actualThermalPowerGcalH!)
                 : rMw);
-        final aGcal = u.actualThermalPowerGcalH ?? mwToGcalH(aMw);
+
+        // Вычитаем частичное снижение мощности этого котла по активным инцидентам
+        double unitLossMw = 0.0;
+        final unitKeys = <String>[
+          if (u.id != null) 'id:${u.id}',
+          if (u.localUuid.isNotEmpty) 'uuid:${u.localUuid}',
+          if (u.boilerNumber != null) 'num:${u.boilerNumber}',
+        ];
+        final seenEntries = <({double? mw, double? gcal, double? pct})>{};
+        for (final k in unitKeys) {
+          for (final entry in partialImpactsByUnit[k] ?? const []) {
+            if (!seenEntries.add(entry)) continue;
+            if (entry.mw != null && entry.mw! > 0) {
+              unitLossMw += entry.mw!;
+            } else if (entry.gcal != null && entry.gcal! > 0) {
+              unitLossMw += gcalHToMw(entry.gcal!);
+            } else if (entry.pct != null && entry.pct! > 0 && aMw > 0) {
+              unitLossMw += aMw * (entry.pct!.clamp(0.0, 100.0) / 100.0);
+            }
+          }
+        }
+        final effMw = (aMw - unitLossMw).clamp(0.0, aMw);
+        final effGcal = unitLossMw > 0
+            ? mwToGcalH(effMw)
+            : (u.actualThermalPowerGcalH ?? mwToGcalH(aMw));
+
         if (u.status != 'decommissioned') {
           instMw += rMw;
           instGcal += rGcal;
         }
         if (u.status == 'active' || u.status == 'standby') {
-          availMw += aMw;
-          availGcal += aGcal;
+          availMw += effMw;
+          availGcal += effGcal;
         }
         if (u.status == 'active') {
-          runMw += aMw;
-          runGcal += aGcal;
+          runMw += effMw;
+          runGcal += effGcal;
         }
       } else {
         groupsCount++;
       }
+    }
+
+    if (unattachedPartialLossMw > 0) {
+      availMw = (availMw - unattachedPartialLossMw).clamp(0.0, availMw);
+      runMw = (runMw - unattachedPartialLossMw).clamp(0.0, runMw);
+      availGcal = mwToGcalH(availMw);
+      runGcal = mwToGcalH(runMw);
     }
 
     final activeComps = components.where((c) => !c.isArchived).toList();

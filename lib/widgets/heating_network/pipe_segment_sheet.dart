@@ -420,24 +420,26 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
       }
 
       if (!isOffline && segId != null && segId > 0) {
-        final created = await ref.read(heatingNetworkServiceProvider).createSegmentInspection(
-              segId,
-              createdDraft,
-              segmentLocalUuid: widget.segment.localUuid,
-            );
-        if (mounted) {
-          setState(() => _inspections = [created, ..._inspections]);
-        }
-      } else {
         try {
-          await ref.read(syncRepositoryProvider).upsertSinglePipeInspection(createdDraft);
-        } catch (_) {}
-        if (mounted) {
-          setState(() => _inspections = [createdDraft, ..._inspections]);
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Проверка сохранена локально')),
-          );
+          final created = await ref.read(heatingNetworkServiceProvider).createSegmentInspection(
+                segId,
+                createdDraft,
+                segmentLocalUuid: widget.segment.localUuid,
+              );
+          if (mounted) {
+            setState(() => _inspections = [created, ..._inspections]);
+          }
+          return;
+        } catch (_) {
+          // Сетевой сбой в момент отправки — сохраняем офлайн в очередь синхронизации
         }
+      }
+      await ref.read(syncRepositoryProvider).savePipeInspectionOffline(createdDraft);
+      if (mounted) {
+        setState(() => _inspections = [createdDraft, ..._inspections]);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Проверка сохранена локально и добавлена в очередь синхронизации')),
+        );
       }
     } catch (e) {
       if (mounted) {

@@ -940,6 +940,7 @@ class IncidentFormController extends _$IncidentFormController {
         final localRes = findDownstreamImpactLocal(
           nodes: localNodes,
           segments: localSegments,
+          locations: localLocations,
           pipeSegmentId: segId,
           pipeSegmentLocalUuid: segUuid,
           networkNodeId: nodeId,
@@ -1198,10 +1199,46 @@ class IncidentFormController extends _$IncidentFormController {
       final WriteOutcome outcome;
       final hasBoilerHouse = state.boilerHouseId != null;
       if (state.id != null) {
+        final orig = initialIncident;
+        final segEmpty = !hasBoilerHouse ||
+            (state.pipeSegmentId == null &&
+                (state.pipeSegmentLocalUuid == null ||
+                    state.pipeSegmentLocalUuid!.isEmpty));
+        final nodeEmpty = !hasBoilerHouse ||
+            (state.networkNodeId == null &&
+                (state.networkNodeLocalUuid == null ||
+                    state.networkNodeLocalUuid!.isEmpty));
+        final unitEmpty = !hasBoilerHouse ||
+            (state.equipmentUnitId == null &&
+                (state.equipmentUnitLocalUuid == null ||
+                    state.equipmentUnitLocalUuid!.isEmpty));
+        final lossEmpty = !hasBoilerHouse ||
+            (state.powerLossPercent == null &&
+                state.powerLossMw == null &&
+                state.powerLossGcalH == null);
+        final modeEmpty = !hasBoilerHouse || state.boilerOperatingMode == null;
+        final causeEmpty =
+            state.rootCauseSummary == null || state.rootCauseSummary!.trim().isEmpty;
+        final tempCleared = !hasBoilerHouse || !state.isTemporaryRepair;
+
         final update = IncidentUpdate(
           id: state.id,
           boilerHouseId: state.boilerHouseId,
           clearBoilerHouse: !hasBoilerHouse,
+          clearPipeSegment: segEmpty && (!hasBoilerHouse || orig?.pipeSegmentId != null),
+          clearNetworkNode: nodeEmpty && (!hasBoilerHouse || orig?.networkNodeId != null),
+          clearEquipmentUnit: unitEmpty && (!hasBoilerHouse || orig?.equipmentUnitId != null),
+          clearPowerLoss: lossEmpty &&
+              (!hasBoilerHouse ||
+                  orig?.powerLossPercent != null ||
+                  orig?.powerLossMw != null ||
+                  orig?.powerLossGcalH != null),
+          clearBoilerOperatingMode:
+              modeEmpty && (!hasBoilerHouse || orig?.boilerOperatingMode != null),
+          clearRootCauseSummary:
+              causeEmpty && (orig?.rootCauseSummary?.trim().isNotEmpty == true),
+          clearTemporaryRepair:
+              tempCleared && (!hasBoilerHouse || orig?.isTemporaryRepair == true),
           title: state.title,
           description: state.description,
           status: state.status,

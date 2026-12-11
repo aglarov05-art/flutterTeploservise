@@ -461,6 +461,7 @@ bool _valveMatchesContour(PipeContour? valveContour, PipeContour? requestedConto
 ({List<int> houseIds, bool hasSource, List<String> blockedSegmentUuids}) findDownstreamImpactLocal({
   required List<NetworkNodeModel> nodes,
   required List<PipeSegmentModel> segments,
+  List<SavedLocationResponse>? locations,
   int? pipeSegmentId,
   String? pipeSegmentLocalUuid,
   int? networkNodeId,
@@ -563,8 +564,15 @@ bool _valveMatchesContour(PipeContour? valveContour, PipeContour? requestedConto
     }
   }
 
+  // Паритет с серверным graph_traversal.py:_is_valid_heat_source:
+  // осиротевший узел boiler_house без boilerHouseId не считается источником тепла.
   final sources = component
-      .where((u) => nodeByUuid[u]?.nodeType == NetworkNodeType.boilerHouse)
+      .where((u) {
+        final node = nodeByUuid[u];
+        return node != null &&
+            node.nodeType == NetworkNodeType.boilerHouse &&
+            node.boilerHouseId != null;
+      })
       .toSet();
   final hasSource = sources.isNotEmpty;
 
@@ -638,10 +646,20 @@ bool _valveMatchesContour(PipeContour? valveContour, PipeContour? requestedConto
     affectedUuids = visited;
   }
 
+  // Паритет с серверным graph_traversal.py: исключаем дома, снятые с баланса (isOffBalance == true)
+  final offBalanceIds = locations == null
+      ? const <int>{}
+      : {
+          for (final loc in locations)
+            if (loc.isOffBalance == true) loc.id,
+        };
+
   final houseIds = <int>{};
   for (final u in affectedUuids) {
     final locId = nodeByUuid[u]?.locationId;
-    if (locId != null) houseIds.add(locId);
+    if (locId != null && !offBalanceIds.contains(locId)) {
+      houseIds.add(locId);
+    }
   }
   final sorted = houseIds.toList()..sort();
   final sortedBlockedSegs = blockedSegs.toList()..sort();
@@ -652,6 +670,7 @@ bool _valveMatchesContour(PipeContour? valveContour, PipeContour? requestedConto
 List<int> findDownstreamHouseIdsLocal({
   required List<NetworkNodeModel> nodes,
   required List<PipeSegmentModel> segments,
+  List<SavedLocationResponse>? locations,
   int? pipeSegmentId,
   String? pipeSegmentLocalUuid,
   int? networkNodeId,
@@ -662,6 +681,7 @@ List<int> findDownstreamHouseIdsLocal({
   return findDownstreamImpactLocal(
     nodes: nodes,
     segments: segments,
+    locations: locations,
     pipeSegmentId: pipeSegmentId,
     pipeSegmentLocalUuid: pipeSegmentLocalUuid,
     networkNodeId: networkNodeId,

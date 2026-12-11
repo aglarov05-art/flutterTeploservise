@@ -9,10 +9,13 @@ import '../models/boiler_house_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/equipment_models.dart';
 import '../models/location_models.dart';
+import '../models/permission_key.dart';
 import 'avatar_cache_service.dart';
 import 'boiler_house_service.dart';
+import 'heating_network_service.dart';
 import 'incident_service.dart';
 import 'offline_auth_vault_service.dart';
+import 'permission_service.dart';
 import 'realtime_event_bus.dart';
 import 'realtime_service.dart';
 import 'device_id_service.dart';
@@ -1044,6 +1047,19 @@ class DataSyncService {
           await _ref.read(incidentServiceProvider).getAllIncidents();
         } catch (e) {
           dev.log('⚠️ [DataSync] Reload incidents failed: $e', name: 'SYNC');
+        }
+      }
+      if (isFull ||
+          normalized.contains('heating_network') ||
+          normalized.contains('pipe_segment') ||
+          normalized.contains('network_node')) {
+        try {
+          final perms = _ref.read(permissionStateProvider);
+          if (!perms.isLoaded || perms.hasPermission(PermissionKey.heatingNetworkRead)) {
+            await _ref.read(heatingNetworkServiceProvider).fetchFullNetwork();
+          }
+        } catch (e) {
+          dev.log('⚠️ [DataSync] Reload heating network failed: $e', name: 'SYNC');
         }
       }
     } catch (e) {

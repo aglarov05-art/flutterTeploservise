@@ -546,6 +546,47 @@ class SyncWorker {
       }
     }
 
+    // Резолвим equipment_unit_local_uuid -> equipment_unit_id внутри equipment_unit_impacts
+    dynamic rawImpacts = payload['equipment_unit_impacts'];
+    bool impactsFromJsonField = false;
+    if (rawImpacts == null && payload['equipmentUnitImpactsJson'] is String) {
+      rawImpacts = payload['equipmentUnitImpactsJson'];
+      impactsFromJsonField = true;
+    }
+    List<dynamic>? impactsList;
+    if (rawImpacts is List) {
+      impactsList = rawImpacts;
+    } else if (rawImpacts is String && rawImpacts.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawImpacts);
+        if (decoded is List) impactsList = decoded;
+      } catch (_) {}
+    }
+    if (impactsList != null) {
+      final resolvedImpacts = <dynamic>[];
+      for (final item in impactsList) {
+        if (item is! Map) {
+          resolvedImpacts.add(item);
+          continue;
+        }
+        final m = Map<String, dynamic>.from(item);
+        final iu = m['equipment_unit_local_uuid']?.toString();
+        if (m['equipment_unit_id'] == null && iu != null && iu.isNotEmpty) {
+          final resolved = await resolveUnitId(iu);
+          if (resolved != null && resolved > 0) {
+            m['equipment_unit_id'] = resolved;
+          } else if (await hasPendingEquipmentBatch()) {
+            throw const _DependencyNotReady();
+          }
+        }
+        resolvedImpacts.add(m);
+      }
+      payload['equipment_unit_impacts'] = resolvedImpacts;
+      if (impactsFromJsonField) {
+        payload['equipmentUnitImpactsJson'] = jsonEncode(resolvedImpacts);
+      }
+    }
+
     // Поддержка и List в `equipment_defects`, и JSON-строки в `equipment_defects` / `equipmentDefectsJson`
     dynamic rawDefects = payload['equipment_defects'];
     bool fromJsonField = false;
@@ -883,6 +924,25 @@ class SyncWorker {
               caption: p.caption,
             );
       await _repository.markNetworkPhotoSynced(p.id, uploaded);
+    }
+
+    // Догружаем офлайн-опрессовки/шурфовки (PipeInspection), для которых уже есть серверный segmentId
+    final pendingInspections = await _repository.getPendingPipeInspections();
+    for (final insp in pendingInspections) {
+      int? targetSegId = insp.pipeSegmentId;
+      if ((targetSegId == null || targetSegId <= 0) &&
+          insp.pipeSegmentLocalUuid.isNotEmpty) {
+        targetSegId = await _repository.getPipeSegmentBackendIdByUuid(
+          insp.pipeSegmentLocalUuid,
+        );
+      }
+      if (targetSegId == null || targetSegId <= 0) continue;
+      final created = await service.createSegmentInspection(
+        targetSegId,
+        insp,
+        segmentLocalUuid: insp.pipeSegmentLocalUuid,
+      );
+      await _repository.markPipeInspectionSynced(insp.localUuid, created);
     }
   }
 

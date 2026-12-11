@@ -560,11 +560,32 @@ class IncidentUpdate {
   final List<IncidentEquipmentDefectDraft>? equipmentDefects;
   @JsonKey(includeFromJson: false, includeToJson: false)
   final bool clearBoilerHouse;
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final bool clearPipeSegment;
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final bool clearNetworkNode;
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final bool clearEquipmentUnit;
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final bool clearPowerLoss;
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final bool clearBoilerOperatingMode;
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final bool clearRootCauseSummary;
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final bool clearTemporaryRepair;
 
   IncidentUpdate({
     this.id,
     this.boilerHouseId,
     this.clearBoilerHouse = false,
+    this.clearPipeSegment = false,
+    this.clearNetworkNode = false,
+    this.clearEquipmentUnit = false,
+    this.clearPowerLoss = false,
+    this.clearBoilerOperatingMode = false,
+    this.clearRootCauseSummary = false,
+    this.clearTemporaryRepair = false,
     this.title,
     this.description,
     this.status,
@@ -608,11 +629,123 @@ class IncidentUpdate {
     this.equipmentDefects,
   });
 
-  factory IncidentUpdate.fromJson(Map<String, dynamic> json) => _$IncidentUpdateFromJson(json);
+  factory IncidentUpdate.fromJson(Map<String, dynamic> json) {
+    final base = _$IncidentUpdateFromJson(json);
+    bool isExplicitNull(String key) => json.containsKey(key) && json[key] == null;
+    final clearBh = isExplicitNull('boiler_house_id');
+    final clearSeg = isExplicitNull('pipe_segment_id');
+    final clearNode = isExplicitNull('network_node_id');
+    final clearUnit = isExplicitNull('equipment_unit_id');
+    final clearLoss = isExplicitNull('power_loss_percent') ||
+        isExplicitNull('power_loss_mw') ||
+        isExplicitNull('power_loss_gcal_h');
+    final clearMode = isExplicitNull('boiler_operating_mode');
+    final clearCause = isExplicitNull('root_cause_summary');
+    final clearTemp = isExplicitNull('temporary_repair_type') &&
+        json['is_temporary_repair'] == false;
+    if (!clearBh &&
+        !clearSeg &&
+        !clearNode &&
+        !clearUnit &&
+        !clearLoss &&
+        !clearMode &&
+        !clearCause &&
+        !clearTemp) {
+      return base;
+    }
+    return IncidentUpdate(
+      id: base.id,
+      boilerHouseId: base.boilerHouseId,
+      clearBoilerHouse: clearBh,
+      clearPipeSegment: clearSeg,
+      clearNetworkNode: clearNode,
+      clearEquipmentUnit: clearUnit,
+      clearPowerLoss: clearLoss,
+      clearBoilerOperatingMode: clearMode,
+      clearRootCauseSummary: clearCause,
+      clearTemporaryRepair: clearTemp,
+      title: base.title,
+      description: base.description,
+      status: base.status,
+      severity: base.severity,
+      resourceHotWaterStopped: base.resourceHotWaterStopped,
+      resourceHeatingStopped: base.resourceHeatingStopped,
+      assignedTo: base.assignedTo,
+      affectedHouseIds: base.affectedHouseIds,
+      affectedHouseDetails: base.affectedHouseDetails,
+      notificationConfig: base.notificationConfig,
+      createdAt: base.createdAt,
+      resolvedAt: base.resolvedAt,
+      inactiveBoilerNumbers: base.inactiveBoilerNumbers,
+      supplyFullyStopped: base.supplyFullyStopped,
+      startedAt: base.startedAt,
+      finishedAt: base.finishedAt,
+      autoResolveOnFinish: base.autoResolveOnFinish,
+      gisAnswerText: base.gisAnswerText,
+      gisAnswerExecutorGuid: base.gisAnswerExecutorGuid,
+      gisAnswerExecutorName: base.gisAnswerExecutorName,
+      gisAnswerMarkDone: base.gisAnswerMarkDone,
+      gisAnswerAutoSend: base.gisAnswerAutoSend,
+      pipeSegmentId: base.pipeSegmentId,
+      networkNodeId: base.networkNodeId,
+      pipeSegmentLocalUuid: base.pipeSegmentLocalUuid,
+      networkNodeLocalUuid: base.networkNodeLocalUuid,
+      defectLatitude: base.defectLatitude,
+      defectLongitude: base.defectLongitude,
+      isTemporaryRepair: base.isTemporaryRepair,
+      temporaryRepairType: base.temporaryRepairType,
+      temporaryRepairResolvedAt: base.temporaryRepairResolvedAt,
+      equipmentUnitId: base.equipmentUnitId,
+      equipmentUnitLocalUuid: base.equipmentUnitLocalUuid,
+      boilerStopped: base.boilerStopped,
+      powerLossPercent: base.powerLossPercent,
+      powerLossMw: base.powerLossMw,
+      powerLossGcalH: base.powerLossGcalH,
+      boilerOperatingMode: base.boilerOperatingMode,
+      rootCauseSummary: base.rootCauseSummary,
+      equipmentUnitImpacts: base.equipmentUnitImpacts,
+      equipmentDefects: base.equipmentDefects,
+    );
+  }
+
   Map<String, dynamic> toJson() {
     final map = _$IncidentUpdateToJson(this);
     if (clearBoilerHouse && boilerHouseId == null) {
       map['boiler_house_id'] = null;
+    }
+    if (clearPipeSegment &&
+        pipeSegmentId == null &&
+        (pipeSegmentLocalUuid == null || pipeSegmentLocalUuid!.isEmpty)) {
+      map['pipe_segment_id'] = null;
+      map['defect_latitude'] = null;
+      map['defect_longitude'] = null;
+    }
+    if (clearNetworkNode &&
+        networkNodeId == null &&
+        (networkNodeLocalUuid == null || networkNodeLocalUuid!.isEmpty)) {
+      map['network_node_id'] = null;
+    }
+    if (clearEquipmentUnit &&
+        equipmentUnitId == null &&
+        (equipmentUnitLocalUuid == null || equipmentUnitLocalUuid!.isEmpty)) {
+      map['equipment_unit_id'] = null;
+    }
+    if (clearPowerLoss) {
+      if (powerLossPercent == null) map['power_loss_percent'] = null;
+      if (powerLossMw == null) map['power_loss_mw'] = null;
+      if (powerLossGcalH == null) map['power_loss_gcal_h'] = null;
+    }
+    if (clearBoilerOperatingMode && boilerOperatingMode == null) {
+      map['boiler_operating_mode'] = null;
+    }
+    if (clearRootCauseSummary &&
+        (rootCauseSummary == null || rootCauseSummary!.trim().isEmpty)) {
+      map['root_cause_summary'] = null;
+    }
+    if (clearTemporaryRepair && isTemporaryRepair != true) {
+      map['is_temporary_repair'] = false;
+      map['temporary_repair_type'] = null;
+      map['temporary_repair_resolved_at'] = null;
     }
     return map;
   }
