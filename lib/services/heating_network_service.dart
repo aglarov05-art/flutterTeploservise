@@ -9,6 +9,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/heating_network_models.dart';
+import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
 import '../utils/offline_write.dart';
 import '../utils/single_flight_cache.dart';
@@ -66,6 +67,9 @@ class HeatingNetworkService {
           ? _resolveMediaUrl(p.thumbnailUrl!)
           : null,
       caption: p.caption,
+      documentType: p.documentType,
+      fileName: p.fileName,
+      contentType: p.contentType,
       createdBy: p.createdBy,
       createdAt: p.createdAt,
     );
@@ -245,11 +249,16 @@ class HeatingNetworkService {
         .whereType<Map>()
         .map((e) => PipeSegmentModel.fromJson(Map<String, dynamic>.from(e)))
         .toList();
+    final updatedEndpointNodes = (data['updated_endpoint_nodes'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => NetworkNodeModel.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
 
     await _syncRepository.applyServerSplitResult(
       deletedSegmentId: segmentId,
       createdNodes: createdNodes,
       createdSegments: createdSegments,
+      updatedEndpointNodes: updatedEndpointNodes,
     );
     invalidateCache();
     return (createdNodes: createdNodes, createdSegments: createdSegments);
@@ -260,6 +269,7 @@ class HeatingNetworkService {
     int? pipeSegmentId,
     int? networkNodeId,
     bool respectClosedValves = true,
+    PipeContour? contour,
   }) async {
     final resp = await _dio.get(
       '/heating-network/downstream-impact',
@@ -267,9 +277,49 @@ class HeatingNetworkService {
         'pipe_segment_id': ?pipeSegmentId,
         'network_node_id': ?networkNodeId,
         'respect_closed_valves': respectClosedValves,
+        if (contour != null) 'contour': contour.wire,
       },
     );
     return DownstreamImpactModel.fromJson(Map<String, dynamic>.from(resp.data as Map));
+  }
+
+  /// Реестр временных ремонтов (хомуты / латки / времянки для плана подготовки к ОЗП).
+  Future<List<TemporaryRepairItemModel>> listTemporaryRepairs({
+    bool activeOnly = true,
+    int? boilerHouseId,
+  }) async {
+    final resp = await _dio.get(
+      '/heating-network/temporary-repairs',
+      queryParameters: {
+        'active_only': activeOnly,
+        'boiler_house_id': ?boilerHouseId,
+      },
+    );
+    final data = Map<String, dynamic>.from(resp.data as Map);
+    return (data['items'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => TemporaryRepairItemModel.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  /// Отмечает временный ремонт (хомут/латку) снятым (участок переложен).
+  Future<IncidentResponse> resolveTemporaryRepair(
+    int incidentId, {
+    String? note,
+  }) async {
+    final devId = await _getDeviceId();
+    final opts = _buildWriteOptions(deviceId: devId);
+    final resp = await _dio.post(
+      '/incidents/$incidentId/resolve-temporary-repair',
+      data: {
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+        if (devId != null && devId.isNotEmpty) 'device_id': devId,
+      },
+      options: opts,
+    );
+    final updated = IncidentResponse.fromJson(Map<String, dynamic>.from(resp.data as Map));
+    await _syncRepository.upsertIncidents([updated]);
+    return updated;
   }
 
   /// Рейтинг самых аварийных участков («больных» мест) за N лет.
@@ -315,8 +365,16 @@ class HeatingNetworkService {
   // Фото шурфов, вскрытий и тепловых камер (Web + Mobile через Uint8List)
   // ---------------------------------------------------------------------------
 
-  Future<List<HeatingNetworkPhotoModel>> listNodePhotos(int nodeId) async {
-    final resp = await _dio.get('/heating-network/nodes/$nodeId/photos');
+  Future<List<HeatingNetworkPhotoModel>> listNodePhotos(
+    int nodeId, {
+    NetworkDocumentType? documentType,
+  }) async {
+    final resp = await _dio.get(
+      '/heating-network/nodes/$nodeId/photos',
+      queryParameters: {
+        if (documentType != null) 'document_type': documentType.wire,
+      },
+    );
     return (resp.data as List? ?? const [])
         .whereType<Map>()
         .map((e) => _normalizePhoto(HeatingNetworkPhotoModel.fromJson(Map<String, dynamic>.from(e))))
@@ -336,10 +394,12 @@ class HeatingNetworkService {
     required Uint8List bytes,
     required String filename,
     String? caption,
+    NetworkDocumentType documentType = NetworkDocumentType.photo,
   }) async {
     final devId = await _getDeviceId();
     final formData = FormData.fromMap({
       'file': MultipartFile.fromBytes(bytes, filename: filename),
+      'document_type': documentType.wire,
       if (caption != null && caption.trim().isNotEmpty) 'caption': caption.trim(),
       if (devId != null && devId.isNotEmpty) 'device_id': devId,
     });
@@ -374,6 +434,138 @@ class HeatingNetworkService {
       queryParameters: {
         if (devId != null && devId.isNotEmpty) 'device_id': devId,
       },
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Журнал опрессовок и шурфовок участков (PipeInspection)
+  // ---------------------------------------------------------------------------
+
+  Future<List<PipeInspectionModel>> listSegmentInspections(
+    int segmentId, {
+    String segmentLocalUuid = '',
+  }) async {
+    final resp = await _dio.get('/heating-network/segments/$segmentId/inspections');
+    final list = (resp.data as List? ?? const [])
+        .whereType<Map>()
+        .map(
+          (e) => PipeInspectionModel.fromJson(
+            Map<String, dynamic>.from(e),
+            pipeSegmentLocalUuid: segmentLocalUuid,
+          ),
+        )
+        .toList();
+    await _syncRepository.upsertServerPipeInspections(
+      segmentId,
+      list,
+      segmentLocalUuid: segmentLocalUuid,
+    );
+    return list;
+  }
+
+  Future<PipeInspectionModel> createSegmentInspection(
+    int segmentId,
+    PipeInspectionModel inspection, {
+    String segmentLocalUuid = '',
+  }) async {
+    final devId = await _getDeviceId();
+    final opts = _buildWriteOptions(deviceId: devId);
+    final resp = await _dio.post(
+      '/heating-network/segments/$segmentId/inspections',
+      data: inspection.toCreateJson(deviceId: devId),
+      options: opts,
+    );
+    final created = PipeInspectionModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
+      pipeSegmentLocalUuid: segmentLocalUuid,
+    );
+    await _syncRepository.upsertSinglePipeInspection(created);
+    return created;
+  }
+
+  Future<void> deleteSegmentInspection(int segmentId, int inspectionId) async {
+    final devId = await _getDeviceId();
+    await _dio.delete(
+      '/heating-network/segments/$segmentId/inspections/$inspectionId',
+      queryParameters: {
+        if (devId != null && devId.isNotEmpty) 'device_id': devId,
+      },
+    );
+    await _syncRepository.deletePipeInspectionByBackendId(inspectionId);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Фаза 3 (РСО v2): Ведомость 1-ТЕП, экспорт Excel/GeoJSON/KML/PDF и нагрузки
+  // ---------------------------------------------------------------------------
+
+  Future<Summary1TepModel> getSummary1Tep({int? boilerHouseId}) async {
+    final resp = await _dio.get(
+      '/heating-network/analytics/summary-1tep',
+      queryParameters: {'boiler_house_id': ?boilerHouseId},
+    );
+    return Summary1TepModel.fromJson(Map<String, dynamic>.from(resp.data as Map));
+  }
+
+  Future<Uint8List> downloadSummary1TepXlsxBytes({int? boilerHouseId}) async {
+    final resp = await _dio.get<List<int>>(
+      '/heating-network/export/summary-1tep.xlsx',
+      queryParameters: {'boiler_house_id': ?boilerHouseId},
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return Uint8List.fromList(resp.data ?? const <int>[]);
+  }
+
+  Future<Uint8List> downloadGeoJsonBytes({
+    int? boilerHouseId,
+    PipeContour? contour,
+  }) async {
+    final resp = await _dio.get<List<int>>(
+      '/heating-network/export/geojson',
+      queryParameters: {
+        'boiler_house_id': ?boilerHouseId,
+        if (contour != null) 'contour': contour.wire,
+      },
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return Uint8List.fromList(resp.data ?? const <int>[]);
+  }
+
+  Future<Uint8List> downloadKmlBytes({
+    int? boilerHouseId,
+    PipeContour? contour,
+  }) async {
+    final resp = await _dio.get<List<int>>(
+      '/heating-network/export/kml',
+      queryParameters: {
+        'boiler_house_id': ?boilerHouseId,
+        if (contour != null) 'contour': contour.wire,
+      },
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return Uint8List.fromList(resp.data ?? const <int>[]);
+  }
+
+  Future<Uint8List> downloadSegmentWorkOrderPdfBytes(int segmentId) async {
+    final resp = await _dio.get<List<int>>(
+      '/heating-network/segments/$segmentId/work-order.pdf',
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return Uint8List.fromList(resp.data ?? const <int>[]);
+  }
+
+  Future<NetworkLoadsAnalyticsModel> getNetworkHeatLoads({
+    int? boilerHouseId,
+    bool onlyBottlenecks = false,
+  }) async {
+    final resp = await _dio.get(
+      '/heating-network/analytics/loads',
+      queryParameters: {
+        'boiler_house_id': ?boilerHouseId,
+        'only_bottlenecks': onlyBottlenecks,
+      },
+    );
+    return NetworkLoadsAnalyticsModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
     );
   }
 }

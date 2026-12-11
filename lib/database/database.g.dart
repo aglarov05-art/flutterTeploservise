@@ -5414,6 +5414,28 @@ class $SavedLocationsTable extends SavedLocations
       'CHECK ("provides_hot_water" IN (0, 1))',
     ),
   );
+  static const VerificationMeta _heatLoadHeatingGcalHMeta =
+      const VerificationMeta('heatLoadHeatingGcalH');
+  @override
+  late final GeneratedColumn<double> heatLoadHeatingGcalH =
+      GeneratedColumn<double>(
+        'heat_load_heating_gcal_h',
+        aliasedName,
+        true,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _heatLoadDhwGcalHMeta = const VerificationMeta(
+    'heatLoadDhwGcalH',
+  );
+  @override
+  late final GeneratedColumn<double> heatLoadDhwGcalH = GeneratedColumn<double>(
+    'heat_load_dhw_gcal_h',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _residentsCountMeta = const VerificationMeta(
     'residentsCount',
   );
@@ -5794,6 +5816,8 @@ class $SavedLocationsTable extends SavedLocations
     name,
     providesHeating,
     providesHotWater,
+    heatLoadHeatingGcalH,
+    heatLoadDhwGcalH,
     residentsCount,
     rooms,
     totalArea,
@@ -5931,6 +5955,24 @@ class $SavedLocationsTable extends SavedLocations
         providesHotWater.isAcceptableOrUnknown(
           data['provides_hot_water']!,
           _providesHotWaterMeta,
+        ),
+      );
+    }
+    if (data.containsKey('heat_load_heating_gcal_h')) {
+      context.handle(
+        _heatLoadHeatingGcalHMeta,
+        heatLoadHeatingGcalH.isAcceptableOrUnknown(
+          data['heat_load_heating_gcal_h']!,
+          _heatLoadHeatingGcalHMeta,
+        ),
+      );
+    }
+    if (data.containsKey('heat_load_dhw_gcal_h')) {
+      context.handle(
+        _heatLoadDhwGcalHMeta,
+        heatLoadDhwGcalH.isAcceptableOrUnknown(
+          data['heat_load_dhw_gcal_h']!,
+          _heatLoadDhwGcalHMeta,
         ),
       );
     }
@@ -6241,6 +6283,14 @@ class $SavedLocationsTable extends SavedLocations
         DriftSqlType.bool,
         data['${effectivePrefix}provides_hot_water'],
       ),
+      heatLoadHeatingGcalH: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}heat_load_heating_gcal_h'],
+      ),
+      heatLoadDhwGcalH: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}heat_load_dhw_gcal_h'],
+      ),
       residentsCount: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}residents_count'],
@@ -6388,6 +6438,8 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
   final String? name;
   final bool? providesHeating;
   final bool? providesHotWater;
+  final double? heatLoadHeatingGcalH;
+  final double? heatLoadDhwGcalH;
   final int? residentsCount;
   final int? rooms;
   final double? totalArea;
@@ -6433,6 +6485,8 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     this.name,
     this.providesHeating,
     this.providesHotWater,
+    this.heatLoadHeatingGcalH,
+    this.heatLoadDhwGcalH,
     this.residentsCount,
     this.rooms,
     this.totalArea,
@@ -6504,6 +6558,12 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     }
     if (!nullToAbsent || providesHotWater != null) {
       map['provides_hot_water'] = Variable<bool>(providesHotWater);
+    }
+    if (!nullToAbsent || heatLoadHeatingGcalH != null) {
+      map['heat_load_heating_gcal_h'] = Variable<double>(heatLoadHeatingGcalH);
+    }
+    if (!nullToAbsent || heatLoadDhwGcalH != null) {
+      map['heat_load_dhw_gcal_h'] = Variable<double>(heatLoadDhwGcalH);
     }
     if (!nullToAbsent || residentsCount != null) {
       map['residents_count'] = Variable<int>(residentsCount);
@@ -6634,6 +6694,12 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
       providesHotWater: providesHotWater == null && nullToAbsent
           ? const Value.absent()
           : Value(providesHotWater),
+      heatLoadHeatingGcalH: heatLoadHeatingGcalH == null && nullToAbsent
+          ? const Value.absent()
+          : Value(heatLoadHeatingGcalH),
+      heatLoadDhwGcalH: heatLoadDhwGcalH == null && nullToAbsent
+          ? const Value.absent()
+          : Value(heatLoadDhwGcalH),
       residentsCount: residentsCount == null && nullToAbsent
           ? const Value.absent()
           : Value(residentsCount),
@@ -6745,6 +6811,10 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
       name: serializer.fromJson<String?>(json['name']),
       providesHeating: serializer.fromJson<bool?>(json['providesHeating']),
       providesHotWater: serializer.fromJson<bool?>(json['providesHotWater']),
+      heatLoadHeatingGcalH: serializer.fromJson<double?>(
+        json['heatLoadHeatingGcalH'],
+      ),
+      heatLoadDhwGcalH: serializer.fromJson<double?>(json['heatLoadDhwGcalH']),
       residentsCount: serializer.fromJson<int?>(json['residentsCount']),
       rooms: serializer.fromJson<int?>(json['rooms']),
       totalArea: serializer.fromJson<double?>(json['totalArea']),
@@ -6809,6 +6879,8 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
       'name': serializer.toJson<String?>(name),
       'providesHeating': serializer.toJson<bool?>(providesHeating),
       'providesHotWater': serializer.toJson<bool?>(providesHotWater),
+      'heatLoadHeatingGcalH': serializer.toJson<double?>(heatLoadHeatingGcalH),
+      'heatLoadDhwGcalH': serializer.toJson<double?>(heatLoadDhwGcalH),
       'residentsCount': serializer.toJson<int?>(residentsCount),
       'rooms': serializer.toJson<int?>(rooms),
       'totalArea': serializer.toJson<double?>(totalArea),
@@ -6861,6 +6933,8 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     Value<String?> name = const Value.absent(),
     Value<bool?> providesHeating = const Value.absent(),
     Value<bool?> providesHotWater = const Value.absent(),
+    Value<double?> heatLoadHeatingGcalH = const Value.absent(),
+    Value<double?> heatLoadDhwGcalH = const Value.absent(),
     Value<int?> residentsCount = const Value.absent(),
     Value<int?> rooms = const Value.absent(),
     Value<double?> totalArea = const Value.absent(),
@@ -6914,6 +6988,12 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     providesHotWater: providesHotWater.present
         ? providesHotWater.value
         : this.providesHotWater,
+    heatLoadHeatingGcalH: heatLoadHeatingGcalH.present
+        ? heatLoadHeatingGcalH.value
+        : this.heatLoadHeatingGcalH,
+    heatLoadDhwGcalH: heatLoadDhwGcalH.present
+        ? heatLoadDhwGcalH.value
+        : this.heatLoadDhwGcalH,
     residentsCount: residentsCount.present
         ? residentsCount.value
         : this.residentsCount,
@@ -7007,6 +7087,12 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
       providesHotWater: data.providesHotWater.present
           ? data.providesHotWater.value
           : this.providesHotWater,
+      heatLoadHeatingGcalH: data.heatLoadHeatingGcalH.present
+          ? data.heatLoadHeatingGcalH.value
+          : this.heatLoadHeatingGcalH,
+      heatLoadDhwGcalH: data.heatLoadDhwGcalH.present
+          ? data.heatLoadDhwGcalH.value
+          : this.heatLoadDhwGcalH,
       residentsCount: data.residentsCount.present
           ? data.residentsCount.value
           : this.residentsCount,
@@ -7099,6 +7185,8 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
           ..write('name: $name, ')
           ..write('providesHeating: $providesHeating, ')
           ..write('providesHotWater: $providesHotWater, ')
+          ..write('heatLoadHeatingGcalH: $heatLoadHeatingGcalH, ')
+          ..write('heatLoadDhwGcalH: $heatLoadDhwGcalH, ')
           ..write('residentsCount: $residentsCount, ')
           ..write('rooms: $rooms, ')
           ..write('totalArea: $totalArea, ')
@@ -7149,6 +7237,8 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     name,
     providesHeating,
     providesHotWater,
+    heatLoadHeatingGcalH,
+    heatLoadDhwGcalH,
     residentsCount,
     rooms,
     totalArea,
@@ -7198,6 +7288,8 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
           other.name == this.name &&
           other.providesHeating == this.providesHeating &&
           other.providesHotWater == this.providesHotWater &&
+          other.heatLoadHeatingGcalH == this.heatLoadHeatingGcalH &&
+          other.heatLoadDhwGcalH == this.heatLoadDhwGcalH &&
           other.residentsCount == this.residentsCount &&
           other.rooms == this.rooms &&
           other.totalArea == this.totalArea &&
@@ -7245,6 +7337,8 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
   final Value<String?> name;
   final Value<bool?> providesHeating;
   final Value<bool?> providesHotWater;
+  final Value<double?> heatLoadHeatingGcalH;
+  final Value<double?> heatLoadDhwGcalH;
   final Value<int?> residentsCount;
   final Value<int?> rooms;
   final Value<double?> totalArea;
@@ -7290,6 +7384,8 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     this.name = const Value.absent(),
     this.providesHeating = const Value.absent(),
     this.providesHotWater = const Value.absent(),
+    this.heatLoadHeatingGcalH = const Value.absent(),
+    this.heatLoadDhwGcalH = const Value.absent(),
     this.residentsCount = const Value.absent(),
     this.rooms = const Value.absent(),
     this.totalArea = const Value.absent(),
@@ -7336,6 +7432,8 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     this.name = const Value.absent(),
     this.providesHeating = const Value.absent(),
     this.providesHotWater = const Value.absent(),
+    this.heatLoadHeatingGcalH = const Value.absent(),
+    this.heatLoadDhwGcalH = const Value.absent(),
     this.residentsCount = const Value.absent(),
     this.rooms = const Value.absent(),
     this.totalArea = const Value.absent(),
@@ -7382,6 +7480,8 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     Expression<String>? name,
     Expression<bool>? providesHeating,
     Expression<bool>? providesHotWater,
+    Expression<double>? heatLoadHeatingGcalH,
+    Expression<double>? heatLoadDhwGcalH,
     Expression<int>? residentsCount,
     Expression<int>? rooms,
     Expression<double>? totalArea,
@@ -7428,6 +7528,9 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
       if (name != null) 'name': name,
       if (providesHeating != null) 'provides_heating': providesHeating,
       if (providesHotWater != null) 'provides_hot_water': providesHotWater,
+      if (heatLoadHeatingGcalH != null)
+        'heat_load_heating_gcal_h': heatLoadHeatingGcalH,
+      if (heatLoadDhwGcalH != null) 'heat_load_dhw_gcal_h': heatLoadDhwGcalH,
       if (residentsCount != null) 'residents_count': residentsCount,
       if (rooms != null) 'rooms': rooms,
       if (totalArea != null) 'total_area': totalArea,
@@ -7481,6 +7584,8 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     Value<String?>? name,
     Value<bool?>? providesHeating,
     Value<bool?>? providesHotWater,
+    Value<double?>? heatLoadHeatingGcalH,
+    Value<double?>? heatLoadDhwGcalH,
     Value<int?>? residentsCount,
     Value<int?>? rooms,
     Value<double?>? totalArea,
@@ -7527,6 +7632,8 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
       name: name ?? this.name,
       providesHeating: providesHeating ?? this.providesHeating,
       providesHotWater: providesHotWater ?? this.providesHotWater,
+      heatLoadHeatingGcalH: heatLoadHeatingGcalH ?? this.heatLoadHeatingGcalH,
+      heatLoadDhwGcalH: heatLoadDhwGcalH ?? this.heatLoadDhwGcalH,
       residentsCount: residentsCount ?? this.residentsCount,
       rooms: rooms ?? this.rooms,
       totalArea: totalArea ?? this.totalArea,
@@ -7604,6 +7711,14 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     }
     if (providesHotWater.present) {
       map['provides_hot_water'] = Variable<bool>(providesHotWater.value);
+    }
+    if (heatLoadHeatingGcalH.present) {
+      map['heat_load_heating_gcal_h'] = Variable<double>(
+        heatLoadHeatingGcalH.value,
+      );
+    }
+    if (heatLoadDhwGcalH.present) {
+      map['heat_load_dhw_gcal_h'] = Variable<double>(heatLoadDhwGcalH.value);
     }
     if (residentsCount.present) {
       map['residents_count'] = Variable<int>(residentsCount.value);
@@ -7723,6 +7838,8 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
           ..write('name: $name, ')
           ..write('providesHeating: $providesHeating, ')
           ..write('providesHotWater: $providesHotWater, ')
+          ..write('heatLoadHeatingGcalH: $heatLoadHeatingGcalH, ')
+          ..write('heatLoadDhwGcalH: $heatLoadDhwGcalH, ')
           ..write('residentsCount: $residentsCount, ')
           ..write('rooms: $rooms, ')
           ..write('totalArea: $totalArea, ')
@@ -9041,6 +9158,92 @@ class $IncidentsTable extends Incidents
     type: DriftSqlType.double,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _isTemporaryRepairMeta = const VerificationMeta(
+    'isTemporaryRepair',
+  );
+  @override
+  late final GeneratedColumn<bool> isTemporaryRepair = GeneratedColumn<bool>(
+    'is_temporary_repair',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("is_temporary_repair" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _temporaryRepairTypeMeta =
+      const VerificationMeta('temporaryRepairType');
+  @override
+  late final GeneratedColumn<String> temporaryRepairType =
+      GeneratedColumn<String>(
+        'temporary_repair_type',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _temporaryRepairResolvedAtMeta =
+      const VerificationMeta('temporaryRepairResolvedAt');
+  @override
+  late final GeneratedColumn<String> temporaryRepairResolvedAt =
+      GeneratedColumn<String>(
+        'temporary_repair_resolved_at',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _equipmentUnitIdMeta = const VerificationMeta(
+    'equipmentUnitId',
+  );
+  @override
+  late final GeneratedColumn<int> equipmentUnitId = GeneratedColumn<int>(
+    'equipment_unit_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _boilerStoppedMeta = const VerificationMeta(
+    'boilerStopped',
+  );
+  @override
+  late final GeneratedColumn<bool> boilerStopped = GeneratedColumn<bool>(
+    'boiler_stopped',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("boiler_stopped" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _equipmentUnitJsonMeta = const VerificationMeta(
+    'equipmentUnitJson',
+  );
+  @override
+  late final GeneratedColumn<String> equipmentUnitJson =
+      GeneratedColumn<String>(
+        'equipment_unit_json',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _equipmentDefectsJsonMeta =
+      const VerificationMeta('equipmentDefectsJson');
+  @override
+  late final GeneratedColumn<String> equipmentDefectsJson =
+      GeneratedColumn<String>(
+        'equipment_defects_json',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
   static const VerificationMeta _boilerHouseIdMeta = const VerificationMeta(
     'boilerHouseId',
   );
@@ -9107,6 +9310,13 @@ class $IncidentsTable extends Incidents
     networkNodeId,
     defectLatitude,
     defectLongitude,
+    isTemporaryRepair,
+    temporaryRepairType,
+    temporaryRepairResolvedAt,
+    equipmentUnitId,
+    boilerStopped,
+    equipmentUnitJson,
+    equipmentDefectsJson,
     boilerHouseId,
   ];
   @override
@@ -9535,6 +9745,69 @@ class $IncidentsTable extends Incidents
         ),
       );
     }
+    if (data.containsKey('is_temporary_repair')) {
+      context.handle(
+        _isTemporaryRepairMeta,
+        isTemporaryRepair.isAcceptableOrUnknown(
+          data['is_temporary_repair']!,
+          _isTemporaryRepairMeta,
+        ),
+      );
+    }
+    if (data.containsKey('temporary_repair_type')) {
+      context.handle(
+        _temporaryRepairTypeMeta,
+        temporaryRepairType.isAcceptableOrUnknown(
+          data['temporary_repair_type']!,
+          _temporaryRepairTypeMeta,
+        ),
+      );
+    }
+    if (data.containsKey('temporary_repair_resolved_at')) {
+      context.handle(
+        _temporaryRepairResolvedAtMeta,
+        temporaryRepairResolvedAt.isAcceptableOrUnknown(
+          data['temporary_repair_resolved_at']!,
+          _temporaryRepairResolvedAtMeta,
+        ),
+      );
+    }
+    if (data.containsKey('equipment_unit_id')) {
+      context.handle(
+        _equipmentUnitIdMeta,
+        equipmentUnitId.isAcceptableOrUnknown(
+          data['equipment_unit_id']!,
+          _equipmentUnitIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('boiler_stopped')) {
+      context.handle(
+        _boilerStoppedMeta,
+        boilerStopped.isAcceptableOrUnknown(
+          data['boiler_stopped']!,
+          _boilerStoppedMeta,
+        ),
+      );
+    }
+    if (data.containsKey('equipment_unit_json')) {
+      context.handle(
+        _equipmentUnitJsonMeta,
+        equipmentUnitJson.isAcceptableOrUnknown(
+          data['equipment_unit_json']!,
+          _equipmentUnitJsonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('equipment_defects_json')) {
+      context.handle(
+        _equipmentDefectsJsonMeta,
+        equipmentDefectsJson.isAcceptableOrUnknown(
+          data['equipment_defects_json']!,
+          _equipmentDefectsJsonMeta,
+        ),
+      );
+    }
     if (data.containsKey('boiler_house_id')) {
       context.handle(
         _boilerHouseIdMeta,
@@ -9753,6 +10026,34 @@ class $IncidentsTable extends Incidents
         DriftSqlType.double,
         data['${effectivePrefix}defect_longitude'],
       ),
+      isTemporaryRepair: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}is_temporary_repair'],
+      )!,
+      temporaryRepairType: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}temporary_repair_type'],
+      ),
+      temporaryRepairResolvedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}temporary_repair_resolved_at'],
+      ),
+      equipmentUnitId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}equipment_unit_id'],
+      ),
+      boilerStopped: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}boiler_stopped'],
+      )!,
+      equipmentUnitJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}equipment_unit_json'],
+      ),
+      equipmentDefectsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}equipment_defects_json'],
+      ),
       boilerHouseId: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}boiler_house_id'],
@@ -9817,6 +10118,13 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
   final int? networkNodeId;
   final double? defectLatitude;
   final double? defectLongitude;
+  final bool isTemporaryRepair;
+  final String? temporaryRepairType;
+  final String? temporaryRepairResolvedAt;
+  final int? equipmentUnitId;
+  final bool boilerStopped;
+  final String? equipmentUnitJson;
+  final String? equipmentDefectsJson;
   final int? boilerHouseId;
   const IncidentDb({
     required this.backendId,
@@ -9869,6 +10177,13 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     this.networkNodeId,
     this.defectLatitude,
     this.defectLongitude,
+    required this.isTemporaryRepair,
+    this.temporaryRepairType,
+    this.temporaryRepairResolvedAt,
+    this.equipmentUnitId,
+    required this.boilerStopped,
+    this.equipmentUnitJson,
+    this.equipmentDefectsJson,
     this.boilerHouseId,
   });
   @override
@@ -10032,6 +10347,25 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     if (!nullToAbsent || defectLongitude != null) {
       map['defect_longitude'] = Variable<double>(defectLongitude);
     }
+    map['is_temporary_repair'] = Variable<bool>(isTemporaryRepair);
+    if (!nullToAbsent || temporaryRepairType != null) {
+      map['temporary_repair_type'] = Variable<String>(temporaryRepairType);
+    }
+    if (!nullToAbsent || temporaryRepairResolvedAt != null) {
+      map['temporary_repair_resolved_at'] = Variable<String>(
+        temporaryRepairResolvedAt,
+      );
+    }
+    if (!nullToAbsent || equipmentUnitId != null) {
+      map['equipment_unit_id'] = Variable<int>(equipmentUnitId);
+    }
+    map['boiler_stopped'] = Variable<bool>(boilerStopped);
+    if (!nullToAbsent || equipmentUnitJson != null) {
+      map['equipment_unit_json'] = Variable<String>(equipmentUnitJson);
+    }
+    if (!nullToAbsent || equipmentDefectsJson != null) {
+      map['equipment_defects_json'] = Variable<String>(equipmentDefectsJson);
+    }
     if (!nullToAbsent || boilerHouseId != null) {
       map['boiler_house_id'] = Variable<int>(boilerHouseId);
     }
@@ -10188,6 +10522,24 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       defectLongitude: defectLongitude == null && nullToAbsent
           ? const Value.absent()
           : Value(defectLongitude),
+      isTemporaryRepair: Value(isTemporaryRepair),
+      temporaryRepairType: temporaryRepairType == null && nullToAbsent
+          ? const Value.absent()
+          : Value(temporaryRepairType),
+      temporaryRepairResolvedAt:
+          temporaryRepairResolvedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(temporaryRepairResolvedAt),
+      equipmentUnitId: equipmentUnitId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(equipmentUnitId),
+      boilerStopped: Value(boilerStopped),
+      equipmentUnitJson: equipmentUnitJson == null && nullToAbsent
+          ? const Value.absent()
+          : Value(equipmentUnitJson),
+      equipmentDefectsJson: equipmentDefectsJson == null && nullToAbsent
+          ? const Value.absent()
+          : Value(equipmentDefectsJson),
       boilerHouseId: boilerHouseId == null && nullToAbsent
           ? const Value.absent()
           : Value(boilerHouseId),
@@ -10284,6 +10636,21 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       networkNodeId: serializer.fromJson<int?>(json['networkNodeId']),
       defectLatitude: serializer.fromJson<double?>(json['defectLatitude']),
       defectLongitude: serializer.fromJson<double?>(json['defectLongitude']),
+      isTemporaryRepair: serializer.fromJson<bool>(json['isTemporaryRepair']),
+      temporaryRepairType: serializer.fromJson<String?>(
+        json['temporaryRepairType'],
+      ),
+      temporaryRepairResolvedAt: serializer.fromJson<String?>(
+        json['temporaryRepairResolvedAt'],
+      ),
+      equipmentUnitId: serializer.fromJson<int?>(json['equipmentUnitId']),
+      boilerStopped: serializer.fromJson<bool>(json['boilerStopped']),
+      equipmentUnitJson: serializer.fromJson<String?>(
+        json['equipmentUnitJson'],
+      ),
+      equipmentDefectsJson: serializer.fromJson<String?>(
+        json['equipmentDefectsJson'],
+      ),
       boilerHouseId: serializer.fromJson<int?>(json['boilerHouseId']),
     );
   }
@@ -10361,6 +10728,15 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       'networkNodeId': serializer.toJson<int?>(networkNodeId),
       'defectLatitude': serializer.toJson<double?>(defectLatitude),
       'defectLongitude': serializer.toJson<double?>(defectLongitude),
+      'isTemporaryRepair': serializer.toJson<bool>(isTemporaryRepair),
+      'temporaryRepairType': serializer.toJson<String?>(temporaryRepairType),
+      'temporaryRepairResolvedAt': serializer.toJson<String?>(
+        temporaryRepairResolvedAt,
+      ),
+      'equipmentUnitId': serializer.toJson<int?>(equipmentUnitId),
+      'boilerStopped': serializer.toJson<bool>(boilerStopped),
+      'equipmentUnitJson': serializer.toJson<String?>(equipmentUnitJson),
+      'equipmentDefectsJson': serializer.toJson<String?>(equipmentDefectsJson),
       'boilerHouseId': serializer.toJson<int?>(boilerHouseId),
     };
   }
@@ -10416,6 +10792,13 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     Value<int?> networkNodeId = const Value.absent(),
     Value<double?> defectLatitude = const Value.absent(),
     Value<double?> defectLongitude = const Value.absent(),
+    bool? isTemporaryRepair,
+    Value<String?> temporaryRepairType = const Value.absent(),
+    Value<String?> temporaryRepairResolvedAt = const Value.absent(),
+    Value<int?> equipmentUnitId = const Value.absent(),
+    bool? boilerStopped,
+    Value<String?> equipmentUnitJson = const Value.absent(),
+    Value<String?> equipmentDefectsJson = const Value.absent(),
     Value<int?> boilerHouseId = const Value.absent(),
   }) => IncidentDb(
     backendId: backendId ?? this.backendId,
@@ -10532,6 +10915,23 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     defectLongitude: defectLongitude.present
         ? defectLongitude.value
         : this.defectLongitude,
+    isTemporaryRepair: isTemporaryRepair ?? this.isTemporaryRepair,
+    temporaryRepairType: temporaryRepairType.present
+        ? temporaryRepairType.value
+        : this.temporaryRepairType,
+    temporaryRepairResolvedAt: temporaryRepairResolvedAt.present
+        ? temporaryRepairResolvedAt.value
+        : this.temporaryRepairResolvedAt,
+    equipmentUnitId: equipmentUnitId.present
+        ? equipmentUnitId.value
+        : this.equipmentUnitId,
+    boilerStopped: boilerStopped ?? this.boilerStopped,
+    equipmentUnitJson: equipmentUnitJson.present
+        ? equipmentUnitJson.value
+        : this.equipmentUnitJson,
+    equipmentDefectsJson: equipmentDefectsJson.present
+        ? equipmentDefectsJson.value
+        : this.equipmentDefectsJson,
     boilerHouseId: boilerHouseId.present
         ? boilerHouseId.value
         : this.boilerHouseId,
@@ -10672,6 +11072,27 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       defectLongitude: data.defectLongitude.present
           ? data.defectLongitude.value
           : this.defectLongitude,
+      isTemporaryRepair: data.isTemporaryRepair.present
+          ? data.isTemporaryRepair.value
+          : this.isTemporaryRepair,
+      temporaryRepairType: data.temporaryRepairType.present
+          ? data.temporaryRepairType.value
+          : this.temporaryRepairType,
+      temporaryRepairResolvedAt: data.temporaryRepairResolvedAt.present
+          ? data.temporaryRepairResolvedAt.value
+          : this.temporaryRepairResolvedAt,
+      equipmentUnitId: data.equipmentUnitId.present
+          ? data.equipmentUnitId.value
+          : this.equipmentUnitId,
+      boilerStopped: data.boilerStopped.present
+          ? data.boilerStopped.value
+          : this.boilerStopped,
+      equipmentUnitJson: data.equipmentUnitJson.present
+          ? data.equipmentUnitJson.value
+          : this.equipmentUnitJson,
+      equipmentDefectsJson: data.equipmentDefectsJson.present
+          ? data.equipmentDefectsJson.value
+          : this.equipmentDefectsJson,
       boilerHouseId: data.boilerHouseId.present
           ? data.boilerHouseId.value
           : this.boilerHouseId,
@@ -10731,6 +11152,13 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
           ..write('networkNodeId: $networkNodeId, ')
           ..write('defectLatitude: $defectLatitude, ')
           ..write('defectLongitude: $defectLongitude, ')
+          ..write('isTemporaryRepair: $isTemporaryRepair, ')
+          ..write('temporaryRepairType: $temporaryRepairType, ')
+          ..write('temporaryRepairResolvedAt: $temporaryRepairResolvedAt, ')
+          ..write('equipmentUnitId: $equipmentUnitId, ')
+          ..write('boilerStopped: $boilerStopped, ')
+          ..write('equipmentUnitJson: $equipmentUnitJson, ')
+          ..write('equipmentDefectsJson: $equipmentDefectsJson, ')
           ..write('boilerHouseId: $boilerHouseId')
           ..write(')'))
         .toString();
@@ -10788,6 +11216,13 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     networkNodeId,
     defectLatitude,
     defectLongitude,
+    isTemporaryRepair,
+    temporaryRepairType,
+    temporaryRepairResolvedAt,
+    equipmentUnitId,
+    boilerStopped,
+    equipmentUnitJson,
+    equipmentDefectsJson,
     boilerHouseId,
   ]);
   @override
@@ -10844,6 +11279,13 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
           other.networkNodeId == this.networkNodeId &&
           other.defectLatitude == this.defectLatitude &&
           other.defectLongitude == this.defectLongitude &&
+          other.isTemporaryRepair == this.isTemporaryRepair &&
+          other.temporaryRepairType == this.temporaryRepairType &&
+          other.temporaryRepairResolvedAt == this.temporaryRepairResolvedAt &&
+          other.equipmentUnitId == this.equipmentUnitId &&
+          other.boilerStopped == this.boilerStopped &&
+          other.equipmentUnitJson == this.equipmentUnitJson &&
+          other.equipmentDefectsJson == this.equipmentDefectsJson &&
           other.boilerHouseId == this.boilerHouseId);
 }
 
@@ -10898,6 +11340,13 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
   final Value<int?> networkNodeId;
   final Value<double?> defectLatitude;
   final Value<double?> defectLongitude;
+  final Value<bool> isTemporaryRepair;
+  final Value<String?> temporaryRepairType;
+  final Value<String?> temporaryRepairResolvedAt;
+  final Value<int?> equipmentUnitId;
+  final Value<bool> boilerStopped;
+  final Value<String?> equipmentUnitJson;
+  final Value<String?> equipmentDefectsJson;
   final Value<int?> boilerHouseId;
   const IncidentsCompanion({
     this.backendId = const Value.absent(),
@@ -10950,6 +11399,13 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     this.networkNodeId = const Value.absent(),
     this.defectLatitude = const Value.absent(),
     this.defectLongitude = const Value.absent(),
+    this.isTemporaryRepair = const Value.absent(),
+    this.temporaryRepairType = const Value.absent(),
+    this.temporaryRepairResolvedAt = const Value.absent(),
+    this.equipmentUnitId = const Value.absent(),
+    this.boilerStopped = const Value.absent(),
+    this.equipmentUnitJson = const Value.absent(),
+    this.equipmentDefectsJson = const Value.absent(),
     this.boilerHouseId = const Value.absent(),
   });
   IncidentsCompanion.insert({
@@ -11003,6 +11459,13 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     this.networkNodeId = const Value.absent(),
     this.defectLatitude = const Value.absent(),
     this.defectLongitude = const Value.absent(),
+    this.isTemporaryRepair = const Value.absent(),
+    this.temporaryRepairType = const Value.absent(),
+    this.temporaryRepairResolvedAt = const Value.absent(),
+    this.equipmentUnitId = const Value.absent(),
+    this.boilerStopped = const Value.absent(),
+    this.equipmentUnitJson = const Value.absent(),
+    this.equipmentDefectsJson = const Value.absent(),
     this.boilerHouseId = const Value.absent(),
   });
   static Insertable<IncidentDb> custom({
@@ -11056,6 +11519,13 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     Expression<int>? networkNodeId,
     Expression<double>? defectLatitude,
     Expression<double>? defectLongitude,
+    Expression<bool>? isTemporaryRepair,
+    Expression<String>? temporaryRepairType,
+    Expression<String>? temporaryRepairResolvedAt,
+    Expression<int>? equipmentUnitId,
+    Expression<bool>? boilerStopped,
+    Expression<String>? equipmentUnitJson,
+    Expression<String>? equipmentDefectsJson,
     Expression<int>? boilerHouseId,
   }) {
     return RawValuesInsertable({
@@ -11123,6 +11593,16 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
       if (networkNodeId != null) 'network_node_id': networkNodeId,
       if (defectLatitude != null) 'defect_latitude': defectLatitude,
       if (defectLongitude != null) 'defect_longitude': defectLongitude,
+      if (isTemporaryRepair != null) 'is_temporary_repair': isTemporaryRepair,
+      if (temporaryRepairType != null)
+        'temporary_repair_type': temporaryRepairType,
+      if (temporaryRepairResolvedAt != null)
+        'temporary_repair_resolved_at': temporaryRepairResolvedAt,
+      if (equipmentUnitId != null) 'equipment_unit_id': equipmentUnitId,
+      if (boilerStopped != null) 'boiler_stopped': boilerStopped,
+      if (equipmentUnitJson != null) 'equipment_unit_json': equipmentUnitJson,
+      if (equipmentDefectsJson != null)
+        'equipment_defects_json': equipmentDefectsJson,
       if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
     });
   }
@@ -11178,6 +11658,13 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     Value<int?>? networkNodeId,
     Value<double?>? defectLatitude,
     Value<double?>? defectLongitude,
+    Value<bool>? isTemporaryRepair,
+    Value<String?>? temporaryRepairType,
+    Value<String?>? temporaryRepairResolvedAt,
+    Value<int?>? equipmentUnitId,
+    Value<bool>? boilerStopped,
+    Value<String?>? equipmentUnitJson,
+    Value<String?>? equipmentDefectsJson,
     Value<int?>? boilerHouseId,
   }) {
     return IncidentsCompanion(
@@ -11241,6 +11728,14 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
       networkNodeId: networkNodeId ?? this.networkNodeId,
       defectLatitude: defectLatitude ?? this.defectLatitude,
       defectLongitude: defectLongitude ?? this.defectLongitude,
+      isTemporaryRepair: isTemporaryRepair ?? this.isTemporaryRepair,
+      temporaryRepairType: temporaryRepairType ?? this.temporaryRepairType,
+      temporaryRepairResolvedAt:
+          temporaryRepairResolvedAt ?? this.temporaryRepairResolvedAt,
+      equipmentUnitId: equipmentUnitId ?? this.equipmentUnitId,
+      boilerStopped: boilerStopped ?? this.boilerStopped,
+      equipmentUnitJson: equipmentUnitJson ?? this.equipmentUnitJson,
+      equipmentDefectsJson: equipmentDefectsJson ?? this.equipmentDefectsJson,
       boilerHouseId: boilerHouseId ?? this.boilerHouseId,
     );
   }
@@ -11422,6 +11917,33 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     if (defectLongitude.present) {
       map['defect_longitude'] = Variable<double>(defectLongitude.value);
     }
+    if (isTemporaryRepair.present) {
+      map['is_temporary_repair'] = Variable<bool>(isTemporaryRepair.value);
+    }
+    if (temporaryRepairType.present) {
+      map['temporary_repair_type'] = Variable<String>(
+        temporaryRepairType.value,
+      );
+    }
+    if (temporaryRepairResolvedAt.present) {
+      map['temporary_repair_resolved_at'] = Variable<String>(
+        temporaryRepairResolvedAt.value,
+      );
+    }
+    if (equipmentUnitId.present) {
+      map['equipment_unit_id'] = Variable<int>(equipmentUnitId.value);
+    }
+    if (boilerStopped.present) {
+      map['boiler_stopped'] = Variable<bool>(boilerStopped.value);
+    }
+    if (equipmentUnitJson.present) {
+      map['equipment_unit_json'] = Variable<String>(equipmentUnitJson.value);
+    }
+    if (equipmentDefectsJson.present) {
+      map['equipment_defects_json'] = Variable<String>(
+        equipmentDefectsJson.value,
+      );
+    }
     if (boilerHouseId.present) {
       map['boiler_house_id'] = Variable<int>(boilerHouseId.value);
     }
@@ -11481,6 +12003,13 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
           ..write('networkNodeId: $networkNodeId, ')
           ..write('defectLatitude: $defectLatitude, ')
           ..write('defectLongitude: $defectLongitude, ')
+          ..write('isTemporaryRepair: $isTemporaryRepair, ')
+          ..write('temporaryRepairType: $temporaryRepairType, ')
+          ..write('temporaryRepairResolvedAt: $temporaryRepairResolvedAt, ')
+          ..write('equipmentUnitId: $equipmentUnitId, ')
+          ..write('boilerStopped: $boilerStopped, ')
+          ..write('equipmentUnitJson: $equipmentUnitJson, ')
+          ..write('equipmentDefectsJson: $equipmentDefectsJson, ')
           ..write('boilerHouseId: $boilerHouseId')
           ..write(')'))
         .toString();
@@ -21223,6 +21752,40 @@ class $NetworkNodesTable extends NetworkNodes
     requiredDuringInsert: false,
     defaultValue: const Constant('{}'),
   );
+  static const VerificationMeta _abrisJsonMeta = const VerificationMeta(
+    'abrisJson',
+  );
+  @override
+  late final GeneratedColumn<String> abrisJson = GeneratedColumn<String>(
+    'abris_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('[]'),
+  );
+  static const VerificationMeta _abrisNotesMeta = const VerificationMeta(
+    'abrisNotes',
+  );
+  @override
+  late final GeneratedColumn<String> abrisNotes = GeneratedColumn<String>(
+    'abris_notes',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _balanceBoundaryPointMeta =
+      const VerificationMeta('balanceBoundaryPoint');
+  @override
+  late final GeneratedColumn<String> balanceBoundaryPoint =
+      GeneratedColumn<String>(
+        'balance_boundary_point',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
   static const VerificationMeta _conditionMeta = const VerificationMeta(
     'condition',
   );
@@ -21249,6 +21812,18 @@ class $NetworkNodesTable extends NetworkNodes
   @override
   late final GeneratedColumn<int> photosCount = GeneratedColumn<int>(
     'photos_count',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _balanceActsCountMeta = const VerificationMeta(
+    'balanceActsCount',
+  );
+  @override
+  late final GeneratedColumn<int> balanceActsCount = GeneratedColumn<int>(
+    'balance_acts_count',
     aliasedName,
     false,
     type: DriftSqlType.int,
@@ -21316,9 +21891,13 @@ class $NetworkNodesTable extends NetworkNodes
     longitude,
     valvesJson,
     equipmentJson,
+    abrisJson,
+    abrisNotes,
+    balanceBoundaryPoint,
     condition,
     notes,
     photosCount,
+    balanceActsCount,
     syncStatus,
     createdAt,
     updatedAt,
@@ -21410,6 +21989,27 @@ class $NetworkNodesTable extends NetworkNodes
         ),
       );
     }
+    if (data.containsKey('abris_json')) {
+      context.handle(
+        _abrisJsonMeta,
+        abrisJson.isAcceptableOrUnknown(data['abris_json']!, _abrisJsonMeta),
+      );
+    }
+    if (data.containsKey('abris_notes')) {
+      context.handle(
+        _abrisNotesMeta,
+        abrisNotes.isAcceptableOrUnknown(data['abris_notes']!, _abrisNotesMeta),
+      );
+    }
+    if (data.containsKey('balance_boundary_point')) {
+      context.handle(
+        _balanceBoundaryPointMeta,
+        balanceBoundaryPoint.isAcceptableOrUnknown(
+          data['balance_boundary_point']!,
+          _balanceBoundaryPointMeta,
+        ),
+      );
+    }
     if (data.containsKey('condition')) {
       context.handle(
         _conditionMeta,
@@ -21428,6 +22028,15 @@ class $NetworkNodesTable extends NetworkNodes
         photosCount.isAcceptableOrUnknown(
           data['photos_count']!,
           _photosCountMeta,
+        ),
+      );
+    }
+    if (data.containsKey('balance_acts_count')) {
+      context.handle(
+        _balanceActsCountMeta,
+        balanceActsCount.isAcceptableOrUnknown(
+          data['balance_acts_count']!,
+          _balanceActsCountMeta,
         ),
       );
     }
@@ -21504,6 +22113,18 @@ class $NetworkNodesTable extends NetworkNodes
         DriftSqlType.string,
         data['${effectivePrefix}equipment_json'],
       )!,
+      abrisJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}abris_json'],
+      )!,
+      abrisNotes: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}abris_notes'],
+      ),
+      balanceBoundaryPoint: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}balance_boundary_point'],
+      ),
       condition: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}condition'],
@@ -21515,6 +22136,10 @@ class $NetworkNodesTable extends NetworkNodes
       photosCount: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}photos_count'],
+      )!,
+      balanceActsCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}balance_acts_count'],
       )!,
       syncStatus: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
@@ -21552,9 +22177,13 @@ class NetworkNodeDb extends DataClass implements Insertable<NetworkNodeDb> {
   final double longitude;
   final String valvesJson;
   final String equipmentJson;
+  final String abrisJson;
+  final String? abrisNotes;
+  final String? balanceBoundaryPoint;
   final String? condition;
   final String? notes;
   final int photosCount;
+  final int balanceActsCount;
   final String syncStatus;
   final String? createdAt;
   final String? updatedAt;
@@ -21570,9 +22199,13 @@ class NetworkNodeDb extends DataClass implements Insertable<NetworkNodeDb> {
     required this.longitude,
     required this.valvesJson,
     required this.equipmentJson,
+    required this.abrisJson,
+    this.abrisNotes,
+    this.balanceBoundaryPoint,
     this.condition,
     this.notes,
     required this.photosCount,
+    required this.balanceActsCount,
     required this.syncStatus,
     this.createdAt,
     this.updatedAt,
@@ -21599,6 +22232,13 @@ class NetworkNodeDb extends DataClass implements Insertable<NetworkNodeDb> {
     map['longitude'] = Variable<double>(longitude);
     map['valves_json'] = Variable<String>(valvesJson);
     map['equipment_json'] = Variable<String>(equipmentJson);
+    map['abris_json'] = Variable<String>(abrisJson);
+    if (!nullToAbsent || abrisNotes != null) {
+      map['abris_notes'] = Variable<String>(abrisNotes);
+    }
+    if (!nullToAbsent || balanceBoundaryPoint != null) {
+      map['balance_boundary_point'] = Variable<String>(balanceBoundaryPoint);
+    }
     if (!nullToAbsent || condition != null) {
       map['condition'] = Variable<String>(condition);
     }
@@ -21606,6 +22246,7 @@ class NetworkNodeDb extends DataClass implements Insertable<NetworkNodeDb> {
       map['notes'] = Variable<String>(notes);
     }
     map['photos_count'] = Variable<int>(photosCount);
+    map['balance_acts_count'] = Variable<int>(balanceActsCount);
     map['sync_status'] = Variable<String>(syncStatus);
     if (!nullToAbsent || createdAt != null) {
       map['created_at'] = Variable<String>(createdAt);
@@ -21635,6 +22276,13 @@ class NetworkNodeDb extends DataClass implements Insertable<NetworkNodeDb> {
       longitude: Value(longitude),
       valvesJson: Value(valvesJson),
       equipmentJson: Value(equipmentJson),
+      abrisJson: Value(abrisJson),
+      abrisNotes: abrisNotes == null && nullToAbsent
+          ? const Value.absent()
+          : Value(abrisNotes),
+      balanceBoundaryPoint: balanceBoundaryPoint == null && nullToAbsent
+          ? const Value.absent()
+          : Value(balanceBoundaryPoint),
       condition: condition == null && nullToAbsent
           ? const Value.absent()
           : Value(condition),
@@ -21642,6 +22290,7 @@ class NetworkNodeDb extends DataClass implements Insertable<NetworkNodeDb> {
           ? const Value.absent()
           : Value(notes),
       photosCount: Value(photosCount),
+      balanceActsCount: Value(balanceActsCount),
       syncStatus: Value(syncStatus),
       createdAt: createdAt == null && nullToAbsent
           ? const Value.absent()
@@ -21669,9 +22318,15 @@ class NetworkNodeDb extends DataClass implements Insertable<NetworkNodeDb> {
       longitude: serializer.fromJson<double>(json['longitude']),
       valvesJson: serializer.fromJson<String>(json['valvesJson']),
       equipmentJson: serializer.fromJson<String>(json['equipmentJson']),
+      abrisJson: serializer.fromJson<String>(json['abrisJson']),
+      abrisNotes: serializer.fromJson<String?>(json['abrisNotes']),
+      balanceBoundaryPoint: serializer.fromJson<String?>(
+        json['balanceBoundaryPoint'],
+      ),
       condition: serializer.fromJson<String?>(json['condition']),
       notes: serializer.fromJson<String?>(json['notes']),
       photosCount: serializer.fromJson<int>(json['photosCount']),
+      balanceActsCount: serializer.fromJson<int>(json['balanceActsCount']),
       syncStatus: serializer.fromJson<String>(json['syncStatus']),
       createdAt: serializer.fromJson<String?>(json['createdAt']),
       updatedAt: serializer.fromJson<String?>(json['updatedAt']),
@@ -21692,9 +22347,13 @@ class NetworkNodeDb extends DataClass implements Insertable<NetworkNodeDb> {
       'longitude': serializer.toJson<double>(longitude),
       'valvesJson': serializer.toJson<String>(valvesJson),
       'equipmentJson': serializer.toJson<String>(equipmentJson),
+      'abrisJson': serializer.toJson<String>(abrisJson),
+      'abrisNotes': serializer.toJson<String?>(abrisNotes),
+      'balanceBoundaryPoint': serializer.toJson<String?>(balanceBoundaryPoint),
       'condition': serializer.toJson<String?>(condition),
       'notes': serializer.toJson<String?>(notes),
       'photosCount': serializer.toJson<int>(photosCount),
+      'balanceActsCount': serializer.toJson<int>(balanceActsCount),
       'syncStatus': serializer.toJson<String>(syncStatus),
       'createdAt': serializer.toJson<String?>(createdAt),
       'updatedAt': serializer.toJson<String?>(updatedAt),
@@ -21713,9 +22372,13 @@ class NetworkNodeDb extends DataClass implements Insertable<NetworkNodeDb> {
     double? longitude,
     String? valvesJson,
     String? equipmentJson,
+    String? abrisJson,
+    Value<String?> abrisNotes = const Value.absent(),
+    Value<String?> balanceBoundaryPoint = const Value.absent(),
     Value<String?> condition = const Value.absent(),
     Value<String?> notes = const Value.absent(),
     int? photosCount,
+    int? balanceActsCount,
     String? syncStatus,
     Value<String?> createdAt = const Value.absent(),
     Value<String?> updatedAt = const Value.absent(),
@@ -21733,9 +22396,15 @@ class NetworkNodeDb extends DataClass implements Insertable<NetworkNodeDb> {
     longitude: longitude ?? this.longitude,
     valvesJson: valvesJson ?? this.valvesJson,
     equipmentJson: equipmentJson ?? this.equipmentJson,
+    abrisJson: abrisJson ?? this.abrisJson,
+    abrisNotes: abrisNotes.present ? abrisNotes.value : this.abrisNotes,
+    balanceBoundaryPoint: balanceBoundaryPoint.present
+        ? balanceBoundaryPoint.value
+        : this.balanceBoundaryPoint,
     condition: condition.present ? condition.value : this.condition,
     notes: notes.present ? notes.value : this.notes,
     photosCount: photosCount ?? this.photosCount,
+    balanceActsCount: balanceActsCount ?? this.balanceActsCount,
     syncStatus: syncStatus ?? this.syncStatus,
     createdAt: createdAt.present ? createdAt.value : this.createdAt,
     updatedAt: updatedAt.present ? updatedAt.value : this.updatedAt,
@@ -21761,11 +22430,21 @@ class NetworkNodeDb extends DataClass implements Insertable<NetworkNodeDb> {
       equipmentJson: data.equipmentJson.present
           ? data.equipmentJson.value
           : this.equipmentJson,
+      abrisJson: data.abrisJson.present ? data.abrisJson.value : this.abrisJson,
+      abrisNotes: data.abrisNotes.present
+          ? data.abrisNotes.value
+          : this.abrisNotes,
+      balanceBoundaryPoint: data.balanceBoundaryPoint.present
+          ? data.balanceBoundaryPoint.value
+          : this.balanceBoundaryPoint,
       condition: data.condition.present ? data.condition.value : this.condition,
       notes: data.notes.present ? data.notes.value : this.notes,
       photosCount: data.photosCount.present
           ? data.photosCount.value
           : this.photosCount,
+      balanceActsCount: data.balanceActsCount.present
+          ? data.balanceActsCount.value
+          : this.balanceActsCount,
       syncStatus: data.syncStatus.present
           ? data.syncStatus.value
           : this.syncStatus,
@@ -21788,9 +22467,13 @@ class NetworkNodeDb extends DataClass implements Insertable<NetworkNodeDb> {
           ..write('longitude: $longitude, ')
           ..write('valvesJson: $valvesJson, ')
           ..write('equipmentJson: $equipmentJson, ')
+          ..write('abrisJson: $abrisJson, ')
+          ..write('abrisNotes: $abrisNotes, ')
+          ..write('balanceBoundaryPoint: $balanceBoundaryPoint, ')
           ..write('condition: $condition, ')
           ..write('notes: $notes, ')
           ..write('photosCount: $photosCount, ')
+          ..write('balanceActsCount: $balanceActsCount, ')
           ..write('syncStatus: $syncStatus, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
@@ -21800,7 +22483,7 @@ class NetworkNodeDb extends DataClass implements Insertable<NetworkNodeDb> {
   }
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
     localUuid,
     backendId,
     nodeType,
@@ -21811,14 +22494,18 @@ class NetworkNodeDb extends DataClass implements Insertable<NetworkNodeDb> {
     longitude,
     valvesJson,
     equipmentJson,
+    abrisJson,
+    abrisNotes,
+    balanceBoundaryPoint,
     condition,
     notes,
     photosCount,
+    balanceActsCount,
     syncStatus,
     createdAt,
     updatedAt,
     isDeleted,
-  );
+  ]);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -21833,9 +22520,13 @@ class NetworkNodeDb extends DataClass implements Insertable<NetworkNodeDb> {
           other.longitude == this.longitude &&
           other.valvesJson == this.valvesJson &&
           other.equipmentJson == this.equipmentJson &&
+          other.abrisJson == this.abrisJson &&
+          other.abrisNotes == this.abrisNotes &&
+          other.balanceBoundaryPoint == this.balanceBoundaryPoint &&
           other.condition == this.condition &&
           other.notes == this.notes &&
           other.photosCount == this.photosCount &&
+          other.balanceActsCount == this.balanceActsCount &&
           other.syncStatus == this.syncStatus &&
           other.createdAt == this.createdAt &&
           other.updatedAt == this.updatedAt &&
@@ -21853,9 +22544,13 @@ class NetworkNodesCompanion extends UpdateCompanion<NetworkNodeDb> {
   final Value<double> longitude;
   final Value<String> valvesJson;
   final Value<String> equipmentJson;
+  final Value<String> abrisJson;
+  final Value<String?> abrisNotes;
+  final Value<String?> balanceBoundaryPoint;
   final Value<String?> condition;
   final Value<String?> notes;
   final Value<int> photosCount;
+  final Value<int> balanceActsCount;
   final Value<String> syncStatus;
   final Value<String?> createdAt;
   final Value<String?> updatedAt;
@@ -21872,9 +22567,13 @@ class NetworkNodesCompanion extends UpdateCompanion<NetworkNodeDb> {
     this.longitude = const Value.absent(),
     this.valvesJson = const Value.absent(),
     this.equipmentJson = const Value.absent(),
+    this.abrisJson = const Value.absent(),
+    this.abrisNotes = const Value.absent(),
+    this.balanceBoundaryPoint = const Value.absent(),
     this.condition = const Value.absent(),
     this.notes = const Value.absent(),
     this.photosCount = const Value.absent(),
+    this.balanceActsCount = const Value.absent(),
     this.syncStatus = const Value.absent(),
     this.createdAt = const Value.absent(),
     this.updatedAt = const Value.absent(),
@@ -21892,9 +22591,13 @@ class NetworkNodesCompanion extends UpdateCompanion<NetworkNodeDb> {
     required double longitude,
     this.valvesJson = const Value.absent(),
     this.equipmentJson = const Value.absent(),
+    this.abrisJson = const Value.absent(),
+    this.abrisNotes = const Value.absent(),
+    this.balanceBoundaryPoint = const Value.absent(),
     this.condition = const Value.absent(),
     this.notes = const Value.absent(),
     this.photosCount = const Value.absent(),
+    this.balanceActsCount = const Value.absent(),
     this.syncStatus = const Value.absent(),
     this.createdAt = const Value.absent(),
     this.updatedAt = const Value.absent(),
@@ -21915,9 +22618,13 @@ class NetworkNodesCompanion extends UpdateCompanion<NetworkNodeDb> {
     Expression<double>? longitude,
     Expression<String>? valvesJson,
     Expression<String>? equipmentJson,
+    Expression<String>? abrisJson,
+    Expression<String>? abrisNotes,
+    Expression<String>? balanceBoundaryPoint,
     Expression<String>? condition,
     Expression<String>? notes,
     Expression<int>? photosCount,
+    Expression<int>? balanceActsCount,
     Expression<String>? syncStatus,
     Expression<String>? createdAt,
     Expression<String>? updatedAt,
@@ -21935,9 +22642,14 @@ class NetworkNodesCompanion extends UpdateCompanion<NetworkNodeDb> {
       if (longitude != null) 'longitude': longitude,
       if (valvesJson != null) 'valves_json': valvesJson,
       if (equipmentJson != null) 'equipment_json': equipmentJson,
+      if (abrisJson != null) 'abris_json': abrisJson,
+      if (abrisNotes != null) 'abris_notes': abrisNotes,
+      if (balanceBoundaryPoint != null)
+        'balance_boundary_point': balanceBoundaryPoint,
       if (condition != null) 'condition': condition,
       if (notes != null) 'notes': notes,
       if (photosCount != null) 'photos_count': photosCount,
+      if (balanceActsCount != null) 'balance_acts_count': balanceActsCount,
       if (syncStatus != null) 'sync_status': syncStatus,
       if (createdAt != null) 'created_at': createdAt,
       if (updatedAt != null) 'updated_at': updatedAt,
@@ -21957,9 +22669,13 @@ class NetworkNodesCompanion extends UpdateCompanion<NetworkNodeDb> {
     Value<double>? longitude,
     Value<String>? valvesJson,
     Value<String>? equipmentJson,
+    Value<String>? abrisJson,
+    Value<String?>? abrisNotes,
+    Value<String?>? balanceBoundaryPoint,
     Value<String?>? condition,
     Value<String?>? notes,
     Value<int>? photosCount,
+    Value<int>? balanceActsCount,
     Value<String>? syncStatus,
     Value<String?>? createdAt,
     Value<String?>? updatedAt,
@@ -21977,9 +22693,13 @@ class NetworkNodesCompanion extends UpdateCompanion<NetworkNodeDb> {
       longitude: longitude ?? this.longitude,
       valvesJson: valvesJson ?? this.valvesJson,
       equipmentJson: equipmentJson ?? this.equipmentJson,
+      abrisJson: abrisJson ?? this.abrisJson,
+      abrisNotes: abrisNotes ?? this.abrisNotes,
+      balanceBoundaryPoint: balanceBoundaryPoint ?? this.balanceBoundaryPoint,
       condition: condition ?? this.condition,
       notes: notes ?? this.notes,
       photosCount: photosCount ?? this.photosCount,
+      balanceActsCount: balanceActsCount ?? this.balanceActsCount,
       syncStatus: syncStatus ?? this.syncStatus,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
@@ -22021,6 +22741,17 @@ class NetworkNodesCompanion extends UpdateCompanion<NetworkNodeDb> {
     if (equipmentJson.present) {
       map['equipment_json'] = Variable<String>(equipmentJson.value);
     }
+    if (abrisJson.present) {
+      map['abris_json'] = Variable<String>(abrisJson.value);
+    }
+    if (abrisNotes.present) {
+      map['abris_notes'] = Variable<String>(abrisNotes.value);
+    }
+    if (balanceBoundaryPoint.present) {
+      map['balance_boundary_point'] = Variable<String>(
+        balanceBoundaryPoint.value,
+      );
+    }
     if (condition.present) {
       map['condition'] = Variable<String>(condition.value);
     }
@@ -22029,6 +22760,9 @@ class NetworkNodesCompanion extends UpdateCompanion<NetworkNodeDb> {
     }
     if (photosCount.present) {
       map['photos_count'] = Variable<int>(photosCount.value);
+    }
+    if (balanceActsCount.present) {
+      map['balance_acts_count'] = Variable<int>(balanceActsCount.value);
     }
     if (syncStatus.present) {
       map['sync_status'] = Variable<String>(syncStatus.value);
@@ -22061,9 +22795,13 @@ class NetworkNodesCompanion extends UpdateCompanion<NetworkNodeDb> {
           ..write('longitude: $longitude, ')
           ..write('valvesJson: $valvesJson, ')
           ..write('equipmentJson: $equipmentJson, ')
+          ..write('abrisJson: $abrisJson, ')
+          ..write('abrisNotes: $abrisNotes, ')
+          ..write('balanceBoundaryPoint: $balanceBoundaryPoint, ')
           ..write('condition: $condition, ')
           ..write('notes: $notes, ')
           ..write('photosCount: $photosCount, ')
+          ..write('balanceActsCount: $balanceActsCount, ')
           ..write('syncStatus: $syncStatus, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
@@ -22235,6 +22973,18 @@ class $PipeSegmentsTable extends PipeSegments
     requiredDuringInsert: false,
     defaultValue: const Constant('distribution'),
   );
+  static const VerificationMeta _contourMeta = const VerificationMeta(
+    'contour',
+  );
+  @override
+  late final GeneratedColumn<String> contour = GeneratedColumn<String>(
+    'contour',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('heating'),
+  );
   static const VerificationMeta _pipeCountMeta = const VerificationMeta(
     'pipeCount',
   );
@@ -22269,6 +23019,51 @@ class $PipeSegmentsTable extends PipeSegments
     type: DriftSqlType.int,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _dhwDnSupplyMmMeta = const VerificationMeta(
+    'dhwDnSupplyMm',
+  );
+  @override
+  late final GeneratedColumn<int> dhwDnSupplyMm = GeneratedColumn<int>(
+    'dhw_dn_supply_mm',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _dhwDnReturnMmMeta = const VerificationMeta(
+    'dhwDnReturnMm',
+  );
+  @override
+  late final GeneratedColumn<int> dhwDnReturnMm = GeneratedColumn<int>(
+    'dhw_dn_return_mm',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _dhwMaterialMeta = const VerificationMeta(
+    'dhwMaterial',
+  );
+  @override
+  late final GeneratedColumn<String> dhwMaterial = GeneratedColumn<String>(
+    'dhw_material',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _dhwInsulationTypeMeta = const VerificationMeta(
+    'dhwInsulationType',
+  );
+  @override
+  late final GeneratedColumn<String> dhwInsulationType =
+      GeneratedColumn<String>(
+        'dhw_insulation_type',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
   static const VerificationMeta _wallThicknessMmMeta = const VerificationMeta(
     'wallThicknessMm',
   );
@@ -22421,6 +23216,66 @@ class $PipeSegmentsTable extends PipeSegments
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _hasCasingMeta = const VerificationMeta(
+    'hasCasing',
+  );
+  @override
+  late final GeneratedColumn<bool> hasCasing = GeneratedColumn<bool>(
+    'has_casing',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("has_casing" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _casingLengthMMeta = const VerificationMeta(
+    'casingLengthM',
+  );
+  @override
+  late final GeneratedColumn<double> casingLengthM = GeneratedColumn<double>(
+    'casing_length_m',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _casingDiameterMmMeta = const VerificationMeta(
+    'casingDiameterMm',
+  );
+  @override
+  late final GeneratedColumn<int> casingDiameterMm = GeneratedColumn<int>(
+    'casing_diameter_mm',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _casingMaterialMeta = const VerificationMeta(
+    'casingMaterial',
+  );
+  @override
+  late final GeneratedColumn<String> casingMaterial = GeneratedColumn<String>(
+    'casing_material',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _crossingsJsonMeta = const VerificationMeta(
+    'crossingsJson',
+  );
+  @override
+  late final GeneratedColumn<String> crossingsJson = GeneratedColumn<String>(
+    'crossings_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('[]'),
+  );
   static const VerificationMeta _isDraftMeta = const VerificationMeta(
     'isDraft',
   );
@@ -22463,6 +23318,18 @@ class $PipeSegmentsTable extends PipeSegments
   @override
   late final GeneratedColumn<int> incidentsCount3y = GeneratedColumn<int>(
     'incidents_count3y',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _inspectionsCountMeta = const VerificationMeta(
+    'inspectionsCount',
+  );
+  @override
+  late final GeneratedColumn<int> inspectionsCount = GeneratedColumn<int>(
+    'inspections_count',
     aliasedName,
     false,
     type: DriftSqlType.int,
@@ -22534,9 +23401,14 @@ class $PipeSegmentsTable extends PipeSegments
     calculatedLengthM,
     manualLengthM,
     networkRole,
+    contour,
     pipeCount,
     dnSupplyMm,
     dnReturnMm,
+    dhwDnSupplyMm,
+    dhwDnReturnMm,
+    dhwMaterial,
+    dhwInsulationType,
     wallThicknessMm,
     material,
     insulationType,
@@ -22551,10 +23423,16 @@ class $PipeSegmentsTable extends PipeSegments
     pressureClass,
     tempSchedule,
     ownerBalance,
+    hasCasing,
+    casingLengthM,
+    casingDiameterMm,
+    casingMaterial,
+    crossingsJson,
     isDraft,
     notes,
     photosCount,
     incidentsCount3y,
+    inspectionsCount,
     syncStatus,
     createdAt,
     updatedAt,
@@ -22694,6 +23572,12 @@ class $PipeSegmentsTable extends PipeSegments
         ),
       );
     }
+    if (data.containsKey('contour')) {
+      context.handle(
+        _contourMeta,
+        contour.isAcceptableOrUnknown(data['contour']!, _contourMeta),
+      );
+    }
     if (data.containsKey('pipe_count')) {
       context.handle(
         _pipeCountMeta,
@@ -22715,6 +23599,42 @@ class $PipeSegmentsTable extends PipeSegments
         dnReturnMm.isAcceptableOrUnknown(
           data['dn_return_mm']!,
           _dnReturnMmMeta,
+        ),
+      );
+    }
+    if (data.containsKey('dhw_dn_supply_mm')) {
+      context.handle(
+        _dhwDnSupplyMmMeta,
+        dhwDnSupplyMm.isAcceptableOrUnknown(
+          data['dhw_dn_supply_mm']!,
+          _dhwDnSupplyMmMeta,
+        ),
+      );
+    }
+    if (data.containsKey('dhw_dn_return_mm')) {
+      context.handle(
+        _dhwDnReturnMmMeta,
+        dhwDnReturnMm.isAcceptableOrUnknown(
+          data['dhw_dn_return_mm']!,
+          _dhwDnReturnMmMeta,
+        ),
+      );
+    }
+    if (data.containsKey('dhw_material')) {
+      context.handle(
+        _dhwMaterialMeta,
+        dhwMaterial.isAcceptableOrUnknown(
+          data['dhw_material']!,
+          _dhwMaterialMeta,
+        ),
+      );
+    }
+    if (data.containsKey('dhw_insulation_type')) {
+      context.handle(
+        _dhwInsulationTypeMeta,
+        dhwInsulationType.isAcceptableOrUnknown(
+          data['dhw_insulation_type']!,
+          _dhwInsulationTypeMeta,
         ),
       );
     }
@@ -22835,6 +23755,48 @@ class $PipeSegmentsTable extends PipeSegments
         ),
       );
     }
+    if (data.containsKey('has_casing')) {
+      context.handle(
+        _hasCasingMeta,
+        hasCasing.isAcceptableOrUnknown(data['has_casing']!, _hasCasingMeta),
+      );
+    }
+    if (data.containsKey('casing_length_m')) {
+      context.handle(
+        _casingLengthMMeta,
+        casingLengthM.isAcceptableOrUnknown(
+          data['casing_length_m']!,
+          _casingLengthMMeta,
+        ),
+      );
+    }
+    if (data.containsKey('casing_diameter_mm')) {
+      context.handle(
+        _casingDiameterMmMeta,
+        casingDiameterMm.isAcceptableOrUnknown(
+          data['casing_diameter_mm']!,
+          _casingDiameterMmMeta,
+        ),
+      );
+    }
+    if (data.containsKey('casing_material')) {
+      context.handle(
+        _casingMaterialMeta,
+        casingMaterial.isAcceptableOrUnknown(
+          data['casing_material']!,
+          _casingMaterialMeta,
+        ),
+      );
+    }
+    if (data.containsKey('crossings_json')) {
+      context.handle(
+        _crossingsJsonMeta,
+        crossingsJson.isAcceptableOrUnknown(
+          data['crossings_json']!,
+          _crossingsJsonMeta,
+        ),
+      );
+    }
     if (data.containsKey('is_draft')) {
       context.handle(
         _isDraftMeta,
@@ -22862,6 +23824,15 @@ class $PipeSegmentsTable extends PipeSegments
         incidentsCount3y.isAcceptableOrUnknown(
           data['incidents_count3y']!,
           _incidentsCount3yMeta,
+        ),
+      );
+    }
+    if (data.containsKey('inspections_count')) {
+      context.handle(
+        _inspectionsCountMeta,
+        inspectionsCount.isAcceptableOrUnknown(
+          data['inspections_count']!,
+          _inspectionsCountMeta,
         ),
       );
     }
@@ -22954,6 +23925,10 @@ class $PipeSegmentsTable extends PipeSegments
         DriftSqlType.string,
         data['${effectivePrefix}network_role'],
       )!,
+      contour: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}contour'],
+      )!,
       pipeCount: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}pipe_count'],
@@ -22965,6 +23940,22 @@ class $PipeSegmentsTable extends PipeSegments
       dnReturnMm: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}dn_return_mm'],
+      ),
+      dhwDnSupplyMm: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}dhw_dn_supply_mm'],
+      ),
+      dhwDnReturnMm: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}dhw_dn_return_mm'],
+      ),
+      dhwMaterial: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}dhw_material'],
+      ),
+      dhwInsulationType: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}dhw_insulation_type'],
       ),
       wallThicknessMm: attachedDatabase.typeMapping.read(
         DriftSqlType.double,
@@ -23022,6 +24013,26 @@ class $PipeSegmentsTable extends PipeSegments
         DriftSqlType.string,
         data['${effectivePrefix}owner_balance'],
       ),
+      hasCasing: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}has_casing'],
+      )!,
+      casingLengthM: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}casing_length_m'],
+      ),
+      casingDiameterMm: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}casing_diameter_mm'],
+      ),
+      casingMaterial: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}casing_material'],
+      ),
+      crossingsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}crossings_json'],
+      )!,
       isDraft: attachedDatabase.typeMapping.read(
         DriftSqlType.bool,
         data['${effectivePrefix}is_draft'],
@@ -23037,6 +24048,10 @@ class $PipeSegmentsTable extends PipeSegments
       incidentsCount3y: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}incidents_count3y'],
+      )!,
+      inspectionsCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}inspections_count'],
       )!,
       syncStatus: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
@@ -23078,9 +24093,14 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
   final double calculatedLengthM;
   final double? manualLengthM;
   final String networkRole;
+  final String contour;
   final int pipeCount;
   final int? dnSupplyMm;
   final int? dnReturnMm;
+  final int? dhwDnSupplyMm;
+  final int? dhwDnReturnMm;
+  final String? dhwMaterial;
+  final String? dhwInsulationType;
   final double? wallThicknessMm;
   final String? material;
   final String? insulationType;
@@ -23095,10 +24115,16 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
   final String? pressureClass;
   final String? tempSchedule;
   final String? ownerBalance;
+  final bool hasCasing;
+  final double? casingLengthM;
+  final int? casingDiameterMm;
+  final String? casingMaterial;
+  final String crossingsJson;
   final bool isDraft;
   final String? notes;
   final int photosCount;
   final int incidentsCount3y;
+  final int inspectionsCount;
   final String syncStatus;
   final String? createdAt;
   final String? updatedAt;
@@ -23118,9 +24144,14 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
     required this.calculatedLengthM,
     this.manualLengthM,
     required this.networkRole,
+    required this.contour,
     required this.pipeCount,
     this.dnSupplyMm,
     this.dnReturnMm,
+    this.dhwDnSupplyMm,
+    this.dhwDnReturnMm,
+    this.dhwMaterial,
+    this.dhwInsulationType,
     this.wallThicknessMm,
     this.material,
     this.insulationType,
@@ -23135,10 +24166,16 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
     this.pressureClass,
     this.tempSchedule,
     this.ownerBalance,
+    required this.hasCasing,
+    this.casingLengthM,
+    this.casingDiameterMm,
+    this.casingMaterial,
+    required this.crossingsJson,
     required this.isDraft,
     this.notes,
     required this.photosCount,
     required this.incidentsCount3y,
+    required this.inspectionsCount,
     required this.syncStatus,
     this.createdAt,
     this.updatedAt,
@@ -23179,12 +24216,25 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
       map['manual_length_m'] = Variable<double>(manualLengthM);
     }
     map['network_role'] = Variable<String>(networkRole);
+    map['contour'] = Variable<String>(contour);
     map['pipe_count'] = Variable<int>(pipeCount);
     if (!nullToAbsent || dnSupplyMm != null) {
       map['dn_supply_mm'] = Variable<int>(dnSupplyMm);
     }
     if (!nullToAbsent || dnReturnMm != null) {
       map['dn_return_mm'] = Variable<int>(dnReturnMm);
+    }
+    if (!nullToAbsent || dhwDnSupplyMm != null) {
+      map['dhw_dn_supply_mm'] = Variable<int>(dhwDnSupplyMm);
+    }
+    if (!nullToAbsent || dhwDnReturnMm != null) {
+      map['dhw_dn_return_mm'] = Variable<int>(dhwDnReturnMm);
+    }
+    if (!nullToAbsent || dhwMaterial != null) {
+      map['dhw_material'] = Variable<String>(dhwMaterial);
+    }
+    if (!nullToAbsent || dhwInsulationType != null) {
+      map['dhw_insulation_type'] = Variable<String>(dhwInsulationType);
     }
     if (!nullToAbsent || wallThicknessMm != null) {
       map['wall_thickness_mm'] = Variable<double>(wallThicknessMm);
@@ -23224,12 +24274,24 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
     if (!nullToAbsent || ownerBalance != null) {
       map['owner_balance'] = Variable<String>(ownerBalance);
     }
+    map['has_casing'] = Variable<bool>(hasCasing);
+    if (!nullToAbsent || casingLengthM != null) {
+      map['casing_length_m'] = Variable<double>(casingLengthM);
+    }
+    if (!nullToAbsent || casingDiameterMm != null) {
+      map['casing_diameter_mm'] = Variable<int>(casingDiameterMm);
+    }
+    if (!nullToAbsent || casingMaterial != null) {
+      map['casing_material'] = Variable<String>(casingMaterial);
+    }
+    map['crossings_json'] = Variable<String>(crossingsJson);
     map['is_draft'] = Variable<bool>(isDraft);
     if (!nullToAbsent || notes != null) {
       map['notes'] = Variable<String>(notes);
     }
     map['photos_count'] = Variable<int>(photosCount);
     map['incidents_count3y'] = Variable<int>(incidentsCount3y);
+    map['inspections_count'] = Variable<int>(inspectionsCount);
     map['sync_status'] = Variable<String>(syncStatus);
     if (!nullToAbsent || createdAt != null) {
       map['created_at'] = Variable<String>(createdAt);
@@ -23271,6 +24333,7 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
           ? const Value.absent()
           : Value(manualLengthM),
       networkRole: Value(networkRole),
+      contour: Value(contour),
       pipeCount: Value(pipeCount),
       dnSupplyMm: dnSupplyMm == null && nullToAbsent
           ? const Value.absent()
@@ -23278,6 +24341,18 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
       dnReturnMm: dnReturnMm == null && nullToAbsent
           ? const Value.absent()
           : Value(dnReturnMm),
+      dhwDnSupplyMm: dhwDnSupplyMm == null && nullToAbsent
+          ? const Value.absent()
+          : Value(dhwDnSupplyMm),
+      dhwDnReturnMm: dhwDnReturnMm == null && nullToAbsent
+          ? const Value.absent()
+          : Value(dhwDnReturnMm),
+      dhwMaterial: dhwMaterial == null && nullToAbsent
+          ? const Value.absent()
+          : Value(dhwMaterial),
+      dhwInsulationType: dhwInsulationType == null && nullToAbsent
+          ? const Value.absent()
+          : Value(dhwInsulationType),
       wallThicknessMm: wallThicknessMm == null && nullToAbsent
           ? const Value.absent()
           : Value(wallThicknessMm),
@@ -23316,12 +24391,24 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
       ownerBalance: ownerBalance == null && nullToAbsent
           ? const Value.absent()
           : Value(ownerBalance),
+      hasCasing: Value(hasCasing),
+      casingLengthM: casingLengthM == null && nullToAbsent
+          ? const Value.absent()
+          : Value(casingLengthM),
+      casingDiameterMm: casingDiameterMm == null && nullToAbsent
+          ? const Value.absent()
+          : Value(casingDiameterMm),
+      casingMaterial: casingMaterial == null && nullToAbsent
+          ? const Value.absent()
+          : Value(casingMaterial),
+      crossingsJson: Value(crossingsJson),
       isDraft: Value(isDraft),
       notes: notes == null && nullToAbsent
           ? const Value.absent()
           : Value(notes),
       photosCount: Value(photosCount),
       incidentsCount3y: Value(incidentsCount3y),
+      inspectionsCount: Value(inspectionsCount),
       syncStatus: Value(syncStatus),
       createdAt: createdAt == null && nullToAbsent
           ? const Value.absent()
@@ -23357,9 +24444,16 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
       calculatedLengthM: serializer.fromJson<double>(json['calculatedLengthM']),
       manualLengthM: serializer.fromJson<double?>(json['manualLengthM']),
       networkRole: serializer.fromJson<String>(json['networkRole']),
+      contour: serializer.fromJson<String>(json['contour']),
       pipeCount: serializer.fromJson<int>(json['pipeCount']),
       dnSupplyMm: serializer.fromJson<int?>(json['dnSupplyMm']),
       dnReturnMm: serializer.fromJson<int?>(json['dnReturnMm']),
+      dhwDnSupplyMm: serializer.fromJson<int?>(json['dhwDnSupplyMm']),
+      dhwDnReturnMm: serializer.fromJson<int?>(json['dhwDnReturnMm']),
+      dhwMaterial: serializer.fromJson<String?>(json['dhwMaterial']),
+      dhwInsulationType: serializer.fromJson<String?>(
+        json['dhwInsulationType'],
+      ),
       wallThicknessMm: serializer.fromJson<double?>(json['wallThicknessMm']),
       material: serializer.fromJson<String?>(json['material']),
       insulationType: serializer.fromJson<String?>(json['insulationType']),
@@ -23374,10 +24468,16 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
       pressureClass: serializer.fromJson<String?>(json['pressureClass']),
       tempSchedule: serializer.fromJson<String?>(json['tempSchedule']),
       ownerBalance: serializer.fromJson<String?>(json['ownerBalance']),
+      hasCasing: serializer.fromJson<bool>(json['hasCasing']),
+      casingLengthM: serializer.fromJson<double?>(json['casingLengthM']),
+      casingDiameterMm: serializer.fromJson<int?>(json['casingDiameterMm']),
+      casingMaterial: serializer.fromJson<String?>(json['casingMaterial']),
+      crossingsJson: serializer.fromJson<String>(json['crossingsJson']),
       isDraft: serializer.fromJson<bool>(json['isDraft']),
       notes: serializer.fromJson<String?>(json['notes']),
       photosCount: serializer.fromJson<int>(json['photosCount']),
       incidentsCount3y: serializer.fromJson<int>(json['incidentsCount3y']),
+      inspectionsCount: serializer.fromJson<int>(json['inspectionsCount']),
       syncStatus: serializer.fromJson<String>(json['syncStatus']),
       createdAt: serializer.fromJson<String?>(json['createdAt']),
       updatedAt: serializer.fromJson<String?>(json['updatedAt']),
@@ -23404,9 +24504,14 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
       'calculatedLengthM': serializer.toJson<double>(calculatedLengthM),
       'manualLengthM': serializer.toJson<double?>(manualLengthM),
       'networkRole': serializer.toJson<String>(networkRole),
+      'contour': serializer.toJson<String>(contour),
       'pipeCount': serializer.toJson<int>(pipeCount),
       'dnSupplyMm': serializer.toJson<int?>(dnSupplyMm),
       'dnReturnMm': serializer.toJson<int?>(dnReturnMm),
+      'dhwDnSupplyMm': serializer.toJson<int?>(dhwDnSupplyMm),
+      'dhwDnReturnMm': serializer.toJson<int?>(dhwDnReturnMm),
+      'dhwMaterial': serializer.toJson<String?>(dhwMaterial),
+      'dhwInsulationType': serializer.toJson<String?>(dhwInsulationType),
       'wallThicknessMm': serializer.toJson<double?>(wallThicknessMm),
       'material': serializer.toJson<String?>(material),
       'insulationType': serializer.toJson<String?>(insulationType),
@@ -23421,10 +24526,16 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
       'pressureClass': serializer.toJson<String?>(pressureClass),
       'tempSchedule': serializer.toJson<String?>(tempSchedule),
       'ownerBalance': serializer.toJson<String?>(ownerBalance),
+      'hasCasing': serializer.toJson<bool>(hasCasing),
+      'casingLengthM': serializer.toJson<double?>(casingLengthM),
+      'casingDiameterMm': serializer.toJson<int?>(casingDiameterMm),
+      'casingMaterial': serializer.toJson<String?>(casingMaterial),
+      'crossingsJson': serializer.toJson<String>(crossingsJson),
       'isDraft': serializer.toJson<bool>(isDraft),
       'notes': serializer.toJson<String?>(notes),
       'photosCount': serializer.toJson<int>(photosCount),
       'incidentsCount3y': serializer.toJson<int>(incidentsCount3y),
+      'inspectionsCount': serializer.toJson<int>(inspectionsCount),
       'syncStatus': serializer.toJson<String>(syncStatus),
       'createdAt': serializer.toJson<String?>(createdAt),
       'updatedAt': serializer.toJson<String?>(updatedAt),
@@ -23447,9 +24558,14 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
     double? calculatedLengthM,
     Value<double?> manualLengthM = const Value.absent(),
     String? networkRole,
+    String? contour,
     int? pipeCount,
     Value<int?> dnSupplyMm = const Value.absent(),
     Value<int?> dnReturnMm = const Value.absent(),
+    Value<int?> dhwDnSupplyMm = const Value.absent(),
+    Value<int?> dhwDnReturnMm = const Value.absent(),
+    Value<String?> dhwMaterial = const Value.absent(),
+    Value<String?> dhwInsulationType = const Value.absent(),
     Value<double?> wallThicknessMm = const Value.absent(),
     Value<String?> material = const Value.absent(),
     Value<String?> insulationType = const Value.absent(),
@@ -23464,10 +24580,16 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
     Value<String?> pressureClass = const Value.absent(),
     Value<String?> tempSchedule = const Value.absent(),
     Value<String?> ownerBalance = const Value.absent(),
+    bool? hasCasing,
+    Value<double?> casingLengthM = const Value.absent(),
+    Value<int?> casingDiameterMm = const Value.absent(),
+    Value<String?> casingMaterial = const Value.absent(),
+    String? crossingsJson,
     bool? isDraft,
     Value<String?> notes = const Value.absent(),
     int? photosCount,
     int? incidentsCount3y,
+    int? inspectionsCount,
     String? syncStatus,
     Value<String?> createdAt = const Value.absent(),
     Value<String?> updatedAt = const Value.absent(),
@@ -23495,9 +24617,20 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
         ? manualLengthM.value
         : this.manualLengthM,
     networkRole: networkRole ?? this.networkRole,
+    contour: contour ?? this.contour,
     pipeCount: pipeCount ?? this.pipeCount,
     dnSupplyMm: dnSupplyMm.present ? dnSupplyMm.value : this.dnSupplyMm,
     dnReturnMm: dnReturnMm.present ? dnReturnMm.value : this.dnReturnMm,
+    dhwDnSupplyMm: dhwDnSupplyMm.present
+        ? dhwDnSupplyMm.value
+        : this.dhwDnSupplyMm,
+    dhwDnReturnMm: dhwDnReturnMm.present
+        ? dhwDnReturnMm.value
+        : this.dhwDnReturnMm,
+    dhwMaterial: dhwMaterial.present ? dhwMaterial.value : this.dhwMaterial,
+    dhwInsulationType: dhwInsulationType.present
+        ? dhwInsulationType.value
+        : this.dhwInsulationType,
     wallThicknessMm: wallThicknessMm.present
         ? wallThicknessMm.value
         : this.wallThicknessMm,
@@ -23520,10 +24653,22 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
         : this.pressureClass,
     tempSchedule: tempSchedule.present ? tempSchedule.value : this.tempSchedule,
     ownerBalance: ownerBalance.present ? ownerBalance.value : this.ownerBalance,
+    hasCasing: hasCasing ?? this.hasCasing,
+    casingLengthM: casingLengthM.present
+        ? casingLengthM.value
+        : this.casingLengthM,
+    casingDiameterMm: casingDiameterMm.present
+        ? casingDiameterMm.value
+        : this.casingDiameterMm,
+    casingMaterial: casingMaterial.present
+        ? casingMaterial.value
+        : this.casingMaterial,
+    crossingsJson: crossingsJson ?? this.crossingsJson,
     isDraft: isDraft ?? this.isDraft,
     notes: notes.present ? notes.value : this.notes,
     photosCount: photosCount ?? this.photosCount,
     incidentsCount3y: incidentsCount3y ?? this.incidentsCount3y,
+    inspectionsCount: inspectionsCount ?? this.inspectionsCount,
     syncStatus: syncStatus ?? this.syncStatus,
     createdAt: createdAt.present ? createdAt.value : this.createdAt,
     updatedAt: updatedAt.present ? updatedAt.value : this.updatedAt,
@@ -23565,6 +24710,7 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
       networkRole: data.networkRole.present
           ? data.networkRole.value
           : this.networkRole,
+      contour: data.contour.present ? data.contour.value : this.contour,
       pipeCount: data.pipeCount.present ? data.pipeCount.value : this.pipeCount,
       dnSupplyMm: data.dnSupplyMm.present
           ? data.dnSupplyMm.value
@@ -23572,6 +24718,18 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
       dnReturnMm: data.dnReturnMm.present
           ? data.dnReturnMm.value
           : this.dnReturnMm,
+      dhwDnSupplyMm: data.dhwDnSupplyMm.present
+          ? data.dhwDnSupplyMm.value
+          : this.dhwDnSupplyMm,
+      dhwDnReturnMm: data.dhwDnReturnMm.present
+          ? data.dhwDnReturnMm.value
+          : this.dhwDnReturnMm,
+      dhwMaterial: data.dhwMaterial.present
+          ? data.dhwMaterial.value
+          : this.dhwMaterial,
+      dhwInsulationType: data.dhwInsulationType.present
+          ? data.dhwInsulationType.value
+          : this.dhwInsulationType,
       wallThicknessMm: data.wallThicknessMm.present
           ? data.wallThicknessMm.value
           : this.wallThicknessMm,
@@ -23608,6 +24766,19 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
       ownerBalance: data.ownerBalance.present
           ? data.ownerBalance.value
           : this.ownerBalance,
+      hasCasing: data.hasCasing.present ? data.hasCasing.value : this.hasCasing,
+      casingLengthM: data.casingLengthM.present
+          ? data.casingLengthM.value
+          : this.casingLengthM,
+      casingDiameterMm: data.casingDiameterMm.present
+          ? data.casingDiameterMm.value
+          : this.casingDiameterMm,
+      casingMaterial: data.casingMaterial.present
+          ? data.casingMaterial.value
+          : this.casingMaterial,
+      crossingsJson: data.crossingsJson.present
+          ? data.crossingsJson.value
+          : this.crossingsJson,
       isDraft: data.isDraft.present ? data.isDraft.value : this.isDraft,
       notes: data.notes.present ? data.notes.value : this.notes,
       photosCount: data.photosCount.present
@@ -23616,6 +24787,9 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
       incidentsCount3y: data.incidentsCount3y.present
           ? data.incidentsCount3y.value
           : this.incidentsCount3y,
+      inspectionsCount: data.inspectionsCount.present
+          ? data.inspectionsCount.value
+          : this.inspectionsCount,
       syncStatus: data.syncStatus.present
           ? data.syncStatus.value
           : this.syncStatus,
@@ -23642,9 +24816,14 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
           ..write('calculatedLengthM: $calculatedLengthM, ')
           ..write('manualLengthM: $manualLengthM, ')
           ..write('networkRole: $networkRole, ')
+          ..write('contour: $contour, ')
           ..write('pipeCount: $pipeCount, ')
           ..write('dnSupplyMm: $dnSupplyMm, ')
           ..write('dnReturnMm: $dnReturnMm, ')
+          ..write('dhwDnSupplyMm: $dhwDnSupplyMm, ')
+          ..write('dhwDnReturnMm: $dhwDnReturnMm, ')
+          ..write('dhwMaterial: $dhwMaterial, ')
+          ..write('dhwInsulationType: $dhwInsulationType, ')
           ..write('wallThicknessMm: $wallThicknessMm, ')
           ..write('material: $material, ')
           ..write('insulationType: $insulationType, ')
@@ -23659,10 +24838,16 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
           ..write('pressureClass: $pressureClass, ')
           ..write('tempSchedule: $tempSchedule, ')
           ..write('ownerBalance: $ownerBalance, ')
+          ..write('hasCasing: $hasCasing, ')
+          ..write('casingLengthM: $casingLengthM, ')
+          ..write('casingDiameterMm: $casingDiameterMm, ')
+          ..write('casingMaterial: $casingMaterial, ')
+          ..write('crossingsJson: $crossingsJson, ')
           ..write('isDraft: $isDraft, ')
           ..write('notes: $notes, ')
           ..write('photosCount: $photosCount, ')
           ..write('incidentsCount3y: $incidentsCount3y, ')
+          ..write('inspectionsCount: $inspectionsCount, ')
           ..write('syncStatus: $syncStatus, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
@@ -23687,9 +24872,14 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
     calculatedLengthM,
     manualLengthM,
     networkRole,
+    contour,
     pipeCount,
     dnSupplyMm,
     dnReturnMm,
+    dhwDnSupplyMm,
+    dhwDnReturnMm,
+    dhwMaterial,
+    dhwInsulationType,
     wallThicknessMm,
     material,
     insulationType,
@@ -23704,10 +24894,16 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
     pressureClass,
     tempSchedule,
     ownerBalance,
+    hasCasing,
+    casingLengthM,
+    casingDiameterMm,
+    casingMaterial,
+    crossingsJson,
     isDraft,
     notes,
     photosCount,
     incidentsCount3y,
+    inspectionsCount,
     syncStatus,
     createdAt,
     updatedAt,
@@ -23731,9 +24927,14 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
           other.calculatedLengthM == this.calculatedLengthM &&
           other.manualLengthM == this.manualLengthM &&
           other.networkRole == this.networkRole &&
+          other.contour == this.contour &&
           other.pipeCount == this.pipeCount &&
           other.dnSupplyMm == this.dnSupplyMm &&
           other.dnReturnMm == this.dnReturnMm &&
+          other.dhwDnSupplyMm == this.dhwDnSupplyMm &&
+          other.dhwDnReturnMm == this.dhwDnReturnMm &&
+          other.dhwMaterial == this.dhwMaterial &&
+          other.dhwInsulationType == this.dhwInsulationType &&
           other.wallThicknessMm == this.wallThicknessMm &&
           other.material == this.material &&
           other.insulationType == this.insulationType &&
@@ -23748,10 +24949,16 @@ class PipeSegmentDb extends DataClass implements Insertable<PipeSegmentDb> {
           other.pressureClass == this.pressureClass &&
           other.tempSchedule == this.tempSchedule &&
           other.ownerBalance == this.ownerBalance &&
+          other.hasCasing == this.hasCasing &&
+          other.casingLengthM == this.casingLengthM &&
+          other.casingDiameterMm == this.casingDiameterMm &&
+          other.casingMaterial == this.casingMaterial &&
+          other.crossingsJson == this.crossingsJson &&
           other.isDraft == this.isDraft &&
           other.notes == this.notes &&
           other.photosCount == this.photosCount &&
           other.incidentsCount3y == this.incidentsCount3y &&
+          other.inspectionsCount == this.inspectionsCount &&
           other.syncStatus == this.syncStatus &&
           other.createdAt == this.createdAt &&
           other.updatedAt == this.updatedAt &&
@@ -23773,9 +24980,14 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
   final Value<double> calculatedLengthM;
   final Value<double?> manualLengthM;
   final Value<String> networkRole;
+  final Value<String> contour;
   final Value<int> pipeCount;
   final Value<int?> dnSupplyMm;
   final Value<int?> dnReturnMm;
+  final Value<int?> dhwDnSupplyMm;
+  final Value<int?> dhwDnReturnMm;
+  final Value<String?> dhwMaterial;
+  final Value<String?> dhwInsulationType;
   final Value<double?> wallThicknessMm;
   final Value<String?> material;
   final Value<String?> insulationType;
@@ -23790,10 +25002,16 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
   final Value<String?> pressureClass;
   final Value<String?> tempSchedule;
   final Value<String?> ownerBalance;
+  final Value<bool> hasCasing;
+  final Value<double?> casingLengthM;
+  final Value<int?> casingDiameterMm;
+  final Value<String?> casingMaterial;
+  final Value<String> crossingsJson;
   final Value<bool> isDraft;
   final Value<String?> notes;
   final Value<int> photosCount;
   final Value<int> incidentsCount3y;
+  final Value<int> inspectionsCount;
   final Value<String> syncStatus;
   final Value<String?> createdAt;
   final Value<String?> updatedAt;
@@ -23814,9 +25032,14 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
     this.calculatedLengthM = const Value.absent(),
     this.manualLengthM = const Value.absent(),
     this.networkRole = const Value.absent(),
+    this.contour = const Value.absent(),
     this.pipeCount = const Value.absent(),
     this.dnSupplyMm = const Value.absent(),
     this.dnReturnMm = const Value.absent(),
+    this.dhwDnSupplyMm = const Value.absent(),
+    this.dhwDnReturnMm = const Value.absent(),
+    this.dhwMaterial = const Value.absent(),
+    this.dhwInsulationType = const Value.absent(),
     this.wallThicknessMm = const Value.absent(),
     this.material = const Value.absent(),
     this.insulationType = const Value.absent(),
@@ -23831,10 +25054,16 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
     this.pressureClass = const Value.absent(),
     this.tempSchedule = const Value.absent(),
     this.ownerBalance = const Value.absent(),
+    this.hasCasing = const Value.absent(),
+    this.casingLengthM = const Value.absent(),
+    this.casingDiameterMm = const Value.absent(),
+    this.casingMaterial = const Value.absent(),
+    this.crossingsJson = const Value.absent(),
     this.isDraft = const Value.absent(),
     this.notes = const Value.absent(),
     this.photosCount = const Value.absent(),
     this.incidentsCount3y = const Value.absent(),
+    this.inspectionsCount = const Value.absent(),
     this.syncStatus = const Value.absent(),
     this.createdAt = const Value.absent(),
     this.updatedAt = const Value.absent(),
@@ -23856,9 +25085,14 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
     this.calculatedLengthM = const Value.absent(),
     this.manualLengthM = const Value.absent(),
     this.networkRole = const Value.absent(),
+    this.contour = const Value.absent(),
     this.pipeCount = const Value.absent(),
     this.dnSupplyMm = const Value.absent(),
     this.dnReturnMm = const Value.absent(),
+    this.dhwDnSupplyMm = const Value.absent(),
+    this.dhwDnReturnMm = const Value.absent(),
+    this.dhwMaterial = const Value.absent(),
+    this.dhwInsulationType = const Value.absent(),
     this.wallThicknessMm = const Value.absent(),
     this.material = const Value.absent(),
     this.insulationType = const Value.absent(),
@@ -23873,10 +25107,16 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
     this.pressureClass = const Value.absent(),
     this.tempSchedule = const Value.absent(),
     this.ownerBalance = const Value.absent(),
+    this.hasCasing = const Value.absent(),
+    this.casingLengthM = const Value.absent(),
+    this.casingDiameterMm = const Value.absent(),
+    this.casingMaterial = const Value.absent(),
+    this.crossingsJson = const Value.absent(),
     this.isDraft = const Value.absent(),
     this.notes = const Value.absent(),
     this.photosCount = const Value.absent(),
     this.incidentsCount3y = const Value.absent(),
+    this.inspectionsCount = const Value.absent(),
     this.syncStatus = const Value.absent(),
     this.createdAt = const Value.absent(),
     this.updatedAt = const Value.absent(),
@@ -23901,9 +25141,14 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
     Expression<double>? calculatedLengthM,
     Expression<double>? manualLengthM,
     Expression<String>? networkRole,
+    Expression<String>? contour,
     Expression<int>? pipeCount,
     Expression<int>? dnSupplyMm,
     Expression<int>? dnReturnMm,
+    Expression<int>? dhwDnSupplyMm,
+    Expression<int>? dhwDnReturnMm,
+    Expression<String>? dhwMaterial,
+    Expression<String>? dhwInsulationType,
     Expression<double>? wallThicknessMm,
     Expression<String>? material,
     Expression<String>? insulationType,
@@ -23918,10 +25163,16 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
     Expression<String>? pressureClass,
     Expression<String>? tempSchedule,
     Expression<String>? ownerBalance,
+    Expression<bool>? hasCasing,
+    Expression<double>? casingLengthM,
+    Expression<int>? casingDiameterMm,
+    Expression<String>? casingMaterial,
+    Expression<String>? crossingsJson,
     Expression<bool>? isDraft,
     Expression<String>? notes,
     Expression<int>? photosCount,
     Expression<int>? incidentsCount3y,
+    Expression<int>? inspectionsCount,
     Expression<String>? syncStatus,
     Expression<String>? createdAt,
     Expression<String>? updatedAt,
@@ -23945,9 +25196,14 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
       if (calculatedLengthM != null) 'calculated_length_m': calculatedLengthM,
       if (manualLengthM != null) 'manual_length_m': manualLengthM,
       if (networkRole != null) 'network_role': networkRole,
+      if (contour != null) 'contour': contour,
       if (pipeCount != null) 'pipe_count': pipeCount,
       if (dnSupplyMm != null) 'dn_supply_mm': dnSupplyMm,
       if (dnReturnMm != null) 'dn_return_mm': dnReturnMm,
+      if (dhwDnSupplyMm != null) 'dhw_dn_supply_mm': dhwDnSupplyMm,
+      if (dhwDnReturnMm != null) 'dhw_dn_return_mm': dhwDnReturnMm,
+      if (dhwMaterial != null) 'dhw_material': dhwMaterial,
+      if (dhwInsulationType != null) 'dhw_insulation_type': dhwInsulationType,
       if (wallThicknessMm != null) 'wall_thickness_mm': wallThicknessMm,
       if (material != null) 'material': material,
       if (insulationType != null) 'insulation_type': insulationType,
@@ -23962,10 +25218,16 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
       if (pressureClass != null) 'pressure_class': pressureClass,
       if (tempSchedule != null) 'temp_schedule': tempSchedule,
       if (ownerBalance != null) 'owner_balance': ownerBalance,
+      if (hasCasing != null) 'has_casing': hasCasing,
+      if (casingLengthM != null) 'casing_length_m': casingLengthM,
+      if (casingDiameterMm != null) 'casing_diameter_mm': casingDiameterMm,
+      if (casingMaterial != null) 'casing_material': casingMaterial,
+      if (crossingsJson != null) 'crossings_json': crossingsJson,
       if (isDraft != null) 'is_draft': isDraft,
       if (notes != null) 'notes': notes,
       if (photosCount != null) 'photos_count': photosCount,
       if (incidentsCount3y != null) 'incidents_count3y': incidentsCount3y,
+      if (inspectionsCount != null) 'inspections_count': inspectionsCount,
       if (syncStatus != null) 'sync_status': syncStatus,
       if (createdAt != null) 'created_at': createdAt,
       if (updatedAt != null) 'updated_at': updatedAt,
@@ -23989,9 +25251,14 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
     Value<double>? calculatedLengthM,
     Value<double?>? manualLengthM,
     Value<String>? networkRole,
+    Value<String>? contour,
     Value<int>? pipeCount,
     Value<int?>? dnSupplyMm,
     Value<int?>? dnReturnMm,
+    Value<int?>? dhwDnSupplyMm,
+    Value<int?>? dhwDnReturnMm,
+    Value<String?>? dhwMaterial,
+    Value<String?>? dhwInsulationType,
     Value<double?>? wallThicknessMm,
     Value<String?>? material,
     Value<String?>? insulationType,
@@ -24006,10 +25273,16 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
     Value<String?>? pressureClass,
     Value<String?>? tempSchedule,
     Value<String?>? ownerBalance,
+    Value<bool>? hasCasing,
+    Value<double?>? casingLengthM,
+    Value<int?>? casingDiameterMm,
+    Value<String?>? casingMaterial,
+    Value<String>? crossingsJson,
     Value<bool>? isDraft,
     Value<String?>? notes,
     Value<int>? photosCount,
     Value<int>? incidentsCount3y,
+    Value<int>? inspectionsCount,
     Value<String>? syncStatus,
     Value<String?>? createdAt,
     Value<String?>? updatedAt,
@@ -24032,9 +25305,14 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
       calculatedLengthM: calculatedLengthM ?? this.calculatedLengthM,
       manualLengthM: manualLengthM ?? this.manualLengthM,
       networkRole: networkRole ?? this.networkRole,
+      contour: contour ?? this.contour,
       pipeCount: pipeCount ?? this.pipeCount,
       dnSupplyMm: dnSupplyMm ?? this.dnSupplyMm,
       dnReturnMm: dnReturnMm ?? this.dnReturnMm,
+      dhwDnSupplyMm: dhwDnSupplyMm ?? this.dhwDnSupplyMm,
+      dhwDnReturnMm: dhwDnReturnMm ?? this.dhwDnReturnMm,
+      dhwMaterial: dhwMaterial ?? this.dhwMaterial,
+      dhwInsulationType: dhwInsulationType ?? this.dhwInsulationType,
       wallThicknessMm: wallThicknessMm ?? this.wallThicknessMm,
       material: material ?? this.material,
       insulationType: insulationType ?? this.insulationType,
@@ -24049,10 +25327,16 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
       pressureClass: pressureClass ?? this.pressureClass,
       tempSchedule: tempSchedule ?? this.tempSchedule,
       ownerBalance: ownerBalance ?? this.ownerBalance,
+      hasCasing: hasCasing ?? this.hasCasing,
+      casingLengthM: casingLengthM ?? this.casingLengthM,
+      casingDiameterMm: casingDiameterMm ?? this.casingDiameterMm,
+      casingMaterial: casingMaterial ?? this.casingMaterial,
+      crossingsJson: crossingsJson ?? this.crossingsJson,
       isDraft: isDraft ?? this.isDraft,
       notes: notes ?? this.notes,
       photosCount: photosCount ?? this.photosCount,
       incidentsCount3y: incidentsCount3y ?? this.incidentsCount3y,
+      inspectionsCount: inspectionsCount ?? this.inspectionsCount,
       syncStatus: syncStatus ?? this.syncStatus,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
@@ -24108,6 +25392,9 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
     if (networkRole.present) {
       map['network_role'] = Variable<String>(networkRole.value);
     }
+    if (contour.present) {
+      map['contour'] = Variable<String>(contour.value);
+    }
     if (pipeCount.present) {
       map['pipe_count'] = Variable<int>(pipeCount.value);
     }
@@ -24116,6 +25403,18 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
     }
     if (dnReturnMm.present) {
       map['dn_return_mm'] = Variable<int>(dnReturnMm.value);
+    }
+    if (dhwDnSupplyMm.present) {
+      map['dhw_dn_supply_mm'] = Variable<int>(dhwDnSupplyMm.value);
+    }
+    if (dhwDnReturnMm.present) {
+      map['dhw_dn_return_mm'] = Variable<int>(dhwDnReturnMm.value);
+    }
+    if (dhwMaterial.present) {
+      map['dhw_material'] = Variable<String>(dhwMaterial.value);
+    }
+    if (dhwInsulationType.present) {
+      map['dhw_insulation_type'] = Variable<String>(dhwInsulationType.value);
     }
     if (wallThicknessMm.present) {
       map['wall_thickness_mm'] = Variable<double>(wallThicknessMm.value);
@@ -24159,6 +25458,21 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
     if (ownerBalance.present) {
       map['owner_balance'] = Variable<String>(ownerBalance.value);
     }
+    if (hasCasing.present) {
+      map['has_casing'] = Variable<bool>(hasCasing.value);
+    }
+    if (casingLengthM.present) {
+      map['casing_length_m'] = Variable<double>(casingLengthM.value);
+    }
+    if (casingDiameterMm.present) {
+      map['casing_diameter_mm'] = Variable<int>(casingDiameterMm.value);
+    }
+    if (casingMaterial.present) {
+      map['casing_material'] = Variable<String>(casingMaterial.value);
+    }
+    if (crossingsJson.present) {
+      map['crossings_json'] = Variable<String>(crossingsJson.value);
+    }
     if (isDraft.present) {
       map['is_draft'] = Variable<bool>(isDraft.value);
     }
@@ -24170,6 +25484,9 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
     }
     if (incidentsCount3y.present) {
       map['incidents_count3y'] = Variable<int>(incidentsCount3y.value);
+    }
+    if (inspectionsCount.present) {
+      map['inspections_count'] = Variable<int>(inspectionsCount.value);
     }
     if (syncStatus.present) {
       map['sync_status'] = Variable<String>(syncStatus.value);
@@ -24206,9 +25523,14 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
           ..write('calculatedLengthM: $calculatedLengthM, ')
           ..write('manualLengthM: $manualLengthM, ')
           ..write('networkRole: $networkRole, ')
+          ..write('contour: $contour, ')
           ..write('pipeCount: $pipeCount, ')
           ..write('dnSupplyMm: $dnSupplyMm, ')
           ..write('dnReturnMm: $dnReturnMm, ')
+          ..write('dhwDnSupplyMm: $dhwDnSupplyMm, ')
+          ..write('dhwDnReturnMm: $dhwDnReturnMm, ')
+          ..write('dhwMaterial: $dhwMaterial, ')
+          ..write('dhwInsulationType: $dhwInsulationType, ')
           ..write('wallThicknessMm: $wallThicknessMm, ')
           ..write('material: $material, ')
           ..write('insulationType: $insulationType, ')
@@ -24223,10 +25545,16 @@ class PipeSegmentsCompanion extends UpdateCompanion<PipeSegmentDb> {
           ..write('pressureClass: $pressureClass, ')
           ..write('tempSchedule: $tempSchedule, ')
           ..write('ownerBalance: $ownerBalance, ')
+          ..write('hasCasing: $hasCasing, ')
+          ..write('casingLengthM: $casingLengthM, ')
+          ..write('casingDiameterMm: $casingDiameterMm, ')
+          ..write('casingMaterial: $casingMaterial, ')
+          ..write('crossingsJson: $crossingsJson, ')
           ..write('isDraft: $isDraft, ')
           ..write('notes: $notes, ')
           ..write('photosCount: $photosCount, ')
           ..write('incidentsCount3y: $incidentsCount3y, ')
+          ..write('inspectionsCount: $inspectionsCount, ')
           ..write('syncStatus: $syncStatus, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
@@ -24331,12 +25659,35 @@ class $HeatingNetworkPhotosLocalTable extends HeatingNetworkPhotosLocal
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _documentTypeMeta = const VerificationMeta(
+    'documentType',
+  );
+  @override
+  late final GeneratedColumn<String> documentType = GeneratedColumn<String>(
+    'document_type',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('photo'),
+  );
   static const VerificationMeta _fileNameMeta = const VerificationMeta(
     'fileName',
   );
   @override
   late final GeneratedColumn<String> fileName = GeneratedColumn<String>(
     'file_name',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _contentTypeMeta = const VerificationMeta(
+    'contentType',
+  );
+  @override
+  late final GeneratedColumn<String> contentType = GeneratedColumn<String>(
+    'content_type',
     aliasedName,
     true,
     type: DriftSqlType.string,
@@ -24386,7 +25737,9 @@ class $HeatingNetworkPhotosLocalTable extends HeatingNetworkPhotosLocal
     url,
     thumbnailUrl,
     caption,
+    documentType,
     fileName,
+    contentType,
     localBytes,
     syncStatus,
     createdAt,
@@ -24461,10 +25814,28 @@ class $HeatingNetworkPhotosLocalTable extends HeatingNetworkPhotosLocal
         caption.isAcceptableOrUnknown(data['caption']!, _captionMeta),
       );
     }
+    if (data.containsKey('document_type')) {
+      context.handle(
+        _documentTypeMeta,
+        documentType.isAcceptableOrUnknown(
+          data['document_type']!,
+          _documentTypeMeta,
+        ),
+      );
+    }
     if (data.containsKey('file_name')) {
       context.handle(
         _fileNameMeta,
         fileName.isAcceptableOrUnknown(data['file_name']!, _fileNameMeta),
+      );
+    }
+    if (data.containsKey('content_type')) {
+      context.handle(
+        _contentTypeMeta,
+        contentType.isAcceptableOrUnknown(
+          data['content_type']!,
+          _contentTypeMeta,
+        ),
       );
     }
     if (data.containsKey('local_bytes')) {
@@ -24526,9 +25897,17 @@ class $HeatingNetworkPhotosLocalTable extends HeatingNetworkPhotosLocal
         DriftSqlType.string,
         data['${effectivePrefix}caption'],
       ),
+      documentType: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}document_type'],
+      )!,
       fileName: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}file_name'],
+      ),
+      contentType: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}content_type'],
       ),
       localBytes: attachedDatabase.typeMapping.read(
         DriftSqlType.blob,
@@ -24561,7 +25940,9 @@ class HeatingNetworkPhotoDb extends DataClass
   final String? url;
   final String? thumbnailUrl;
   final String? caption;
+  final String documentType;
   final String? fileName;
+  final String? contentType;
   final Uint8List? localBytes;
   final String syncStatus;
   final String? createdAt;
@@ -24574,7 +25955,9 @@ class HeatingNetworkPhotoDb extends DataClass
     this.url,
     this.thumbnailUrl,
     this.caption,
+    required this.documentType,
     this.fileName,
+    this.contentType,
     this.localBytes,
     required this.syncStatus,
     this.createdAt,
@@ -24600,8 +25983,12 @@ class HeatingNetworkPhotoDb extends DataClass
     if (!nullToAbsent || caption != null) {
       map['caption'] = Variable<String>(caption);
     }
+    map['document_type'] = Variable<String>(documentType);
     if (!nullToAbsent || fileName != null) {
       map['file_name'] = Variable<String>(fileName);
+    }
+    if (!nullToAbsent || contentType != null) {
+      map['content_type'] = Variable<String>(contentType);
     }
     if (!nullToAbsent || localBytes != null) {
       map['local_bytes'] = Variable<Uint8List>(localBytes);
@@ -24631,9 +26018,13 @@ class HeatingNetworkPhotoDb extends DataClass
       caption: caption == null && nullToAbsent
           ? const Value.absent()
           : Value(caption),
+      documentType: Value(documentType),
       fileName: fileName == null && nullToAbsent
           ? const Value.absent()
           : Value(fileName),
+      contentType: contentType == null && nullToAbsent
+          ? const Value.absent()
+          : Value(contentType),
       localBytes: localBytes == null && nullToAbsent
           ? const Value.absent()
           : Value(localBytes),
@@ -24658,7 +26049,9 @@ class HeatingNetworkPhotoDb extends DataClass
       url: serializer.fromJson<String?>(json['url']),
       thumbnailUrl: serializer.fromJson<String?>(json['thumbnailUrl']),
       caption: serializer.fromJson<String?>(json['caption']),
+      documentType: serializer.fromJson<String>(json['documentType']),
       fileName: serializer.fromJson<String?>(json['fileName']),
+      contentType: serializer.fromJson<String?>(json['contentType']),
       localBytes: serializer.fromJson<Uint8List?>(json['localBytes']),
       syncStatus: serializer.fromJson<String>(json['syncStatus']),
       createdAt: serializer.fromJson<String?>(json['createdAt']),
@@ -24676,7 +26069,9 @@ class HeatingNetworkPhotoDb extends DataClass
       'url': serializer.toJson<String?>(url),
       'thumbnailUrl': serializer.toJson<String?>(thumbnailUrl),
       'caption': serializer.toJson<String?>(caption),
+      'documentType': serializer.toJson<String>(documentType),
       'fileName': serializer.toJson<String?>(fileName),
+      'contentType': serializer.toJson<String?>(contentType),
       'localBytes': serializer.toJson<Uint8List?>(localBytes),
       'syncStatus': serializer.toJson<String>(syncStatus),
       'createdAt': serializer.toJson<String?>(createdAt),
@@ -24692,7 +26087,9 @@ class HeatingNetworkPhotoDb extends DataClass
     Value<String?> url = const Value.absent(),
     Value<String?> thumbnailUrl = const Value.absent(),
     Value<String?> caption = const Value.absent(),
+    String? documentType,
     Value<String?> fileName = const Value.absent(),
+    Value<String?> contentType = const Value.absent(),
     Value<Uint8List?> localBytes = const Value.absent(),
     String? syncStatus,
     Value<String?> createdAt = const Value.absent(),
@@ -24707,7 +26104,9 @@ class HeatingNetworkPhotoDb extends DataClass
     url: url.present ? url.value : this.url,
     thumbnailUrl: thumbnailUrl.present ? thumbnailUrl.value : this.thumbnailUrl,
     caption: caption.present ? caption.value : this.caption,
+    documentType: documentType ?? this.documentType,
     fileName: fileName.present ? fileName.value : this.fileName,
+    contentType: contentType.present ? contentType.value : this.contentType,
     localBytes: localBytes.present ? localBytes.value : this.localBytes,
     syncStatus: syncStatus ?? this.syncStatus,
     createdAt: createdAt.present ? createdAt.value : this.createdAt,
@@ -24732,7 +26131,13 @@ class HeatingNetworkPhotoDb extends DataClass
           ? data.thumbnailUrl.value
           : this.thumbnailUrl,
       caption: data.caption.present ? data.caption.value : this.caption,
+      documentType: data.documentType.present
+          ? data.documentType.value
+          : this.documentType,
       fileName: data.fileName.present ? data.fileName.value : this.fileName,
+      contentType: data.contentType.present
+          ? data.contentType.value
+          : this.contentType,
       localBytes: data.localBytes.present
           ? data.localBytes.value
           : this.localBytes,
@@ -24754,7 +26159,9 @@ class HeatingNetworkPhotoDb extends DataClass
           ..write('url: $url, ')
           ..write('thumbnailUrl: $thumbnailUrl, ')
           ..write('caption: $caption, ')
+          ..write('documentType: $documentType, ')
           ..write('fileName: $fileName, ')
+          ..write('contentType: $contentType, ')
           ..write('localBytes: $localBytes, ')
           ..write('syncStatus: $syncStatus, ')
           ..write('createdAt: $createdAt')
@@ -24772,7 +26179,9 @@ class HeatingNetworkPhotoDb extends DataClass
     url,
     thumbnailUrl,
     caption,
+    documentType,
     fileName,
+    contentType,
     $driftBlobEquality.hash(localBytes),
     syncStatus,
     createdAt,
@@ -24789,7 +26198,9 @@ class HeatingNetworkPhotoDb extends DataClass
           other.url == this.url &&
           other.thumbnailUrl == this.thumbnailUrl &&
           other.caption == this.caption &&
+          other.documentType == this.documentType &&
           other.fileName == this.fileName &&
+          other.contentType == this.contentType &&
           $driftBlobEquality.equals(other.localBytes, this.localBytes) &&
           other.syncStatus == this.syncStatus &&
           other.createdAt == this.createdAt);
@@ -24805,7 +26216,9 @@ class HeatingNetworkPhotosLocalCompanion
   final Value<String?> url;
   final Value<String?> thumbnailUrl;
   final Value<String?> caption;
+  final Value<String> documentType;
   final Value<String?> fileName;
+  final Value<String?> contentType;
   final Value<Uint8List?> localBytes;
   final Value<String> syncStatus;
   final Value<String?> createdAt;
@@ -24818,7 +26231,9 @@ class HeatingNetworkPhotosLocalCompanion
     this.url = const Value.absent(),
     this.thumbnailUrl = const Value.absent(),
     this.caption = const Value.absent(),
+    this.documentType = const Value.absent(),
     this.fileName = const Value.absent(),
+    this.contentType = const Value.absent(),
     this.localBytes = const Value.absent(),
     this.syncStatus = const Value.absent(),
     this.createdAt = const Value.absent(),
@@ -24832,7 +26247,9 @@ class HeatingNetworkPhotosLocalCompanion
     this.url = const Value.absent(),
     this.thumbnailUrl = const Value.absent(),
     this.caption = const Value.absent(),
+    this.documentType = const Value.absent(),
     this.fileName = const Value.absent(),
+    this.contentType = const Value.absent(),
     this.localBytes = const Value.absent(),
     this.syncStatus = const Value.absent(),
     this.createdAt = const Value.absent(),
@@ -24847,7 +26264,9 @@ class HeatingNetworkPhotosLocalCompanion
     Expression<String>? url,
     Expression<String>? thumbnailUrl,
     Expression<String>? caption,
+    Expression<String>? documentType,
     Expression<String>? fileName,
+    Expression<String>? contentType,
     Expression<Uint8List>? localBytes,
     Expression<String>? syncStatus,
     Expression<String>? createdAt,
@@ -24861,7 +26280,9 @@ class HeatingNetworkPhotosLocalCompanion
       if (url != null) 'url': url,
       if (thumbnailUrl != null) 'thumbnail_url': thumbnailUrl,
       if (caption != null) 'caption': caption,
+      if (documentType != null) 'document_type': documentType,
       if (fileName != null) 'file_name': fileName,
+      if (contentType != null) 'content_type': contentType,
       if (localBytes != null) 'local_bytes': localBytes,
       if (syncStatus != null) 'sync_status': syncStatus,
       if (createdAt != null) 'created_at': createdAt,
@@ -24877,7 +26298,9 @@ class HeatingNetworkPhotosLocalCompanion
     Value<String?>? url,
     Value<String?>? thumbnailUrl,
     Value<String?>? caption,
+    Value<String>? documentType,
     Value<String?>? fileName,
+    Value<String?>? contentType,
     Value<Uint8List?>? localBytes,
     Value<String>? syncStatus,
     Value<String?>? createdAt,
@@ -24891,7 +26314,9 @@ class HeatingNetworkPhotosLocalCompanion
       url: url ?? this.url,
       thumbnailUrl: thumbnailUrl ?? this.thumbnailUrl,
       caption: caption ?? this.caption,
+      documentType: documentType ?? this.documentType,
       fileName: fileName ?? this.fileName,
+      contentType: contentType ?? this.contentType,
       localBytes: localBytes ?? this.localBytes,
       syncStatus: syncStatus ?? this.syncStatus,
       createdAt: createdAt ?? this.createdAt,
@@ -24925,8 +26350,14 @@ class HeatingNetworkPhotosLocalCompanion
     if (caption.present) {
       map['caption'] = Variable<String>(caption.value);
     }
+    if (documentType.present) {
+      map['document_type'] = Variable<String>(documentType.value);
+    }
     if (fileName.present) {
       map['file_name'] = Variable<String>(fileName.value);
+    }
+    if (contentType.present) {
+      map['content_type'] = Variable<String>(contentType.value);
     }
     if (localBytes.present) {
       map['local_bytes'] = Variable<Uint8List>(localBytes.value);
@@ -24951,10 +26382,7095 @@ class HeatingNetworkPhotosLocalCompanion
           ..write('url: $url, ')
           ..write('thumbnailUrl: $thumbnailUrl, ')
           ..write('caption: $caption, ')
+          ..write('documentType: $documentType, ')
           ..write('fileName: $fileName, ')
+          ..write('contentType: $contentType, ')
           ..write('localBytes: $localBytes, ')
           ..write('syncStatus: $syncStatus, ')
           ..write('createdAt: $createdAt')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $PipeInspectionsLocalTable extends PipeInspectionsLocal
+    with TableInfo<$PipeInspectionsLocalTable, PipeInspectionDb> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $PipeInspectionsLocalTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _localUuidMeta = const VerificationMeta(
+    'localUuid',
+  );
+  @override
+  late final GeneratedColumn<String> localUuid = GeneratedColumn<String>(
+    'local_uuid',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _backendIdMeta = const VerificationMeta(
+    'backendId',
+  );
+  @override
+  late final GeneratedColumn<int> backendId = GeneratedColumn<int>(
+    'backend_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _pipeSegmentIdMeta = const VerificationMeta(
+    'pipeSegmentId',
+  );
+  @override
+  late final GeneratedColumn<int> pipeSegmentId = GeneratedColumn<int>(
+    'pipe_segment_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _pipeSegmentLocalUuidMeta =
+      const VerificationMeta('pipeSegmentLocalUuid');
+  @override
+  late final GeneratedColumn<String> pipeSegmentLocalUuid =
+      GeneratedColumn<String>(
+        'pipe_segment_local_uuid',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+        defaultValue: const Constant(''),
+      );
+  static const VerificationMeta _inspectionTypeMeta = const VerificationMeta(
+    'inspectionType',
+  );
+  @override
+  late final GeneratedColumn<String> inspectionType = GeneratedColumn<String>(
+    'inspection_type',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _inspectedAtMeta = const VerificationMeta(
+    'inspectedAt',
+  );
+  @override
+  late final GeneratedColumn<String> inspectedAt = GeneratedColumn<String>(
+    'inspected_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _testPressureMpaMeta = const VerificationMeta(
+    'testPressureMpa',
+  );
+  @override
+  late final GeneratedColumn<double> testPressureMpa = GeneratedColumn<double>(
+    'test_pressure_mpa',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _resultMeta = const VerificationMeta('result');
+  @override
+  late final GeneratedColumn<String> result = GeneratedColumn<String>(
+    'result',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('passed'),
+  );
+  static const VerificationMeta _residualWallMmMeta = const VerificationMeta(
+    'residualWallMm',
+  );
+  @override
+  late final GeneratedColumn<double> residualWallMm = GeneratedColumn<double>(
+    'residual_wall_mm',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _residualWallPercentMeta =
+      const VerificationMeta('residualWallPercent');
+  @override
+  late final GeneratedColumn<double> residualWallPercent =
+      GeneratedColumn<double>(
+        'residual_wall_percent',
+        aliasedName,
+        true,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _corrosionStateMeta = const VerificationMeta(
+    'corrosionState',
+  );
+  @override
+  late final GeneratedColumn<String> corrosionState = GeneratedColumn<String>(
+    'corrosion_state',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _insulationStateMeta = const VerificationMeta(
+    'insulationState',
+  );
+  @override
+  late final GeneratedColumn<String> insulationState = GeneratedColumn<String>(
+    'insulation_state',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _notesMeta = const VerificationMeta('notes');
+  @override
+  late final GeneratedColumn<String> notes = GeneratedColumn<String>(
+    'notes',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _createdByMeta = const VerificationMeta(
+    'createdBy',
+  );
+  @override
+  late final GeneratedColumn<int> createdBy = GeneratedColumn<int>(
+    'created_by',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _syncStatusMeta = const VerificationMeta(
+    'syncStatus',
+  );
+  @override
+  late final GeneratedColumn<String> syncStatus = GeneratedColumn<String>(
+    'sync_status',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('synced'),
+  );
+  static const VerificationMeta _createdAtMeta = const VerificationMeta(
+    'createdAt',
+  );
+  @override
+  late final GeneratedColumn<String> createdAt = GeneratedColumn<String>(
+    'created_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<String> updatedAt = GeneratedColumn<String>(
+    'updated_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _isDeletedMeta = const VerificationMeta(
+    'isDeleted',
+  );
+  @override
+  late final GeneratedColumn<bool> isDeleted = GeneratedColumn<bool>(
+    'is_deleted',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("is_deleted" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    localUuid,
+    backendId,
+    pipeSegmentId,
+    pipeSegmentLocalUuid,
+    inspectionType,
+    inspectedAt,
+    testPressureMpa,
+    result,
+    residualWallMm,
+    residualWallPercent,
+    corrosionState,
+    insulationState,
+    notes,
+    createdBy,
+    syncStatus,
+    createdAt,
+    updatedAt,
+    isDeleted,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'pipe_inspections_local';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<PipeInspectionDb> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('local_uuid')) {
+      context.handle(
+        _localUuidMeta,
+        localUuid.isAcceptableOrUnknown(data['local_uuid']!, _localUuidMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_localUuidMeta);
+    }
+    if (data.containsKey('backend_id')) {
+      context.handle(
+        _backendIdMeta,
+        backendId.isAcceptableOrUnknown(data['backend_id']!, _backendIdMeta),
+      );
+    }
+    if (data.containsKey('pipe_segment_id')) {
+      context.handle(
+        _pipeSegmentIdMeta,
+        pipeSegmentId.isAcceptableOrUnknown(
+          data['pipe_segment_id']!,
+          _pipeSegmentIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('pipe_segment_local_uuid')) {
+      context.handle(
+        _pipeSegmentLocalUuidMeta,
+        pipeSegmentLocalUuid.isAcceptableOrUnknown(
+          data['pipe_segment_local_uuid']!,
+          _pipeSegmentLocalUuidMeta,
+        ),
+      );
+    }
+    if (data.containsKey('inspection_type')) {
+      context.handle(
+        _inspectionTypeMeta,
+        inspectionType.isAcceptableOrUnknown(
+          data['inspection_type']!,
+          _inspectionTypeMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_inspectionTypeMeta);
+    }
+    if (data.containsKey('inspected_at')) {
+      context.handle(
+        _inspectedAtMeta,
+        inspectedAt.isAcceptableOrUnknown(
+          data['inspected_at']!,
+          _inspectedAtMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_inspectedAtMeta);
+    }
+    if (data.containsKey('test_pressure_mpa')) {
+      context.handle(
+        _testPressureMpaMeta,
+        testPressureMpa.isAcceptableOrUnknown(
+          data['test_pressure_mpa']!,
+          _testPressureMpaMeta,
+        ),
+      );
+    }
+    if (data.containsKey('result')) {
+      context.handle(
+        _resultMeta,
+        result.isAcceptableOrUnknown(data['result']!, _resultMeta),
+      );
+    }
+    if (data.containsKey('residual_wall_mm')) {
+      context.handle(
+        _residualWallMmMeta,
+        residualWallMm.isAcceptableOrUnknown(
+          data['residual_wall_mm']!,
+          _residualWallMmMeta,
+        ),
+      );
+    }
+    if (data.containsKey('residual_wall_percent')) {
+      context.handle(
+        _residualWallPercentMeta,
+        residualWallPercent.isAcceptableOrUnknown(
+          data['residual_wall_percent']!,
+          _residualWallPercentMeta,
+        ),
+      );
+    }
+    if (data.containsKey('corrosion_state')) {
+      context.handle(
+        _corrosionStateMeta,
+        corrosionState.isAcceptableOrUnknown(
+          data['corrosion_state']!,
+          _corrosionStateMeta,
+        ),
+      );
+    }
+    if (data.containsKey('insulation_state')) {
+      context.handle(
+        _insulationStateMeta,
+        insulationState.isAcceptableOrUnknown(
+          data['insulation_state']!,
+          _insulationStateMeta,
+        ),
+      );
+    }
+    if (data.containsKey('notes')) {
+      context.handle(
+        _notesMeta,
+        notes.isAcceptableOrUnknown(data['notes']!, _notesMeta),
+      );
+    }
+    if (data.containsKey('created_by')) {
+      context.handle(
+        _createdByMeta,
+        createdBy.isAcceptableOrUnknown(data['created_by']!, _createdByMeta),
+      );
+    }
+    if (data.containsKey('sync_status')) {
+      context.handle(
+        _syncStatusMeta,
+        syncStatus.isAcceptableOrUnknown(data['sync_status']!, _syncStatusMeta),
+      );
+    }
+    if (data.containsKey('created_at')) {
+      context.handle(
+        _createdAtMeta,
+        createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta),
+      );
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    }
+    if (data.containsKey('is_deleted')) {
+      context.handle(
+        _isDeletedMeta,
+        isDeleted.isAcceptableOrUnknown(data['is_deleted']!, _isDeletedMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {localUuid};
+  @override
+  PipeInspectionDb map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return PipeInspectionDb(
+      localUuid: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}local_uuid'],
+      )!,
+      backendId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}backend_id'],
+      ),
+      pipeSegmentId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}pipe_segment_id'],
+      ),
+      pipeSegmentLocalUuid: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}pipe_segment_local_uuid'],
+      )!,
+      inspectionType: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}inspection_type'],
+      )!,
+      inspectedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}inspected_at'],
+      )!,
+      testPressureMpa: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}test_pressure_mpa'],
+      ),
+      result: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}result'],
+      )!,
+      residualWallMm: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}residual_wall_mm'],
+      ),
+      residualWallPercent: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}residual_wall_percent'],
+      ),
+      corrosionState: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}corrosion_state'],
+      ),
+      insulationState: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}insulation_state'],
+      ),
+      notes: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}notes'],
+      ),
+      createdBy: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}created_by'],
+      ),
+      syncStatus: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}sync_status'],
+      )!,
+      createdAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}created_at'],
+      ),
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}updated_at'],
+      ),
+      isDeleted: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}is_deleted'],
+      )!,
+    );
+  }
+
+  @override
+  $PipeInspectionsLocalTable createAlias(String alias) {
+    return $PipeInspectionsLocalTable(attachedDatabase, alias);
+  }
+}
+
+class PipeInspectionDb extends DataClass
+    implements Insertable<PipeInspectionDb> {
+  final String localUuid;
+  final int? backendId;
+  final int? pipeSegmentId;
+  final String pipeSegmentLocalUuid;
+  final String inspectionType;
+  final String inspectedAt;
+  final double? testPressureMpa;
+  final String result;
+  final double? residualWallMm;
+  final double? residualWallPercent;
+  final String? corrosionState;
+  final String? insulationState;
+  final String? notes;
+  final int? createdBy;
+  final String syncStatus;
+  final String? createdAt;
+  final String? updatedAt;
+  final bool isDeleted;
+  const PipeInspectionDb({
+    required this.localUuid,
+    this.backendId,
+    this.pipeSegmentId,
+    required this.pipeSegmentLocalUuid,
+    required this.inspectionType,
+    required this.inspectedAt,
+    this.testPressureMpa,
+    required this.result,
+    this.residualWallMm,
+    this.residualWallPercent,
+    this.corrosionState,
+    this.insulationState,
+    this.notes,
+    this.createdBy,
+    required this.syncStatus,
+    this.createdAt,
+    this.updatedAt,
+    required this.isDeleted,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['local_uuid'] = Variable<String>(localUuid);
+    if (!nullToAbsent || backendId != null) {
+      map['backend_id'] = Variable<int>(backendId);
+    }
+    if (!nullToAbsent || pipeSegmentId != null) {
+      map['pipe_segment_id'] = Variable<int>(pipeSegmentId);
+    }
+    map['pipe_segment_local_uuid'] = Variable<String>(pipeSegmentLocalUuid);
+    map['inspection_type'] = Variable<String>(inspectionType);
+    map['inspected_at'] = Variable<String>(inspectedAt);
+    if (!nullToAbsent || testPressureMpa != null) {
+      map['test_pressure_mpa'] = Variable<double>(testPressureMpa);
+    }
+    map['result'] = Variable<String>(result);
+    if (!nullToAbsent || residualWallMm != null) {
+      map['residual_wall_mm'] = Variable<double>(residualWallMm);
+    }
+    if (!nullToAbsent || residualWallPercent != null) {
+      map['residual_wall_percent'] = Variable<double>(residualWallPercent);
+    }
+    if (!nullToAbsent || corrosionState != null) {
+      map['corrosion_state'] = Variable<String>(corrosionState);
+    }
+    if (!nullToAbsent || insulationState != null) {
+      map['insulation_state'] = Variable<String>(insulationState);
+    }
+    if (!nullToAbsent || notes != null) {
+      map['notes'] = Variable<String>(notes);
+    }
+    if (!nullToAbsent || createdBy != null) {
+      map['created_by'] = Variable<int>(createdBy);
+    }
+    map['sync_status'] = Variable<String>(syncStatus);
+    if (!nullToAbsent || createdAt != null) {
+      map['created_at'] = Variable<String>(createdAt);
+    }
+    if (!nullToAbsent || updatedAt != null) {
+      map['updated_at'] = Variable<String>(updatedAt);
+    }
+    map['is_deleted'] = Variable<bool>(isDeleted);
+    return map;
+  }
+
+  PipeInspectionsLocalCompanion toCompanion(bool nullToAbsent) {
+    return PipeInspectionsLocalCompanion(
+      localUuid: Value(localUuid),
+      backendId: backendId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(backendId),
+      pipeSegmentId: pipeSegmentId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(pipeSegmentId),
+      pipeSegmentLocalUuid: Value(pipeSegmentLocalUuid),
+      inspectionType: Value(inspectionType),
+      inspectedAt: Value(inspectedAt),
+      testPressureMpa: testPressureMpa == null && nullToAbsent
+          ? const Value.absent()
+          : Value(testPressureMpa),
+      result: Value(result),
+      residualWallMm: residualWallMm == null && nullToAbsent
+          ? const Value.absent()
+          : Value(residualWallMm),
+      residualWallPercent: residualWallPercent == null && nullToAbsent
+          ? const Value.absent()
+          : Value(residualWallPercent),
+      corrosionState: corrosionState == null && nullToAbsent
+          ? const Value.absent()
+          : Value(corrosionState),
+      insulationState: insulationState == null && nullToAbsent
+          ? const Value.absent()
+          : Value(insulationState),
+      notes: notes == null && nullToAbsent
+          ? const Value.absent()
+          : Value(notes),
+      createdBy: createdBy == null && nullToAbsent
+          ? const Value.absent()
+          : Value(createdBy),
+      syncStatus: Value(syncStatus),
+      createdAt: createdAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(createdAt),
+      updatedAt: updatedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(updatedAt),
+      isDeleted: Value(isDeleted),
+    );
+  }
+
+  factory PipeInspectionDb.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return PipeInspectionDb(
+      localUuid: serializer.fromJson<String>(json['localUuid']),
+      backendId: serializer.fromJson<int?>(json['backendId']),
+      pipeSegmentId: serializer.fromJson<int?>(json['pipeSegmentId']),
+      pipeSegmentLocalUuid: serializer.fromJson<String>(
+        json['pipeSegmentLocalUuid'],
+      ),
+      inspectionType: serializer.fromJson<String>(json['inspectionType']),
+      inspectedAt: serializer.fromJson<String>(json['inspectedAt']),
+      testPressureMpa: serializer.fromJson<double?>(json['testPressureMpa']),
+      result: serializer.fromJson<String>(json['result']),
+      residualWallMm: serializer.fromJson<double?>(json['residualWallMm']),
+      residualWallPercent: serializer.fromJson<double?>(
+        json['residualWallPercent'],
+      ),
+      corrosionState: serializer.fromJson<String?>(json['corrosionState']),
+      insulationState: serializer.fromJson<String?>(json['insulationState']),
+      notes: serializer.fromJson<String?>(json['notes']),
+      createdBy: serializer.fromJson<int?>(json['createdBy']),
+      syncStatus: serializer.fromJson<String>(json['syncStatus']),
+      createdAt: serializer.fromJson<String?>(json['createdAt']),
+      updatedAt: serializer.fromJson<String?>(json['updatedAt']),
+      isDeleted: serializer.fromJson<bool>(json['isDeleted']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'localUuid': serializer.toJson<String>(localUuid),
+      'backendId': serializer.toJson<int?>(backendId),
+      'pipeSegmentId': serializer.toJson<int?>(pipeSegmentId),
+      'pipeSegmentLocalUuid': serializer.toJson<String>(pipeSegmentLocalUuid),
+      'inspectionType': serializer.toJson<String>(inspectionType),
+      'inspectedAt': serializer.toJson<String>(inspectedAt),
+      'testPressureMpa': serializer.toJson<double?>(testPressureMpa),
+      'result': serializer.toJson<String>(result),
+      'residualWallMm': serializer.toJson<double?>(residualWallMm),
+      'residualWallPercent': serializer.toJson<double?>(residualWallPercent),
+      'corrosionState': serializer.toJson<String?>(corrosionState),
+      'insulationState': serializer.toJson<String?>(insulationState),
+      'notes': serializer.toJson<String?>(notes),
+      'createdBy': serializer.toJson<int?>(createdBy),
+      'syncStatus': serializer.toJson<String>(syncStatus),
+      'createdAt': serializer.toJson<String?>(createdAt),
+      'updatedAt': serializer.toJson<String?>(updatedAt),
+      'isDeleted': serializer.toJson<bool>(isDeleted),
+    };
+  }
+
+  PipeInspectionDb copyWith({
+    String? localUuid,
+    Value<int?> backendId = const Value.absent(),
+    Value<int?> pipeSegmentId = const Value.absent(),
+    String? pipeSegmentLocalUuid,
+    String? inspectionType,
+    String? inspectedAt,
+    Value<double?> testPressureMpa = const Value.absent(),
+    String? result,
+    Value<double?> residualWallMm = const Value.absent(),
+    Value<double?> residualWallPercent = const Value.absent(),
+    Value<String?> corrosionState = const Value.absent(),
+    Value<String?> insulationState = const Value.absent(),
+    Value<String?> notes = const Value.absent(),
+    Value<int?> createdBy = const Value.absent(),
+    String? syncStatus,
+    Value<String?> createdAt = const Value.absent(),
+    Value<String?> updatedAt = const Value.absent(),
+    bool? isDeleted,
+  }) => PipeInspectionDb(
+    localUuid: localUuid ?? this.localUuid,
+    backendId: backendId.present ? backendId.value : this.backendId,
+    pipeSegmentId: pipeSegmentId.present
+        ? pipeSegmentId.value
+        : this.pipeSegmentId,
+    pipeSegmentLocalUuid: pipeSegmentLocalUuid ?? this.pipeSegmentLocalUuid,
+    inspectionType: inspectionType ?? this.inspectionType,
+    inspectedAt: inspectedAt ?? this.inspectedAt,
+    testPressureMpa: testPressureMpa.present
+        ? testPressureMpa.value
+        : this.testPressureMpa,
+    result: result ?? this.result,
+    residualWallMm: residualWallMm.present
+        ? residualWallMm.value
+        : this.residualWallMm,
+    residualWallPercent: residualWallPercent.present
+        ? residualWallPercent.value
+        : this.residualWallPercent,
+    corrosionState: corrosionState.present
+        ? corrosionState.value
+        : this.corrosionState,
+    insulationState: insulationState.present
+        ? insulationState.value
+        : this.insulationState,
+    notes: notes.present ? notes.value : this.notes,
+    createdBy: createdBy.present ? createdBy.value : this.createdBy,
+    syncStatus: syncStatus ?? this.syncStatus,
+    createdAt: createdAt.present ? createdAt.value : this.createdAt,
+    updatedAt: updatedAt.present ? updatedAt.value : this.updatedAt,
+    isDeleted: isDeleted ?? this.isDeleted,
+  );
+  PipeInspectionDb copyWithCompanion(PipeInspectionsLocalCompanion data) {
+    return PipeInspectionDb(
+      localUuid: data.localUuid.present ? data.localUuid.value : this.localUuid,
+      backendId: data.backendId.present ? data.backendId.value : this.backendId,
+      pipeSegmentId: data.pipeSegmentId.present
+          ? data.pipeSegmentId.value
+          : this.pipeSegmentId,
+      pipeSegmentLocalUuid: data.pipeSegmentLocalUuid.present
+          ? data.pipeSegmentLocalUuid.value
+          : this.pipeSegmentLocalUuid,
+      inspectionType: data.inspectionType.present
+          ? data.inspectionType.value
+          : this.inspectionType,
+      inspectedAt: data.inspectedAt.present
+          ? data.inspectedAt.value
+          : this.inspectedAt,
+      testPressureMpa: data.testPressureMpa.present
+          ? data.testPressureMpa.value
+          : this.testPressureMpa,
+      result: data.result.present ? data.result.value : this.result,
+      residualWallMm: data.residualWallMm.present
+          ? data.residualWallMm.value
+          : this.residualWallMm,
+      residualWallPercent: data.residualWallPercent.present
+          ? data.residualWallPercent.value
+          : this.residualWallPercent,
+      corrosionState: data.corrosionState.present
+          ? data.corrosionState.value
+          : this.corrosionState,
+      insulationState: data.insulationState.present
+          ? data.insulationState.value
+          : this.insulationState,
+      notes: data.notes.present ? data.notes.value : this.notes,
+      createdBy: data.createdBy.present ? data.createdBy.value : this.createdBy,
+      syncStatus: data.syncStatus.present
+          ? data.syncStatus.value
+          : this.syncStatus,
+      createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+      isDeleted: data.isDeleted.present ? data.isDeleted.value : this.isDeleted,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('PipeInspectionDb(')
+          ..write('localUuid: $localUuid, ')
+          ..write('backendId: $backendId, ')
+          ..write('pipeSegmentId: $pipeSegmentId, ')
+          ..write('pipeSegmentLocalUuid: $pipeSegmentLocalUuid, ')
+          ..write('inspectionType: $inspectionType, ')
+          ..write('inspectedAt: $inspectedAt, ')
+          ..write('testPressureMpa: $testPressureMpa, ')
+          ..write('result: $result, ')
+          ..write('residualWallMm: $residualWallMm, ')
+          ..write('residualWallPercent: $residualWallPercent, ')
+          ..write('corrosionState: $corrosionState, ')
+          ..write('insulationState: $insulationState, ')
+          ..write('notes: $notes, ')
+          ..write('createdBy: $createdBy, ')
+          ..write('syncStatus: $syncStatus, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('isDeleted: $isDeleted')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    localUuid,
+    backendId,
+    pipeSegmentId,
+    pipeSegmentLocalUuid,
+    inspectionType,
+    inspectedAt,
+    testPressureMpa,
+    result,
+    residualWallMm,
+    residualWallPercent,
+    corrosionState,
+    insulationState,
+    notes,
+    createdBy,
+    syncStatus,
+    createdAt,
+    updatedAt,
+    isDeleted,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is PipeInspectionDb &&
+          other.localUuid == this.localUuid &&
+          other.backendId == this.backendId &&
+          other.pipeSegmentId == this.pipeSegmentId &&
+          other.pipeSegmentLocalUuid == this.pipeSegmentLocalUuid &&
+          other.inspectionType == this.inspectionType &&
+          other.inspectedAt == this.inspectedAt &&
+          other.testPressureMpa == this.testPressureMpa &&
+          other.result == this.result &&
+          other.residualWallMm == this.residualWallMm &&
+          other.residualWallPercent == this.residualWallPercent &&
+          other.corrosionState == this.corrosionState &&
+          other.insulationState == this.insulationState &&
+          other.notes == this.notes &&
+          other.createdBy == this.createdBy &&
+          other.syncStatus == this.syncStatus &&
+          other.createdAt == this.createdAt &&
+          other.updatedAt == this.updatedAt &&
+          other.isDeleted == this.isDeleted);
+}
+
+class PipeInspectionsLocalCompanion extends UpdateCompanion<PipeInspectionDb> {
+  final Value<String> localUuid;
+  final Value<int?> backendId;
+  final Value<int?> pipeSegmentId;
+  final Value<String> pipeSegmentLocalUuid;
+  final Value<String> inspectionType;
+  final Value<String> inspectedAt;
+  final Value<double?> testPressureMpa;
+  final Value<String> result;
+  final Value<double?> residualWallMm;
+  final Value<double?> residualWallPercent;
+  final Value<String?> corrosionState;
+  final Value<String?> insulationState;
+  final Value<String?> notes;
+  final Value<int?> createdBy;
+  final Value<String> syncStatus;
+  final Value<String?> createdAt;
+  final Value<String?> updatedAt;
+  final Value<bool> isDeleted;
+  final Value<int> rowid;
+  const PipeInspectionsLocalCompanion({
+    this.localUuid = const Value.absent(),
+    this.backendId = const Value.absent(),
+    this.pipeSegmentId = const Value.absent(),
+    this.pipeSegmentLocalUuid = const Value.absent(),
+    this.inspectionType = const Value.absent(),
+    this.inspectedAt = const Value.absent(),
+    this.testPressureMpa = const Value.absent(),
+    this.result = const Value.absent(),
+    this.residualWallMm = const Value.absent(),
+    this.residualWallPercent = const Value.absent(),
+    this.corrosionState = const Value.absent(),
+    this.insulationState = const Value.absent(),
+    this.notes = const Value.absent(),
+    this.createdBy = const Value.absent(),
+    this.syncStatus = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.isDeleted = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  PipeInspectionsLocalCompanion.insert({
+    required String localUuid,
+    this.backendId = const Value.absent(),
+    this.pipeSegmentId = const Value.absent(),
+    this.pipeSegmentLocalUuid = const Value.absent(),
+    required String inspectionType,
+    required String inspectedAt,
+    this.testPressureMpa = const Value.absent(),
+    this.result = const Value.absent(),
+    this.residualWallMm = const Value.absent(),
+    this.residualWallPercent = const Value.absent(),
+    this.corrosionState = const Value.absent(),
+    this.insulationState = const Value.absent(),
+    this.notes = const Value.absent(),
+    this.createdBy = const Value.absent(),
+    this.syncStatus = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.isDeleted = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : localUuid = Value(localUuid),
+       inspectionType = Value(inspectionType),
+       inspectedAt = Value(inspectedAt);
+  static Insertable<PipeInspectionDb> custom({
+    Expression<String>? localUuid,
+    Expression<int>? backendId,
+    Expression<int>? pipeSegmentId,
+    Expression<String>? pipeSegmentLocalUuid,
+    Expression<String>? inspectionType,
+    Expression<String>? inspectedAt,
+    Expression<double>? testPressureMpa,
+    Expression<String>? result,
+    Expression<double>? residualWallMm,
+    Expression<double>? residualWallPercent,
+    Expression<String>? corrosionState,
+    Expression<String>? insulationState,
+    Expression<String>? notes,
+    Expression<int>? createdBy,
+    Expression<String>? syncStatus,
+    Expression<String>? createdAt,
+    Expression<String>? updatedAt,
+    Expression<bool>? isDeleted,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (localUuid != null) 'local_uuid': localUuid,
+      if (backendId != null) 'backend_id': backendId,
+      if (pipeSegmentId != null) 'pipe_segment_id': pipeSegmentId,
+      if (pipeSegmentLocalUuid != null)
+        'pipe_segment_local_uuid': pipeSegmentLocalUuid,
+      if (inspectionType != null) 'inspection_type': inspectionType,
+      if (inspectedAt != null) 'inspected_at': inspectedAt,
+      if (testPressureMpa != null) 'test_pressure_mpa': testPressureMpa,
+      if (result != null) 'result': result,
+      if (residualWallMm != null) 'residual_wall_mm': residualWallMm,
+      if (residualWallPercent != null)
+        'residual_wall_percent': residualWallPercent,
+      if (corrosionState != null) 'corrosion_state': corrosionState,
+      if (insulationState != null) 'insulation_state': insulationState,
+      if (notes != null) 'notes': notes,
+      if (createdBy != null) 'created_by': createdBy,
+      if (syncStatus != null) 'sync_status': syncStatus,
+      if (createdAt != null) 'created_at': createdAt,
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (isDeleted != null) 'is_deleted': isDeleted,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  PipeInspectionsLocalCompanion copyWith({
+    Value<String>? localUuid,
+    Value<int?>? backendId,
+    Value<int?>? pipeSegmentId,
+    Value<String>? pipeSegmentLocalUuid,
+    Value<String>? inspectionType,
+    Value<String>? inspectedAt,
+    Value<double?>? testPressureMpa,
+    Value<String>? result,
+    Value<double?>? residualWallMm,
+    Value<double?>? residualWallPercent,
+    Value<String?>? corrosionState,
+    Value<String?>? insulationState,
+    Value<String?>? notes,
+    Value<int?>? createdBy,
+    Value<String>? syncStatus,
+    Value<String?>? createdAt,
+    Value<String?>? updatedAt,
+    Value<bool>? isDeleted,
+    Value<int>? rowid,
+  }) {
+    return PipeInspectionsLocalCompanion(
+      localUuid: localUuid ?? this.localUuid,
+      backendId: backendId ?? this.backendId,
+      pipeSegmentId: pipeSegmentId ?? this.pipeSegmentId,
+      pipeSegmentLocalUuid: pipeSegmentLocalUuid ?? this.pipeSegmentLocalUuid,
+      inspectionType: inspectionType ?? this.inspectionType,
+      inspectedAt: inspectedAt ?? this.inspectedAt,
+      testPressureMpa: testPressureMpa ?? this.testPressureMpa,
+      result: result ?? this.result,
+      residualWallMm: residualWallMm ?? this.residualWallMm,
+      residualWallPercent: residualWallPercent ?? this.residualWallPercent,
+      corrosionState: corrosionState ?? this.corrosionState,
+      insulationState: insulationState ?? this.insulationState,
+      notes: notes ?? this.notes,
+      createdBy: createdBy ?? this.createdBy,
+      syncStatus: syncStatus ?? this.syncStatus,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+      isDeleted: isDeleted ?? this.isDeleted,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (localUuid.present) {
+      map['local_uuid'] = Variable<String>(localUuid.value);
+    }
+    if (backendId.present) {
+      map['backend_id'] = Variable<int>(backendId.value);
+    }
+    if (pipeSegmentId.present) {
+      map['pipe_segment_id'] = Variable<int>(pipeSegmentId.value);
+    }
+    if (pipeSegmentLocalUuid.present) {
+      map['pipe_segment_local_uuid'] = Variable<String>(
+        pipeSegmentLocalUuid.value,
+      );
+    }
+    if (inspectionType.present) {
+      map['inspection_type'] = Variable<String>(inspectionType.value);
+    }
+    if (inspectedAt.present) {
+      map['inspected_at'] = Variable<String>(inspectedAt.value);
+    }
+    if (testPressureMpa.present) {
+      map['test_pressure_mpa'] = Variable<double>(testPressureMpa.value);
+    }
+    if (result.present) {
+      map['result'] = Variable<String>(result.value);
+    }
+    if (residualWallMm.present) {
+      map['residual_wall_mm'] = Variable<double>(residualWallMm.value);
+    }
+    if (residualWallPercent.present) {
+      map['residual_wall_percent'] = Variable<double>(
+        residualWallPercent.value,
+      );
+    }
+    if (corrosionState.present) {
+      map['corrosion_state'] = Variable<String>(corrosionState.value);
+    }
+    if (insulationState.present) {
+      map['insulation_state'] = Variable<String>(insulationState.value);
+    }
+    if (notes.present) {
+      map['notes'] = Variable<String>(notes.value);
+    }
+    if (createdBy.present) {
+      map['created_by'] = Variable<int>(createdBy.value);
+    }
+    if (syncStatus.present) {
+      map['sync_status'] = Variable<String>(syncStatus.value);
+    }
+    if (createdAt.present) {
+      map['created_at'] = Variable<String>(createdAt.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<String>(updatedAt.value);
+    }
+    if (isDeleted.present) {
+      map['is_deleted'] = Variable<bool>(isDeleted.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('PipeInspectionsLocalCompanion(')
+          ..write('localUuid: $localUuid, ')
+          ..write('backendId: $backendId, ')
+          ..write('pipeSegmentId: $pipeSegmentId, ')
+          ..write('pipeSegmentLocalUuid: $pipeSegmentLocalUuid, ')
+          ..write('inspectionType: $inspectionType, ')
+          ..write('inspectedAt: $inspectedAt, ')
+          ..write('testPressureMpa: $testPressureMpa, ')
+          ..write('result: $result, ')
+          ..write('residualWallMm: $residualWallMm, ')
+          ..write('residualWallPercent: $residualWallPercent, ')
+          ..write('corrosionState: $corrosionState, ')
+          ..write('insulationState: $insulationState, ')
+          ..write('notes: $notes, ')
+          ..write('createdBy: $createdBy, ')
+          ..write('syncStatus: $syncStatus, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('isDeleted: $isDeleted, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $BoilerEquipmentUnitsLocalTable extends BoilerEquipmentUnitsLocal
+    with TableInfo<$BoilerEquipmentUnitsLocalTable, BoilerEquipmentUnitDb> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $BoilerEquipmentUnitsLocalTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _localUuidMeta = const VerificationMeta(
+    'localUuid',
+  );
+  @override
+  late final GeneratedColumn<String> localUuid = GeneratedColumn<String>(
+    'local_uuid',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _backendIdMeta = const VerificationMeta(
+    'backendId',
+  );
+  @override
+  late final GeneratedColumn<int> backendId = GeneratedColumn<int>(
+    'backend_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _boilerHouseIdMeta = const VerificationMeta(
+    'boilerHouseId',
+  );
+  @override
+  late final GeneratedColumn<int> boilerHouseId = GeneratedColumn<int>(
+    'boiler_house_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _unitTypeMeta = const VerificationMeta(
+    'unitType',
+  );
+  @override
+  late final GeneratedColumn<String> unitType = GeneratedColumn<String>(
+    'unit_type',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('boiler'),
+  );
+  static const VerificationMeta _boilerNumberMeta = const VerificationMeta(
+    'boilerNumber',
+  );
+  @override
+  late final GeneratedColumn<int> boilerNumber = GeneratedColumn<int>(
+    'boiler_number',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _nameMeta = const VerificationMeta('name');
+  @override
+  late final GeneratedColumn<String> name = GeneratedColumn<String>(
+    'name',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _manufacturerMeta = const VerificationMeta(
+    'manufacturer',
+  );
+  @override
+  late final GeneratedColumn<String> manufacturer = GeneratedColumn<String>(
+    'manufacturer',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _modelMeta = const VerificationMeta('model');
+  @override
+  late final GeneratedColumn<String> model = GeneratedColumn<String>(
+    'model',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _serialNumberMeta = const VerificationMeta(
+    'serialNumber',
+  );
+  @override
+  late final GeneratedColumn<String> serialNumber = GeneratedColumn<String>(
+    'serial_number',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _manufactureYearMeta = const VerificationMeta(
+    'manufactureYear',
+  );
+  @override
+  late final GeneratedColumn<int> manufactureYear = GeneratedColumn<int>(
+    'manufacture_year',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _commissionedYearMeta = const VerificationMeta(
+    'commissionedYear',
+  );
+  @override
+  late final GeneratedColumn<int> commissionedYear = GeneratedColumn<int>(
+    'commissioned_year',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _statusMeta = const VerificationMeta('status');
+  @override
+  late final GeneratedColumn<String> status = GeneratedColumn<String>(
+    'status',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('active'),
+  );
+  static const VerificationMeta _statusBeforeFaultMeta = const VerificationMeta(
+    'statusBeforeFault',
+  );
+  @override
+  late final GeneratedColumn<String> statusBeforeFault =
+      GeneratedColumn<String>(
+        'status_before_fault',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _fuelTypeMeta = const VerificationMeta(
+    'fuelType',
+  );
+  @override
+  late final GeneratedColumn<String> fuelType = GeneratedColumn<String>(
+    'fuel_type',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _ratedThermalPowerMwMeta =
+      const VerificationMeta('ratedThermalPowerMw');
+  @override
+  late final GeneratedColumn<double> ratedThermalPowerMw =
+      GeneratedColumn<double>(
+        'rated_thermal_power_mw',
+        aliasedName,
+        true,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _ratedThermalPowerGcalHMeta =
+      const VerificationMeta('ratedThermalPowerGcalH');
+  @override
+  late final GeneratedColumn<double> ratedThermalPowerGcalH =
+      GeneratedColumn<double>(
+        'rated_thermal_power_gcal_h',
+        aliasedName,
+        true,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _actualThermalPowerMwMeta =
+      const VerificationMeta('actualThermalPowerMw');
+  @override
+  late final GeneratedColumn<double> actualThermalPowerMw =
+      GeneratedColumn<double>(
+        'actual_thermal_power_mw',
+        aliasedName,
+        true,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _actualThermalPowerGcalHMeta =
+      const VerificationMeta('actualThermalPowerGcalH');
+  @override
+  late final GeneratedColumn<double> actualThermalPowerGcalH =
+      GeneratedColumn<double>(
+        'actual_thermal_power_gcal_h',
+        aliasedName,
+        true,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _actualElectricPowerKwMeta =
+      const VerificationMeta('actualElectricPowerKw');
+  @override
+  late final GeneratedColumn<double> actualElectricPowerKw =
+      GeneratedColumn<double>(
+        'actual_electric_power_kw',
+        aliasedName,
+        true,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _efficiencyPercentMeta = const VerificationMeta(
+    'efficiencyPercent',
+  );
+  @override
+  late final GeneratedColumn<double> efficiencyPercent =
+      GeneratedColumn<double>(
+        'efficiency_percent',
+        aliasedName,
+        true,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _workingPressureMpaMeta =
+      const VerificationMeta('workingPressureMpa');
+  @override
+  late final GeneratedColumn<double> workingPressureMpa =
+      GeneratedColumn<double>(
+        'working_pressure_mpa',
+        aliasedName,
+        true,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _sectionsCountMeta = const VerificationMeta(
+    'sectionsCount',
+  );
+  @override
+  late final GeneratedColumn<int> sectionsCount = GeneratedColumn<int>(
+    'sections_count',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _operatingHoursMeta = const VerificationMeta(
+    'operatingHours',
+  );
+  @override
+  late final GeneratedColumn<int> operatingHours = GeneratedColumn<int>(
+    'operating_hours',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _nextInspectionAtMeta = const VerificationMeta(
+    'nextInspectionAt',
+  );
+  @override
+  late final GeneratedColumn<String> nextInspectionAt = GeneratedColumn<String>(
+    'next_inspection_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _specsJsonMeta = const VerificationMeta(
+    'specsJson',
+  );
+  @override
+  late final GeneratedColumn<String> specsJson = GeneratedColumn<String>(
+    'specs_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('{}'),
+  );
+  static const VerificationMeta _notesMeta = const VerificationMeta('notes');
+  @override
+  late final GeneratedColumn<String> notes = GeneratedColumn<String>(
+    'notes',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _componentsCountMeta = const VerificationMeta(
+    'componentsCount',
+  );
+  @override
+  late final GeneratedColumn<int> componentsCount = GeneratedColumn<int>(
+    'components_count',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _faultyComponentsCountMeta =
+      const VerificationMeta('faultyComponentsCount');
+  @override
+  late final GeneratedColumn<int> faultyComponentsCount = GeneratedColumn<int>(
+    'faulty_components_count',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _documentsCountMeta = const VerificationMeta(
+    'documentsCount',
+  );
+  @override
+  late final GeneratedColumn<int> documentsCount = GeneratedColumn<int>(
+    'documents_count',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _primarySchematicIdMeta =
+      const VerificationMeta('primarySchematicId');
+  @override
+  late final GeneratedColumn<int> primarySchematicId = GeneratedColumn<int>(
+    'primary_schematic_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _primarySchematicUrlMeta =
+      const VerificationMeta('primarySchematicUrl');
+  @override
+  late final GeneratedColumn<String> primarySchematicUrl =
+      GeneratedColumn<String>(
+        'primary_schematic_url',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _syncStatusMeta = const VerificationMeta(
+    'syncStatus',
+  );
+  @override
+  late final GeneratedColumn<String> syncStatus = GeneratedColumn<String>(
+    'sync_status',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('synced'),
+  );
+  static const VerificationMeta _createdAtMeta = const VerificationMeta(
+    'createdAt',
+  );
+  @override
+  late final GeneratedColumn<String> createdAt = GeneratedColumn<String>(
+    'created_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<String> updatedAt = GeneratedColumn<String>(
+    'updated_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _isDeletedMeta = const VerificationMeta(
+    'isDeleted',
+  );
+  @override
+  late final GeneratedColumn<bool> isDeleted = GeneratedColumn<bool>(
+    'is_deleted',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("is_deleted" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    localUuid,
+    backendId,
+    boilerHouseId,
+    unitType,
+    boilerNumber,
+    name,
+    manufacturer,
+    model,
+    serialNumber,
+    manufactureYear,
+    commissionedYear,
+    status,
+    statusBeforeFault,
+    fuelType,
+    ratedThermalPowerMw,
+    ratedThermalPowerGcalH,
+    actualThermalPowerMw,
+    actualThermalPowerGcalH,
+    actualElectricPowerKw,
+    efficiencyPercent,
+    workingPressureMpa,
+    sectionsCount,
+    operatingHours,
+    nextInspectionAt,
+    specsJson,
+    notes,
+    componentsCount,
+    faultyComponentsCount,
+    documentsCount,
+    primarySchematicId,
+    primarySchematicUrl,
+    syncStatus,
+    createdAt,
+    updatedAt,
+    isDeleted,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'boiler_equipment_units_local';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<BoilerEquipmentUnitDb> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('local_uuid')) {
+      context.handle(
+        _localUuidMeta,
+        localUuid.isAcceptableOrUnknown(data['local_uuid']!, _localUuidMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_localUuidMeta);
+    }
+    if (data.containsKey('backend_id')) {
+      context.handle(
+        _backendIdMeta,
+        backendId.isAcceptableOrUnknown(data['backend_id']!, _backendIdMeta),
+      );
+    }
+    if (data.containsKey('boiler_house_id')) {
+      context.handle(
+        _boilerHouseIdMeta,
+        boilerHouseId.isAcceptableOrUnknown(
+          data['boiler_house_id']!,
+          _boilerHouseIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_boilerHouseIdMeta);
+    }
+    if (data.containsKey('unit_type')) {
+      context.handle(
+        _unitTypeMeta,
+        unitType.isAcceptableOrUnknown(data['unit_type']!, _unitTypeMeta),
+      );
+    }
+    if (data.containsKey('boiler_number')) {
+      context.handle(
+        _boilerNumberMeta,
+        boilerNumber.isAcceptableOrUnknown(
+          data['boiler_number']!,
+          _boilerNumberMeta,
+        ),
+      );
+    }
+    if (data.containsKey('name')) {
+      context.handle(
+        _nameMeta,
+        name.isAcceptableOrUnknown(data['name']!, _nameMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_nameMeta);
+    }
+    if (data.containsKey('manufacturer')) {
+      context.handle(
+        _manufacturerMeta,
+        manufacturer.isAcceptableOrUnknown(
+          data['manufacturer']!,
+          _manufacturerMeta,
+        ),
+      );
+    }
+    if (data.containsKey('model')) {
+      context.handle(
+        _modelMeta,
+        model.isAcceptableOrUnknown(data['model']!, _modelMeta),
+      );
+    }
+    if (data.containsKey('serial_number')) {
+      context.handle(
+        _serialNumberMeta,
+        serialNumber.isAcceptableOrUnknown(
+          data['serial_number']!,
+          _serialNumberMeta,
+        ),
+      );
+    }
+    if (data.containsKey('manufacture_year')) {
+      context.handle(
+        _manufactureYearMeta,
+        manufactureYear.isAcceptableOrUnknown(
+          data['manufacture_year']!,
+          _manufactureYearMeta,
+        ),
+      );
+    }
+    if (data.containsKey('commissioned_year')) {
+      context.handle(
+        _commissionedYearMeta,
+        commissionedYear.isAcceptableOrUnknown(
+          data['commissioned_year']!,
+          _commissionedYearMeta,
+        ),
+      );
+    }
+    if (data.containsKey('status')) {
+      context.handle(
+        _statusMeta,
+        status.isAcceptableOrUnknown(data['status']!, _statusMeta),
+      );
+    }
+    if (data.containsKey('status_before_fault')) {
+      context.handle(
+        _statusBeforeFaultMeta,
+        statusBeforeFault.isAcceptableOrUnknown(
+          data['status_before_fault']!,
+          _statusBeforeFaultMeta,
+        ),
+      );
+    }
+    if (data.containsKey('fuel_type')) {
+      context.handle(
+        _fuelTypeMeta,
+        fuelType.isAcceptableOrUnknown(data['fuel_type']!, _fuelTypeMeta),
+      );
+    }
+    if (data.containsKey('rated_thermal_power_mw')) {
+      context.handle(
+        _ratedThermalPowerMwMeta,
+        ratedThermalPowerMw.isAcceptableOrUnknown(
+          data['rated_thermal_power_mw']!,
+          _ratedThermalPowerMwMeta,
+        ),
+      );
+    }
+    if (data.containsKey('rated_thermal_power_gcal_h')) {
+      context.handle(
+        _ratedThermalPowerGcalHMeta,
+        ratedThermalPowerGcalH.isAcceptableOrUnknown(
+          data['rated_thermal_power_gcal_h']!,
+          _ratedThermalPowerGcalHMeta,
+        ),
+      );
+    }
+    if (data.containsKey('actual_thermal_power_mw')) {
+      context.handle(
+        _actualThermalPowerMwMeta,
+        actualThermalPowerMw.isAcceptableOrUnknown(
+          data['actual_thermal_power_mw']!,
+          _actualThermalPowerMwMeta,
+        ),
+      );
+    }
+    if (data.containsKey('actual_thermal_power_gcal_h')) {
+      context.handle(
+        _actualThermalPowerGcalHMeta,
+        actualThermalPowerGcalH.isAcceptableOrUnknown(
+          data['actual_thermal_power_gcal_h']!,
+          _actualThermalPowerGcalHMeta,
+        ),
+      );
+    }
+    if (data.containsKey('actual_electric_power_kw')) {
+      context.handle(
+        _actualElectricPowerKwMeta,
+        actualElectricPowerKw.isAcceptableOrUnknown(
+          data['actual_electric_power_kw']!,
+          _actualElectricPowerKwMeta,
+        ),
+      );
+    }
+    if (data.containsKey('efficiency_percent')) {
+      context.handle(
+        _efficiencyPercentMeta,
+        efficiencyPercent.isAcceptableOrUnknown(
+          data['efficiency_percent']!,
+          _efficiencyPercentMeta,
+        ),
+      );
+    }
+    if (data.containsKey('working_pressure_mpa')) {
+      context.handle(
+        _workingPressureMpaMeta,
+        workingPressureMpa.isAcceptableOrUnknown(
+          data['working_pressure_mpa']!,
+          _workingPressureMpaMeta,
+        ),
+      );
+    }
+    if (data.containsKey('sections_count')) {
+      context.handle(
+        _sectionsCountMeta,
+        sectionsCount.isAcceptableOrUnknown(
+          data['sections_count']!,
+          _sectionsCountMeta,
+        ),
+      );
+    }
+    if (data.containsKey('operating_hours')) {
+      context.handle(
+        _operatingHoursMeta,
+        operatingHours.isAcceptableOrUnknown(
+          data['operating_hours']!,
+          _operatingHoursMeta,
+        ),
+      );
+    }
+    if (data.containsKey('next_inspection_at')) {
+      context.handle(
+        _nextInspectionAtMeta,
+        nextInspectionAt.isAcceptableOrUnknown(
+          data['next_inspection_at']!,
+          _nextInspectionAtMeta,
+        ),
+      );
+    }
+    if (data.containsKey('specs_json')) {
+      context.handle(
+        _specsJsonMeta,
+        specsJson.isAcceptableOrUnknown(data['specs_json']!, _specsJsonMeta),
+      );
+    }
+    if (data.containsKey('notes')) {
+      context.handle(
+        _notesMeta,
+        notes.isAcceptableOrUnknown(data['notes']!, _notesMeta),
+      );
+    }
+    if (data.containsKey('components_count')) {
+      context.handle(
+        _componentsCountMeta,
+        componentsCount.isAcceptableOrUnknown(
+          data['components_count']!,
+          _componentsCountMeta,
+        ),
+      );
+    }
+    if (data.containsKey('faulty_components_count')) {
+      context.handle(
+        _faultyComponentsCountMeta,
+        faultyComponentsCount.isAcceptableOrUnknown(
+          data['faulty_components_count']!,
+          _faultyComponentsCountMeta,
+        ),
+      );
+    }
+    if (data.containsKey('documents_count')) {
+      context.handle(
+        _documentsCountMeta,
+        documentsCount.isAcceptableOrUnknown(
+          data['documents_count']!,
+          _documentsCountMeta,
+        ),
+      );
+    }
+    if (data.containsKey('primary_schematic_id')) {
+      context.handle(
+        _primarySchematicIdMeta,
+        primarySchematicId.isAcceptableOrUnknown(
+          data['primary_schematic_id']!,
+          _primarySchematicIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('primary_schematic_url')) {
+      context.handle(
+        _primarySchematicUrlMeta,
+        primarySchematicUrl.isAcceptableOrUnknown(
+          data['primary_schematic_url']!,
+          _primarySchematicUrlMeta,
+        ),
+      );
+    }
+    if (data.containsKey('sync_status')) {
+      context.handle(
+        _syncStatusMeta,
+        syncStatus.isAcceptableOrUnknown(data['sync_status']!, _syncStatusMeta),
+      );
+    }
+    if (data.containsKey('created_at')) {
+      context.handle(
+        _createdAtMeta,
+        createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta),
+      );
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    }
+    if (data.containsKey('is_deleted')) {
+      context.handle(
+        _isDeletedMeta,
+        isDeleted.isAcceptableOrUnknown(data['is_deleted']!, _isDeletedMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {localUuid};
+  @override
+  BoilerEquipmentUnitDb map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return BoilerEquipmentUnitDb(
+      localUuid: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}local_uuid'],
+      )!,
+      backendId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}backend_id'],
+      ),
+      boilerHouseId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}boiler_house_id'],
+      )!,
+      unitType: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}unit_type'],
+      )!,
+      boilerNumber: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}boiler_number'],
+      ),
+      name: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}name'],
+      )!,
+      manufacturer: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}manufacturer'],
+      ),
+      model: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}model'],
+      ),
+      serialNumber: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}serial_number'],
+      ),
+      manufactureYear: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}manufacture_year'],
+      ),
+      commissionedYear: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}commissioned_year'],
+      ),
+      status: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}status'],
+      )!,
+      statusBeforeFault: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}status_before_fault'],
+      ),
+      fuelType: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}fuel_type'],
+      ),
+      ratedThermalPowerMw: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}rated_thermal_power_mw'],
+      ),
+      ratedThermalPowerGcalH: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}rated_thermal_power_gcal_h'],
+      ),
+      actualThermalPowerMw: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}actual_thermal_power_mw'],
+      ),
+      actualThermalPowerGcalH: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}actual_thermal_power_gcal_h'],
+      ),
+      actualElectricPowerKw: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}actual_electric_power_kw'],
+      ),
+      efficiencyPercent: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}efficiency_percent'],
+      ),
+      workingPressureMpa: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}working_pressure_mpa'],
+      ),
+      sectionsCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}sections_count'],
+      ),
+      operatingHours: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}operating_hours'],
+      ),
+      nextInspectionAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}next_inspection_at'],
+      ),
+      specsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}specs_json'],
+      )!,
+      notes: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}notes'],
+      ),
+      componentsCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}components_count'],
+      )!,
+      faultyComponentsCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}faulty_components_count'],
+      )!,
+      documentsCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}documents_count'],
+      )!,
+      primarySchematicId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}primary_schematic_id'],
+      ),
+      primarySchematicUrl: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}primary_schematic_url'],
+      ),
+      syncStatus: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}sync_status'],
+      )!,
+      createdAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}created_at'],
+      ),
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}updated_at'],
+      ),
+      isDeleted: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}is_deleted'],
+      )!,
+    );
+  }
+
+  @override
+  $BoilerEquipmentUnitsLocalTable createAlias(String alias) {
+    return $BoilerEquipmentUnitsLocalTable(attachedDatabase, alias);
+  }
+}
+
+class BoilerEquipmentUnitDb extends DataClass
+    implements Insertable<BoilerEquipmentUnitDb> {
+  final String localUuid;
+  final int? backendId;
+  final int boilerHouseId;
+  final String unitType;
+  final int? boilerNumber;
+  final String name;
+  final String? manufacturer;
+  final String? model;
+  final String? serialNumber;
+  final int? manufactureYear;
+  final int? commissionedYear;
+  final String status;
+  final String? statusBeforeFault;
+  final String? fuelType;
+  final double? ratedThermalPowerMw;
+  final double? ratedThermalPowerGcalH;
+  final double? actualThermalPowerMw;
+  final double? actualThermalPowerGcalH;
+  final double? actualElectricPowerKw;
+  final double? efficiencyPercent;
+  final double? workingPressureMpa;
+  final int? sectionsCount;
+  final int? operatingHours;
+  final String? nextInspectionAt;
+  final String specsJson;
+  final String? notes;
+  final int componentsCount;
+  final int faultyComponentsCount;
+  final int documentsCount;
+  final int? primarySchematicId;
+  final String? primarySchematicUrl;
+  final String syncStatus;
+  final String? createdAt;
+  final String? updatedAt;
+  final bool isDeleted;
+  const BoilerEquipmentUnitDb({
+    required this.localUuid,
+    this.backendId,
+    required this.boilerHouseId,
+    required this.unitType,
+    this.boilerNumber,
+    required this.name,
+    this.manufacturer,
+    this.model,
+    this.serialNumber,
+    this.manufactureYear,
+    this.commissionedYear,
+    required this.status,
+    this.statusBeforeFault,
+    this.fuelType,
+    this.ratedThermalPowerMw,
+    this.ratedThermalPowerGcalH,
+    this.actualThermalPowerMw,
+    this.actualThermalPowerGcalH,
+    this.actualElectricPowerKw,
+    this.efficiencyPercent,
+    this.workingPressureMpa,
+    this.sectionsCount,
+    this.operatingHours,
+    this.nextInspectionAt,
+    required this.specsJson,
+    this.notes,
+    required this.componentsCount,
+    required this.faultyComponentsCount,
+    required this.documentsCount,
+    this.primarySchematicId,
+    this.primarySchematicUrl,
+    required this.syncStatus,
+    this.createdAt,
+    this.updatedAt,
+    required this.isDeleted,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['local_uuid'] = Variable<String>(localUuid);
+    if (!nullToAbsent || backendId != null) {
+      map['backend_id'] = Variable<int>(backendId);
+    }
+    map['boiler_house_id'] = Variable<int>(boilerHouseId);
+    map['unit_type'] = Variable<String>(unitType);
+    if (!nullToAbsent || boilerNumber != null) {
+      map['boiler_number'] = Variable<int>(boilerNumber);
+    }
+    map['name'] = Variable<String>(name);
+    if (!nullToAbsent || manufacturer != null) {
+      map['manufacturer'] = Variable<String>(manufacturer);
+    }
+    if (!nullToAbsent || model != null) {
+      map['model'] = Variable<String>(model);
+    }
+    if (!nullToAbsent || serialNumber != null) {
+      map['serial_number'] = Variable<String>(serialNumber);
+    }
+    if (!nullToAbsent || manufactureYear != null) {
+      map['manufacture_year'] = Variable<int>(manufactureYear);
+    }
+    if (!nullToAbsent || commissionedYear != null) {
+      map['commissioned_year'] = Variable<int>(commissionedYear);
+    }
+    map['status'] = Variable<String>(status);
+    if (!nullToAbsent || statusBeforeFault != null) {
+      map['status_before_fault'] = Variable<String>(statusBeforeFault);
+    }
+    if (!nullToAbsent || fuelType != null) {
+      map['fuel_type'] = Variable<String>(fuelType);
+    }
+    if (!nullToAbsent || ratedThermalPowerMw != null) {
+      map['rated_thermal_power_mw'] = Variable<double>(ratedThermalPowerMw);
+    }
+    if (!nullToAbsent || ratedThermalPowerGcalH != null) {
+      map['rated_thermal_power_gcal_h'] = Variable<double>(
+        ratedThermalPowerGcalH,
+      );
+    }
+    if (!nullToAbsent || actualThermalPowerMw != null) {
+      map['actual_thermal_power_mw'] = Variable<double>(actualThermalPowerMw);
+    }
+    if (!nullToAbsent || actualThermalPowerGcalH != null) {
+      map['actual_thermal_power_gcal_h'] = Variable<double>(
+        actualThermalPowerGcalH,
+      );
+    }
+    if (!nullToAbsent || actualElectricPowerKw != null) {
+      map['actual_electric_power_kw'] = Variable<double>(actualElectricPowerKw);
+    }
+    if (!nullToAbsent || efficiencyPercent != null) {
+      map['efficiency_percent'] = Variable<double>(efficiencyPercent);
+    }
+    if (!nullToAbsent || workingPressureMpa != null) {
+      map['working_pressure_mpa'] = Variable<double>(workingPressureMpa);
+    }
+    if (!nullToAbsent || sectionsCount != null) {
+      map['sections_count'] = Variable<int>(sectionsCount);
+    }
+    if (!nullToAbsent || operatingHours != null) {
+      map['operating_hours'] = Variable<int>(operatingHours);
+    }
+    if (!nullToAbsent || nextInspectionAt != null) {
+      map['next_inspection_at'] = Variable<String>(nextInspectionAt);
+    }
+    map['specs_json'] = Variable<String>(specsJson);
+    if (!nullToAbsent || notes != null) {
+      map['notes'] = Variable<String>(notes);
+    }
+    map['components_count'] = Variable<int>(componentsCount);
+    map['faulty_components_count'] = Variable<int>(faultyComponentsCount);
+    map['documents_count'] = Variable<int>(documentsCount);
+    if (!nullToAbsent || primarySchematicId != null) {
+      map['primary_schematic_id'] = Variable<int>(primarySchematicId);
+    }
+    if (!nullToAbsent || primarySchematicUrl != null) {
+      map['primary_schematic_url'] = Variable<String>(primarySchematicUrl);
+    }
+    map['sync_status'] = Variable<String>(syncStatus);
+    if (!nullToAbsent || createdAt != null) {
+      map['created_at'] = Variable<String>(createdAt);
+    }
+    if (!nullToAbsent || updatedAt != null) {
+      map['updated_at'] = Variable<String>(updatedAt);
+    }
+    map['is_deleted'] = Variable<bool>(isDeleted);
+    return map;
+  }
+
+  BoilerEquipmentUnitsLocalCompanion toCompanion(bool nullToAbsent) {
+    return BoilerEquipmentUnitsLocalCompanion(
+      localUuid: Value(localUuid),
+      backendId: backendId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(backendId),
+      boilerHouseId: Value(boilerHouseId),
+      unitType: Value(unitType),
+      boilerNumber: boilerNumber == null && nullToAbsent
+          ? const Value.absent()
+          : Value(boilerNumber),
+      name: Value(name),
+      manufacturer: manufacturer == null && nullToAbsent
+          ? const Value.absent()
+          : Value(manufacturer),
+      model: model == null && nullToAbsent
+          ? const Value.absent()
+          : Value(model),
+      serialNumber: serialNumber == null && nullToAbsent
+          ? const Value.absent()
+          : Value(serialNumber),
+      manufactureYear: manufactureYear == null && nullToAbsent
+          ? const Value.absent()
+          : Value(manufactureYear),
+      commissionedYear: commissionedYear == null && nullToAbsent
+          ? const Value.absent()
+          : Value(commissionedYear),
+      status: Value(status),
+      statusBeforeFault: statusBeforeFault == null && nullToAbsent
+          ? const Value.absent()
+          : Value(statusBeforeFault),
+      fuelType: fuelType == null && nullToAbsent
+          ? const Value.absent()
+          : Value(fuelType),
+      ratedThermalPowerMw: ratedThermalPowerMw == null && nullToAbsent
+          ? const Value.absent()
+          : Value(ratedThermalPowerMw),
+      ratedThermalPowerGcalH: ratedThermalPowerGcalH == null && nullToAbsent
+          ? const Value.absent()
+          : Value(ratedThermalPowerGcalH),
+      actualThermalPowerMw: actualThermalPowerMw == null && nullToAbsent
+          ? const Value.absent()
+          : Value(actualThermalPowerMw),
+      actualThermalPowerGcalH: actualThermalPowerGcalH == null && nullToAbsent
+          ? const Value.absent()
+          : Value(actualThermalPowerGcalH),
+      actualElectricPowerKw: actualElectricPowerKw == null && nullToAbsent
+          ? const Value.absent()
+          : Value(actualElectricPowerKw),
+      efficiencyPercent: efficiencyPercent == null && nullToAbsent
+          ? const Value.absent()
+          : Value(efficiencyPercent),
+      workingPressureMpa: workingPressureMpa == null && nullToAbsent
+          ? const Value.absent()
+          : Value(workingPressureMpa),
+      sectionsCount: sectionsCount == null && nullToAbsent
+          ? const Value.absent()
+          : Value(sectionsCount),
+      operatingHours: operatingHours == null && nullToAbsent
+          ? const Value.absent()
+          : Value(operatingHours),
+      nextInspectionAt: nextInspectionAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(nextInspectionAt),
+      specsJson: Value(specsJson),
+      notes: notes == null && nullToAbsent
+          ? const Value.absent()
+          : Value(notes),
+      componentsCount: Value(componentsCount),
+      faultyComponentsCount: Value(faultyComponentsCount),
+      documentsCount: Value(documentsCount),
+      primarySchematicId: primarySchematicId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(primarySchematicId),
+      primarySchematicUrl: primarySchematicUrl == null && nullToAbsent
+          ? const Value.absent()
+          : Value(primarySchematicUrl),
+      syncStatus: Value(syncStatus),
+      createdAt: createdAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(createdAt),
+      updatedAt: updatedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(updatedAt),
+      isDeleted: Value(isDeleted),
+    );
+  }
+
+  factory BoilerEquipmentUnitDb.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return BoilerEquipmentUnitDb(
+      localUuid: serializer.fromJson<String>(json['localUuid']),
+      backendId: serializer.fromJson<int?>(json['backendId']),
+      boilerHouseId: serializer.fromJson<int>(json['boilerHouseId']),
+      unitType: serializer.fromJson<String>(json['unitType']),
+      boilerNumber: serializer.fromJson<int?>(json['boilerNumber']),
+      name: serializer.fromJson<String>(json['name']),
+      manufacturer: serializer.fromJson<String?>(json['manufacturer']),
+      model: serializer.fromJson<String?>(json['model']),
+      serialNumber: serializer.fromJson<String?>(json['serialNumber']),
+      manufactureYear: serializer.fromJson<int?>(json['manufactureYear']),
+      commissionedYear: serializer.fromJson<int?>(json['commissionedYear']),
+      status: serializer.fromJson<String>(json['status']),
+      statusBeforeFault: serializer.fromJson<String?>(
+        json['statusBeforeFault'],
+      ),
+      fuelType: serializer.fromJson<String?>(json['fuelType']),
+      ratedThermalPowerMw: serializer.fromJson<double?>(
+        json['ratedThermalPowerMw'],
+      ),
+      ratedThermalPowerGcalH: serializer.fromJson<double?>(
+        json['ratedThermalPowerGcalH'],
+      ),
+      actualThermalPowerMw: serializer.fromJson<double?>(
+        json['actualThermalPowerMw'],
+      ),
+      actualThermalPowerGcalH: serializer.fromJson<double?>(
+        json['actualThermalPowerGcalH'],
+      ),
+      actualElectricPowerKw: serializer.fromJson<double?>(
+        json['actualElectricPowerKw'],
+      ),
+      efficiencyPercent: serializer.fromJson<double?>(
+        json['efficiencyPercent'],
+      ),
+      workingPressureMpa: serializer.fromJson<double?>(
+        json['workingPressureMpa'],
+      ),
+      sectionsCount: serializer.fromJson<int?>(json['sectionsCount']),
+      operatingHours: serializer.fromJson<int?>(json['operatingHours']),
+      nextInspectionAt: serializer.fromJson<String?>(json['nextInspectionAt']),
+      specsJson: serializer.fromJson<String>(json['specsJson']),
+      notes: serializer.fromJson<String?>(json['notes']),
+      componentsCount: serializer.fromJson<int>(json['componentsCount']),
+      faultyComponentsCount: serializer.fromJson<int>(
+        json['faultyComponentsCount'],
+      ),
+      documentsCount: serializer.fromJson<int>(json['documentsCount']),
+      primarySchematicId: serializer.fromJson<int?>(json['primarySchematicId']),
+      primarySchematicUrl: serializer.fromJson<String?>(
+        json['primarySchematicUrl'],
+      ),
+      syncStatus: serializer.fromJson<String>(json['syncStatus']),
+      createdAt: serializer.fromJson<String?>(json['createdAt']),
+      updatedAt: serializer.fromJson<String?>(json['updatedAt']),
+      isDeleted: serializer.fromJson<bool>(json['isDeleted']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'localUuid': serializer.toJson<String>(localUuid),
+      'backendId': serializer.toJson<int?>(backendId),
+      'boilerHouseId': serializer.toJson<int>(boilerHouseId),
+      'unitType': serializer.toJson<String>(unitType),
+      'boilerNumber': serializer.toJson<int?>(boilerNumber),
+      'name': serializer.toJson<String>(name),
+      'manufacturer': serializer.toJson<String?>(manufacturer),
+      'model': serializer.toJson<String?>(model),
+      'serialNumber': serializer.toJson<String?>(serialNumber),
+      'manufactureYear': serializer.toJson<int?>(manufactureYear),
+      'commissionedYear': serializer.toJson<int?>(commissionedYear),
+      'status': serializer.toJson<String>(status),
+      'statusBeforeFault': serializer.toJson<String?>(statusBeforeFault),
+      'fuelType': serializer.toJson<String?>(fuelType),
+      'ratedThermalPowerMw': serializer.toJson<double?>(ratedThermalPowerMw),
+      'ratedThermalPowerGcalH': serializer.toJson<double?>(
+        ratedThermalPowerGcalH,
+      ),
+      'actualThermalPowerMw': serializer.toJson<double?>(actualThermalPowerMw),
+      'actualThermalPowerGcalH': serializer.toJson<double?>(
+        actualThermalPowerGcalH,
+      ),
+      'actualElectricPowerKw': serializer.toJson<double?>(
+        actualElectricPowerKw,
+      ),
+      'efficiencyPercent': serializer.toJson<double?>(efficiencyPercent),
+      'workingPressureMpa': serializer.toJson<double?>(workingPressureMpa),
+      'sectionsCount': serializer.toJson<int?>(sectionsCount),
+      'operatingHours': serializer.toJson<int?>(operatingHours),
+      'nextInspectionAt': serializer.toJson<String?>(nextInspectionAt),
+      'specsJson': serializer.toJson<String>(specsJson),
+      'notes': serializer.toJson<String?>(notes),
+      'componentsCount': serializer.toJson<int>(componentsCount),
+      'faultyComponentsCount': serializer.toJson<int>(faultyComponentsCount),
+      'documentsCount': serializer.toJson<int>(documentsCount),
+      'primarySchematicId': serializer.toJson<int?>(primarySchematicId),
+      'primarySchematicUrl': serializer.toJson<String?>(primarySchematicUrl),
+      'syncStatus': serializer.toJson<String>(syncStatus),
+      'createdAt': serializer.toJson<String?>(createdAt),
+      'updatedAt': serializer.toJson<String?>(updatedAt),
+      'isDeleted': serializer.toJson<bool>(isDeleted),
+    };
+  }
+
+  BoilerEquipmentUnitDb copyWith({
+    String? localUuid,
+    Value<int?> backendId = const Value.absent(),
+    int? boilerHouseId,
+    String? unitType,
+    Value<int?> boilerNumber = const Value.absent(),
+    String? name,
+    Value<String?> manufacturer = const Value.absent(),
+    Value<String?> model = const Value.absent(),
+    Value<String?> serialNumber = const Value.absent(),
+    Value<int?> manufactureYear = const Value.absent(),
+    Value<int?> commissionedYear = const Value.absent(),
+    String? status,
+    Value<String?> statusBeforeFault = const Value.absent(),
+    Value<String?> fuelType = const Value.absent(),
+    Value<double?> ratedThermalPowerMw = const Value.absent(),
+    Value<double?> ratedThermalPowerGcalH = const Value.absent(),
+    Value<double?> actualThermalPowerMw = const Value.absent(),
+    Value<double?> actualThermalPowerGcalH = const Value.absent(),
+    Value<double?> actualElectricPowerKw = const Value.absent(),
+    Value<double?> efficiencyPercent = const Value.absent(),
+    Value<double?> workingPressureMpa = const Value.absent(),
+    Value<int?> sectionsCount = const Value.absent(),
+    Value<int?> operatingHours = const Value.absent(),
+    Value<String?> nextInspectionAt = const Value.absent(),
+    String? specsJson,
+    Value<String?> notes = const Value.absent(),
+    int? componentsCount,
+    int? faultyComponentsCount,
+    int? documentsCount,
+    Value<int?> primarySchematicId = const Value.absent(),
+    Value<String?> primarySchematicUrl = const Value.absent(),
+    String? syncStatus,
+    Value<String?> createdAt = const Value.absent(),
+    Value<String?> updatedAt = const Value.absent(),
+    bool? isDeleted,
+  }) => BoilerEquipmentUnitDb(
+    localUuid: localUuid ?? this.localUuid,
+    backendId: backendId.present ? backendId.value : this.backendId,
+    boilerHouseId: boilerHouseId ?? this.boilerHouseId,
+    unitType: unitType ?? this.unitType,
+    boilerNumber: boilerNumber.present ? boilerNumber.value : this.boilerNumber,
+    name: name ?? this.name,
+    manufacturer: manufacturer.present ? manufacturer.value : this.manufacturer,
+    model: model.present ? model.value : this.model,
+    serialNumber: serialNumber.present ? serialNumber.value : this.serialNumber,
+    manufactureYear: manufactureYear.present
+        ? manufactureYear.value
+        : this.manufactureYear,
+    commissionedYear: commissionedYear.present
+        ? commissionedYear.value
+        : this.commissionedYear,
+    status: status ?? this.status,
+    statusBeforeFault: statusBeforeFault.present
+        ? statusBeforeFault.value
+        : this.statusBeforeFault,
+    fuelType: fuelType.present ? fuelType.value : this.fuelType,
+    ratedThermalPowerMw: ratedThermalPowerMw.present
+        ? ratedThermalPowerMw.value
+        : this.ratedThermalPowerMw,
+    ratedThermalPowerGcalH: ratedThermalPowerGcalH.present
+        ? ratedThermalPowerGcalH.value
+        : this.ratedThermalPowerGcalH,
+    actualThermalPowerMw: actualThermalPowerMw.present
+        ? actualThermalPowerMw.value
+        : this.actualThermalPowerMw,
+    actualThermalPowerGcalH: actualThermalPowerGcalH.present
+        ? actualThermalPowerGcalH.value
+        : this.actualThermalPowerGcalH,
+    actualElectricPowerKw: actualElectricPowerKw.present
+        ? actualElectricPowerKw.value
+        : this.actualElectricPowerKw,
+    efficiencyPercent: efficiencyPercent.present
+        ? efficiencyPercent.value
+        : this.efficiencyPercent,
+    workingPressureMpa: workingPressureMpa.present
+        ? workingPressureMpa.value
+        : this.workingPressureMpa,
+    sectionsCount: sectionsCount.present
+        ? sectionsCount.value
+        : this.sectionsCount,
+    operatingHours: operatingHours.present
+        ? operatingHours.value
+        : this.operatingHours,
+    nextInspectionAt: nextInspectionAt.present
+        ? nextInspectionAt.value
+        : this.nextInspectionAt,
+    specsJson: specsJson ?? this.specsJson,
+    notes: notes.present ? notes.value : this.notes,
+    componentsCount: componentsCount ?? this.componentsCount,
+    faultyComponentsCount: faultyComponentsCount ?? this.faultyComponentsCount,
+    documentsCount: documentsCount ?? this.documentsCount,
+    primarySchematicId: primarySchematicId.present
+        ? primarySchematicId.value
+        : this.primarySchematicId,
+    primarySchematicUrl: primarySchematicUrl.present
+        ? primarySchematicUrl.value
+        : this.primarySchematicUrl,
+    syncStatus: syncStatus ?? this.syncStatus,
+    createdAt: createdAt.present ? createdAt.value : this.createdAt,
+    updatedAt: updatedAt.present ? updatedAt.value : this.updatedAt,
+    isDeleted: isDeleted ?? this.isDeleted,
+  );
+  BoilerEquipmentUnitDb copyWithCompanion(
+    BoilerEquipmentUnitsLocalCompanion data,
+  ) {
+    return BoilerEquipmentUnitDb(
+      localUuid: data.localUuid.present ? data.localUuid.value : this.localUuid,
+      backendId: data.backendId.present ? data.backendId.value : this.backendId,
+      boilerHouseId: data.boilerHouseId.present
+          ? data.boilerHouseId.value
+          : this.boilerHouseId,
+      unitType: data.unitType.present ? data.unitType.value : this.unitType,
+      boilerNumber: data.boilerNumber.present
+          ? data.boilerNumber.value
+          : this.boilerNumber,
+      name: data.name.present ? data.name.value : this.name,
+      manufacturer: data.manufacturer.present
+          ? data.manufacturer.value
+          : this.manufacturer,
+      model: data.model.present ? data.model.value : this.model,
+      serialNumber: data.serialNumber.present
+          ? data.serialNumber.value
+          : this.serialNumber,
+      manufactureYear: data.manufactureYear.present
+          ? data.manufactureYear.value
+          : this.manufactureYear,
+      commissionedYear: data.commissionedYear.present
+          ? data.commissionedYear.value
+          : this.commissionedYear,
+      status: data.status.present ? data.status.value : this.status,
+      statusBeforeFault: data.statusBeforeFault.present
+          ? data.statusBeforeFault.value
+          : this.statusBeforeFault,
+      fuelType: data.fuelType.present ? data.fuelType.value : this.fuelType,
+      ratedThermalPowerMw: data.ratedThermalPowerMw.present
+          ? data.ratedThermalPowerMw.value
+          : this.ratedThermalPowerMw,
+      ratedThermalPowerGcalH: data.ratedThermalPowerGcalH.present
+          ? data.ratedThermalPowerGcalH.value
+          : this.ratedThermalPowerGcalH,
+      actualThermalPowerMw: data.actualThermalPowerMw.present
+          ? data.actualThermalPowerMw.value
+          : this.actualThermalPowerMw,
+      actualThermalPowerGcalH: data.actualThermalPowerGcalH.present
+          ? data.actualThermalPowerGcalH.value
+          : this.actualThermalPowerGcalH,
+      actualElectricPowerKw: data.actualElectricPowerKw.present
+          ? data.actualElectricPowerKw.value
+          : this.actualElectricPowerKw,
+      efficiencyPercent: data.efficiencyPercent.present
+          ? data.efficiencyPercent.value
+          : this.efficiencyPercent,
+      workingPressureMpa: data.workingPressureMpa.present
+          ? data.workingPressureMpa.value
+          : this.workingPressureMpa,
+      sectionsCount: data.sectionsCount.present
+          ? data.sectionsCount.value
+          : this.sectionsCount,
+      operatingHours: data.operatingHours.present
+          ? data.operatingHours.value
+          : this.operatingHours,
+      nextInspectionAt: data.nextInspectionAt.present
+          ? data.nextInspectionAt.value
+          : this.nextInspectionAt,
+      specsJson: data.specsJson.present ? data.specsJson.value : this.specsJson,
+      notes: data.notes.present ? data.notes.value : this.notes,
+      componentsCount: data.componentsCount.present
+          ? data.componentsCount.value
+          : this.componentsCount,
+      faultyComponentsCount: data.faultyComponentsCount.present
+          ? data.faultyComponentsCount.value
+          : this.faultyComponentsCount,
+      documentsCount: data.documentsCount.present
+          ? data.documentsCount.value
+          : this.documentsCount,
+      primarySchematicId: data.primarySchematicId.present
+          ? data.primarySchematicId.value
+          : this.primarySchematicId,
+      primarySchematicUrl: data.primarySchematicUrl.present
+          ? data.primarySchematicUrl.value
+          : this.primarySchematicUrl,
+      syncStatus: data.syncStatus.present
+          ? data.syncStatus.value
+          : this.syncStatus,
+      createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+      isDeleted: data.isDeleted.present ? data.isDeleted.value : this.isDeleted,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('BoilerEquipmentUnitDb(')
+          ..write('localUuid: $localUuid, ')
+          ..write('backendId: $backendId, ')
+          ..write('boilerHouseId: $boilerHouseId, ')
+          ..write('unitType: $unitType, ')
+          ..write('boilerNumber: $boilerNumber, ')
+          ..write('name: $name, ')
+          ..write('manufacturer: $manufacturer, ')
+          ..write('model: $model, ')
+          ..write('serialNumber: $serialNumber, ')
+          ..write('manufactureYear: $manufactureYear, ')
+          ..write('commissionedYear: $commissionedYear, ')
+          ..write('status: $status, ')
+          ..write('statusBeforeFault: $statusBeforeFault, ')
+          ..write('fuelType: $fuelType, ')
+          ..write('ratedThermalPowerMw: $ratedThermalPowerMw, ')
+          ..write('ratedThermalPowerGcalH: $ratedThermalPowerGcalH, ')
+          ..write('actualThermalPowerMw: $actualThermalPowerMw, ')
+          ..write('actualThermalPowerGcalH: $actualThermalPowerGcalH, ')
+          ..write('actualElectricPowerKw: $actualElectricPowerKw, ')
+          ..write('efficiencyPercent: $efficiencyPercent, ')
+          ..write('workingPressureMpa: $workingPressureMpa, ')
+          ..write('sectionsCount: $sectionsCount, ')
+          ..write('operatingHours: $operatingHours, ')
+          ..write('nextInspectionAt: $nextInspectionAt, ')
+          ..write('specsJson: $specsJson, ')
+          ..write('notes: $notes, ')
+          ..write('componentsCount: $componentsCount, ')
+          ..write('faultyComponentsCount: $faultyComponentsCount, ')
+          ..write('documentsCount: $documentsCount, ')
+          ..write('primarySchematicId: $primarySchematicId, ')
+          ..write('primarySchematicUrl: $primarySchematicUrl, ')
+          ..write('syncStatus: $syncStatus, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('isDeleted: $isDeleted')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hashAll([
+    localUuid,
+    backendId,
+    boilerHouseId,
+    unitType,
+    boilerNumber,
+    name,
+    manufacturer,
+    model,
+    serialNumber,
+    manufactureYear,
+    commissionedYear,
+    status,
+    statusBeforeFault,
+    fuelType,
+    ratedThermalPowerMw,
+    ratedThermalPowerGcalH,
+    actualThermalPowerMw,
+    actualThermalPowerGcalH,
+    actualElectricPowerKw,
+    efficiencyPercent,
+    workingPressureMpa,
+    sectionsCount,
+    operatingHours,
+    nextInspectionAt,
+    specsJson,
+    notes,
+    componentsCount,
+    faultyComponentsCount,
+    documentsCount,
+    primarySchematicId,
+    primarySchematicUrl,
+    syncStatus,
+    createdAt,
+    updatedAt,
+    isDeleted,
+  ]);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is BoilerEquipmentUnitDb &&
+          other.localUuid == this.localUuid &&
+          other.backendId == this.backendId &&
+          other.boilerHouseId == this.boilerHouseId &&
+          other.unitType == this.unitType &&
+          other.boilerNumber == this.boilerNumber &&
+          other.name == this.name &&
+          other.manufacturer == this.manufacturer &&
+          other.model == this.model &&
+          other.serialNumber == this.serialNumber &&
+          other.manufactureYear == this.manufactureYear &&
+          other.commissionedYear == this.commissionedYear &&
+          other.status == this.status &&
+          other.statusBeforeFault == this.statusBeforeFault &&
+          other.fuelType == this.fuelType &&
+          other.ratedThermalPowerMw == this.ratedThermalPowerMw &&
+          other.ratedThermalPowerGcalH == this.ratedThermalPowerGcalH &&
+          other.actualThermalPowerMw == this.actualThermalPowerMw &&
+          other.actualThermalPowerGcalH == this.actualThermalPowerGcalH &&
+          other.actualElectricPowerKw == this.actualElectricPowerKw &&
+          other.efficiencyPercent == this.efficiencyPercent &&
+          other.workingPressureMpa == this.workingPressureMpa &&
+          other.sectionsCount == this.sectionsCount &&
+          other.operatingHours == this.operatingHours &&
+          other.nextInspectionAt == this.nextInspectionAt &&
+          other.specsJson == this.specsJson &&
+          other.notes == this.notes &&
+          other.componentsCount == this.componentsCount &&
+          other.faultyComponentsCount == this.faultyComponentsCount &&
+          other.documentsCount == this.documentsCount &&
+          other.primarySchematicId == this.primarySchematicId &&
+          other.primarySchematicUrl == this.primarySchematicUrl &&
+          other.syncStatus == this.syncStatus &&
+          other.createdAt == this.createdAt &&
+          other.updatedAt == this.updatedAt &&
+          other.isDeleted == this.isDeleted);
+}
+
+class BoilerEquipmentUnitsLocalCompanion
+    extends UpdateCompanion<BoilerEquipmentUnitDb> {
+  final Value<String> localUuid;
+  final Value<int?> backendId;
+  final Value<int> boilerHouseId;
+  final Value<String> unitType;
+  final Value<int?> boilerNumber;
+  final Value<String> name;
+  final Value<String?> manufacturer;
+  final Value<String?> model;
+  final Value<String?> serialNumber;
+  final Value<int?> manufactureYear;
+  final Value<int?> commissionedYear;
+  final Value<String> status;
+  final Value<String?> statusBeforeFault;
+  final Value<String?> fuelType;
+  final Value<double?> ratedThermalPowerMw;
+  final Value<double?> ratedThermalPowerGcalH;
+  final Value<double?> actualThermalPowerMw;
+  final Value<double?> actualThermalPowerGcalH;
+  final Value<double?> actualElectricPowerKw;
+  final Value<double?> efficiencyPercent;
+  final Value<double?> workingPressureMpa;
+  final Value<int?> sectionsCount;
+  final Value<int?> operatingHours;
+  final Value<String?> nextInspectionAt;
+  final Value<String> specsJson;
+  final Value<String?> notes;
+  final Value<int> componentsCount;
+  final Value<int> faultyComponentsCount;
+  final Value<int> documentsCount;
+  final Value<int?> primarySchematicId;
+  final Value<String?> primarySchematicUrl;
+  final Value<String> syncStatus;
+  final Value<String?> createdAt;
+  final Value<String?> updatedAt;
+  final Value<bool> isDeleted;
+  final Value<int> rowid;
+  const BoilerEquipmentUnitsLocalCompanion({
+    this.localUuid = const Value.absent(),
+    this.backendId = const Value.absent(),
+    this.boilerHouseId = const Value.absent(),
+    this.unitType = const Value.absent(),
+    this.boilerNumber = const Value.absent(),
+    this.name = const Value.absent(),
+    this.manufacturer = const Value.absent(),
+    this.model = const Value.absent(),
+    this.serialNumber = const Value.absent(),
+    this.manufactureYear = const Value.absent(),
+    this.commissionedYear = const Value.absent(),
+    this.status = const Value.absent(),
+    this.statusBeforeFault = const Value.absent(),
+    this.fuelType = const Value.absent(),
+    this.ratedThermalPowerMw = const Value.absent(),
+    this.ratedThermalPowerGcalH = const Value.absent(),
+    this.actualThermalPowerMw = const Value.absent(),
+    this.actualThermalPowerGcalH = const Value.absent(),
+    this.actualElectricPowerKw = const Value.absent(),
+    this.efficiencyPercent = const Value.absent(),
+    this.workingPressureMpa = const Value.absent(),
+    this.sectionsCount = const Value.absent(),
+    this.operatingHours = const Value.absent(),
+    this.nextInspectionAt = const Value.absent(),
+    this.specsJson = const Value.absent(),
+    this.notes = const Value.absent(),
+    this.componentsCount = const Value.absent(),
+    this.faultyComponentsCount = const Value.absent(),
+    this.documentsCount = const Value.absent(),
+    this.primarySchematicId = const Value.absent(),
+    this.primarySchematicUrl = const Value.absent(),
+    this.syncStatus = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.isDeleted = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  BoilerEquipmentUnitsLocalCompanion.insert({
+    required String localUuid,
+    this.backendId = const Value.absent(),
+    required int boilerHouseId,
+    this.unitType = const Value.absent(),
+    this.boilerNumber = const Value.absent(),
+    required String name,
+    this.manufacturer = const Value.absent(),
+    this.model = const Value.absent(),
+    this.serialNumber = const Value.absent(),
+    this.manufactureYear = const Value.absent(),
+    this.commissionedYear = const Value.absent(),
+    this.status = const Value.absent(),
+    this.statusBeforeFault = const Value.absent(),
+    this.fuelType = const Value.absent(),
+    this.ratedThermalPowerMw = const Value.absent(),
+    this.ratedThermalPowerGcalH = const Value.absent(),
+    this.actualThermalPowerMw = const Value.absent(),
+    this.actualThermalPowerGcalH = const Value.absent(),
+    this.actualElectricPowerKw = const Value.absent(),
+    this.efficiencyPercent = const Value.absent(),
+    this.workingPressureMpa = const Value.absent(),
+    this.sectionsCount = const Value.absent(),
+    this.operatingHours = const Value.absent(),
+    this.nextInspectionAt = const Value.absent(),
+    this.specsJson = const Value.absent(),
+    this.notes = const Value.absent(),
+    this.componentsCount = const Value.absent(),
+    this.faultyComponentsCount = const Value.absent(),
+    this.documentsCount = const Value.absent(),
+    this.primarySchematicId = const Value.absent(),
+    this.primarySchematicUrl = const Value.absent(),
+    this.syncStatus = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.isDeleted = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : localUuid = Value(localUuid),
+       boilerHouseId = Value(boilerHouseId),
+       name = Value(name);
+  static Insertable<BoilerEquipmentUnitDb> custom({
+    Expression<String>? localUuid,
+    Expression<int>? backendId,
+    Expression<int>? boilerHouseId,
+    Expression<String>? unitType,
+    Expression<int>? boilerNumber,
+    Expression<String>? name,
+    Expression<String>? manufacturer,
+    Expression<String>? model,
+    Expression<String>? serialNumber,
+    Expression<int>? manufactureYear,
+    Expression<int>? commissionedYear,
+    Expression<String>? status,
+    Expression<String>? statusBeforeFault,
+    Expression<String>? fuelType,
+    Expression<double>? ratedThermalPowerMw,
+    Expression<double>? ratedThermalPowerGcalH,
+    Expression<double>? actualThermalPowerMw,
+    Expression<double>? actualThermalPowerGcalH,
+    Expression<double>? actualElectricPowerKw,
+    Expression<double>? efficiencyPercent,
+    Expression<double>? workingPressureMpa,
+    Expression<int>? sectionsCount,
+    Expression<int>? operatingHours,
+    Expression<String>? nextInspectionAt,
+    Expression<String>? specsJson,
+    Expression<String>? notes,
+    Expression<int>? componentsCount,
+    Expression<int>? faultyComponentsCount,
+    Expression<int>? documentsCount,
+    Expression<int>? primarySchematicId,
+    Expression<String>? primarySchematicUrl,
+    Expression<String>? syncStatus,
+    Expression<String>? createdAt,
+    Expression<String>? updatedAt,
+    Expression<bool>? isDeleted,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (localUuid != null) 'local_uuid': localUuid,
+      if (backendId != null) 'backend_id': backendId,
+      if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+      if (unitType != null) 'unit_type': unitType,
+      if (boilerNumber != null) 'boiler_number': boilerNumber,
+      if (name != null) 'name': name,
+      if (manufacturer != null) 'manufacturer': manufacturer,
+      if (model != null) 'model': model,
+      if (serialNumber != null) 'serial_number': serialNumber,
+      if (manufactureYear != null) 'manufacture_year': manufactureYear,
+      if (commissionedYear != null) 'commissioned_year': commissionedYear,
+      if (status != null) 'status': status,
+      if (statusBeforeFault != null) 'status_before_fault': statusBeforeFault,
+      if (fuelType != null) 'fuel_type': fuelType,
+      if (ratedThermalPowerMw != null)
+        'rated_thermal_power_mw': ratedThermalPowerMw,
+      if (ratedThermalPowerGcalH != null)
+        'rated_thermal_power_gcal_h': ratedThermalPowerGcalH,
+      if (actualThermalPowerMw != null)
+        'actual_thermal_power_mw': actualThermalPowerMw,
+      if (actualThermalPowerGcalH != null)
+        'actual_thermal_power_gcal_h': actualThermalPowerGcalH,
+      if (actualElectricPowerKw != null)
+        'actual_electric_power_kw': actualElectricPowerKw,
+      if (efficiencyPercent != null) 'efficiency_percent': efficiencyPercent,
+      if (workingPressureMpa != null)
+        'working_pressure_mpa': workingPressureMpa,
+      if (sectionsCount != null) 'sections_count': sectionsCount,
+      if (operatingHours != null) 'operating_hours': operatingHours,
+      if (nextInspectionAt != null) 'next_inspection_at': nextInspectionAt,
+      if (specsJson != null) 'specs_json': specsJson,
+      if (notes != null) 'notes': notes,
+      if (componentsCount != null) 'components_count': componentsCount,
+      if (faultyComponentsCount != null)
+        'faulty_components_count': faultyComponentsCount,
+      if (documentsCount != null) 'documents_count': documentsCount,
+      if (primarySchematicId != null)
+        'primary_schematic_id': primarySchematicId,
+      if (primarySchematicUrl != null)
+        'primary_schematic_url': primarySchematicUrl,
+      if (syncStatus != null) 'sync_status': syncStatus,
+      if (createdAt != null) 'created_at': createdAt,
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (isDeleted != null) 'is_deleted': isDeleted,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  BoilerEquipmentUnitsLocalCompanion copyWith({
+    Value<String>? localUuid,
+    Value<int?>? backendId,
+    Value<int>? boilerHouseId,
+    Value<String>? unitType,
+    Value<int?>? boilerNumber,
+    Value<String>? name,
+    Value<String?>? manufacturer,
+    Value<String?>? model,
+    Value<String?>? serialNumber,
+    Value<int?>? manufactureYear,
+    Value<int?>? commissionedYear,
+    Value<String>? status,
+    Value<String?>? statusBeforeFault,
+    Value<String?>? fuelType,
+    Value<double?>? ratedThermalPowerMw,
+    Value<double?>? ratedThermalPowerGcalH,
+    Value<double?>? actualThermalPowerMw,
+    Value<double?>? actualThermalPowerGcalH,
+    Value<double?>? actualElectricPowerKw,
+    Value<double?>? efficiencyPercent,
+    Value<double?>? workingPressureMpa,
+    Value<int?>? sectionsCount,
+    Value<int?>? operatingHours,
+    Value<String?>? nextInspectionAt,
+    Value<String>? specsJson,
+    Value<String?>? notes,
+    Value<int>? componentsCount,
+    Value<int>? faultyComponentsCount,
+    Value<int>? documentsCount,
+    Value<int?>? primarySchematicId,
+    Value<String?>? primarySchematicUrl,
+    Value<String>? syncStatus,
+    Value<String?>? createdAt,
+    Value<String?>? updatedAt,
+    Value<bool>? isDeleted,
+    Value<int>? rowid,
+  }) {
+    return BoilerEquipmentUnitsLocalCompanion(
+      localUuid: localUuid ?? this.localUuid,
+      backendId: backendId ?? this.backendId,
+      boilerHouseId: boilerHouseId ?? this.boilerHouseId,
+      unitType: unitType ?? this.unitType,
+      boilerNumber: boilerNumber ?? this.boilerNumber,
+      name: name ?? this.name,
+      manufacturer: manufacturer ?? this.manufacturer,
+      model: model ?? this.model,
+      serialNumber: serialNumber ?? this.serialNumber,
+      manufactureYear: manufactureYear ?? this.manufactureYear,
+      commissionedYear: commissionedYear ?? this.commissionedYear,
+      status: status ?? this.status,
+      statusBeforeFault: statusBeforeFault ?? this.statusBeforeFault,
+      fuelType: fuelType ?? this.fuelType,
+      ratedThermalPowerMw: ratedThermalPowerMw ?? this.ratedThermalPowerMw,
+      ratedThermalPowerGcalH:
+          ratedThermalPowerGcalH ?? this.ratedThermalPowerGcalH,
+      actualThermalPowerMw: actualThermalPowerMw ?? this.actualThermalPowerMw,
+      actualThermalPowerGcalH:
+          actualThermalPowerGcalH ?? this.actualThermalPowerGcalH,
+      actualElectricPowerKw:
+          actualElectricPowerKw ?? this.actualElectricPowerKw,
+      efficiencyPercent: efficiencyPercent ?? this.efficiencyPercent,
+      workingPressureMpa: workingPressureMpa ?? this.workingPressureMpa,
+      sectionsCount: sectionsCount ?? this.sectionsCount,
+      operatingHours: operatingHours ?? this.operatingHours,
+      nextInspectionAt: nextInspectionAt ?? this.nextInspectionAt,
+      specsJson: specsJson ?? this.specsJson,
+      notes: notes ?? this.notes,
+      componentsCount: componentsCount ?? this.componentsCount,
+      faultyComponentsCount:
+          faultyComponentsCount ?? this.faultyComponentsCount,
+      documentsCount: documentsCount ?? this.documentsCount,
+      primarySchematicId: primarySchematicId ?? this.primarySchematicId,
+      primarySchematicUrl: primarySchematicUrl ?? this.primarySchematicUrl,
+      syncStatus: syncStatus ?? this.syncStatus,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+      isDeleted: isDeleted ?? this.isDeleted,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (localUuid.present) {
+      map['local_uuid'] = Variable<String>(localUuid.value);
+    }
+    if (backendId.present) {
+      map['backend_id'] = Variable<int>(backendId.value);
+    }
+    if (boilerHouseId.present) {
+      map['boiler_house_id'] = Variable<int>(boilerHouseId.value);
+    }
+    if (unitType.present) {
+      map['unit_type'] = Variable<String>(unitType.value);
+    }
+    if (boilerNumber.present) {
+      map['boiler_number'] = Variable<int>(boilerNumber.value);
+    }
+    if (name.present) {
+      map['name'] = Variable<String>(name.value);
+    }
+    if (manufacturer.present) {
+      map['manufacturer'] = Variable<String>(manufacturer.value);
+    }
+    if (model.present) {
+      map['model'] = Variable<String>(model.value);
+    }
+    if (serialNumber.present) {
+      map['serial_number'] = Variable<String>(serialNumber.value);
+    }
+    if (manufactureYear.present) {
+      map['manufacture_year'] = Variable<int>(manufactureYear.value);
+    }
+    if (commissionedYear.present) {
+      map['commissioned_year'] = Variable<int>(commissionedYear.value);
+    }
+    if (status.present) {
+      map['status'] = Variable<String>(status.value);
+    }
+    if (statusBeforeFault.present) {
+      map['status_before_fault'] = Variable<String>(statusBeforeFault.value);
+    }
+    if (fuelType.present) {
+      map['fuel_type'] = Variable<String>(fuelType.value);
+    }
+    if (ratedThermalPowerMw.present) {
+      map['rated_thermal_power_mw'] = Variable<double>(
+        ratedThermalPowerMw.value,
+      );
+    }
+    if (ratedThermalPowerGcalH.present) {
+      map['rated_thermal_power_gcal_h'] = Variable<double>(
+        ratedThermalPowerGcalH.value,
+      );
+    }
+    if (actualThermalPowerMw.present) {
+      map['actual_thermal_power_mw'] = Variable<double>(
+        actualThermalPowerMw.value,
+      );
+    }
+    if (actualThermalPowerGcalH.present) {
+      map['actual_thermal_power_gcal_h'] = Variable<double>(
+        actualThermalPowerGcalH.value,
+      );
+    }
+    if (actualElectricPowerKw.present) {
+      map['actual_electric_power_kw'] = Variable<double>(
+        actualElectricPowerKw.value,
+      );
+    }
+    if (efficiencyPercent.present) {
+      map['efficiency_percent'] = Variable<double>(efficiencyPercent.value);
+    }
+    if (workingPressureMpa.present) {
+      map['working_pressure_mpa'] = Variable<double>(workingPressureMpa.value);
+    }
+    if (sectionsCount.present) {
+      map['sections_count'] = Variable<int>(sectionsCount.value);
+    }
+    if (operatingHours.present) {
+      map['operating_hours'] = Variable<int>(operatingHours.value);
+    }
+    if (nextInspectionAt.present) {
+      map['next_inspection_at'] = Variable<String>(nextInspectionAt.value);
+    }
+    if (specsJson.present) {
+      map['specs_json'] = Variable<String>(specsJson.value);
+    }
+    if (notes.present) {
+      map['notes'] = Variable<String>(notes.value);
+    }
+    if (componentsCount.present) {
+      map['components_count'] = Variable<int>(componentsCount.value);
+    }
+    if (faultyComponentsCount.present) {
+      map['faulty_components_count'] = Variable<int>(
+        faultyComponentsCount.value,
+      );
+    }
+    if (documentsCount.present) {
+      map['documents_count'] = Variable<int>(documentsCount.value);
+    }
+    if (primarySchematicId.present) {
+      map['primary_schematic_id'] = Variable<int>(primarySchematicId.value);
+    }
+    if (primarySchematicUrl.present) {
+      map['primary_schematic_url'] = Variable<String>(
+        primarySchematicUrl.value,
+      );
+    }
+    if (syncStatus.present) {
+      map['sync_status'] = Variable<String>(syncStatus.value);
+    }
+    if (createdAt.present) {
+      map['created_at'] = Variable<String>(createdAt.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<String>(updatedAt.value);
+    }
+    if (isDeleted.present) {
+      map['is_deleted'] = Variable<bool>(isDeleted.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('BoilerEquipmentUnitsLocalCompanion(')
+          ..write('localUuid: $localUuid, ')
+          ..write('backendId: $backendId, ')
+          ..write('boilerHouseId: $boilerHouseId, ')
+          ..write('unitType: $unitType, ')
+          ..write('boilerNumber: $boilerNumber, ')
+          ..write('name: $name, ')
+          ..write('manufacturer: $manufacturer, ')
+          ..write('model: $model, ')
+          ..write('serialNumber: $serialNumber, ')
+          ..write('manufactureYear: $manufactureYear, ')
+          ..write('commissionedYear: $commissionedYear, ')
+          ..write('status: $status, ')
+          ..write('statusBeforeFault: $statusBeforeFault, ')
+          ..write('fuelType: $fuelType, ')
+          ..write('ratedThermalPowerMw: $ratedThermalPowerMw, ')
+          ..write('ratedThermalPowerGcalH: $ratedThermalPowerGcalH, ')
+          ..write('actualThermalPowerMw: $actualThermalPowerMw, ')
+          ..write('actualThermalPowerGcalH: $actualThermalPowerGcalH, ')
+          ..write('actualElectricPowerKw: $actualElectricPowerKw, ')
+          ..write('efficiencyPercent: $efficiencyPercent, ')
+          ..write('workingPressureMpa: $workingPressureMpa, ')
+          ..write('sectionsCount: $sectionsCount, ')
+          ..write('operatingHours: $operatingHours, ')
+          ..write('nextInspectionAt: $nextInspectionAt, ')
+          ..write('specsJson: $specsJson, ')
+          ..write('notes: $notes, ')
+          ..write('componentsCount: $componentsCount, ')
+          ..write('faultyComponentsCount: $faultyComponentsCount, ')
+          ..write('documentsCount: $documentsCount, ')
+          ..write('primarySchematicId: $primarySchematicId, ')
+          ..write('primarySchematicUrl: $primarySchematicUrl, ')
+          ..write('syncStatus: $syncStatus, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('isDeleted: $isDeleted, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $EquipmentComponentsLocalTable extends EquipmentComponentsLocal
+    with TableInfo<$EquipmentComponentsLocalTable, EquipmentComponentDb> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $EquipmentComponentsLocalTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _localUuidMeta = const VerificationMeta(
+    'localUuid',
+  );
+  @override
+  late final GeneratedColumn<String> localUuid = GeneratedColumn<String>(
+    'local_uuid',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _backendIdMeta = const VerificationMeta(
+    'backendId',
+  );
+  @override
+  late final GeneratedColumn<int> backendId = GeneratedColumn<int>(
+    'backend_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _boilerHouseIdMeta = const VerificationMeta(
+    'boilerHouseId',
+  );
+  @override
+  late final GeneratedColumn<int> boilerHouseId = GeneratedColumn<int>(
+    'boiler_house_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _equipmentUnitIdMeta = const VerificationMeta(
+    'equipmentUnitId',
+  );
+  @override
+  late final GeneratedColumn<int> equipmentUnitId = GeneratedColumn<int>(
+    'equipment_unit_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _equipmentUnitLocalUuidMeta =
+      const VerificationMeta('equipmentUnitLocalUuid');
+  @override
+  late final GeneratedColumn<String> equipmentUnitLocalUuid =
+      GeneratedColumn<String>(
+        'equipment_unit_local_uuid',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _slotNameMeta = const VerificationMeta(
+    'slotName',
+  );
+  @override
+  late final GeneratedColumn<String> slotName = GeneratedColumn<String>(
+    'slot_name',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _categoryMeta = const VerificationMeta(
+    'category',
+  );
+  @override
+  late final GeneratedColumn<String> category = GeneratedColumn<String>(
+    'category',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('other'),
+  );
+  static const VerificationMeta _manufacturerMeta = const VerificationMeta(
+    'manufacturer',
+  );
+  @override
+  late final GeneratedColumn<String> manufacturer = GeneratedColumn<String>(
+    'manufacturer',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _modelMeta = const VerificationMeta('model');
+  @override
+  late final GeneratedColumn<String> model = GeneratedColumn<String>(
+    'model',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _articleSkuMeta = const VerificationMeta(
+    'articleSku',
+  );
+  @override
+  late final GeneratedColumn<String> articleSku = GeneratedColumn<String>(
+    'article_sku',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _serialNumberMeta = const VerificationMeta(
+    'serialNumber',
+  );
+  @override
+  late final GeneratedColumn<String> serialNumber = GeneratedColumn<String>(
+    'serial_number',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _statusMeta = const VerificationMeta('status');
+  @override
+  late final GeneratedColumn<String> status = GeneratedColumn<String>(
+    'status',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('installed'),
+  );
+  static const VerificationMeta _quantityMeta = const VerificationMeta(
+    'quantity',
+  );
+  @override
+  late final GeneratedColumn<int> quantity = GeneratedColumn<int>(
+    'quantity',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(1),
+  );
+  static const VerificationMeta _thermalPowerKwMeta = const VerificationMeta(
+    'thermalPowerKw',
+  );
+  @override
+  late final GeneratedColumn<double> thermalPowerKw = GeneratedColumn<double>(
+    'thermal_power_kw',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _electricPowerKwMeta = const VerificationMeta(
+    'electricPowerKw',
+  );
+  @override
+  late final GeneratedColumn<double> electricPowerKw = GeneratedColumn<double>(
+    'electric_power_kw',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _flowRateM3HMeta = const VerificationMeta(
+    'flowRateM3H',
+  );
+  @override
+  late final GeneratedColumn<double> flowRateM3H = GeneratedColumn<double>(
+    'flow_rate_m3_h',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _headMMeta = const VerificationMeta('headM');
+  @override
+  late final GeneratedColumn<double> headM = GeneratedColumn<double>(
+    'head_m',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _dnMmMeta = const VerificationMeta('dnMm');
+  @override
+  late final GeneratedColumn<int> dnMm = GeneratedColumn<int>(
+    'dn_mm',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _pressureMpaMeta = const VerificationMeta(
+    'pressureMpa',
+  );
+  @override
+  late final GeneratedColumn<double> pressureMpa = GeneratedColumn<double>(
+    'pressure_mpa',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _specsJsonMeta = const VerificationMeta(
+    'specsJson',
+  );
+  @override
+  late final GeneratedColumn<String> specsJson = GeneratedColumn<String>(
+    'specs_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('{}'),
+  );
+  static const VerificationMeta _installedAtMeta = const VerificationMeta(
+    'installedAt',
+  );
+  @override
+  late final GeneratedColumn<String> installedAt = GeneratedColumn<String>(
+    'installed_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _dismantledAtMeta = const VerificationMeta(
+    'dismantledAt',
+  );
+  @override
+  late final GeneratedColumn<String> dismantledAt = GeneratedColumn<String>(
+    'dismantled_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _lastMaintenanceAtMeta = const VerificationMeta(
+    'lastMaintenanceAt',
+  );
+  @override
+  late final GeneratedColumn<String> lastMaintenanceAt =
+      GeneratedColumn<String>(
+        'last_maintenance_at',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _nextVerificationAtMeta =
+      const VerificationMeta('nextVerificationAt');
+  @override
+  late final GeneratedColumn<String> nextVerificationAt =
+      GeneratedColumn<String>(
+        'next_verification_at',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _replacedByComponentIdMeta =
+      const VerificationMeta('replacedByComponentId');
+  @override
+  late final GeneratedColumn<int> replacedByComponentId = GeneratedColumn<int>(
+    'replaced_by_component_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _schematicDocumentIdMeta =
+      const VerificationMeta('schematicDocumentId');
+  @override
+  late final GeneratedColumn<int> schematicDocumentId = GeneratedColumn<int>(
+    'schematic_document_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _schematicXMeta = const VerificationMeta(
+    'schematicX',
+  );
+  @override
+  late final GeneratedColumn<double> schematicX = GeneratedColumn<double>(
+    'schematic_x',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _schematicYMeta = const VerificationMeta(
+    'schematicY',
+  );
+  @override
+  late final GeneratedColumn<double> schematicY = GeneratedColumn<double>(
+    'schematic_y',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _notesMeta = const VerificationMeta('notes');
+  @override
+  late final GeneratedColumn<String> notes = GeneratedColumn<String>(
+    'notes',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _failuresCount1yMeta = const VerificationMeta(
+    'failuresCount1y',
+  );
+  @override
+  late final GeneratedColumn<int> failuresCount1y = GeneratedColumn<int>(
+    'failures_count1y',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _syncStatusMeta = const VerificationMeta(
+    'syncStatus',
+  );
+  @override
+  late final GeneratedColumn<String> syncStatus = GeneratedColumn<String>(
+    'sync_status',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('synced'),
+  );
+  static const VerificationMeta _createdAtMeta = const VerificationMeta(
+    'createdAt',
+  );
+  @override
+  late final GeneratedColumn<String> createdAt = GeneratedColumn<String>(
+    'created_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<String> updatedAt = GeneratedColumn<String>(
+    'updated_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _isDeletedMeta = const VerificationMeta(
+    'isDeleted',
+  );
+  @override
+  late final GeneratedColumn<bool> isDeleted = GeneratedColumn<bool>(
+    'is_deleted',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("is_deleted" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    localUuid,
+    backendId,
+    boilerHouseId,
+    equipmentUnitId,
+    equipmentUnitLocalUuid,
+    slotName,
+    category,
+    manufacturer,
+    model,
+    articleSku,
+    serialNumber,
+    status,
+    quantity,
+    thermalPowerKw,
+    electricPowerKw,
+    flowRateM3H,
+    headM,
+    dnMm,
+    pressureMpa,
+    specsJson,
+    installedAt,
+    dismantledAt,
+    lastMaintenanceAt,
+    nextVerificationAt,
+    replacedByComponentId,
+    schematicDocumentId,
+    schematicX,
+    schematicY,
+    notes,
+    failuresCount1y,
+    syncStatus,
+    createdAt,
+    updatedAt,
+    isDeleted,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'equipment_components_local';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<EquipmentComponentDb> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('local_uuid')) {
+      context.handle(
+        _localUuidMeta,
+        localUuid.isAcceptableOrUnknown(data['local_uuid']!, _localUuidMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_localUuidMeta);
+    }
+    if (data.containsKey('backend_id')) {
+      context.handle(
+        _backendIdMeta,
+        backendId.isAcceptableOrUnknown(data['backend_id']!, _backendIdMeta),
+      );
+    }
+    if (data.containsKey('boiler_house_id')) {
+      context.handle(
+        _boilerHouseIdMeta,
+        boilerHouseId.isAcceptableOrUnknown(
+          data['boiler_house_id']!,
+          _boilerHouseIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_boilerHouseIdMeta);
+    }
+    if (data.containsKey('equipment_unit_id')) {
+      context.handle(
+        _equipmentUnitIdMeta,
+        equipmentUnitId.isAcceptableOrUnknown(
+          data['equipment_unit_id']!,
+          _equipmentUnitIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('equipment_unit_local_uuid')) {
+      context.handle(
+        _equipmentUnitLocalUuidMeta,
+        equipmentUnitLocalUuid.isAcceptableOrUnknown(
+          data['equipment_unit_local_uuid']!,
+          _equipmentUnitLocalUuidMeta,
+        ),
+      );
+    }
+    if (data.containsKey('slot_name')) {
+      context.handle(
+        _slotNameMeta,
+        slotName.isAcceptableOrUnknown(data['slot_name']!, _slotNameMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_slotNameMeta);
+    }
+    if (data.containsKey('category')) {
+      context.handle(
+        _categoryMeta,
+        category.isAcceptableOrUnknown(data['category']!, _categoryMeta),
+      );
+    }
+    if (data.containsKey('manufacturer')) {
+      context.handle(
+        _manufacturerMeta,
+        manufacturer.isAcceptableOrUnknown(
+          data['manufacturer']!,
+          _manufacturerMeta,
+        ),
+      );
+    }
+    if (data.containsKey('model')) {
+      context.handle(
+        _modelMeta,
+        model.isAcceptableOrUnknown(data['model']!, _modelMeta),
+      );
+    }
+    if (data.containsKey('article_sku')) {
+      context.handle(
+        _articleSkuMeta,
+        articleSku.isAcceptableOrUnknown(data['article_sku']!, _articleSkuMeta),
+      );
+    }
+    if (data.containsKey('serial_number')) {
+      context.handle(
+        _serialNumberMeta,
+        serialNumber.isAcceptableOrUnknown(
+          data['serial_number']!,
+          _serialNumberMeta,
+        ),
+      );
+    }
+    if (data.containsKey('status')) {
+      context.handle(
+        _statusMeta,
+        status.isAcceptableOrUnknown(data['status']!, _statusMeta),
+      );
+    }
+    if (data.containsKey('quantity')) {
+      context.handle(
+        _quantityMeta,
+        quantity.isAcceptableOrUnknown(data['quantity']!, _quantityMeta),
+      );
+    }
+    if (data.containsKey('thermal_power_kw')) {
+      context.handle(
+        _thermalPowerKwMeta,
+        thermalPowerKw.isAcceptableOrUnknown(
+          data['thermal_power_kw']!,
+          _thermalPowerKwMeta,
+        ),
+      );
+    }
+    if (data.containsKey('electric_power_kw')) {
+      context.handle(
+        _electricPowerKwMeta,
+        electricPowerKw.isAcceptableOrUnknown(
+          data['electric_power_kw']!,
+          _electricPowerKwMeta,
+        ),
+      );
+    }
+    if (data.containsKey('flow_rate_m3_h')) {
+      context.handle(
+        _flowRateM3HMeta,
+        flowRateM3H.isAcceptableOrUnknown(
+          data['flow_rate_m3_h']!,
+          _flowRateM3HMeta,
+        ),
+      );
+    }
+    if (data.containsKey('head_m')) {
+      context.handle(
+        _headMMeta,
+        headM.isAcceptableOrUnknown(data['head_m']!, _headMMeta),
+      );
+    }
+    if (data.containsKey('dn_mm')) {
+      context.handle(
+        _dnMmMeta,
+        dnMm.isAcceptableOrUnknown(data['dn_mm']!, _dnMmMeta),
+      );
+    }
+    if (data.containsKey('pressure_mpa')) {
+      context.handle(
+        _pressureMpaMeta,
+        pressureMpa.isAcceptableOrUnknown(
+          data['pressure_mpa']!,
+          _pressureMpaMeta,
+        ),
+      );
+    }
+    if (data.containsKey('specs_json')) {
+      context.handle(
+        _specsJsonMeta,
+        specsJson.isAcceptableOrUnknown(data['specs_json']!, _specsJsonMeta),
+      );
+    }
+    if (data.containsKey('installed_at')) {
+      context.handle(
+        _installedAtMeta,
+        installedAt.isAcceptableOrUnknown(
+          data['installed_at']!,
+          _installedAtMeta,
+        ),
+      );
+    }
+    if (data.containsKey('dismantled_at')) {
+      context.handle(
+        _dismantledAtMeta,
+        dismantledAt.isAcceptableOrUnknown(
+          data['dismantled_at']!,
+          _dismantledAtMeta,
+        ),
+      );
+    }
+    if (data.containsKey('last_maintenance_at')) {
+      context.handle(
+        _lastMaintenanceAtMeta,
+        lastMaintenanceAt.isAcceptableOrUnknown(
+          data['last_maintenance_at']!,
+          _lastMaintenanceAtMeta,
+        ),
+      );
+    }
+    if (data.containsKey('next_verification_at')) {
+      context.handle(
+        _nextVerificationAtMeta,
+        nextVerificationAt.isAcceptableOrUnknown(
+          data['next_verification_at']!,
+          _nextVerificationAtMeta,
+        ),
+      );
+    }
+    if (data.containsKey('replaced_by_component_id')) {
+      context.handle(
+        _replacedByComponentIdMeta,
+        replacedByComponentId.isAcceptableOrUnknown(
+          data['replaced_by_component_id']!,
+          _replacedByComponentIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('schematic_document_id')) {
+      context.handle(
+        _schematicDocumentIdMeta,
+        schematicDocumentId.isAcceptableOrUnknown(
+          data['schematic_document_id']!,
+          _schematicDocumentIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('schematic_x')) {
+      context.handle(
+        _schematicXMeta,
+        schematicX.isAcceptableOrUnknown(data['schematic_x']!, _schematicXMeta),
+      );
+    }
+    if (data.containsKey('schematic_y')) {
+      context.handle(
+        _schematicYMeta,
+        schematicY.isAcceptableOrUnknown(data['schematic_y']!, _schematicYMeta),
+      );
+    }
+    if (data.containsKey('notes')) {
+      context.handle(
+        _notesMeta,
+        notes.isAcceptableOrUnknown(data['notes']!, _notesMeta),
+      );
+    }
+    if (data.containsKey('failures_count1y')) {
+      context.handle(
+        _failuresCount1yMeta,
+        failuresCount1y.isAcceptableOrUnknown(
+          data['failures_count1y']!,
+          _failuresCount1yMeta,
+        ),
+      );
+    }
+    if (data.containsKey('sync_status')) {
+      context.handle(
+        _syncStatusMeta,
+        syncStatus.isAcceptableOrUnknown(data['sync_status']!, _syncStatusMeta),
+      );
+    }
+    if (data.containsKey('created_at')) {
+      context.handle(
+        _createdAtMeta,
+        createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta),
+      );
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    }
+    if (data.containsKey('is_deleted')) {
+      context.handle(
+        _isDeletedMeta,
+        isDeleted.isAcceptableOrUnknown(data['is_deleted']!, _isDeletedMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {localUuid};
+  @override
+  EquipmentComponentDb map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return EquipmentComponentDb(
+      localUuid: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}local_uuid'],
+      )!,
+      backendId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}backend_id'],
+      ),
+      boilerHouseId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}boiler_house_id'],
+      )!,
+      equipmentUnitId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}equipment_unit_id'],
+      ),
+      equipmentUnitLocalUuid: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}equipment_unit_local_uuid'],
+      ),
+      slotName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}slot_name'],
+      )!,
+      category: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}category'],
+      )!,
+      manufacturer: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}manufacturer'],
+      ),
+      model: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}model'],
+      ),
+      articleSku: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}article_sku'],
+      ),
+      serialNumber: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}serial_number'],
+      ),
+      status: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}status'],
+      )!,
+      quantity: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}quantity'],
+      )!,
+      thermalPowerKw: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}thermal_power_kw'],
+      ),
+      electricPowerKw: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}electric_power_kw'],
+      ),
+      flowRateM3H: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}flow_rate_m3_h'],
+      ),
+      headM: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}head_m'],
+      ),
+      dnMm: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}dn_mm'],
+      ),
+      pressureMpa: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}pressure_mpa'],
+      ),
+      specsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}specs_json'],
+      )!,
+      installedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}installed_at'],
+      ),
+      dismantledAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}dismantled_at'],
+      ),
+      lastMaintenanceAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}last_maintenance_at'],
+      ),
+      nextVerificationAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}next_verification_at'],
+      ),
+      replacedByComponentId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}replaced_by_component_id'],
+      ),
+      schematicDocumentId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}schematic_document_id'],
+      ),
+      schematicX: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}schematic_x'],
+      ),
+      schematicY: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}schematic_y'],
+      ),
+      notes: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}notes'],
+      ),
+      failuresCount1y: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}failures_count1y'],
+      )!,
+      syncStatus: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}sync_status'],
+      )!,
+      createdAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}created_at'],
+      ),
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}updated_at'],
+      ),
+      isDeleted: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}is_deleted'],
+      )!,
+    );
+  }
+
+  @override
+  $EquipmentComponentsLocalTable createAlias(String alias) {
+    return $EquipmentComponentsLocalTable(attachedDatabase, alias);
+  }
+}
+
+class EquipmentComponentDb extends DataClass
+    implements Insertable<EquipmentComponentDb> {
+  final String localUuid;
+  final int? backendId;
+  final int boilerHouseId;
+  final int? equipmentUnitId;
+  final String? equipmentUnitLocalUuid;
+  final String slotName;
+  final String category;
+  final String? manufacturer;
+  final String? model;
+  final String? articleSku;
+  final String? serialNumber;
+  final String status;
+  final int quantity;
+  final double? thermalPowerKw;
+  final double? electricPowerKw;
+  final double? flowRateM3H;
+  final double? headM;
+  final int? dnMm;
+  final double? pressureMpa;
+  final String specsJson;
+  final String? installedAt;
+  final String? dismantledAt;
+  final String? lastMaintenanceAt;
+  final String? nextVerificationAt;
+  final int? replacedByComponentId;
+  final int? schematicDocumentId;
+  final double? schematicX;
+  final double? schematicY;
+  final String? notes;
+  final int failuresCount1y;
+  final String syncStatus;
+  final String? createdAt;
+  final String? updatedAt;
+  final bool isDeleted;
+  const EquipmentComponentDb({
+    required this.localUuid,
+    this.backendId,
+    required this.boilerHouseId,
+    this.equipmentUnitId,
+    this.equipmentUnitLocalUuid,
+    required this.slotName,
+    required this.category,
+    this.manufacturer,
+    this.model,
+    this.articleSku,
+    this.serialNumber,
+    required this.status,
+    required this.quantity,
+    this.thermalPowerKw,
+    this.electricPowerKw,
+    this.flowRateM3H,
+    this.headM,
+    this.dnMm,
+    this.pressureMpa,
+    required this.specsJson,
+    this.installedAt,
+    this.dismantledAt,
+    this.lastMaintenanceAt,
+    this.nextVerificationAt,
+    this.replacedByComponentId,
+    this.schematicDocumentId,
+    this.schematicX,
+    this.schematicY,
+    this.notes,
+    required this.failuresCount1y,
+    required this.syncStatus,
+    this.createdAt,
+    this.updatedAt,
+    required this.isDeleted,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['local_uuid'] = Variable<String>(localUuid);
+    if (!nullToAbsent || backendId != null) {
+      map['backend_id'] = Variable<int>(backendId);
+    }
+    map['boiler_house_id'] = Variable<int>(boilerHouseId);
+    if (!nullToAbsent || equipmentUnitId != null) {
+      map['equipment_unit_id'] = Variable<int>(equipmentUnitId);
+    }
+    if (!nullToAbsent || equipmentUnitLocalUuid != null) {
+      map['equipment_unit_local_uuid'] = Variable<String>(
+        equipmentUnitLocalUuid,
+      );
+    }
+    map['slot_name'] = Variable<String>(slotName);
+    map['category'] = Variable<String>(category);
+    if (!nullToAbsent || manufacturer != null) {
+      map['manufacturer'] = Variable<String>(manufacturer);
+    }
+    if (!nullToAbsent || model != null) {
+      map['model'] = Variable<String>(model);
+    }
+    if (!nullToAbsent || articleSku != null) {
+      map['article_sku'] = Variable<String>(articleSku);
+    }
+    if (!nullToAbsent || serialNumber != null) {
+      map['serial_number'] = Variable<String>(serialNumber);
+    }
+    map['status'] = Variable<String>(status);
+    map['quantity'] = Variable<int>(quantity);
+    if (!nullToAbsent || thermalPowerKw != null) {
+      map['thermal_power_kw'] = Variable<double>(thermalPowerKw);
+    }
+    if (!nullToAbsent || electricPowerKw != null) {
+      map['electric_power_kw'] = Variable<double>(electricPowerKw);
+    }
+    if (!nullToAbsent || flowRateM3H != null) {
+      map['flow_rate_m3_h'] = Variable<double>(flowRateM3H);
+    }
+    if (!nullToAbsent || headM != null) {
+      map['head_m'] = Variable<double>(headM);
+    }
+    if (!nullToAbsent || dnMm != null) {
+      map['dn_mm'] = Variable<int>(dnMm);
+    }
+    if (!nullToAbsent || pressureMpa != null) {
+      map['pressure_mpa'] = Variable<double>(pressureMpa);
+    }
+    map['specs_json'] = Variable<String>(specsJson);
+    if (!nullToAbsent || installedAt != null) {
+      map['installed_at'] = Variable<String>(installedAt);
+    }
+    if (!nullToAbsent || dismantledAt != null) {
+      map['dismantled_at'] = Variable<String>(dismantledAt);
+    }
+    if (!nullToAbsent || lastMaintenanceAt != null) {
+      map['last_maintenance_at'] = Variable<String>(lastMaintenanceAt);
+    }
+    if (!nullToAbsent || nextVerificationAt != null) {
+      map['next_verification_at'] = Variable<String>(nextVerificationAt);
+    }
+    if (!nullToAbsent || replacedByComponentId != null) {
+      map['replaced_by_component_id'] = Variable<int>(replacedByComponentId);
+    }
+    if (!nullToAbsent || schematicDocumentId != null) {
+      map['schematic_document_id'] = Variable<int>(schematicDocumentId);
+    }
+    if (!nullToAbsent || schematicX != null) {
+      map['schematic_x'] = Variable<double>(schematicX);
+    }
+    if (!nullToAbsent || schematicY != null) {
+      map['schematic_y'] = Variable<double>(schematicY);
+    }
+    if (!nullToAbsent || notes != null) {
+      map['notes'] = Variable<String>(notes);
+    }
+    map['failures_count1y'] = Variable<int>(failuresCount1y);
+    map['sync_status'] = Variable<String>(syncStatus);
+    if (!nullToAbsent || createdAt != null) {
+      map['created_at'] = Variable<String>(createdAt);
+    }
+    if (!nullToAbsent || updatedAt != null) {
+      map['updated_at'] = Variable<String>(updatedAt);
+    }
+    map['is_deleted'] = Variable<bool>(isDeleted);
+    return map;
+  }
+
+  EquipmentComponentsLocalCompanion toCompanion(bool nullToAbsent) {
+    return EquipmentComponentsLocalCompanion(
+      localUuid: Value(localUuid),
+      backendId: backendId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(backendId),
+      boilerHouseId: Value(boilerHouseId),
+      equipmentUnitId: equipmentUnitId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(equipmentUnitId),
+      equipmentUnitLocalUuid: equipmentUnitLocalUuid == null && nullToAbsent
+          ? const Value.absent()
+          : Value(equipmentUnitLocalUuid),
+      slotName: Value(slotName),
+      category: Value(category),
+      manufacturer: manufacturer == null && nullToAbsent
+          ? const Value.absent()
+          : Value(manufacturer),
+      model: model == null && nullToAbsent
+          ? const Value.absent()
+          : Value(model),
+      articleSku: articleSku == null && nullToAbsent
+          ? const Value.absent()
+          : Value(articleSku),
+      serialNumber: serialNumber == null && nullToAbsent
+          ? const Value.absent()
+          : Value(serialNumber),
+      status: Value(status),
+      quantity: Value(quantity),
+      thermalPowerKw: thermalPowerKw == null && nullToAbsent
+          ? const Value.absent()
+          : Value(thermalPowerKw),
+      electricPowerKw: electricPowerKw == null && nullToAbsent
+          ? const Value.absent()
+          : Value(electricPowerKw),
+      flowRateM3H: flowRateM3H == null && nullToAbsent
+          ? const Value.absent()
+          : Value(flowRateM3H),
+      headM: headM == null && nullToAbsent
+          ? const Value.absent()
+          : Value(headM),
+      dnMm: dnMm == null && nullToAbsent ? const Value.absent() : Value(dnMm),
+      pressureMpa: pressureMpa == null && nullToAbsent
+          ? const Value.absent()
+          : Value(pressureMpa),
+      specsJson: Value(specsJson),
+      installedAt: installedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(installedAt),
+      dismantledAt: dismantledAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(dismantledAt),
+      lastMaintenanceAt: lastMaintenanceAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastMaintenanceAt),
+      nextVerificationAt: nextVerificationAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(nextVerificationAt),
+      replacedByComponentId: replacedByComponentId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(replacedByComponentId),
+      schematicDocumentId: schematicDocumentId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(schematicDocumentId),
+      schematicX: schematicX == null && nullToAbsent
+          ? const Value.absent()
+          : Value(schematicX),
+      schematicY: schematicY == null && nullToAbsent
+          ? const Value.absent()
+          : Value(schematicY),
+      notes: notes == null && nullToAbsent
+          ? const Value.absent()
+          : Value(notes),
+      failuresCount1y: Value(failuresCount1y),
+      syncStatus: Value(syncStatus),
+      createdAt: createdAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(createdAt),
+      updatedAt: updatedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(updatedAt),
+      isDeleted: Value(isDeleted),
+    );
+  }
+
+  factory EquipmentComponentDb.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return EquipmentComponentDb(
+      localUuid: serializer.fromJson<String>(json['localUuid']),
+      backendId: serializer.fromJson<int?>(json['backendId']),
+      boilerHouseId: serializer.fromJson<int>(json['boilerHouseId']),
+      equipmentUnitId: serializer.fromJson<int?>(json['equipmentUnitId']),
+      equipmentUnitLocalUuid: serializer.fromJson<String?>(
+        json['equipmentUnitLocalUuid'],
+      ),
+      slotName: serializer.fromJson<String>(json['slotName']),
+      category: serializer.fromJson<String>(json['category']),
+      manufacturer: serializer.fromJson<String?>(json['manufacturer']),
+      model: serializer.fromJson<String?>(json['model']),
+      articleSku: serializer.fromJson<String?>(json['articleSku']),
+      serialNumber: serializer.fromJson<String?>(json['serialNumber']),
+      status: serializer.fromJson<String>(json['status']),
+      quantity: serializer.fromJson<int>(json['quantity']),
+      thermalPowerKw: serializer.fromJson<double?>(json['thermalPowerKw']),
+      electricPowerKw: serializer.fromJson<double?>(json['electricPowerKw']),
+      flowRateM3H: serializer.fromJson<double?>(json['flowRateM3H']),
+      headM: serializer.fromJson<double?>(json['headM']),
+      dnMm: serializer.fromJson<int?>(json['dnMm']),
+      pressureMpa: serializer.fromJson<double?>(json['pressureMpa']),
+      specsJson: serializer.fromJson<String>(json['specsJson']),
+      installedAt: serializer.fromJson<String?>(json['installedAt']),
+      dismantledAt: serializer.fromJson<String?>(json['dismantledAt']),
+      lastMaintenanceAt: serializer.fromJson<String?>(
+        json['lastMaintenanceAt'],
+      ),
+      nextVerificationAt: serializer.fromJson<String?>(
+        json['nextVerificationAt'],
+      ),
+      replacedByComponentId: serializer.fromJson<int?>(
+        json['replacedByComponentId'],
+      ),
+      schematicDocumentId: serializer.fromJson<int?>(
+        json['schematicDocumentId'],
+      ),
+      schematicX: serializer.fromJson<double?>(json['schematicX']),
+      schematicY: serializer.fromJson<double?>(json['schematicY']),
+      notes: serializer.fromJson<String?>(json['notes']),
+      failuresCount1y: serializer.fromJson<int>(json['failuresCount1y']),
+      syncStatus: serializer.fromJson<String>(json['syncStatus']),
+      createdAt: serializer.fromJson<String?>(json['createdAt']),
+      updatedAt: serializer.fromJson<String?>(json['updatedAt']),
+      isDeleted: serializer.fromJson<bool>(json['isDeleted']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'localUuid': serializer.toJson<String>(localUuid),
+      'backendId': serializer.toJson<int?>(backendId),
+      'boilerHouseId': serializer.toJson<int>(boilerHouseId),
+      'equipmentUnitId': serializer.toJson<int?>(equipmentUnitId),
+      'equipmentUnitLocalUuid': serializer.toJson<String?>(
+        equipmentUnitLocalUuid,
+      ),
+      'slotName': serializer.toJson<String>(slotName),
+      'category': serializer.toJson<String>(category),
+      'manufacturer': serializer.toJson<String?>(manufacturer),
+      'model': serializer.toJson<String?>(model),
+      'articleSku': serializer.toJson<String?>(articleSku),
+      'serialNumber': serializer.toJson<String?>(serialNumber),
+      'status': serializer.toJson<String>(status),
+      'quantity': serializer.toJson<int>(quantity),
+      'thermalPowerKw': serializer.toJson<double?>(thermalPowerKw),
+      'electricPowerKw': serializer.toJson<double?>(electricPowerKw),
+      'flowRateM3H': serializer.toJson<double?>(flowRateM3H),
+      'headM': serializer.toJson<double?>(headM),
+      'dnMm': serializer.toJson<int?>(dnMm),
+      'pressureMpa': serializer.toJson<double?>(pressureMpa),
+      'specsJson': serializer.toJson<String>(specsJson),
+      'installedAt': serializer.toJson<String?>(installedAt),
+      'dismantledAt': serializer.toJson<String?>(dismantledAt),
+      'lastMaintenanceAt': serializer.toJson<String?>(lastMaintenanceAt),
+      'nextVerificationAt': serializer.toJson<String?>(nextVerificationAt),
+      'replacedByComponentId': serializer.toJson<int?>(replacedByComponentId),
+      'schematicDocumentId': serializer.toJson<int?>(schematicDocumentId),
+      'schematicX': serializer.toJson<double?>(schematicX),
+      'schematicY': serializer.toJson<double?>(schematicY),
+      'notes': serializer.toJson<String?>(notes),
+      'failuresCount1y': serializer.toJson<int>(failuresCount1y),
+      'syncStatus': serializer.toJson<String>(syncStatus),
+      'createdAt': serializer.toJson<String?>(createdAt),
+      'updatedAt': serializer.toJson<String?>(updatedAt),
+      'isDeleted': serializer.toJson<bool>(isDeleted),
+    };
+  }
+
+  EquipmentComponentDb copyWith({
+    String? localUuid,
+    Value<int?> backendId = const Value.absent(),
+    int? boilerHouseId,
+    Value<int?> equipmentUnitId = const Value.absent(),
+    Value<String?> equipmentUnitLocalUuid = const Value.absent(),
+    String? slotName,
+    String? category,
+    Value<String?> manufacturer = const Value.absent(),
+    Value<String?> model = const Value.absent(),
+    Value<String?> articleSku = const Value.absent(),
+    Value<String?> serialNumber = const Value.absent(),
+    String? status,
+    int? quantity,
+    Value<double?> thermalPowerKw = const Value.absent(),
+    Value<double?> electricPowerKw = const Value.absent(),
+    Value<double?> flowRateM3H = const Value.absent(),
+    Value<double?> headM = const Value.absent(),
+    Value<int?> dnMm = const Value.absent(),
+    Value<double?> pressureMpa = const Value.absent(),
+    String? specsJson,
+    Value<String?> installedAt = const Value.absent(),
+    Value<String?> dismantledAt = const Value.absent(),
+    Value<String?> lastMaintenanceAt = const Value.absent(),
+    Value<String?> nextVerificationAt = const Value.absent(),
+    Value<int?> replacedByComponentId = const Value.absent(),
+    Value<int?> schematicDocumentId = const Value.absent(),
+    Value<double?> schematicX = const Value.absent(),
+    Value<double?> schematicY = const Value.absent(),
+    Value<String?> notes = const Value.absent(),
+    int? failuresCount1y,
+    String? syncStatus,
+    Value<String?> createdAt = const Value.absent(),
+    Value<String?> updatedAt = const Value.absent(),
+    bool? isDeleted,
+  }) => EquipmentComponentDb(
+    localUuid: localUuid ?? this.localUuid,
+    backendId: backendId.present ? backendId.value : this.backendId,
+    boilerHouseId: boilerHouseId ?? this.boilerHouseId,
+    equipmentUnitId: equipmentUnitId.present
+        ? equipmentUnitId.value
+        : this.equipmentUnitId,
+    equipmentUnitLocalUuid: equipmentUnitLocalUuid.present
+        ? equipmentUnitLocalUuid.value
+        : this.equipmentUnitLocalUuid,
+    slotName: slotName ?? this.slotName,
+    category: category ?? this.category,
+    manufacturer: manufacturer.present ? manufacturer.value : this.manufacturer,
+    model: model.present ? model.value : this.model,
+    articleSku: articleSku.present ? articleSku.value : this.articleSku,
+    serialNumber: serialNumber.present ? serialNumber.value : this.serialNumber,
+    status: status ?? this.status,
+    quantity: quantity ?? this.quantity,
+    thermalPowerKw: thermalPowerKw.present
+        ? thermalPowerKw.value
+        : this.thermalPowerKw,
+    electricPowerKw: electricPowerKw.present
+        ? electricPowerKw.value
+        : this.electricPowerKw,
+    flowRateM3H: flowRateM3H.present ? flowRateM3H.value : this.flowRateM3H,
+    headM: headM.present ? headM.value : this.headM,
+    dnMm: dnMm.present ? dnMm.value : this.dnMm,
+    pressureMpa: pressureMpa.present ? pressureMpa.value : this.pressureMpa,
+    specsJson: specsJson ?? this.specsJson,
+    installedAt: installedAt.present ? installedAt.value : this.installedAt,
+    dismantledAt: dismantledAt.present ? dismantledAt.value : this.dismantledAt,
+    lastMaintenanceAt: lastMaintenanceAt.present
+        ? lastMaintenanceAt.value
+        : this.lastMaintenanceAt,
+    nextVerificationAt: nextVerificationAt.present
+        ? nextVerificationAt.value
+        : this.nextVerificationAt,
+    replacedByComponentId: replacedByComponentId.present
+        ? replacedByComponentId.value
+        : this.replacedByComponentId,
+    schematicDocumentId: schematicDocumentId.present
+        ? schematicDocumentId.value
+        : this.schematicDocumentId,
+    schematicX: schematicX.present ? schematicX.value : this.schematicX,
+    schematicY: schematicY.present ? schematicY.value : this.schematicY,
+    notes: notes.present ? notes.value : this.notes,
+    failuresCount1y: failuresCount1y ?? this.failuresCount1y,
+    syncStatus: syncStatus ?? this.syncStatus,
+    createdAt: createdAt.present ? createdAt.value : this.createdAt,
+    updatedAt: updatedAt.present ? updatedAt.value : this.updatedAt,
+    isDeleted: isDeleted ?? this.isDeleted,
+  );
+  EquipmentComponentDb copyWithCompanion(
+    EquipmentComponentsLocalCompanion data,
+  ) {
+    return EquipmentComponentDb(
+      localUuid: data.localUuid.present ? data.localUuid.value : this.localUuid,
+      backendId: data.backendId.present ? data.backendId.value : this.backendId,
+      boilerHouseId: data.boilerHouseId.present
+          ? data.boilerHouseId.value
+          : this.boilerHouseId,
+      equipmentUnitId: data.equipmentUnitId.present
+          ? data.equipmentUnitId.value
+          : this.equipmentUnitId,
+      equipmentUnitLocalUuid: data.equipmentUnitLocalUuid.present
+          ? data.equipmentUnitLocalUuid.value
+          : this.equipmentUnitLocalUuid,
+      slotName: data.slotName.present ? data.slotName.value : this.slotName,
+      category: data.category.present ? data.category.value : this.category,
+      manufacturer: data.manufacturer.present
+          ? data.manufacturer.value
+          : this.manufacturer,
+      model: data.model.present ? data.model.value : this.model,
+      articleSku: data.articleSku.present
+          ? data.articleSku.value
+          : this.articleSku,
+      serialNumber: data.serialNumber.present
+          ? data.serialNumber.value
+          : this.serialNumber,
+      status: data.status.present ? data.status.value : this.status,
+      quantity: data.quantity.present ? data.quantity.value : this.quantity,
+      thermalPowerKw: data.thermalPowerKw.present
+          ? data.thermalPowerKw.value
+          : this.thermalPowerKw,
+      electricPowerKw: data.electricPowerKw.present
+          ? data.electricPowerKw.value
+          : this.electricPowerKw,
+      flowRateM3H: data.flowRateM3H.present
+          ? data.flowRateM3H.value
+          : this.flowRateM3H,
+      headM: data.headM.present ? data.headM.value : this.headM,
+      dnMm: data.dnMm.present ? data.dnMm.value : this.dnMm,
+      pressureMpa: data.pressureMpa.present
+          ? data.pressureMpa.value
+          : this.pressureMpa,
+      specsJson: data.specsJson.present ? data.specsJson.value : this.specsJson,
+      installedAt: data.installedAt.present
+          ? data.installedAt.value
+          : this.installedAt,
+      dismantledAt: data.dismantledAt.present
+          ? data.dismantledAt.value
+          : this.dismantledAt,
+      lastMaintenanceAt: data.lastMaintenanceAt.present
+          ? data.lastMaintenanceAt.value
+          : this.lastMaintenanceAt,
+      nextVerificationAt: data.nextVerificationAt.present
+          ? data.nextVerificationAt.value
+          : this.nextVerificationAt,
+      replacedByComponentId: data.replacedByComponentId.present
+          ? data.replacedByComponentId.value
+          : this.replacedByComponentId,
+      schematicDocumentId: data.schematicDocumentId.present
+          ? data.schematicDocumentId.value
+          : this.schematicDocumentId,
+      schematicX: data.schematicX.present
+          ? data.schematicX.value
+          : this.schematicX,
+      schematicY: data.schematicY.present
+          ? data.schematicY.value
+          : this.schematicY,
+      notes: data.notes.present ? data.notes.value : this.notes,
+      failuresCount1y: data.failuresCount1y.present
+          ? data.failuresCount1y.value
+          : this.failuresCount1y,
+      syncStatus: data.syncStatus.present
+          ? data.syncStatus.value
+          : this.syncStatus,
+      createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+      isDeleted: data.isDeleted.present ? data.isDeleted.value : this.isDeleted,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('EquipmentComponentDb(')
+          ..write('localUuid: $localUuid, ')
+          ..write('backendId: $backendId, ')
+          ..write('boilerHouseId: $boilerHouseId, ')
+          ..write('equipmentUnitId: $equipmentUnitId, ')
+          ..write('equipmentUnitLocalUuid: $equipmentUnitLocalUuid, ')
+          ..write('slotName: $slotName, ')
+          ..write('category: $category, ')
+          ..write('manufacturer: $manufacturer, ')
+          ..write('model: $model, ')
+          ..write('articleSku: $articleSku, ')
+          ..write('serialNumber: $serialNumber, ')
+          ..write('status: $status, ')
+          ..write('quantity: $quantity, ')
+          ..write('thermalPowerKw: $thermalPowerKw, ')
+          ..write('electricPowerKw: $electricPowerKw, ')
+          ..write('flowRateM3H: $flowRateM3H, ')
+          ..write('headM: $headM, ')
+          ..write('dnMm: $dnMm, ')
+          ..write('pressureMpa: $pressureMpa, ')
+          ..write('specsJson: $specsJson, ')
+          ..write('installedAt: $installedAt, ')
+          ..write('dismantledAt: $dismantledAt, ')
+          ..write('lastMaintenanceAt: $lastMaintenanceAt, ')
+          ..write('nextVerificationAt: $nextVerificationAt, ')
+          ..write('replacedByComponentId: $replacedByComponentId, ')
+          ..write('schematicDocumentId: $schematicDocumentId, ')
+          ..write('schematicX: $schematicX, ')
+          ..write('schematicY: $schematicY, ')
+          ..write('notes: $notes, ')
+          ..write('failuresCount1y: $failuresCount1y, ')
+          ..write('syncStatus: $syncStatus, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('isDeleted: $isDeleted')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hashAll([
+    localUuid,
+    backendId,
+    boilerHouseId,
+    equipmentUnitId,
+    equipmentUnitLocalUuid,
+    slotName,
+    category,
+    manufacturer,
+    model,
+    articleSku,
+    serialNumber,
+    status,
+    quantity,
+    thermalPowerKw,
+    electricPowerKw,
+    flowRateM3H,
+    headM,
+    dnMm,
+    pressureMpa,
+    specsJson,
+    installedAt,
+    dismantledAt,
+    lastMaintenanceAt,
+    nextVerificationAt,
+    replacedByComponentId,
+    schematicDocumentId,
+    schematicX,
+    schematicY,
+    notes,
+    failuresCount1y,
+    syncStatus,
+    createdAt,
+    updatedAt,
+    isDeleted,
+  ]);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is EquipmentComponentDb &&
+          other.localUuid == this.localUuid &&
+          other.backendId == this.backendId &&
+          other.boilerHouseId == this.boilerHouseId &&
+          other.equipmentUnitId == this.equipmentUnitId &&
+          other.equipmentUnitLocalUuid == this.equipmentUnitLocalUuid &&
+          other.slotName == this.slotName &&
+          other.category == this.category &&
+          other.manufacturer == this.manufacturer &&
+          other.model == this.model &&
+          other.articleSku == this.articleSku &&
+          other.serialNumber == this.serialNumber &&
+          other.status == this.status &&
+          other.quantity == this.quantity &&
+          other.thermalPowerKw == this.thermalPowerKw &&
+          other.electricPowerKw == this.electricPowerKw &&
+          other.flowRateM3H == this.flowRateM3H &&
+          other.headM == this.headM &&
+          other.dnMm == this.dnMm &&
+          other.pressureMpa == this.pressureMpa &&
+          other.specsJson == this.specsJson &&
+          other.installedAt == this.installedAt &&
+          other.dismantledAt == this.dismantledAt &&
+          other.lastMaintenanceAt == this.lastMaintenanceAt &&
+          other.nextVerificationAt == this.nextVerificationAt &&
+          other.replacedByComponentId == this.replacedByComponentId &&
+          other.schematicDocumentId == this.schematicDocumentId &&
+          other.schematicX == this.schematicX &&
+          other.schematicY == this.schematicY &&
+          other.notes == this.notes &&
+          other.failuresCount1y == this.failuresCount1y &&
+          other.syncStatus == this.syncStatus &&
+          other.createdAt == this.createdAt &&
+          other.updatedAt == this.updatedAt &&
+          other.isDeleted == this.isDeleted);
+}
+
+class EquipmentComponentsLocalCompanion
+    extends UpdateCompanion<EquipmentComponentDb> {
+  final Value<String> localUuid;
+  final Value<int?> backendId;
+  final Value<int> boilerHouseId;
+  final Value<int?> equipmentUnitId;
+  final Value<String?> equipmentUnitLocalUuid;
+  final Value<String> slotName;
+  final Value<String> category;
+  final Value<String?> manufacturer;
+  final Value<String?> model;
+  final Value<String?> articleSku;
+  final Value<String?> serialNumber;
+  final Value<String> status;
+  final Value<int> quantity;
+  final Value<double?> thermalPowerKw;
+  final Value<double?> electricPowerKw;
+  final Value<double?> flowRateM3H;
+  final Value<double?> headM;
+  final Value<int?> dnMm;
+  final Value<double?> pressureMpa;
+  final Value<String> specsJson;
+  final Value<String?> installedAt;
+  final Value<String?> dismantledAt;
+  final Value<String?> lastMaintenanceAt;
+  final Value<String?> nextVerificationAt;
+  final Value<int?> replacedByComponentId;
+  final Value<int?> schematicDocumentId;
+  final Value<double?> schematicX;
+  final Value<double?> schematicY;
+  final Value<String?> notes;
+  final Value<int> failuresCount1y;
+  final Value<String> syncStatus;
+  final Value<String?> createdAt;
+  final Value<String?> updatedAt;
+  final Value<bool> isDeleted;
+  final Value<int> rowid;
+  const EquipmentComponentsLocalCompanion({
+    this.localUuid = const Value.absent(),
+    this.backendId = const Value.absent(),
+    this.boilerHouseId = const Value.absent(),
+    this.equipmentUnitId = const Value.absent(),
+    this.equipmentUnitLocalUuid = const Value.absent(),
+    this.slotName = const Value.absent(),
+    this.category = const Value.absent(),
+    this.manufacturer = const Value.absent(),
+    this.model = const Value.absent(),
+    this.articleSku = const Value.absent(),
+    this.serialNumber = const Value.absent(),
+    this.status = const Value.absent(),
+    this.quantity = const Value.absent(),
+    this.thermalPowerKw = const Value.absent(),
+    this.electricPowerKw = const Value.absent(),
+    this.flowRateM3H = const Value.absent(),
+    this.headM = const Value.absent(),
+    this.dnMm = const Value.absent(),
+    this.pressureMpa = const Value.absent(),
+    this.specsJson = const Value.absent(),
+    this.installedAt = const Value.absent(),
+    this.dismantledAt = const Value.absent(),
+    this.lastMaintenanceAt = const Value.absent(),
+    this.nextVerificationAt = const Value.absent(),
+    this.replacedByComponentId = const Value.absent(),
+    this.schematicDocumentId = const Value.absent(),
+    this.schematicX = const Value.absent(),
+    this.schematicY = const Value.absent(),
+    this.notes = const Value.absent(),
+    this.failuresCount1y = const Value.absent(),
+    this.syncStatus = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.isDeleted = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  EquipmentComponentsLocalCompanion.insert({
+    required String localUuid,
+    this.backendId = const Value.absent(),
+    required int boilerHouseId,
+    this.equipmentUnitId = const Value.absent(),
+    this.equipmentUnitLocalUuid = const Value.absent(),
+    required String slotName,
+    this.category = const Value.absent(),
+    this.manufacturer = const Value.absent(),
+    this.model = const Value.absent(),
+    this.articleSku = const Value.absent(),
+    this.serialNumber = const Value.absent(),
+    this.status = const Value.absent(),
+    this.quantity = const Value.absent(),
+    this.thermalPowerKw = const Value.absent(),
+    this.electricPowerKw = const Value.absent(),
+    this.flowRateM3H = const Value.absent(),
+    this.headM = const Value.absent(),
+    this.dnMm = const Value.absent(),
+    this.pressureMpa = const Value.absent(),
+    this.specsJson = const Value.absent(),
+    this.installedAt = const Value.absent(),
+    this.dismantledAt = const Value.absent(),
+    this.lastMaintenanceAt = const Value.absent(),
+    this.nextVerificationAt = const Value.absent(),
+    this.replacedByComponentId = const Value.absent(),
+    this.schematicDocumentId = const Value.absent(),
+    this.schematicX = const Value.absent(),
+    this.schematicY = const Value.absent(),
+    this.notes = const Value.absent(),
+    this.failuresCount1y = const Value.absent(),
+    this.syncStatus = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.isDeleted = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : localUuid = Value(localUuid),
+       boilerHouseId = Value(boilerHouseId),
+       slotName = Value(slotName);
+  static Insertable<EquipmentComponentDb> custom({
+    Expression<String>? localUuid,
+    Expression<int>? backendId,
+    Expression<int>? boilerHouseId,
+    Expression<int>? equipmentUnitId,
+    Expression<String>? equipmentUnitLocalUuid,
+    Expression<String>? slotName,
+    Expression<String>? category,
+    Expression<String>? manufacturer,
+    Expression<String>? model,
+    Expression<String>? articleSku,
+    Expression<String>? serialNumber,
+    Expression<String>? status,
+    Expression<int>? quantity,
+    Expression<double>? thermalPowerKw,
+    Expression<double>? electricPowerKw,
+    Expression<double>? flowRateM3H,
+    Expression<double>? headM,
+    Expression<int>? dnMm,
+    Expression<double>? pressureMpa,
+    Expression<String>? specsJson,
+    Expression<String>? installedAt,
+    Expression<String>? dismantledAt,
+    Expression<String>? lastMaintenanceAt,
+    Expression<String>? nextVerificationAt,
+    Expression<int>? replacedByComponentId,
+    Expression<int>? schematicDocumentId,
+    Expression<double>? schematicX,
+    Expression<double>? schematicY,
+    Expression<String>? notes,
+    Expression<int>? failuresCount1y,
+    Expression<String>? syncStatus,
+    Expression<String>? createdAt,
+    Expression<String>? updatedAt,
+    Expression<bool>? isDeleted,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (localUuid != null) 'local_uuid': localUuid,
+      if (backendId != null) 'backend_id': backendId,
+      if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+      if (equipmentUnitId != null) 'equipment_unit_id': equipmentUnitId,
+      if (equipmentUnitLocalUuid != null)
+        'equipment_unit_local_uuid': equipmentUnitLocalUuid,
+      if (slotName != null) 'slot_name': slotName,
+      if (category != null) 'category': category,
+      if (manufacturer != null) 'manufacturer': manufacturer,
+      if (model != null) 'model': model,
+      if (articleSku != null) 'article_sku': articleSku,
+      if (serialNumber != null) 'serial_number': serialNumber,
+      if (status != null) 'status': status,
+      if (quantity != null) 'quantity': quantity,
+      if (thermalPowerKw != null) 'thermal_power_kw': thermalPowerKw,
+      if (electricPowerKw != null) 'electric_power_kw': electricPowerKw,
+      if (flowRateM3H != null) 'flow_rate_m3_h': flowRateM3H,
+      if (headM != null) 'head_m': headM,
+      if (dnMm != null) 'dn_mm': dnMm,
+      if (pressureMpa != null) 'pressure_mpa': pressureMpa,
+      if (specsJson != null) 'specs_json': specsJson,
+      if (installedAt != null) 'installed_at': installedAt,
+      if (dismantledAt != null) 'dismantled_at': dismantledAt,
+      if (lastMaintenanceAt != null) 'last_maintenance_at': lastMaintenanceAt,
+      if (nextVerificationAt != null)
+        'next_verification_at': nextVerificationAt,
+      if (replacedByComponentId != null)
+        'replaced_by_component_id': replacedByComponentId,
+      if (schematicDocumentId != null)
+        'schematic_document_id': schematicDocumentId,
+      if (schematicX != null) 'schematic_x': schematicX,
+      if (schematicY != null) 'schematic_y': schematicY,
+      if (notes != null) 'notes': notes,
+      if (failuresCount1y != null) 'failures_count1y': failuresCount1y,
+      if (syncStatus != null) 'sync_status': syncStatus,
+      if (createdAt != null) 'created_at': createdAt,
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (isDeleted != null) 'is_deleted': isDeleted,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  EquipmentComponentsLocalCompanion copyWith({
+    Value<String>? localUuid,
+    Value<int?>? backendId,
+    Value<int>? boilerHouseId,
+    Value<int?>? equipmentUnitId,
+    Value<String?>? equipmentUnitLocalUuid,
+    Value<String>? slotName,
+    Value<String>? category,
+    Value<String?>? manufacturer,
+    Value<String?>? model,
+    Value<String?>? articleSku,
+    Value<String?>? serialNumber,
+    Value<String>? status,
+    Value<int>? quantity,
+    Value<double?>? thermalPowerKw,
+    Value<double?>? electricPowerKw,
+    Value<double?>? flowRateM3H,
+    Value<double?>? headM,
+    Value<int?>? dnMm,
+    Value<double?>? pressureMpa,
+    Value<String>? specsJson,
+    Value<String?>? installedAt,
+    Value<String?>? dismantledAt,
+    Value<String?>? lastMaintenanceAt,
+    Value<String?>? nextVerificationAt,
+    Value<int?>? replacedByComponentId,
+    Value<int?>? schematicDocumentId,
+    Value<double?>? schematicX,
+    Value<double?>? schematicY,
+    Value<String?>? notes,
+    Value<int>? failuresCount1y,
+    Value<String>? syncStatus,
+    Value<String?>? createdAt,
+    Value<String?>? updatedAt,
+    Value<bool>? isDeleted,
+    Value<int>? rowid,
+  }) {
+    return EquipmentComponentsLocalCompanion(
+      localUuid: localUuid ?? this.localUuid,
+      backendId: backendId ?? this.backendId,
+      boilerHouseId: boilerHouseId ?? this.boilerHouseId,
+      equipmentUnitId: equipmentUnitId ?? this.equipmentUnitId,
+      equipmentUnitLocalUuid:
+          equipmentUnitLocalUuid ?? this.equipmentUnitLocalUuid,
+      slotName: slotName ?? this.slotName,
+      category: category ?? this.category,
+      manufacturer: manufacturer ?? this.manufacturer,
+      model: model ?? this.model,
+      articleSku: articleSku ?? this.articleSku,
+      serialNumber: serialNumber ?? this.serialNumber,
+      status: status ?? this.status,
+      quantity: quantity ?? this.quantity,
+      thermalPowerKw: thermalPowerKw ?? this.thermalPowerKw,
+      electricPowerKw: electricPowerKw ?? this.electricPowerKw,
+      flowRateM3H: flowRateM3H ?? this.flowRateM3H,
+      headM: headM ?? this.headM,
+      dnMm: dnMm ?? this.dnMm,
+      pressureMpa: pressureMpa ?? this.pressureMpa,
+      specsJson: specsJson ?? this.specsJson,
+      installedAt: installedAt ?? this.installedAt,
+      dismantledAt: dismantledAt ?? this.dismantledAt,
+      lastMaintenanceAt: lastMaintenanceAt ?? this.lastMaintenanceAt,
+      nextVerificationAt: nextVerificationAt ?? this.nextVerificationAt,
+      replacedByComponentId:
+          replacedByComponentId ?? this.replacedByComponentId,
+      schematicDocumentId: schematicDocumentId ?? this.schematicDocumentId,
+      schematicX: schematicX ?? this.schematicX,
+      schematicY: schematicY ?? this.schematicY,
+      notes: notes ?? this.notes,
+      failuresCount1y: failuresCount1y ?? this.failuresCount1y,
+      syncStatus: syncStatus ?? this.syncStatus,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+      isDeleted: isDeleted ?? this.isDeleted,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (localUuid.present) {
+      map['local_uuid'] = Variable<String>(localUuid.value);
+    }
+    if (backendId.present) {
+      map['backend_id'] = Variable<int>(backendId.value);
+    }
+    if (boilerHouseId.present) {
+      map['boiler_house_id'] = Variable<int>(boilerHouseId.value);
+    }
+    if (equipmentUnitId.present) {
+      map['equipment_unit_id'] = Variable<int>(equipmentUnitId.value);
+    }
+    if (equipmentUnitLocalUuid.present) {
+      map['equipment_unit_local_uuid'] = Variable<String>(
+        equipmentUnitLocalUuid.value,
+      );
+    }
+    if (slotName.present) {
+      map['slot_name'] = Variable<String>(slotName.value);
+    }
+    if (category.present) {
+      map['category'] = Variable<String>(category.value);
+    }
+    if (manufacturer.present) {
+      map['manufacturer'] = Variable<String>(manufacturer.value);
+    }
+    if (model.present) {
+      map['model'] = Variable<String>(model.value);
+    }
+    if (articleSku.present) {
+      map['article_sku'] = Variable<String>(articleSku.value);
+    }
+    if (serialNumber.present) {
+      map['serial_number'] = Variable<String>(serialNumber.value);
+    }
+    if (status.present) {
+      map['status'] = Variable<String>(status.value);
+    }
+    if (quantity.present) {
+      map['quantity'] = Variable<int>(quantity.value);
+    }
+    if (thermalPowerKw.present) {
+      map['thermal_power_kw'] = Variable<double>(thermalPowerKw.value);
+    }
+    if (electricPowerKw.present) {
+      map['electric_power_kw'] = Variable<double>(electricPowerKw.value);
+    }
+    if (flowRateM3H.present) {
+      map['flow_rate_m3_h'] = Variable<double>(flowRateM3H.value);
+    }
+    if (headM.present) {
+      map['head_m'] = Variable<double>(headM.value);
+    }
+    if (dnMm.present) {
+      map['dn_mm'] = Variable<int>(dnMm.value);
+    }
+    if (pressureMpa.present) {
+      map['pressure_mpa'] = Variable<double>(pressureMpa.value);
+    }
+    if (specsJson.present) {
+      map['specs_json'] = Variable<String>(specsJson.value);
+    }
+    if (installedAt.present) {
+      map['installed_at'] = Variable<String>(installedAt.value);
+    }
+    if (dismantledAt.present) {
+      map['dismantled_at'] = Variable<String>(dismantledAt.value);
+    }
+    if (lastMaintenanceAt.present) {
+      map['last_maintenance_at'] = Variable<String>(lastMaintenanceAt.value);
+    }
+    if (nextVerificationAt.present) {
+      map['next_verification_at'] = Variable<String>(nextVerificationAt.value);
+    }
+    if (replacedByComponentId.present) {
+      map['replaced_by_component_id'] = Variable<int>(
+        replacedByComponentId.value,
+      );
+    }
+    if (schematicDocumentId.present) {
+      map['schematic_document_id'] = Variable<int>(schematicDocumentId.value);
+    }
+    if (schematicX.present) {
+      map['schematic_x'] = Variable<double>(schematicX.value);
+    }
+    if (schematicY.present) {
+      map['schematic_y'] = Variable<double>(schematicY.value);
+    }
+    if (notes.present) {
+      map['notes'] = Variable<String>(notes.value);
+    }
+    if (failuresCount1y.present) {
+      map['failures_count1y'] = Variable<int>(failuresCount1y.value);
+    }
+    if (syncStatus.present) {
+      map['sync_status'] = Variable<String>(syncStatus.value);
+    }
+    if (createdAt.present) {
+      map['created_at'] = Variable<String>(createdAt.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<String>(updatedAt.value);
+    }
+    if (isDeleted.present) {
+      map['is_deleted'] = Variable<bool>(isDeleted.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('EquipmentComponentsLocalCompanion(')
+          ..write('localUuid: $localUuid, ')
+          ..write('backendId: $backendId, ')
+          ..write('boilerHouseId: $boilerHouseId, ')
+          ..write('equipmentUnitId: $equipmentUnitId, ')
+          ..write('equipmentUnitLocalUuid: $equipmentUnitLocalUuid, ')
+          ..write('slotName: $slotName, ')
+          ..write('category: $category, ')
+          ..write('manufacturer: $manufacturer, ')
+          ..write('model: $model, ')
+          ..write('articleSku: $articleSku, ')
+          ..write('serialNumber: $serialNumber, ')
+          ..write('status: $status, ')
+          ..write('quantity: $quantity, ')
+          ..write('thermalPowerKw: $thermalPowerKw, ')
+          ..write('electricPowerKw: $electricPowerKw, ')
+          ..write('flowRateM3H: $flowRateM3H, ')
+          ..write('headM: $headM, ')
+          ..write('dnMm: $dnMm, ')
+          ..write('pressureMpa: $pressureMpa, ')
+          ..write('specsJson: $specsJson, ')
+          ..write('installedAt: $installedAt, ')
+          ..write('dismantledAt: $dismantledAt, ')
+          ..write('lastMaintenanceAt: $lastMaintenanceAt, ')
+          ..write('nextVerificationAt: $nextVerificationAt, ')
+          ..write('replacedByComponentId: $replacedByComponentId, ')
+          ..write('schematicDocumentId: $schematicDocumentId, ')
+          ..write('schematicX: $schematicX, ')
+          ..write('schematicY: $schematicY, ')
+          ..write('notes: $notes, ')
+          ..write('failuresCount1y: $failuresCount1y, ')
+          ..write('syncStatus: $syncStatus, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('isDeleted: $isDeleted, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $EquipmentChangeLogsLocalTable extends EquipmentChangeLogsLocal
+    with TableInfo<$EquipmentChangeLogsLocalTable, EquipmentChangeLogDb> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $EquipmentChangeLogsLocalTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _localUuidMeta = const VerificationMeta(
+    'localUuid',
+  );
+  @override
+  late final GeneratedColumn<String> localUuid = GeneratedColumn<String>(
+    'local_uuid',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _backendIdMeta = const VerificationMeta(
+    'backendId',
+  );
+  @override
+  late final GeneratedColumn<int> backendId = GeneratedColumn<int>(
+    'backend_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _boilerHouseIdMeta = const VerificationMeta(
+    'boilerHouseId',
+  );
+  @override
+  late final GeneratedColumn<int> boilerHouseId = GeneratedColumn<int>(
+    'boiler_house_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _equipmentUnitIdMeta = const VerificationMeta(
+    'equipmentUnitId',
+  );
+  @override
+  late final GeneratedColumn<int> equipmentUnitId = GeneratedColumn<int>(
+    'equipment_unit_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _equipmentUnitNameMeta = const VerificationMeta(
+    'equipmentUnitName',
+  );
+  @override
+  late final GeneratedColumn<String> equipmentUnitName =
+      GeneratedColumn<String>(
+        'equipment_unit_name',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _oldComponentIdMeta = const VerificationMeta(
+    'oldComponentId',
+  );
+  @override
+  late final GeneratedColumn<int> oldComponentId = GeneratedColumn<int>(
+    'old_component_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _newComponentIdMeta = const VerificationMeta(
+    'newComponentId',
+  );
+  @override
+  late final GeneratedColumn<int> newComponentId = GeneratedColumn<int>(
+    'new_component_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _componentSlotNameMeta = const VerificationMeta(
+    'componentSlotName',
+  );
+  @override
+  late final GeneratedColumn<String> componentSlotName =
+      GeneratedColumn<String>(
+        'component_slot_name',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _incidentIdMeta = const VerificationMeta(
+    'incidentId',
+  );
+  @override
+  late final GeneratedColumn<int> incidentId = GeneratedColumn<int>(
+    'incident_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _eventTypeMeta = const VerificationMeta(
+    'eventType',
+  );
+  @override
+  late final GeneratedColumn<String> eventType = GeneratedColumn<String>(
+    'event_type',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _reasonMeta = const VerificationMeta('reason');
+  @override
+  late final GeneratedColumn<String> reason = GeneratedColumn<String>(
+    'reason',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _oldPartDispositionMeta =
+      const VerificationMeta('oldPartDisposition');
+  @override
+  late final GeneratedColumn<String> oldPartDisposition =
+      GeneratedColumn<String>(
+        'old_part_disposition',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _changesDiffJsonMeta = const VerificationMeta(
+    'changesDiffJson',
+  );
+  @override
+  late final GeneratedColumn<String> changesDiffJson = GeneratedColumn<String>(
+    'changes_diff_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('[]'),
+  );
+  static const VerificationMeta _powerImpactSummaryMeta =
+      const VerificationMeta('powerImpactSummary');
+  @override
+  late final GeneratedColumn<String> powerImpactSummary =
+      GeneratedColumn<String>(
+        'power_impact_summary',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _notesMeta = const VerificationMeta('notes');
+  @override
+  late final GeneratedColumn<String> notes = GeneratedColumn<String>(
+    'notes',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _performedByMeta = const VerificationMeta(
+    'performedBy',
+  );
+  @override
+  late final GeneratedColumn<int> performedBy = GeneratedColumn<int>(
+    'performed_by',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _performedByNameMeta = const VerificationMeta(
+    'performedByName',
+  );
+  @override
+  late final GeneratedColumn<String> performedByName = GeneratedColumn<String>(
+    'performed_by_name',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _performedAtMeta = const VerificationMeta(
+    'performedAt',
+  );
+  @override
+  late final GeneratedColumn<String> performedAt = GeneratedColumn<String>(
+    'performed_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _createdAtMeta = const VerificationMeta(
+    'createdAt',
+  );
+  @override
+  late final GeneratedColumn<String> createdAt = GeneratedColumn<String>(
+    'created_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    localUuid,
+    backendId,
+    boilerHouseId,
+    equipmentUnitId,
+    equipmentUnitName,
+    oldComponentId,
+    newComponentId,
+    componentSlotName,
+    incidentId,
+    eventType,
+    reason,
+    oldPartDisposition,
+    changesDiffJson,
+    powerImpactSummary,
+    notes,
+    performedBy,
+    performedByName,
+    performedAt,
+    createdAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'equipment_change_logs_local';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<EquipmentChangeLogDb> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('local_uuid')) {
+      context.handle(
+        _localUuidMeta,
+        localUuid.isAcceptableOrUnknown(data['local_uuid']!, _localUuidMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_localUuidMeta);
+    }
+    if (data.containsKey('backend_id')) {
+      context.handle(
+        _backendIdMeta,
+        backendId.isAcceptableOrUnknown(data['backend_id']!, _backendIdMeta),
+      );
+    }
+    if (data.containsKey('boiler_house_id')) {
+      context.handle(
+        _boilerHouseIdMeta,
+        boilerHouseId.isAcceptableOrUnknown(
+          data['boiler_house_id']!,
+          _boilerHouseIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_boilerHouseIdMeta);
+    }
+    if (data.containsKey('equipment_unit_id')) {
+      context.handle(
+        _equipmentUnitIdMeta,
+        equipmentUnitId.isAcceptableOrUnknown(
+          data['equipment_unit_id']!,
+          _equipmentUnitIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('equipment_unit_name')) {
+      context.handle(
+        _equipmentUnitNameMeta,
+        equipmentUnitName.isAcceptableOrUnknown(
+          data['equipment_unit_name']!,
+          _equipmentUnitNameMeta,
+        ),
+      );
+    }
+    if (data.containsKey('old_component_id')) {
+      context.handle(
+        _oldComponentIdMeta,
+        oldComponentId.isAcceptableOrUnknown(
+          data['old_component_id']!,
+          _oldComponentIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('new_component_id')) {
+      context.handle(
+        _newComponentIdMeta,
+        newComponentId.isAcceptableOrUnknown(
+          data['new_component_id']!,
+          _newComponentIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('component_slot_name')) {
+      context.handle(
+        _componentSlotNameMeta,
+        componentSlotName.isAcceptableOrUnknown(
+          data['component_slot_name']!,
+          _componentSlotNameMeta,
+        ),
+      );
+    }
+    if (data.containsKey('incident_id')) {
+      context.handle(
+        _incidentIdMeta,
+        incidentId.isAcceptableOrUnknown(data['incident_id']!, _incidentIdMeta),
+      );
+    }
+    if (data.containsKey('event_type')) {
+      context.handle(
+        _eventTypeMeta,
+        eventType.isAcceptableOrUnknown(data['event_type']!, _eventTypeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_eventTypeMeta);
+    }
+    if (data.containsKey('reason')) {
+      context.handle(
+        _reasonMeta,
+        reason.isAcceptableOrUnknown(data['reason']!, _reasonMeta),
+      );
+    }
+    if (data.containsKey('old_part_disposition')) {
+      context.handle(
+        _oldPartDispositionMeta,
+        oldPartDisposition.isAcceptableOrUnknown(
+          data['old_part_disposition']!,
+          _oldPartDispositionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('changes_diff_json')) {
+      context.handle(
+        _changesDiffJsonMeta,
+        changesDiffJson.isAcceptableOrUnknown(
+          data['changes_diff_json']!,
+          _changesDiffJsonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('power_impact_summary')) {
+      context.handle(
+        _powerImpactSummaryMeta,
+        powerImpactSummary.isAcceptableOrUnknown(
+          data['power_impact_summary']!,
+          _powerImpactSummaryMeta,
+        ),
+      );
+    }
+    if (data.containsKey('notes')) {
+      context.handle(
+        _notesMeta,
+        notes.isAcceptableOrUnknown(data['notes']!, _notesMeta),
+      );
+    }
+    if (data.containsKey('performed_by')) {
+      context.handle(
+        _performedByMeta,
+        performedBy.isAcceptableOrUnknown(
+          data['performed_by']!,
+          _performedByMeta,
+        ),
+      );
+    }
+    if (data.containsKey('performed_by_name')) {
+      context.handle(
+        _performedByNameMeta,
+        performedByName.isAcceptableOrUnknown(
+          data['performed_by_name']!,
+          _performedByNameMeta,
+        ),
+      );
+    }
+    if (data.containsKey('performed_at')) {
+      context.handle(
+        _performedAtMeta,
+        performedAt.isAcceptableOrUnknown(
+          data['performed_at']!,
+          _performedAtMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_performedAtMeta);
+    }
+    if (data.containsKey('created_at')) {
+      context.handle(
+        _createdAtMeta,
+        createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {localUuid};
+  @override
+  EquipmentChangeLogDb map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return EquipmentChangeLogDb(
+      localUuid: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}local_uuid'],
+      )!,
+      backendId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}backend_id'],
+      ),
+      boilerHouseId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}boiler_house_id'],
+      )!,
+      equipmentUnitId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}equipment_unit_id'],
+      ),
+      equipmentUnitName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}equipment_unit_name'],
+      ),
+      oldComponentId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}old_component_id'],
+      ),
+      newComponentId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}new_component_id'],
+      ),
+      componentSlotName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}component_slot_name'],
+      ),
+      incidentId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}incident_id'],
+      ),
+      eventType: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}event_type'],
+      )!,
+      reason: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}reason'],
+      ),
+      oldPartDisposition: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}old_part_disposition'],
+      ),
+      changesDiffJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}changes_diff_json'],
+      )!,
+      powerImpactSummary: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}power_impact_summary'],
+      ),
+      notes: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}notes'],
+      ),
+      performedBy: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}performed_by'],
+      ),
+      performedByName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}performed_by_name'],
+      ),
+      performedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}performed_at'],
+      )!,
+      createdAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}created_at'],
+      ),
+    );
+  }
+
+  @override
+  $EquipmentChangeLogsLocalTable createAlias(String alias) {
+    return $EquipmentChangeLogsLocalTable(attachedDatabase, alias);
+  }
+}
+
+class EquipmentChangeLogDb extends DataClass
+    implements Insertable<EquipmentChangeLogDb> {
+  final String localUuid;
+  final int? backendId;
+  final int boilerHouseId;
+  final int? equipmentUnitId;
+  final String? equipmentUnitName;
+  final int? oldComponentId;
+  final int? newComponentId;
+  final String? componentSlotName;
+  final int? incidentId;
+  final String eventType;
+  final String? reason;
+  final String? oldPartDisposition;
+  final String changesDiffJson;
+  final String? powerImpactSummary;
+  final String? notes;
+  final int? performedBy;
+  final String? performedByName;
+  final String performedAt;
+  final String? createdAt;
+  const EquipmentChangeLogDb({
+    required this.localUuid,
+    this.backendId,
+    required this.boilerHouseId,
+    this.equipmentUnitId,
+    this.equipmentUnitName,
+    this.oldComponentId,
+    this.newComponentId,
+    this.componentSlotName,
+    this.incidentId,
+    required this.eventType,
+    this.reason,
+    this.oldPartDisposition,
+    required this.changesDiffJson,
+    this.powerImpactSummary,
+    this.notes,
+    this.performedBy,
+    this.performedByName,
+    required this.performedAt,
+    this.createdAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['local_uuid'] = Variable<String>(localUuid);
+    if (!nullToAbsent || backendId != null) {
+      map['backend_id'] = Variable<int>(backendId);
+    }
+    map['boiler_house_id'] = Variable<int>(boilerHouseId);
+    if (!nullToAbsent || equipmentUnitId != null) {
+      map['equipment_unit_id'] = Variable<int>(equipmentUnitId);
+    }
+    if (!nullToAbsent || equipmentUnitName != null) {
+      map['equipment_unit_name'] = Variable<String>(equipmentUnitName);
+    }
+    if (!nullToAbsent || oldComponentId != null) {
+      map['old_component_id'] = Variable<int>(oldComponentId);
+    }
+    if (!nullToAbsent || newComponentId != null) {
+      map['new_component_id'] = Variable<int>(newComponentId);
+    }
+    if (!nullToAbsent || componentSlotName != null) {
+      map['component_slot_name'] = Variable<String>(componentSlotName);
+    }
+    if (!nullToAbsent || incidentId != null) {
+      map['incident_id'] = Variable<int>(incidentId);
+    }
+    map['event_type'] = Variable<String>(eventType);
+    if (!nullToAbsent || reason != null) {
+      map['reason'] = Variable<String>(reason);
+    }
+    if (!nullToAbsent || oldPartDisposition != null) {
+      map['old_part_disposition'] = Variable<String>(oldPartDisposition);
+    }
+    map['changes_diff_json'] = Variable<String>(changesDiffJson);
+    if (!nullToAbsent || powerImpactSummary != null) {
+      map['power_impact_summary'] = Variable<String>(powerImpactSummary);
+    }
+    if (!nullToAbsent || notes != null) {
+      map['notes'] = Variable<String>(notes);
+    }
+    if (!nullToAbsent || performedBy != null) {
+      map['performed_by'] = Variable<int>(performedBy);
+    }
+    if (!nullToAbsent || performedByName != null) {
+      map['performed_by_name'] = Variable<String>(performedByName);
+    }
+    map['performed_at'] = Variable<String>(performedAt);
+    if (!nullToAbsent || createdAt != null) {
+      map['created_at'] = Variable<String>(createdAt);
+    }
+    return map;
+  }
+
+  EquipmentChangeLogsLocalCompanion toCompanion(bool nullToAbsent) {
+    return EquipmentChangeLogsLocalCompanion(
+      localUuid: Value(localUuid),
+      backendId: backendId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(backendId),
+      boilerHouseId: Value(boilerHouseId),
+      equipmentUnitId: equipmentUnitId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(equipmentUnitId),
+      equipmentUnitName: equipmentUnitName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(equipmentUnitName),
+      oldComponentId: oldComponentId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(oldComponentId),
+      newComponentId: newComponentId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(newComponentId),
+      componentSlotName: componentSlotName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(componentSlotName),
+      incidentId: incidentId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(incidentId),
+      eventType: Value(eventType),
+      reason: reason == null && nullToAbsent
+          ? const Value.absent()
+          : Value(reason),
+      oldPartDisposition: oldPartDisposition == null && nullToAbsent
+          ? const Value.absent()
+          : Value(oldPartDisposition),
+      changesDiffJson: Value(changesDiffJson),
+      powerImpactSummary: powerImpactSummary == null && nullToAbsent
+          ? const Value.absent()
+          : Value(powerImpactSummary),
+      notes: notes == null && nullToAbsent
+          ? const Value.absent()
+          : Value(notes),
+      performedBy: performedBy == null && nullToAbsent
+          ? const Value.absent()
+          : Value(performedBy),
+      performedByName: performedByName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(performedByName),
+      performedAt: Value(performedAt),
+      createdAt: createdAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(createdAt),
+    );
+  }
+
+  factory EquipmentChangeLogDb.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return EquipmentChangeLogDb(
+      localUuid: serializer.fromJson<String>(json['localUuid']),
+      backendId: serializer.fromJson<int?>(json['backendId']),
+      boilerHouseId: serializer.fromJson<int>(json['boilerHouseId']),
+      equipmentUnitId: serializer.fromJson<int?>(json['equipmentUnitId']),
+      equipmentUnitName: serializer.fromJson<String?>(
+        json['equipmentUnitName'],
+      ),
+      oldComponentId: serializer.fromJson<int?>(json['oldComponentId']),
+      newComponentId: serializer.fromJson<int?>(json['newComponentId']),
+      componentSlotName: serializer.fromJson<String?>(
+        json['componentSlotName'],
+      ),
+      incidentId: serializer.fromJson<int?>(json['incidentId']),
+      eventType: serializer.fromJson<String>(json['eventType']),
+      reason: serializer.fromJson<String?>(json['reason']),
+      oldPartDisposition: serializer.fromJson<String?>(
+        json['oldPartDisposition'],
+      ),
+      changesDiffJson: serializer.fromJson<String>(json['changesDiffJson']),
+      powerImpactSummary: serializer.fromJson<String?>(
+        json['powerImpactSummary'],
+      ),
+      notes: serializer.fromJson<String?>(json['notes']),
+      performedBy: serializer.fromJson<int?>(json['performedBy']),
+      performedByName: serializer.fromJson<String?>(json['performedByName']),
+      performedAt: serializer.fromJson<String>(json['performedAt']),
+      createdAt: serializer.fromJson<String?>(json['createdAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'localUuid': serializer.toJson<String>(localUuid),
+      'backendId': serializer.toJson<int?>(backendId),
+      'boilerHouseId': serializer.toJson<int>(boilerHouseId),
+      'equipmentUnitId': serializer.toJson<int?>(equipmentUnitId),
+      'equipmentUnitName': serializer.toJson<String?>(equipmentUnitName),
+      'oldComponentId': serializer.toJson<int?>(oldComponentId),
+      'newComponentId': serializer.toJson<int?>(newComponentId),
+      'componentSlotName': serializer.toJson<String?>(componentSlotName),
+      'incidentId': serializer.toJson<int?>(incidentId),
+      'eventType': serializer.toJson<String>(eventType),
+      'reason': serializer.toJson<String?>(reason),
+      'oldPartDisposition': serializer.toJson<String?>(oldPartDisposition),
+      'changesDiffJson': serializer.toJson<String>(changesDiffJson),
+      'powerImpactSummary': serializer.toJson<String?>(powerImpactSummary),
+      'notes': serializer.toJson<String?>(notes),
+      'performedBy': serializer.toJson<int?>(performedBy),
+      'performedByName': serializer.toJson<String?>(performedByName),
+      'performedAt': serializer.toJson<String>(performedAt),
+      'createdAt': serializer.toJson<String?>(createdAt),
+    };
+  }
+
+  EquipmentChangeLogDb copyWith({
+    String? localUuid,
+    Value<int?> backendId = const Value.absent(),
+    int? boilerHouseId,
+    Value<int?> equipmentUnitId = const Value.absent(),
+    Value<String?> equipmentUnitName = const Value.absent(),
+    Value<int?> oldComponentId = const Value.absent(),
+    Value<int?> newComponentId = const Value.absent(),
+    Value<String?> componentSlotName = const Value.absent(),
+    Value<int?> incidentId = const Value.absent(),
+    String? eventType,
+    Value<String?> reason = const Value.absent(),
+    Value<String?> oldPartDisposition = const Value.absent(),
+    String? changesDiffJson,
+    Value<String?> powerImpactSummary = const Value.absent(),
+    Value<String?> notes = const Value.absent(),
+    Value<int?> performedBy = const Value.absent(),
+    Value<String?> performedByName = const Value.absent(),
+    String? performedAt,
+    Value<String?> createdAt = const Value.absent(),
+  }) => EquipmentChangeLogDb(
+    localUuid: localUuid ?? this.localUuid,
+    backendId: backendId.present ? backendId.value : this.backendId,
+    boilerHouseId: boilerHouseId ?? this.boilerHouseId,
+    equipmentUnitId: equipmentUnitId.present
+        ? equipmentUnitId.value
+        : this.equipmentUnitId,
+    equipmentUnitName: equipmentUnitName.present
+        ? equipmentUnitName.value
+        : this.equipmentUnitName,
+    oldComponentId: oldComponentId.present
+        ? oldComponentId.value
+        : this.oldComponentId,
+    newComponentId: newComponentId.present
+        ? newComponentId.value
+        : this.newComponentId,
+    componentSlotName: componentSlotName.present
+        ? componentSlotName.value
+        : this.componentSlotName,
+    incidentId: incidentId.present ? incidentId.value : this.incidentId,
+    eventType: eventType ?? this.eventType,
+    reason: reason.present ? reason.value : this.reason,
+    oldPartDisposition: oldPartDisposition.present
+        ? oldPartDisposition.value
+        : this.oldPartDisposition,
+    changesDiffJson: changesDiffJson ?? this.changesDiffJson,
+    powerImpactSummary: powerImpactSummary.present
+        ? powerImpactSummary.value
+        : this.powerImpactSummary,
+    notes: notes.present ? notes.value : this.notes,
+    performedBy: performedBy.present ? performedBy.value : this.performedBy,
+    performedByName: performedByName.present
+        ? performedByName.value
+        : this.performedByName,
+    performedAt: performedAt ?? this.performedAt,
+    createdAt: createdAt.present ? createdAt.value : this.createdAt,
+  );
+  EquipmentChangeLogDb copyWithCompanion(
+    EquipmentChangeLogsLocalCompanion data,
+  ) {
+    return EquipmentChangeLogDb(
+      localUuid: data.localUuid.present ? data.localUuid.value : this.localUuid,
+      backendId: data.backendId.present ? data.backendId.value : this.backendId,
+      boilerHouseId: data.boilerHouseId.present
+          ? data.boilerHouseId.value
+          : this.boilerHouseId,
+      equipmentUnitId: data.equipmentUnitId.present
+          ? data.equipmentUnitId.value
+          : this.equipmentUnitId,
+      equipmentUnitName: data.equipmentUnitName.present
+          ? data.equipmentUnitName.value
+          : this.equipmentUnitName,
+      oldComponentId: data.oldComponentId.present
+          ? data.oldComponentId.value
+          : this.oldComponentId,
+      newComponentId: data.newComponentId.present
+          ? data.newComponentId.value
+          : this.newComponentId,
+      componentSlotName: data.componentSlotName.present
+          ? data.componentSlotName.value
+          : this.componentSlotName,
+      incidentId: data.incidentId.present
+          ? data.incidentId.value
+          : this.incidentId,
+      eventType: data.eventType.present ? data.eventType.value : this.eventType,
+      reason: data.reason.present ? data.reason.value : this.reason,
+      oldPartDisposition: data.oldPartDisposition.present
+          ? data.oldPartDisposition.value
+          : this.oldPartDisposition,
+      changesDiffJson: data.changesDiffJson.present
+          ? data.changesDiffJson.value
+          : this.changesDiffJson,
+      powerImpactSummary: data.powerImpactSummary.present
+          ? data.powerImpactSummary.value
+          : this.powerImpactSummary,
+      notes: data.notes.present ? data.notes.value : this.notes,
+      performedBy: data.performedBy.present
+          ? data.performedBy.value
+          : this.performedBy,
+      performedByName: data.performedByName.present
+          ? data.performedByName.value
+          : this.performedByName,
+      performedAt: data.performedAt.present
+          ? data.performedAt.value
+          : this.performedAt,
+      createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('EquipmentChangeLogDb(')
+          ..write('localUuid: $localUuid, ')
+          ..write('backendId: $backendId, ')
+          ..write('boilerHouseId: $boilerHouseId, ')
+          ..write('equipmentUnitId: $equipmentUnitId, ')
+          ..write('equipmentUnitName: $equipmentUnitName, ')
+          ..write('oldComponentId: $oldComponentId, ')
+          ..write('newComponentId: $newComponentId, ')
+          ..write('componentSlotName: $componentSlotName, ')
+          ..write('incidentId: $incidentId, ')
+          ..write('eventType: $eventType, ')
+          ..write('reason: $reason, ')
+          ..write('oldPartDisposition: $oldPartDisposition, ')
+          ..write('changesDiffJson: $changesDiffJson, ')
+          ..write('powerImpactSummary: $powerImpactSummary, ')
+          ..write('notes: $notes, ')
+          ..write('performedBy: $performedBy, ')
+          ..write('performedByName: $performedByName, ')
+          ..write('performedAt: $performedAt, ')
+          ..write('createdAt: $createdAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    localUuid,
+    backendId,
+    boilerHouseId,
+    equipmentUnitId,
+    equipmentUnitName,
+    oldComponentId,
+    newComponentId,
+    componentSlotName,
+    incidentId,
+    eventType,
+    reason,
+    oldPartDisposition,
+    changesDiffJson,
+    powerImpactSummary,
+    notes,
+    performedBy,
+    performedByName,
+    performedAt,
+    createdAt,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is EquipmentChangeLogDb &&
+          other.localUuid == this.localUuid &&
+          other.backendId == this.backendId &&
+          other.boilerHouseId == this.boilerHouseId &&
+          other.equipmentUnitId == this.equipmentUnitId &&
+          other.equipmentUnitName == this.equipmentUnitName &&
+          other.oldComponentId == this.oldComponentId &&
+          other.newComponentId == this.newComponentId &&
+          other.componentSlotName == this.componentSlotName &&
+          other.incidentId == this.incidentId &&
+          other.eventType == this.eventType &&
+          other.reason == this.reason &&
+          other.oldPartDisposition == this.oldPartDisposition &&
+          other.changesDiffJson == this.changesDiffJson &&
+          other.powerImpactSummary == this.powerImpactSummary &&
+          other.notes == this.notes &&
+          other.performedBy == this.performedBy &&
+          other.performedByName == this.performedByName &&
+          other.performedAt == this.performedAt &&
+          other.createdAt == this.createdAt);
+}
+
+class EquipmentChangeLogsLocalCompanion
+    extends UpdateCompanion<EquipmentChangeLogDb> {
+  final Value<String> localUuid;
+  final Value<int?> backendId;
+  final Value<int> boilerHouseId;
+  final Value<int?> equipmentUnitId;
+  final Value<String?> equipmentUnitName;
+  final Value<int?> oldComponentId;
+  final Value<int?> newComponentId;
+  final Value<String?> componentSlotName;
+  final Value<int?> incidentId;
+  final Value<String> eventType;
+  final Value<String?> reason;
+  final Value<String?> oldPartDisposition;
+  final Value<String> changesDiffJson;
+  final Value<String?> powerImpactSummary;
+  final Value<String?> notes;
+  final Value<int?> performedBy;
+  final Value<String?> performedByName;
+  final Value<String> performedAt;
+  final Value<String?> createdAt;
+  final Value<int> rowid;
+  const EquipmentChangeLogsLocalCompanion({
+    this.localUuid = const Value.absent(),
+    this.backendId = const Value.absent(),
+    this.boilerHouseId = const Value.absent(),
+    this.equipmentUnitId = const Value.absent(),
+    this.equipmentUnitName = const Value.absent(),
+    this.oldComponentId = const Value.absent(),
+    this.newComponentId = const Value.absent(),
+    this.componentSlotName = const Value.absent(),
+    this.incidentId = const Value.absent(),
+    this.eventType = const Value.absent(),
+    this.reason = const Value.absent(),
+    this.oldPartDisposition = const Value.absent(),
+    this.changesDiffJson = const Value.absent(),
+    this.powerImpactSummary = const Value.absent(),
+    this.notes = const Value.absent(),
+    this.performedBy = const Value.absent(),
+    this.performedByName = const Value.absent(),
+    this.performedAt = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  EquipmentChangeLogsLocalCompanion.insert({
+    required String localUuid,
+    this.backendId = const Value.absent(),
+    required int boilerHouseId,
+    this.equipmentUnitId = const Value.absent(),
+    this.equipmentUnitName = const Value.absent(),
+    this.oldComponentId = const Value.absent(),
+    this.newComponentId = const Value.absent(),
+    this.componentSlotName = const Value.absent(),
+    this.incidentId = const Value.absent(),
+    required String eventType,
+    this.reason = const Value.absent(),
+    this.oldPartDisposition = const Value.absent(),
+    this.changesDiffJson = const Value.absent(),
+    this.powerImpactSummary = const Value.absent(),
+    this.notes = const Value.absent(),
+    this.performedBy = const Value.absent(),
+    this.performedByName = const Value.absent(),
+    required String performedAt,
+    this.createdAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : localUuid = Value(localUuid),
+       boilerHouseId = Value(boilerHouseId),
+       eventType = Value(eventType),
+       performedAt = Value(performedAt);
+  static Insertable<EquipmentChangeLogDb> custom({
+    Expression<String>? localUuid,
+    Expression<int>? backendId,
+    Expression<int>? boilerHouseId,
+    Expression<int>? equipmentUnitId,
+    Expression<String>? equipmentUnitName,
+    Expression<int>? oldComponentId,
+    Expression<int>? newComponentId,
+    Expression<String>? componentSlotName,
+    Expression<int>? incidentId,
+    Expression<String>? eventType,
+    Expression<String>? reason,
+    Expression<String>? oldPartDisposition,
+    Expression<String>? changesDiffJson,
+    Expression<String>? powerImpactSummary,
+    Expression<String>? notes,
+    Expression<int>? performedBy,
+    Expression<String>? performedByName,
+    Expression<String>? performedAt,
+    Expression<String>? createdAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (localUuid != null) 'local_uuid': localUuid,
+      if (backendId != null) 'backend_id': backendId,
+      if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+      if (equipmentUnitId != null) 'equipment_unit_id': equipmentUnitId,
+      if (equipmentUnitName != null) 'equipment_unit_name': equipmentUnitName,
+      if (oldComponentId != null) 'old_component_id': oldComponentId,
+      if (newComponentId != null) 'new_component_id': newComponentId,
+      if (componentSlotName != null) 'component_slot_name': componentSlotName,
+      if (incidentId != null) 'incident_id': incidentId,
+      if (eventType != null) 'event_type': eventType,
+      if (reason != null) 'reason': reason,
+      if (oldPartDisposition != null)
+        'old_part_disposition': oldPartDisposition,
+      if (changesDiffJson != null) 'changes_diff_json': changesDiffJson,
+      if (powerImpactSummary != null)
+        'power_impact_summary': powerImpactSummary,
+      if (notes != null) 'notes': notes,
+      if (performedBy != null) 'performed_by': performedBy,
+      if (performedByName != null) 'performed_by_name': performedByName,
+      if (performedAt != null) 'performed_at': performedAt,
+      if (createdAt != null) 'created_at': createdAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  EquipmentChangeLogsLocalCompanion copyWith({
+    Value<String>? localUuid,
+    Value<int?>? backendId,
+    Value<int>? boilerHouseId,
+    Value<int?>? equipmentUnitId,
+    Value<String?>? equipmentUnitName,
+    Value<int?>? oldComponentId,
+    Value<int?>? newComponentId,
+    Value<String?>? componentSlotName,
+    Value<int?>? incidentId,
+    Value<String>? eventType,
+    Value<String?>? reason,
+    Value<String?>? oldPartDisposition,
+    Value<String>? changesDiffJson,
+    Value<String?>? powerImpactSummary,
+    Value<String?>? notes,
+    Value<int?>? performedBy,
+    Value<String?>? performedByName,
+    Value<String>? performedAt,
+    Value<String?>? createdAt,
+    Value<int>? rowid,
+  }) {
+    return EquipmentChangeLogsLocalCompanion(
+      localUuid: localUuid ?? this.localUuid,
+      backendId: backendId ?? this.backendId,
+      boilerHouseId: boilerHouseId ?? this.boilerHouseId,
+      equipmentUnitId: equipmentUnitId ?? this.equipmentUnitId,
+      equipmentUnitName: equipmentUnitName ?? this.equipmentUnitName,
+      oldComponentId: oldComponentId ?? this.oldComponentId,
+      newComponentId: newComponentId ?? this.newComponentId,
+      componentSlotName: componentSlotName ?? this.componentSlotName,
+      incidentId: incidentId ?? this.incidentId,
+      eventType: eventType ?? this.eventType,
+      reason: reason ?? this.reason,
+      oldPartDisposition: oldPartDisposition ?? this.oldPartDisposition,
+      changesDiffJson: changesDiffJson ?? this.changesDiffJson,
+      powerImpactSummary: powerImpactSummary ?? this.powerImpactSummary,
+      notes: notes ?? this.notes,
+      performedBy: performedBy ?? this.performedBy,
+      performedByName: performedByName ?? this.performedByName,
+      performedAt: performedAt ?? this.performedAt,
+      createdAt: createdAt ?? this.createdAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (localUuid.present) {
+      map['local_uuid'] = Variable<String>(localUuid.value);
+    }
+    if (backendId.present) {
+      map['backend_id'] = Variable<int>(backendId.value);
+    }
+    if (boilerHouseId.present) {
+      map['boiler_house_id'] = Variable<int>(boilerHouseId.value);
+    }
+    if (equipmentUnitId.present) {
+      map['equipment_unit_id'] = Variable<int>(equipmentUnitId.value);
+    }
+    if (equipmentUnitName.present) {
+      map['equipment_unit_name'] = Variable<String>(equipmentUnitName.value);
+    }
+    if (oldComponentId.present) {
+      map['old_component_id'] = Variable<int>(oldComponentId.value);
+    }
+    if (newComponentId.present) {
+      map['new_component_id'] = Variable<int>(newComponentId.value);
+    }
+    if (componentSlotName.present) {
+      map['component_slot_name'] = Variable<String>(componentSlotName.value);
+    }
+    if (incidentId.present) {
+      map['incident_id'] = Variable<int>(incidentId.value);
+    }
+    if (eventType.present) {
+      map['event_type'] = Variable<String>(eventType.value);
+    }
+    if (reason.present) {
+      map['reason'] = Variable<String>(reason.value);
+    }
+    if (oldPartDisposition.present) {
+      map['old_part_disposition'] = Variable<String>(oldPartDisposition.value);
+    }
+    if (changesDiffJson.present) {
+      map['changes_diff_json'] = Variable<String>(changesDiffJson.value);
+    }
+    if (powerImpactSummary.present) {
+      map['power_impact_summary'] = Variable<String>(powerImpactSummary.value);
+    }
+    if (notes.present) {
+      map['notes'] = Variable<String>(notes.value);
+    }
+    if (performedBy.present) {
+      map['performed_by'] = Variable<int>(performedBy.value);
+    }
+    if (performedByName.present) {
+      map['performed_by_name'] = Variable<String>(performedByName.value);
+    }
+    if (performedAt.present) {
+      map['performed_at'] = Variable<String>(performedAt.value);
+    }
+    if (createdAt.present) {
+      map['created_at'] = Variable<String>(createdAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('EquipmentChangeLogsLocalCompanion(')
+          ..write('localUuid: $localUuid, ')
+          ..write('backendId: $backendId, ')
+          ..write('boilerHouseId: $boilerHouseId, ')
+          ..write('equipmentUnitId: $equipmentUnitId, ')
+          ..write('equipmentUnitName: $equipmentUnitName, ')
+          ..write('oldComponentId: $oldComponentId, ')
+          ..write('newComponentId: $newComponentId, ')
+          ..write('componentSlotName: $componentSlotName, ')
+          ..write('incidentId: $incidentId, ')
+          ..write('eventType: $eventType, ')
+          ..write('reason: $reason, ')
+          ..write('oldPartDisposition: $oldPartDisposition, ')
+          ..write('changesDiffJson: $changesDiffJson, ')
+          ..write('powerImpactSummary: $powerImpactSummary, ')
+          ..write('notes: $notes, ')
+          ..write('performedBy: $performedBy, ')
+          ..write('performedByName: $performedByName, ')
+          ..write('performedAt: $performedAt, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $EquipmentDocumentsLocalTable extends EquipmentDocumentsLocal
+    with TableInfo<$EquipmentDocumentsLocalTable, EquipmentDocumentDb> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $EquipmentDocumentsLocalTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _localUuidMeta = const VerificationMeta(
+    'localUuid',
+  );
+  @override
+  late final GeneratedColumn<String> localUuid = GeneratedColumn<String>(
+    'local_uuid',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _backendIdMeta = const VerificationMeta(
+    'backendId',
+  );
+  @override
+  late final GeneratedColumn<int> backendId = GeneratedColumn<int>(
+    'backend_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _boilerHouseIdMeta = const VerificationMeta(
+    'boilerHouseId',
+  );
+  @override
+  late final GeneratedColumn<int> boilerHouseId = GeneratedColumn<int>(
+    'boiler_house_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _equipmentUnitIdMeta = const VerificationMeta(
+    'equipmentUnitId',
+  );
+  @override
+  late final GeneratedColumn<int> equipmentUnitId = GeneratedColumn<int>(
+    'equipment_unit_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _componentIdMeta = const VerificationMeta(
+    'componentId',
+  );
+  @override
+  late final GeneratedColumn<int> componentId = GeneratedColumn<int>(
+    'component_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _changeLogIdMeta = const VerificationMeta(
+    'changeLogId',
+  );
+  @override
+  late final GeneratedColumn<int> changeLogId = GeneratedColumn<int>(
+    'change_log_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _documentTypeMeta = const VerificationMeta(
+    'documentType',
+  );
+  @override
+  late final GeneratedColumn<String> documentType = GeneratedColumn<String>(
+    'document_type',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('schematic'),
+  );
+  static const VerificationMeta _titleMeta = const VerificationMeta('title');
+  @override
+  late final GeneratedColumn<String> title = GeneratedColumn<String>(
+    'title',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _urlMeta = const VerificationMeta('url');
+  @override
+  late final GeneratedColumn<String> url = GeneratedColumn<String>(
+    'url',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _thumbnailUrlMeta = const VerificationMeta(
+    'thumbnailUrl',
+  );
+  @override
+  late final GeneratedColumn<String> thumbnailUrl = GeneratedColumn<String>(
+    'thumbnail_url',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _fileNameMeta = const VerificationMeta(
+    'fileName',
+  );
+  @override
+  late final GeneratedColumn<String> fileName = GeneratedColumn<String>(
+    'file_name',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _contentTypeMeta = const VerificationMeta(
+    'contentType',
+  );
+  @override
+  late final GeneratedColumn<String> contentType = GeneratedColumn<String>(
+    'content_type',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _isPrimarySchematicMeta =
+      const VerificationMeta('isPrimarySchematic');
+  @override
+  late final GeneratedColumn<bool> isPrimarySchematic = GeneratedColumn<bool>(
+    'is_primary_schematic',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("is_primary_schematic" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _createdByMeta = const VerificationMeta(
+    'createdBy',
+  );
+  @override
+  late final GeneratedColumn<int> createdBy = GeneratedColumn<int>(
+    'created_by',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _createdAtMeta = const VerificationMeta(
+    'createdAt',
+  );
+  @override
+  late final GeneratedColumn<String> createdAt = GeneratedColumn<String>(
+    'created_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _isDeletedMeta = const VerificationMeta(
+    'isDeleted',
+  );
+  @override
+  late final GeneratedColumn<bool> isDeleted = GeneratedColumn<bool>(
+    'is_deleted',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("is_deleted" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    localUuid,
+    backendId,
+    boilerHouseId,
+    equipmentUnitId,
+    componentId,
+    changeLogId,
+    documentType,
+    title,
+    url,
+    thumbnailUrl,
+    fileName,
+    contentType,
+    isPrimarySchematic,
+    createdBy,
+    createdAt,
+    isDeleted,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'equipment_documents_local';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<EquipmentDocumentDb> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('local_uuid')) {
+      context.handle(
+        _localUuidMeta,
+        localUuid.isAcceptableOrUnknown(data['local_uuid']!, _localUuidMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_localUuidMeta);
+    }
+    if (data.containsKey('backend_id')) {
+      context.handle(
+        _backendIdMeta,
+        backendId.isAcceptableOrUnknown(data['backend_id']!, _backendIdMeta),
+      );
+    }
+    if (data.containsKey('boiler_house_id')) {
+      context.handle(
+        _boilerHouseIdMeta,
+        boilerHouseId.isAcceptableOrUnknown(
+          data['boiler_house_id']!,
+          _boilerHouseIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_boilerHouseIdMeta);
+    }
+    if (data.containsKey('equipment_unit_id')) {
+      context.handle(
+        _equipmentUnitIdMeta,
+        equipmentUnitId.isAcceptableOrUnknown(
+          data['equipment_unit_id']!,
+          _equipmentUnitIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('component_id')) {
+      context.handle(
+        _componentIdMeta,
+        componentId.isAcceptableOrUnknown(
+          data['component_id']!,
+          _componentIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('change_log_id')) {
+      context.handle(
+        _changeLogIdMeta,
+        changeLogId.isAcceptableOrUnknown(
+          data['change_log_id']!,
+          _changeLogIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('document_type')) {
+      context.handle(
+        _documentTypeMeta,
+        documentType.isAcceptableOrUnknown(
+          data['document_type']!,
+          _documentTypeMeta,
+        ),
+      );
+    }
+    if (data.containsKey('title')) {
+      context.handle(
+        _titleMeta,
+        title.isAcceptableOrUnknown(data['title']!, _titleMeta),
+      );
+    }
+    if (data.containsKey('url')) {
+      context.handle(
+        _urlMeta,
+        url.isAcceptableOrUnknown(data['url']!, _urlMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_urlMeta);
+    }
+    if (data.containsKey('thumbnail_url')) {
+      context.handle(
+        _thumbnailUrlMeta,
+        thumbnailUrl.isAcceptableOrUnknown(
+          data['thumbnail_url']!,
+          _thumbnailUrlMeta,
+        ),
+      );
+    }
+    if (data.containsKey('file_name')) {
+      context.handle(
+        _fileNameMeta,
+        fileName.isAcceptableOrUnknown(data['file_name']!, _fileNameMeta),
+      );
+    }
+    if (data.containsKey('content_type')) {
+      context.handle(
+        _contentTypeMeta,
+        contentType.isAcceptableOrUnknown(
+          data['content_type']!,
+          _contentTypeMeta,
+        ),
+      );
+    }
+    if (data.containsKey('is_primary_schematic')) {
+      context.handle(
+        _isPrimarySchematicMeta,
+        isPrimarySchematic.isAcceptableOrUnknown(
+          data['is_primary_schematic']!,
+          _isPrimarySchematicMeta,
+        ),
+      );
+    }
+    if (data.containsKey('created_by')) {
+      context.handle(
+        _createdByMeta,
+        createdBy.isAcceptableOrUnknown(data['created_by']!, _createdByMeta),
+      );
+    }
+    if (data.containsKey('created_at')) {
+      context.handle(
+        _createdAtMeta,
+        createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta),
+      );
+    }
+    if (data.containsKey('is_deleted')) {
+      context.handle(
+        _isDeletedMeta,
+        isDeleted.isAcceptableOrUnknown(data['is_deleted']!, _isDeletedMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {localUuid};
+  @override
+  EquipmentDocumentDb map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return EquipmentDocumentDb(
+      localUuid: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}local_uuid'],
+      )!,
+      backendId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}backend_id'],
+      ),
+      boilerHouseId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}boiler_house_id'],
+      )!,
+      equipmentUnitId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}equipment_unit_id'],
+      ),
+      componentId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}component_id'],
+      ),
+      changeLogId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}change_log_id'],
+      ),
+      documentType: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}document_type'],
+      )!,
+      title: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}title'],
+      ),
+      url: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}url'],
+      )!,
+      thumbnailUrl: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}thumbnail_url'],
+      ),
+      fileName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}file_name'],
+      ),
+      contentType: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}content_type'],
+      ),
+      isPrimarySchematic: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}is_primary_schematic'],
+      )!,
+      createdBy: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}created_by'],
+      ),
+      createdAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}created_at'],
+      ),
+      isDeleted: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}is_deleted'],
+      )!,
+    );
+  }
+
+  @override
+  $EquipmentDocumentsLocalTable createAlias(String alias) {
+    return $EquipmentDocumentsLocalTable(attachedDatabase, alias);
+  }
+}
+
+class EquipmentDocumentDb extends DataClass
+    implements Insertable<EquipmentDocumentDb> {
+  final String localUuid;
+  final int? backendId;
+  final int boilerHouseId;
+  final int? equipmentUnitId;
+  final int? componentId;
+  final int? changeLogId;
+  final String documentType;
+  final String? title;
+  final String url;
+  final String? thumbnailUrl;
+  final String? fileName;
+  final String? contentType;
+  final bool isPrimarySchematic;
+  final int? createdBy;
+  final String? createdAt;
+  final bool isDeleted;
+  const EquipmentDocumentDb({
+    required this.localUuid,
+    this.backendId,
+    required this.boilerHouseId,
+    this.equipmentUnitId,
+    this.componentId,
+    this.changeLogId,
+    required this.documentType,
+    this.title,
+    required this.url,
+    this.thumbnailUrl,
+    this.fileName,
+    this.contentType,
+    required this.isPrimarySchematic,
+    this.createdBy,
+    this.createdAt,
+    required this.isDeleted,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['local_uuid'] = Variable<String>(localUuid);
+    if (!nullToAbsent || backendId != null) {
+      map['backend_id'] = Variable<int>(backendId);
+    }
+    map['boiler_house_id'] = Variable<int>(boilerHouseId);
+    if (!nullToAbsent || equipmentUnitId != null) {
+      map['equipment_unit_id'] = Variable<int>(equipmentUnitId);
+    }
+    if (!nullToAbsent || componentId != null) {
+      map['component_id'] = Variable<int>(componentId);
+    }
+    if (!nullToAbsent || changeLogId != null) {
+      map['change_log_id'] = Variable<int>(changeLogId);
+    }
+    map['document_type'] = Variable<String>(documentType);
+    if (!nullToAbsent || title != null) {
+      map['title'] = Variable<String>(title);
+    }
+    map['url'] = Variable<String>(url);
+    if (!nullToAbsent || thumbnailUrl != null) {
+      map['thumbnail_url'] = Variable<String>(thumbnailUrl);
+    }
+    if (!nullToAbsent || fileName != null) {
+      map['file_name'] = Variable<String>(fileName);
+    }
+    if (!nullToAbsent || contentType != null) {
+      map['content_type'] = Variable<String>(contentType);
+    }
+    map['is_primary_schematic'] = Variable<bool>(isPrimarySchematic);
+    if (!nullToAbsent || createdBy != null) {
+      map['created_by'] = Variable<int>(createdBy);
+    }
+    if (!nullToAbsent || createdAt != null) {
+      map['created_at'] = Variable<String>(createdAt);
+    }
+    map['is_deleted'] = Variable<bool>(isDeleted);
+    return map;
+  }
+
+  EquipmentDocumentsLocalCompanion toCompanion(bool nullToAbsent) {
+    return EquipmentDocumentsLocalCompanion(
+      localUuid: Value(localUuid),
+      backendId: backendId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(backendId),
+      boilerHouseId: Value(boilerHouseId),
+      equipmentUnitId: equipmentUnitId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(equipmentUnitId),
+      componentId: componentId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(componentId),
+      changeLogId: changeLogId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(changeLogId),
+      documentType: Value(documentType),
+      title: title == null && nullToAbsent
+          ? const Value.absent()
+          : Value(title),
+      url: Value(url),
+      thumbnailUrl: thumbnailUrl == null && nullToAbsent
+          ? const Value.absent()
+          : Value(thumbnailUrl),
+      fileName: fileName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(fileName),
+      contentType: contentType == null && nullToAbsent
+          ? const Value.absent()
+          : Value(contentType),
+      isPrimarySchematic: Value(isPrimarySchematic),
+      createdBy: createdBy == null && nullToAbsent
+          ? const Value.absent()
+          : Value(createdBy),
+      createdAt: createdAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(createdAt),
+      isDeleted: Value(isDeleted),
+    );
+  }
+
+  factory EquipmentDocumentDb.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return EquipmentDocumentDb(
+      localUuid: serializer.fromJson<String>(json['localUuid']),
+      backendId: serializer.fromJson<int?>(json['backendId']),
+      boilerHouseId: serializer.fromJson<int>(json['boilerHouseId']),
+      equipmentUnitId: serializer.fromJson<int?>(json['equipmentUnitId']),
+      componentId: serializer.fromJson<int?>(json['componentId']),
+      changeLogId: serializer.fromJson<int?>(json['changeLogId']),
+      documentType: serializer.fromJson<String>(json['documentType']),
+      title: serializer.fromJson<String?>(json['title']),
+      url: serializer.fromJson<String>(json['url']),
+      thumbnailUrl: serializer.fromJson<String?>(json['thumbnailUrl']),
+      fileName: serializer.fromJson<String?>(json['fileName']),
+      contentType: serializer.fromJson<String?>(json['contentType']),
+      isPrimarySchematic: serializer.fromJson<bool>(json['isPrimarySchematic']),
+      createdBy: serializer.fromJson<int?>(json['createdBy']),
+      createdAt: serializer.fromJson<String?>(json['createdAt']),
+      isDeleted: serializer.fromJson<bool>(json['isDeleted']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'localUuid': serializer.toJson<String>(localUuid),
+      'backendId': serializer.toJson<int?>(backendId),
+      'boilerHouseId': serializer.toJson<int>(boilerHouseId),
+      'equipmentUnitId': serializer.toJson<int?>(equipmentUnitId),
+      'componentId': serializer.toJson<int?>(componentId),
+      'changeLogId': serializer.toJson<int?>(changeLogId),
+      'documentType': serializer.toJson<String>(documentType),
+      'title': serializer.toJson<String?>(title),
+      'url': serializer.toJson<String>(url),
+      'thumbnailUrl': serializer.toJson<String?>(thumbnailUrl),
+      'fileName': serializer.toJson<String?>(fileName),
+      'contentType': serializer.toJson<String?>(contentType),
+      'isPrimarySchematic': serializer.toJson<bool>(isPrimarySchematic),
+      'createdBy': serializer.toJson<int?>(createdBy),
+      'createdAt': serializer.toJson<String?>(createdAt),
+      'isDeleted': serializer.toJson<bool>(isDeleted),
+    };
+  }
+
+  EquipmentDocumentDb copyWith({
+    String? localUuid,
+    Value<int?> backendId = const Value.absent(),
+    int? boilerHouseId,
+    Value<int?> equipmentUnitId = const Value.absent(),
+    Value<int?> componentId = const Value.absent(),
+    Value<int?> changeLogId = const Value.absent(),
+    String? documentType,
+    Value<String?> title = const Value.absent(),
+    String? url,
+    Value<String?> thumbnailUrl = const Value.absent(),
+    Value<String?> fileName = const Value.absent(),
+    Value<String?> contentType = const Value.absent(),
+    bool? isPrimarySchematic,
+    Value<int?> createdBy = const Value.absent(),
+    Value<String?> createdAt = const Value.absent(),
+    bool? isDeleted,
+  }) => EquipmentDocumentDb(
+    localUuid: localUuid ?? this.localUuid,
+    backendId: backendId.present ? backendId.value : this.backendId,
+    boilerHouseId: boilerHouseId ?? this.boilerHouseId,
+    equipmentUnitId: equipmentUnitId.present
+        ? equipmentUnitId.value
+        : this.equipmentUnitId,
+    componentId: componentId.present ? componentId.value : this.componentId,
+    changeLogId: changeLogId.present ? changeLogId.value : this.changeLogId,
+    documentType: documentType ?? this.documentType,
+    title: title.present ? title.value : this.title,
+    url: url ?? this.url,
+    thumbnailUrl: thumbnailUrl.present ? thumbnailUrl.value : this.thumbnailUrl,
+    fileName: fileName.present ? fileName.value : this.fileName,
+    contentType: contentType.present ? contentType.value : this.contentType,
+    isPrimarySchematic: isPrimarySchematic ?? this.isPrimarySchematic,
+    createdBy: createdBy.present ? createdBy.value : this.createdBy,
+    createdAt: createdAt.present ? createdAt.value : this.createdAt,
+    isDeleted: isDeleted ?? this.isDeleted,
+  );
+  EquipmentDocumentDb copyWithCompanion(EquipmentDocumentsLocalCompanion data) {
+    return EquipmentDocumentDb(
+      localUuid: data.localUuid.present ? data.localUuid.value : this.localUuid,
+      backendId: data.backendId.present ? data.backendId.value : this.backendId,
+      boilerHouseId: data.boilerHouseId.present
+          ? data.boilerHouseId.value
+          : this.boilerHouseId,
+      equipmentUnitId: data.equipmentUnitId.present
+          ? data.equipmentUnitId.value
+          : this.equipmentUnitId,
+      componentId: data.componentId.present
+          ? data.componentId.value
+          : this.componentId,
+      changeLogId: data.changeLogId.present
+          ? data.changeLogId.value
+          : this.changeLogId,
+      documentType: data.documentType.present
+          ? data.documentType.value
+          : this.documentType,
+      title: data.title.present ? data.title.value : this.title,
+      url: data.url.present ? data.url.value : this.url,
+      thumbnailUrl: data.thumbnailUrl.present
+          ? data.thumbnailUrl.value
+          : this.thumbnailUrl,
+      fileName: data.fileName.present ? data.fileName.value : this.fileName,
+      contentType: data.contentType.present
+          ? data.contentType.value
+          : this.contentType,
+      isPrimarySchematic: data.isPrimarySchematic.present
+          ? data.isPrimarySchematic.value
+          : this.isPrimarySchematic,
+      createdBy: data.createdBy.present ? data.createdBy.value : this.createdBy,
+      createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+      isDeleted: data.isDeleted.present ? data.isDeleted.value : this.isDeleted,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('EquipmentDocumentDb(')
+          ..write('localUuid: $localUuid, ')
+          ..write('backendId: $backendId, ')
+          ..write('boilerHouseId: $boilerHouseId, ')
+          ..write('equipmentUnitId: $equipmentUnitId, ')
+          ..write('componentId: $componentId, ')
+          ..write('changeLogId: $changeLogId, ')
+          ..write('documentType: $documentType, ')
+          ..write('title: $title, ')
+          ..write('url: $url, ')
+          ..write('thumbnailUrl: $thumbnailUrl, ')
+          ..write('fileName: $fileName, ')
+          ..write('contentType: $contentType, ')
+          ..write('isPrimarySchematic: $isPrimarySchematic, ')
+          ..write('createdBy: $createdBy, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('isDeleted: $isDeleted')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    localUuid,
+    backendId,
+    boilerHouseId,
+    equipmentUnitId,
+    componentId,
+    changeLogId,
+    documentType,
+    title,
+    url,
+    thumbnailUrl,
+    fileName,
+    contentType,
+    isPrimarySchematic,
+    createdBy,
+    createdAt,
+    isDeleted,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is EquipmentDocumentDb &&
+          other.localUuid == this.localUuid &&
+          other.backendId == this.backendId &&
+          other.boilerHouseId == this.boilerHouseId &&
+          other.equipmentUnitId == this.equipmentUnitId &&
+          other.componentId == this.componentId &&
+          other.changeLogId == this.changeLogId &&
+          other.documentType == this.documentType &&
+          other.title == this.title &&
+          other.url == this.url &&
+          other.thumbnailUrl == this.thumbnailUrl &&
+          other.fileName == this.fileName &&
+          other.contentType == this.contentType &&
+          other.isPrimarySchematic == this.isPrimarySchematic &&
+          other.createdBy == this.createdBy &&
+          other.createdAt == this.createdAt &&
+          other.isDeleted == this.isDeleted);
+}
+
+class EquipmentDocumentsLocalCompanion
+    extends UpdateCompanion<EquipmentDocumentDb> {
+  final Value<String> localUuid;
+  final Value<int?> backendId;
+  final Value<int> boilerHouseId;
+  final Value<int?> equipmentUnitId;
+  final Value<int?> componentId;
+  final Value<int?> changeLogId;
+  final Value<String> documentType;
+  final Value<String?> title;
+  final Value<String> url;
+  final Value<String?> thumbnailUrl;
+  final Value<String?> fileName;
+  final Value<String?> contentType;
+  final Value<bool> isPrimarySchematic;
+  final Value<int?> createdBy;
+  final Value<String?> createdAt;
+  final Value<bool> isDeleted;
+  final Value<int> rowid;
+  const EquipmentDocumentsLocalCompanion({
+    this.localUuid = const Value.absent(),
+    this.backendId = const Value.absent(),
+    this.boilerHouseId = const Value.absent(),
+    this.equipmentUnitId = const Value.absent(),
+    this.componentId = const Value.absent(),
+    this.changeLogId = const Value.absent(),
+    this.documentType = const Value.absent(),
+    this.title = const Value.absent(),
+    this.url = const Value.absent(),
+    this.thumbnailUrl = const Value.absent(),
+    this.fileName = const Value.absent(),
+    this.contentType = const Value.absent(),
+    this.isPrimarySchematic = const Value.absent(),
+    this.createdBy = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.isDeleted = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  EquipmentDocumentsLocalCompanion.insert({
+    required String localUuid,
+    this.backendId = const Value.absent(),
+    required int boilerHouseId,
+    this.equipmentUnitId = const Value.absent(),
+    this.componentId = const Value.absent(),
+    this.changeLogId = const Value.absent(),
+    this.documentType = const Value.absent(),
+    this.title = const Value.absent(),
+    required String url,
+    this.thumbnailUrl = const Value.absent(),
+    this.fileName = const Value.absent(),
+    this.contentType = const Value.absent(),
+    this.isPrimarySchematic = const Value.absent(),
+    this.createdBy = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.isDeleted = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : localUuid = Value(localUuid),
+       boilerHouseId = Value(boilerHouseId),
+       url = Value(url);
+  static Insertable<EquipmentDocumentDb> custom({
+    Expression<String>? localUuid,
+    Expression<int>? backendId,
+    Expression<int>? boilerHouseId,
+    Expression<int>? equipmentUnitId,
+    Expression<int>? componentId,
+    Expression<int>? changeLogId,
+    Expression<String>? documentType,
+    Expression<String>? title,
+    Expression<String>? url,
+    Expression<String>? thumbnailUrl,
+    Expression<String>? fileName,
+    Expression<String>? contentType,
+    Expression<bool>? isPrimarySchematic,
+    Expression<int>? createdBy,
+    Expression<String>? createdAt,
+    Expression<bool>? isDeleted,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (localUuid != null) 'local_uuid': localUuid,
+      if (backendId != null) 'backend_id': backendId,
+      if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+      if (equipmentUnitId != null) 'equipment_unit_id': equipmentUnitId,
+      if (componentId != null) 'component_id': componentId,
+      if (changeLogId != null) 'change_log_id': changeLogId,
+      if (documentType != null) 'document_type': documentType,
+      if (title != null) 'title': title,
+      if (url != null) 'url': url,
+      if (thumbnailUrl != null) 'thumbnail_url': thumbnailUrl,
+      if (fileName != null) 'file_name': fileName,
+      if (contentType != null) 'content_type': contentType,
+      if (isPrimarySchematic != null)
+        'is_primary_schematic': isPrimarySchematic,
+      if (createdBy != null) 'created_by': createdBy,
+      if (createdAt != null) 'created_at': createdAt,
+      if (isDeleted != null) 'is_deleted': isDeleted,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  EquipmentDocumentsLocalCompanion copyWith({
+    Value<String>? localUuid,
+    Value<int?>? backendId,
+    Value<int>? boilerHouseId,
+    Value<int?>? equipmentUnitId,
+    Value<int?>? componentId,
+    Value<int?>? changeLogId,
+    Value<String>? documentType,
+    Value<String?>? title,
+    Value<String>? url,
+    Value<String?>? thumbnailUrl,
+    Value<String?>? fileName,
+    Value<String?>? contentType,
+    Value<bool>? isPrimarySchematic,
+    Value<int?>? createdBy,
+    Value<String?>? createdAt,
+    Value<bool>? isDeleted,
+    Value<int>? rowid,
+  }) {
+    return EquipmentDocumentsLocalCompanion(
+      localUuid: localUuid ?? this.localUuid,
+      backendId: backendId ?? this.backendId,
+      boilerHouseId: boilerHouseId ?? this.boilerHouseId,
+      equipmentUnitId: equipmentUnitId ?? this.equipmentUnitId,
+      componentId: componentId ?? this.componentId,
+      changeLogId: changeLogId ?? this.changeLogId,
+      documentType: documentType ?? this.documentType,
+      title: title ?? this.title,
+      url: url ?? this.url,
+      thumbnailUrl: thumbnailUrl ?? this.thumbnailUrl,
+      fileName: fileName ?? this.fileName,
+      contentType: contentType ?? this.contentType,
+      isPrimarySchematic: isPrimarySchematic ?? this.isPrimarySchematic,
+      createdBy: createdBy ?? this.createdBy,
+      createdAt: createdAt ?? this.createdAt,
+      isDeleted: isDeleted ?? this.isDeleted,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (localUuid.present) {
+      map['local_uuid'] = Variable<String>(localUuid.value);
+    }
+    if (backendId.present) {
+      map['backend_id'] = Variable<int>(backendId.value);
+    }
+    if (boilerHouseId.present) {
+      map['boiler_house_id'] = Variable<int>(boilerHouseId.value);
+    }
+    if (equipmentUnitId.present) {
+      map['equipment_unit_id'] = Variable<int>(equipmentUnitId.value);
+    }
+    if (componentId.present) {
+      map['component_id'] = Variable<int>(componentId.value);
+    }
+    if (changeLogId.present) {
+      map['change_log_id'] = Variable<int>(changeLogId.value);
+    }
+    if (documentType.present) {
+      map['document_type'] = Variable<String>(documentType.value);
+    }
+    if (title.present) {
+      map['title'] = Variable<String>(title.value);
+    }
+    if (url.present) {
+      map['url'] = Variable<String>(url.value);
+    }
+    if (thumbnailUrl.present) {
+      map['thumbnail_url'] = Variable<String>(thumbnailUrl.value);
+    }
+    if (fileName.present) {
+      map['file_name'] = Variable<String>(fileName.value);
+    }
+    if (contentType.present) {
+      map['content_type'] = Variable<String>(contentType.value);
+    }
+    if (isPrimarySchematic.present) {
+      map['is_primary_schematic'] = Variable<bool>(isPrimarySchematic.value);
+    }
+    if (createdBy.present) {
+      map['created_by'] = Variable<int>(createdBy.value);
+    }
+    if (createdAt.present) {
+      map['created_at'] = Variable<String>(createdAt.value);
+    }
+    if (isDeleted.present) {
+      map['is_deleted'] = Variable<bool>(isDeleted.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('EquipmentDocumentsLocalCompanion(')
+          ..write('localUuid: $localUuid, ')
+          ..write('backendId: $backendId, ')
+          ..write('boilerHouseId: $boilerHouseId, ')
+          ..write('equipmentUnitId: $equipmentUnitId, ')
+          ..write('componentId: $componentId, ')
+          ..write('changeLogId: $changeLogId, ')
+          ..write('documentType: $documentType, ')
+          ..write('title: $title, ')
+          ..write('url: $url, ')
+          ..write('thumbnailUrl: $thumbnailUrl, ')
+          ..write('fileName: $fileName, ')
+          ..write('contentType: $contentType, ')
+          ..write('isPrimarySchematic: $isPrimarySchematic, ')
+          ..write('createdBy: $createdBy, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('isDeleted: $isDeleted, ')
+          ..write('rowid: $rowid')
           ..write(')'))
         .toString();
   }
@@ -24991,6 +33507,16 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $PipeSegmentsTable pipeSegments = $PipeSegmentsTable(this);
   late final $HeatingNetworkPhotosLocalTable heatingNetworkPhotosLocal =
       $HeatingNetworkPhotosLocalTable(this);
+  late final $PipeInspectionsLocalTable pipeInspectionsLocal =
+      $PipeInspectionsLocalTable(this);
+  late final $BoilerEquipmentUnitsLocalTable boilerEquipmentUnitsLocal =
+      $BoilerEquipmentUnitsLocalTable(this);
+  late final $EquipmentComponentsLocalTable equipmentComponentsLocal =
+      $EquipmentComponentsLocalTable(this);
+  late final $EquipmentChangeLogsLocalTable equipmentChangeLogsLocal =
+      $EquipmentChangeLogsLocalTable(this);
+  late final $EquipmentDocumentsLocalTable equipmentDocumentsLocal =
+      $EquipmentDocumentsLocalTable(this);
   late final Index affectedHousesIncidentId = Index(
     'affected_houses_incident_id',
     'CREATE INDEX affected_houses_incident_id ON affected_houses (incident_id)',
@@ -25039,6 +33565,34 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     'hn_photos_target',
     'CREATE INDEX hn_photos_target ON heating_network_photos_local (target_type, target_local_uuid)',
   );
+  late final Index pipeInspectionsSeg = Index(
+    'pipe_inspections_seg',
+    'CREATE INDEX pipe_inspections_seg ON pipe_inspections_local (pipe_segment_id, pipe_segment_local_uuid, is_deleted)',
+  );
+  late final Index eqUnitsBhDel = Index(
+    'eq_units_bh_del',
+    'CREATE INDEX eq_units_bh_del ON boiler_equipment_units_local (boiler_house_id, is_deleted)',
+  );
+  late final Index eqUnitsBackendId = Index(
+    'eq_units_backend_id',
+    'CREATE INDEX eq_units_backend_id ON boiler_equipment_units_local (backend_id)',
+  );
+  late final Index eqCompsBhUnitDel = Index(
+    'eq_comps_bh_unit_del',
+    'CREATE INDEX eq_comps_bh_unit_del ON equipment_components_local (boiler_house_id, equipment_unit_id, is_deleted)',
+  );
+  late final Index eqCompsBackendId = Index(
+    'eq_comps_backend_id',
+    'CREATE INDEX eq_comps_backend_id ON equipment_components_local (backend_id)',
+  );
+  late final Index eqLogsBhUnit = Index(
+    'eq_logs_bh_unit',
+    'CREATE INDEX eq_logs_bh_unit ON equipment_change_logs_local (boiler_house_id, equipment_unit_id)',
+  );
+  late final Index eqDocsBhUnitDel = Index(
+    'eq_docs_bh_unit_del',
+    'CREATE INDEX eq_docs_bh_unit_del ON equipment_documents_local (boiler_house_id, equipment_unit_id, is_deleted)',
+  );
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -25065,6 +33619,11 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     networkNodes,
     pipeSegments,
     heatingNetworkPhotosLocal,
+    pipeInspectionsLocal,
+    boilerEquipmentUnitsLocal,
+    equipmentComponentsLocal,
+    equipmentChangeLogsLocal,
+    equipmentDocumentsLocal,
     affectedHousesIncidentId,
     incidentPhotosIncidentId,
     savedLocationsBackendId,
@@ -25077,6 +33636,13 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     pipeSegmentsBhDeleted,
     pipeSegmentsNodes,
     hnPhotosTarget,
+    pipeInspectionsSeg,
+    eqUnitsBhDel,
+    eqUnitsBackendId,
+    eqCompsBhUnitDel,
+    eqCompsBackendId,
+    eqLogsBhUnit,
+    eqDocsBhUnitDel,
   ];
 }
 
@@ -27957,6 +36523,8 @@ typedef $$SavedLocationsTableCreateCompanionBuilder =
       Value<String?> name,
       Value<bool?> providesHeating,
       Value<bool?> providesHotWater,
+      Value<double?> heatLoadHeatingGcalH,
+      Value<double?> heatLoadDhwGcalH,
       Value<int?> residentsCount,
       Value<int?> rooms,
       Value<double?> totalArea,
@@ -28004,6 +36572,8 @@ typedef $$SavedLocationsTableUpdateCompanionBuilder =
       Value<String?> name,
       Value<bool?> providesHeating,
       Value<bool?> providesHotWater,
+      Value<double?> heatLoadHeatingGcalH,
+      Value<double?> heatLoadDhwGcalH,
       Value<int?> residentsCount,
       Value<int?> rooms,
       Value<double?> totalArea,
@@ -28209,6 +36779,16 @@ class $$SavedLocationsTableFilterComposer
 
   ColumnFilters<bool> get providesHotWater => $composableBuilder(
     column: $table.providesHotWater,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get heatLoadHeatingGcalH => $composableBuilder(
+    column: $table.heatLoadHeatingGcalH,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get heatLoadDhwGcalH => $composableBuilder(
+    column: $table.heatLoadDhwGcalH,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -28528,6 +37108,16 @@ class $$SavedLocationsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<double> get heatLoadHeatingGcalH => $composableBuilder(
+    column: $table.heatLoadHeatingGcalH,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get heatLoadDhwGcalH => $composableBuilder(
+    column: $table.heatLoadDhwGcalH,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get residentsCount => $composableBuilder(
     column: $table.residentsCount,
     builder: (column) => ColumnOrderings(column),
@@ -28778,6 +37368,16 @@ class $$SavedLocationsTableAnnotationComposer
 
   GeneratedColumn<bool> get providesHotWater => $composableBuilder(
     column: $table.providesHotWater,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get heatLoadHeatingGcalH => $composableBuilder(
+    column: $table.heatLoadHeatingGcalH,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get heatLoadDhwGcalH => $composableBuilder(
+    column: $table.heatLoadDhwGcalH,
     builder: (column) => column,
   );
 
@@ -29052,6 +37652,8 @@ class $$SavedLocationsTableTableManager
                 Value<String?> name = const Value.absent(),
                 Value<bool?> providesHeating = const Value.absent(),
                 Value<bool?> providesHotWater = const Value.absent(),
+                Value<double?> heatLoadHeatingGcalH = const Value.absent(),
+                Value<double?> heatLoadDhwGcalH = const Value.absent(),
                 Value<int?> residentsCount = const Value.absent(),
                 Value<int?> rooms = const Value.absent(),
                 Value<double?> totalArea = const Value.absent(),
@@ -29097,6 +37699,8 @@ class $$SavedLocationsTableTableManager
                 name: name,
                 providesHeating: providesHeating,
                 providesHotWater: providesHotWater,
+                heatLoadHeatingGcalH: heatLoadHeatingGcalH,
+                heatLoadDhwGcalH: heatLoadDhwGcalH,
                 residentsCount: residentsCount,
                 rooms: rooms,
                 totalArea: totalArea,
@@ -29144,6 +37748,8 @@ class $$SavedLocationsTableTableManager
                 Value<String?> name = const Value.absent(),
                 Value<bool?> providesHeating = const Value.absent(),
                 Value<bool?> providesHotWater = const Value.absent(),
+                Value<double?> heatLoadHeatingGcalH = const Value.absent(),
+                Value<double?> heatLoadDhwGcalH = const Value.absent(),
                 Value<int?> residentsCount = const Value.absent(),
                 Value<int?> rooms = const Value.absent(),
                 Value<double?> totalArea = const Value.absent(),
@@ -29189,6 +37795,8 @@ class $$SavedLocationsTableTableManager
                 name: name,
                 providesHeating: providesHeating,
                 providesHotWater: providesHotWater,
+                heatLoadHeatingGcalH: heatLoadHeatingGcalH,
+                heatLoadDhwGcalH: heatLoadDhwGcalH,
                 residentsCount: residentsCount,
                 rooms: rooms,
                 totalArea: totalArea,
@@ -29865,6 +38473,13 @@ typedef $$IncidentsTableCreateCompanionBuilder =
       Value<int?> networkNodeId,
       Value<double?> defectLatitude,
       Value<double?> defectLongitude,
+      Value<bool> isTemporaryRepair,
+      Value<String?> temporaryRepairType,
+      Value<String?> temporaryRepairResolvedAt,
+      Value<int?> equipmentUnitId,
+      Value<bool> boilerStopped,
+      Value<String?> equipmentUnitJson,
+      Value<String?> equipmentDefectsJson,
       Value<int?> boilerHouseId,
     });
 typedef $$IncidentsTableUpdateCompanionBuilder =
@@ -29919,6 +38534,13 @@ typedef $$IncidentsTableUpdateCompanionBuilder =
       Value<int?> networkNodeId,
       Value<double?> defectLatitude,
       Value<double?> defectLongitude,
+      Value<bool> isTemporaryRepair,
+      Value<String?> temporaryRepairType,
+      Value<String?> temporaryRepairResolvedAt,
+      Value<int?> equipmentUnitId,
+      Value<bool> boilerStopped,
+      Value<String?> equipmentUnitJson,
+      Value<String?> equipmentDefectsJson,
       Value<int?> boilerHouseId,
     });
 
@@ -30276,6 +38898,41 @@ class $$IncidentsTableFilterComposer
 
   ColumnFilters<double> get defectLongitude => $composableBuilder(
     column: $table.defectLongitude,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get isTemporaryRepair => $composableBuilder(
+    column: $table.isTemporaryRepair,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get temporaryRepairType => $composableBuilder(
+    column: $table.temporaryRepairType,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get temporaryRepairResolvedAt => $composableBuilder(
+    column: $table.temporaryRepairResolvedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get equipmentUnitId => $composableBuilder(
+    column: $table.equipmentUnitId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get boilerStopped => $composableBuilder(
+    column: $table.boilerStopped,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get equipmentUnitJson => $composableBuilder(
+    column: $table.equipmentUnitJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get equipmentDefectsJson => $composableBuilder(
+    column: $table.equipmentDefectsJson,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -30637,6 +39294,41 @@ class $$IncidentsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<bool> get isTemporaryRepair => $composableBuilder(
+    column: $table.isTemporaryRepair,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get temporaryRepairType => $composableBuilder(
+    column: $table.temporaryRepairType,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get temporaryRepairResolvedAt => $composableBuilder(
+    column: $table.temporaryRepairResolvedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get equipmentUnitId => $composableBuilder(
+    column: $table.equipmentUnitId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get boilerStopped => $composableBuilder(
+    column: $table.boilerStopped,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get equipmentUnitJson => $composableBuilder(
+    column: $table.equipmentUnitJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get equipmentDefectsJson => $composableBuilder(
+    column: $table.equipmentDefectsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   $$BoilerHousesTableOrderingComposer get boilerHouseId {
     final $$BoilerHousesTableOrderingComposer composer = $composerBuilder(
       composer: this,
@@ -30904,6 +39596,41 @@ class $$IncidentsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<bool> get isTemporaryRepair => $composableBuilder(
+    column: $table.isTemporaryRepair,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get temporaryRepairType => $composableBuilder(
+    column: $table.temporaryRepairType,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get temporaryRepairResolvedAt => $composableBuilder(
+    column: $table.temporaryRepairResolvedAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get equipmentUnitId => $composableBuilder(
+    column: $table.equipmentUnitId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get boilerStopped => $composableBuilder(
+    column: $table.boilerStopped,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get equipmentUnitJson => $composableBuilder(
+    column: $table.equipmentUnitJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get equipmentDefectsJson => $composableBuilder(
+    column: $table.equipmentDefectsJson,
+    builder: (column) => column,
+  );
+
   $$BoilerHousesTableAnnotationComposer get boilerHouseId {
     final $$BoilerHousesTableAnnotationComposer composer = $composerBuilder(
       composer: this,
@@ -31086,6 +39813,13 @@ class $$IncidentsTableTableManager
                 Value<int?> networkNodeId = const Value.absent(),
                 Value<double?> defectLatitude = const Value.absent(),
                 Value<double?> defectLongitude = const Value.absent(),
+                Value<bool> isTemporaryRepair = const Value.absent(),
+                Value<String?> temporaryRepairType = const Value.absent(),
+                Value<String?> temporaryRepairResolvedAt = const Value.absent(),
+                Value<int?> equipmentUnitId = const Value.absent(),
+                Value<bool> boilerStopped = const Value.absent(),
+                Value<String?> equipmentUnitJson = const Value.absent(),
+                Value<String?> equipmentDefectsJson = const Value.absent(),
                 Value<int?> boilerHouseId = const Value.absent(),
               }) => IncidentsCompanion(
                 backendId: backendId,
@@ -31138,6 +39872,13 @@ class $$IncidentsTableTableManager
                 networkNodeId: networkNodeId,
                 defectLatitude: defectLatitude,
                 defectLongitude: defectLongitude,
+                isTemporaryRepair: isTemporaryRepair,
+                temporaryRepairType: temporaryRepairType,
+                temporaryRepairResolvedAt: temporaryRepairResolvedAt,
+                equipmentUnitId: equipmentUnitId,
+                boilerStopped: boilerStopped,
+                equipmentUnitJson: equipmentUnitJson,
+                equipmentDefectsJson: equipmentDefectsJson,
                 boilerHouseId: boilerHouseId,
               ),
           createCompanionCallback:
@@ -31192,6 +39933,13 @@ class $$IncidentsTableTableManager
                 Value<int?> networkNodeId = const Value.absent(),
                 Value<double?> defectLatitude = const Value.absent(),
                 Value<double?> defectLongitude = const Value.absent(),
+                Value<bool> isTemporaryRepair = const Value.absent(),
+                Value<String?> temporaryRepairType = const Value.absent(),
+                Value<String?> temporaryRepairResolvedAt = const Value.absent(),
+                Value<int?> equipmentUnitId = const Value.absent(),
+                Value<bool> boilerStopped = const Value.absent(),
+                Value<String?> equipmentUnitJson = const Value.absent(),
+                Value<String?> equipmentDefectsJson = const Value.absent(),
                 Value<int?> boilerHouseId = const Value.absent(),
               }) => IncidentsCompanion.insert(
                 backendId: backendId,
@@ -31244,6 +39992,13 @@ class $$IncidentsTableTableManager
                 networkNodeId: networkNodeId,
                 defectLatitude: defectLatitude,
                 defectLongitude: defectLongitude,
+                isTemporaryRepair: isTemporaryRepair,
+                temporaryRepairType: temporaryRepairType,
+                temporaryRepairResolvedAt: temporaryRepairResolvedAt,
+                equipmentUnitId: equipmentUnitId,
+                boilerStopped: boilerStopped,
+                equipmentUnitJson: equipmentUnitJson,
+                equipmentDefectsJson: equipmentDefectsJson,
                 boilerHouseId: boilerHouseId,
               ),
           withReferenceMapper: (p0) => p0
@@ -36167,9 +44922,13 @@ typedef $$NetworkNodesTableCreateCompanionBuilder =
       required double longitude,
       Value<String> valvesJson,
       Value<String> equipmentJson,
+      Value<String> abrisJson,
+      Value<String?> abrisNotes,
+      Value<String?> balanceBoundaryPoint,
       Value<String?> condition,
       Value<String?> notes,
       Value<int> photosCount,
+      Value<int> balanceActsCount,
       Value<String> syncStatus,
       Value<String?> createdAt,
       Value<String?> updatedAt,
@@ -36188,9 +44947,13 @@ typedef $$NetworkNodesTableUpdateCompanionBuilder =
       Value<double> longitude,
       Value<String> valvesJson,
       Value<String> equipmentJson,
+      Value<String> abrisJson,
+      Value<String?> abrisNotes,
+      Value<String?> balanceBoundaryPoint,
       Value<String?> condition,
       Value<String?> notes,
       Value<int> photosCount,
+      Value<int> balanceActsCount,
       Value<String> syncStatus,
       Value<String?> createdAt,
       Value<String?> updatedAt,
@@ -36257,6 +45020,21 @@ class $$NetworkNodesTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnFilters<String> get abrisJson => $composableBuilder(
+    column: $table.abrisJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get abrisNotes => $composableBuilder(
+    column: $table.abrisNotes,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get balanceBoundaryPoint => $composableBuilder(
+    column: $table.balanceBoundaryPoint,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<String> get condition => $composableBuilder(
     column: $table.condition,
     builder: (column) => ColumnFilters(column),
@@ -36269,6 +45047,11 @@ class $$NetworkNodesTableFilterComposer
 
   ColumnFilters<int> get photosCount => $composableBuilder(
     column: $table.photosCount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get balanceActsCount => $composableBuilder(
+    column: $table.balanceActsCount,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -36352,6 +45135,21 @@ class $$NetworkNodesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get abrisJson => $composableBuilder(
+    column: $table.abrisJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get abrisNotes => $composableBuilder(
+    column: $table.abrisNotes,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get balanceBoundaryPoint => $composableBuilder(
+    column: $table.balanceBoundaryPoint,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get condition => $composableBuilder(
     column: $table.condition,
     builder: (column) => ColumnOrderings(column),
@@ -36364,6 +45162,11 @@ class $$NetworkNodesTableOrderingComposer
 
   ColumnOrderings<int> get photosCount => $composableBuilder(
     column: $table.photosCount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get balanceActsCount => $composableBuilder(
+    column: $table.balanceActsCount,
     builder: (column) => ColumnOrderings(column),
   );
 
@@ -36435,6 +45238,19 @@ class $$NetworkNodesTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get abrisJson =>
+      $composableBuilder(column: $table.abrisJson, builder: (column) => column);
+
+  GeneratedColumn<String> get abrisNotes => $composableBuilder(
+    column: $table.abrisNotes,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get balanceBoundaryPoint => $composableBuilder(
+    column: $table.balanceBoundaryPoint,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get condition =>
       $composableBuilder(column: $table.condition, builder: (column) => column);
 
@@ -36443,6 +45259,11 @@ class $$NetworkNodesTableAnnotationComposer
 
   GeneratedColumn<int> get photosCount => $composableBuilder(
     column: $table.photosCount,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get balanceActsCount => $composableBuilder(
+    column: $table.balanceActsCount,
     builder: (column) => column,
   );
 
@@ -36502,9 +45323,13 @@ class $$NetworkNodesTableTableManager
                 Value<double> longitude = const Value.absent(),
                 Value<String> valvesJson = const Value.absent(),
                 Value<String> equipmentJson = const Value.absent(),
+                Value<String> abrisJson = const Value.absent(),
+                Value<String?> abrisNotes = const Value.absent(),
+                Value<String?> balanceBoundaryPoint = const Value.absent(),
                 Value<String?> condition = const Value.absent(),
                 Value<String?> notes = const Value.absent(),
                 Value<int> photosCount = const Value.absent(),
+                Value<int> balanceActsCount = const Value.absent(),
                 Value<String> syncStatus = const Value.absent(),
                 Value<String?> createdAt = const Value.absent(),
                 Value<String?> updatedAt = const Value.absent(),
@@ -36521,9 +45346,13 @@ class $$NetworkNodesTableTableManager
                 longitude: longitude,
                 valvesJson: valvesJson,
                 equipmentJson: equipmentJson,
+                abrisJson: abrisJson,
+                abrisNotes: abrisNotes,
+                balanceBoundaryPoint: balanceBoundaryPoint,
                 condition: condition,
                 notes: notes,
                 photosCount: photosCount,
+                balanceActsCount: balanceActsCount,
                 syncStatus: syncStatus,
                 createdAt: createdAt,
                 updatedAt: updatedAt,
@@ -36542,9 +45371,13 @@ class $$NetworkNodesTableTableManager
                 required double longitude,
                 Value<String> valvesJson = const Value.absent(),
                 Value<String> equipmentJson = const Value.absent(),
+                Value<String> abrisJson = const Value.absent(),
+                Value<String?> abrisNotes = const Value.absent(),
+                Value<String?> balanceBoundaryPoint = const Value.absent(),
                 Value<String?> condition = const Value.absent(),
                 Value<String?> notes = const Value.absent(),
                 Value<int> photosCount = const Value.absent(),
+                Value<int> balanceActsCount = const Value.absent(),
                 Value<String> syncStatus = const Value.absent(),
                 Value<String?> createdAt = const Value.absent(),
                 Value<String?> updatedAt = const Value.absent(),
@@ -36561,9 +45394,13 @@ class $$NetworkNodesTableTableManager
                 longitude: longitude,
                 valvesJson: valvesJson,
                 equipmentJson: equipmentJson,
+                abrisJson: abrisJson,
+                abrisNotes: abrisNotes,
+                balanceBoundaryPoint: balanceBoundaryPoint,
                 condition: condition,
                 notes: notes,
                 photosCount: photosCount,
+                balanceActsCount: balanceActsCount,
                 syncStatus: syncStatus,
                 createdAt: createdAt,
                 updatedAt: updatedAt,
@@ -36611,9 +45448,14 @@ typedef $$PipeSegmentsTableCreateCompanionBuilder =
       Value<double> calculatedLengthM,
       Value<double?> manualLengthM,
       Value<String> networkRole,
+      Value<String> contour,
       Value<int> pipeCount,
       Value<int?> dnSupplyMm,
       Value<int?> dnReturnMm,
+      Value<int?> dhwDnSupplyMm,
+      Value<int?> dhwDnReturnMm,
+      Value<String?> dhwMaterial,
+      Value<String?> dhwInsulationType,
       Value<double?> wallThicknessMm,
       Value<String?> material,
       Value<String?> insulationType,
@@ -36628,10 +45470,16 @@ typedef $$PipeSegmentsTableCreateCompanionBuilder =
       Value<String?> pressureClass,
       Value<String?> tempSchedule,
       Value<String?> ownerBalance,
+      Value<bool> hasCasing,
+      Value<double?> casingLengthM,
+      Value<int?> casingDiameterMm,
+      Value<String?> casingMaterial,
+      Value<String> crossingsJson,
       Value<bool> isDraft,
       Value<String?> notes,
       Value<int> photosCount,
       Value<int> incidentsCount3y,
+      Value<int> inspectionsCount,
       Value<String> syncStatus,
       Value<String?> createdAt,
       Value<String?> updatedAt,
@@ -36654,9 +45502,14 @@ typedef $$PipeSegmentsTableUpdateCompanionBuilder =
       Value<double> calculatedLengthM,
       Value<double?> manualLengthM,
       Value<String> networkRole,
+      Value<String> contour,
       Value<int> pipeCount,
       Value<int?> dnSupplyMm,
       Value<int?> dnReturnMm,
+      Value<int?> dhwDnSupplyMm,
+      Value<int?> dhwDnReturnMm,
+      Value<String?> dhwMaterial,
+      Value<String?> dhwInsulationType,
       Value<double?> wallThicknessMm,
       Value<String?> material,
       Value<String?> insulationType,
@@ -36671,10 +45524,16 @@ typedef $$PipeSegmentsTableUpdateCompanionBuilder =
       Value<String?> pressureClass,
       Value<String?> tempSchedule,
       Value<String?> ownerBalance,
+      Value<bool> hasCasing,
+      Value<double?> casingLengthM,
+      Value<int?> casingDiameterMm,
+      Value<String?> casingMaterial,
+      Value<String> crossingsJson,
       Value<bool> isDraft,
       Value<String?> notes,
       Value<int> photosCount,
       Value<int> incidentsCount3y,
+      Value<int> inspectionsCount,
       Value<String> syncStatus,
       Value<String?> createdAt,
       Value<String?> updatedAt,
@@ -36761,6 +45620,11 @@ class $$PipeSegmentsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnFilters<String> get contour => $composableBuilder(
+    column: $table.contour,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<int> get pipeCount => $composableBuilder(
     column: $table.pipeCount,
     builder: (column) => ColumnFilters(column),
@@ -36773,6 +45637,26 @@ class $$PipeSegmentsTableFilterComposer
 
   ColumnFilters<int> get dnReturnMm => $composableBuilder(
     column: $table.dnReturnMm,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get dhwDnSupplyMm => $composableBuilder(
+    column: $table.dhwDnSupplyMm,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get dhwDnReturnMm => $composableBuilder(
+    column: $table.dhwDnReturnMm,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get dhwMaterial => $composableBuilder(
+    column: $table.dhwMaterial,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get dhwInsulationType => $composableBuilder(
+    column: $table.dhwInsulationType,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -36846,6 +45730,31 @@ class $$PipeSegmentsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnFilters<bool> get hasCasing => $composableBuilder(
+    column: $table.hasCasing,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get casingLengthM => $composableBuilder(
+    column: $table.casingLengthM,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get casingDiameterMm => $composableBuilder(
+    column: $table.casingDiameterMm,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get casingMaterial => $composableBuilder(
+    column: $table.casingMaterial,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get crossingsJson => $composableBuilder(
+    column: $table.crossingsJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<bool> get isDraft => $composableBuilder(
     column: $table.isDraft,
     builder: (column) => ColumnFilters(column),
@@ -36863,6 +45772,11 @@ class $$PipeSegmentsTableFilterComposer
 
   ColumnFilters<int> get incidentsCount3y => $composableBuilder(
     column: $table.incidentsCount3y,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get inspectionsCount => $composableBuilder(
+    column: $table.inspectionsCount,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -36966,6 +45880,11 @@ class $$PipeSegmentsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get contour => $composableBuilder(
+    column: $table.contour,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get pipeCount => $composableBuilder(
     column: $table.pipeCount,
     builder: (column) => ColumnOrderings(column),
@@ -36978,6 +45897,26 @@ class $$PipeSegmentsTableOrderingComposer
 
   ColumnOrderings<int> get dnReturnMm => $composableBuilder(
     column: $table.dnReturnMm,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get dhwDnSupplyMm => $composableBuilder(
+    column: $table.dhwDnSupplyMm,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get dhwDnReturnMm => $composableBuilder(
+    column: $table.dhwDnReturnMm,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get dhwMaterial => $composableBuilder(
+    column: $table.dhwMaterial,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get dhwInsulationType => $composableBuilder(
+    column: $table.dhwInsulationType,
     builder: (column) => ColumnOrderings(column),
   );
 
@@ -37051,6 +45990,31 @@ class $$PipeSegmentsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<bool> get hasCasing => $composableBuilder(
+    column: $table.hasCasing,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get casingLengthM => $composableBuilder(
+    column: $table.casingLengthM,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get casingDiameterMm => $composableBuilder(
+    column: $table.casingDiameterMm,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get casingMaterial => $composableBuilder(
+    column: $table.casingMaterial,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get crossingsJson => $composableBuilder(
+    column: $table.crossingsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<bool> get isDraft => $composableBuilder(
     column: $table.isDraft,
     builder: (column) => ColumnOrderings(column),
@@ -37068,6 +46032,11 @@ class $$PipeSegmentsTableOrderingComposer
 
   ColumnOrderings<int> get incidentsCount3y => $composableBuilder(
     column: $table.incidentsCount3y,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get inspectionsCount => $composableBuilder(
+    column: $table.inspectionsCount,
     builder: (column) => ColumnOrderings(column),
   );
 
@@ -37163,6 +46132,9 @@ class $$PipeSegmentsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get contour =>
+      $composableBuilder(column: $table.contour, builder: (column) => column);
+
   GeneratedColumn<int> get pipeCount =>
       $composableBuilder(column: $table.pipeCount, builder: (column) => column);
 
@@ -37173,6 +46145,26 @@ class $$PipeSegmentsTableAnnotationComposer
 
   GeneratedColumn<int> get dnReturnMm => $composableBuilder(
     column: $table.dnReturnMm,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get dhwDnSupplyMm => $composableBuilder(
+    column: $table.dhwDnSupplyMm,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get dhwDnReturnMm => $composableBuilder(
+    column: $table.dhwDnReturnMm,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get dhwMaterial => $composableBuilder(
+    column: $table.dhwMaterial,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get dhwInsulationType => $composableBuilder(
+    column: $table.dhwInsulationType,
     builder: (column) => column,
   );
 
@@ -37240,6 +46232,29 @@ class $$PipeSegmentsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<bool> get hasCasing =>
+      $composableBuilder(column: $table.hasCasing, builder: (column) => column);
+
+  GeneratedColumn<double> get casingLengthM => $composableBuilder(
+    column: $table.casingLengthM,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get casingDiameterMm => $composableBuilder(
+    column: $table.casingDiameterMm,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get casingMaterial => $composableBuilder(
+    column: $table.casingMaterial,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get crossingsJson => $composableBuilder(
+    column: $table.crossingsJson,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<bool> get isDraft =>
       $composableBuilder(column: $table.isDraft, builder: (column) => column);
 
@@ -37253,6 +46268,11 @@ class $$PipeSegmentsTableAnnotationComposer
 
   GeneratedColumn<int> get incidentsCount3y => $composableBuilder(
     column: $table.incidentsCount3y,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get inspectionsCount => $composableBuilder(
+    column: $table.inspectionsCount,
     builder: (column) => column,
   );
 
@@ -37316,9 +46336,14 @@ class $$PipeSegmentsTableTableManager
                 Value<double> calculatedLengthM = const Value.absent(),
                 Value<double?> manualLengthM = const Value.absent(),
                 Value<String> networkRole = const Value.absent(),
+                Value<String> contour = const Value.absent(),
                 Value<int> pipeCount = const Value.absent(),
                 Value<int?> dnSupplyMm = const Value.absent(),
                 Value<int?> dnReturnMm = const Value.absent(),
+                Value<int?> dhwDnSupplyMm = const Value.absent(),
+                Value<int?> dhwDnReturnMm = const Value.absent(),
+                Value<String?> dhwMaterial = const Value.absent(),
+                Value<String?> dhwInsulationType = const Value.absent(),
                 Value<double?> wallThicknessMm = const Value.absent(),
                 Value<String?> material = const Value.absent(),
                 Value<String?> insulationType = const Value.absent(),
@@ -37333,10 +46358,16 @@ class $$PipeSegmentsTableTableManager
                 Value<String?> pressureClass = const Value.absent(),
                 Value<String?> tempSchedule = const Value.absent(),
                 Value<String?> ownerBalance = const Value.absent(),
+                Value<bool> hasCasing = const Value.absent(),
+                Value<double?> casingLengthM = const Value.absent(),
+                Value<int?> casingDiameterMm = const Value.absent(),
+                Value<String?> casingMaterial = const Value.absent(),
+                Value<String> crossingsJson = const Value.absent(),
                 Value<bool> isDraft = const Value.absent(),
                 Value<String?> notes = const Value.absent(),
                 Value<int> photosCount = const Value.absent(),
                 Value<int> incidentsCount3y = const Value.absent(),
+                Value<int> inspectionsCount = const Value.absent(),
                 Value<String> syncStatus = const Value.absent(),
                 Value<String?> createdAt = const Value.absent(),
                 Value<String?> updatedAt = const Value.absent(),
@@ -37357,9 +46388,14 @@ class $$PipeSegmentsTableTableManager
                 calculatedLengthM: calculatedLengthM,
                 manualLengthM: manualLengthM,
                 networkRole: networkRole,
+                contour: contour,
                 pipeCount: pipeCount,
                 dnSupplyMm: dnSupplyMm,
                 dnReturnMm: dnReturnMm,
+                dhwDnSupplyMm: dhwDnSupplyMm,
+                dhwDnReturnMm: dhwDnReturnMm,
+                dhwMaterial: dhwMaterial,
+                dhwInsulationType: dhwInsulationType,
                 wallThicknessMm: wallThicknessMm,
                 material: material,
                 insulationType: insulationType,
@@ -37374,10 +46410,16 @@ class $$PipeSegmentsTableTableManager
                 pressureClass: pressureClass,
                 tempSchedule: tempSchedule,
                 ownerBalance: ownerBalance,
+                hasCasing: hasCasing,
+                casingLengthM: casingLengthM,
+                casingDiameterMm: casingDiameterMm,
+                casingMaterial: casingMaterial,
+                crossingsJson: crossingsJson,
                 isDraft: isDraft,
                 notes: notes,
                 photosCount: photosCount,
                 incidentsCount3y: incidentsCount3y,
+                inspectionsCount: inspectionsCount,
                 syncStatus: syncStatus,
                 createdAt: createdAt,
                 updatedAt: updatedAt,
@@ -37400,9 +46442,14 @@ class $$PipeSegmentsTableTableManager
                 Value<double> calculatedLengthM = const Value.absent(),
                 Value<double?> manualLengthM = const Value.absent(),
                 Value<String> networkRole = const Value.absent(),
+                Value<String> contour = const Value.absent(),
                 Value<int> pipeCount = const Value.absent(),
                 Value<int?> dnSupplyMm = const Value.absent(),
                 Value<int?> dnReturnMm = const Value.absent(),
+                Value<int?> dhwDnSupplyMm = const Value.absent(),
+                Value<int?> dhwDnReturnMm = const Value.absent(),
+                Value<String?> dhwMaterial = const Value.absent(),
+                Value<String?> dhwInsulationType = const Value.absent(),
                 Value<double?> wallThicknessMm = const Value.absent(),
                 Value<String?> material = const Value.absent(),
                 Value<String?> insulationType = const Value.absent(),
@@ -37417,10 +46464,16 @@ class $$PipeSegmentsTableTableManager
                 Value<String?> pressureClass = const Value.absent(),
                 Value<String?> tempSchedule = const Value.absent(),
                 Value<String?> ownerBalance = const Value.absent(),
+                Value<bool> hasCasing = const Value.absent(),
+                Value<double?> casingLengthM = const Value.absent(),
+                Value<int?> casingDiameterMm = const Value.absent(),
+                Value<String?> casingMaterial = const Value.absent(),
+                Value<String> crossingsJson = const Value.absent(),
                 Value<bool> isDraft = const Value.absent(),
                 Value<String?> notes = const Value.absent(),
                 Value<int> photosCount = const Value.absent(),
                 Value<int> incidentsCount3y = const Value.absent(),
+                Value<int> inspectionsCount = const Value.absent(),
                 Value<String> syncStatus = const Value.absent(),
                 Value<String?> createdAt = const Value.absent(),
                 Value<String?> updatedAt = const Value.absent(),
@@ -37441,9 +46494,14 @@ class $$PipeSegmentsTableTableManager
                 calculatedLengthM: calculatedLengthM,
                 manualLengthM: manualLengthM,
                 networkRole: networkRole,
+                contour: contour,
                 pipeCount: pipeCount,
                 dnSupplyMm: dnSupplyMm,
                 dnReturnMm: dnReturnMm,
+                dhwDnSupplyMm: dhwDnSupplyMm,
+                dhwDnReturnMm: dhwDnReturnMm,
+                dhwMaterial: dhwMaterial,
+                dhwInsulationType: dhwInsulationType,
                 wallThicknessMm: wallThicknessMm,
                 material: material,
                 insulationType: insulationType,
@@ -37458,10 +46516,16 @@ class $$PipeSegmentsTableTableManager
                 pressureClass: pressureClass,
                 tempSchedule: tempSchedule,
                 ownerBalance: ownerBalance,
+                hasCasing: hasCasing,
+                casingLengthM: casingLengthM,
+                casingDiameterMm: casingDiameterMm,
+                casingMaterial: casingMaterial,
+                crossingsJson: crossingsJson,
                 isDraft: isDraft,
                 notes: notes,
                 photosCount: photosCount,
                 incidentsCount3y: incidentsCount3y,
+                inspectionsCount: inspectionsCount,
                 syncStatus: syncStatus,
                 createdAt: createdAt,
                 updatedAt: updatedAt,
@@ -37503,7 +46567,9 @@ typedef $$HeatingNetworkPhotosLocalTableCreateCompanionBuilder =
       Value<String?> url,
       Value<String?> thumbnailUrl,
       Value<String?> caption,
+      Value<String> documentType,
       Value<String?> fileName,
+      Value<String?> contentType,
       Value<Uint8List?> localBytes,
       Value<String> syncStatus,
       Value<String?> createdAt,
@@ -37518,7 +46584,9 @@ typedef $$HeatingNetworkPhotosLocalTableUpdateCompanionBuilder =
       Value<String?> url,
       Value<String?> thumbnailUrl,
       Value<String?> caption,
+      Value<String> documentType,
       Value<String?> fileName,
+      Value<String?> contentType,
       Value<Uint8List?> localBytes,
       Value<String> syncStatus,
       Value<String?> createdAt,
@@ -37573,8 +46641,18 @@ class $$HeatingNetworkPhotosLocalTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnFilters<String> get documentType => $composableBuilder(
+    column: $table.documentType,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<String> get fileName => $composableBuilder(
     column: $table.fileName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get contentType => $composableBuilder(
+    column: $table.contentType,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -37643,8 +46721,18 @@ class $$HeatingNetworkPhotosLocalTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get documentType => $composableBuilder(
+    column: $table.documentType,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get fileName => $composableBuilder(
     column: $table.fileName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get contentType => $composableBuilder(
+    column: $table.contentType,
     builder: (column) => ColumnOrderings(column),
   );
 
@@ -37705,8 +46793,18 @@ class $$HeatingNetworkPhotosLocalTableAnnotationComposer
   GeneratedColumn<String> get caption =>
       $composableBuilder(column: $table.caption, builder: (column) => column);
 
+  GeneratedColumn<String> get documentType => $composableBuilder(
+    column: $table.documentType,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get fileName =>
       $composableBuilder(column: $table.fileName, builder: (column) => column);
+
+  GeneratedColumn<String> get contentType => $composableBuilder(
+    column: $table.contentType,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<Uint8List> get localBytes => $composableBuilder(
     column: $table.localBytes,
@@ -37776,7 +46874,9 @@ class $$HeatingNetworkPhotosLocalTableTableManager
                 Value<String?> url = const Value.absent(),
                 Value<String?> thumbnailUrl = const Value.absent(),
                 Value<String?> caption = const Value.absent(),
+                Value<String> documentType = const Value.absent(),
                 Value<String?> fileName = const Value.absent(),
+                Value<String?> contentType = const Value.absent(),
                 Value<Uint8List?> localBytes = const Value.absent(),
                 Value<String> syncStatus = const Value.absent(),
                 Value<String?> createdAt = const Value.absent(),
@@ -37789,7 +46889,9 @@ class $$HeatingNetworkPhotosLocalTableTableManager
                 url: url,
                 thumbnailUrl: thumbnailUrl,
                 caption: caption,
+                documentType: documentType,
                 fileName: fileName,
+                contentType: contentType,
                 localBytes: localBytes,
                 syncStatus: syncStatus,
                 createdAt: createdAt,
@@ -37804,7 +46906,9 @@ class $$HeatingNetworkPhotosLocalTableTableManager
                 Value<String?> url = const Value.absent(),
                 Value<String?> thumbnailUrl = const Value.absent(),
                 Value<String?> caption = const Value.absent(),
+                Value<String> documentType = const Value.absent(),
                 Value<String?> fileName = const Value.absent(),
+                Value<String?> contentType = const Value.absent(),
                 Value<Uint8List?> localBytes = const Value.absent(),
                 Value<String> syncStatus = const Value.absent(),
                 Value<String?> createdAt = const Value.absent(),
@@ -37817,7 +46921,9 @@ class $$HeatingNetworkPhotosLocalTableTableManager
                 url: url,
                 thumbnailUrl: thumbnailUrl,
                 caption: caption,
+                documentType: documentType,
                 fileName: fileName,
+                contentType: contentType,
                 localBytes: localBytes,
                 syncStatus: syncStatus,
                 createdAt: createdAt,
@@ -37849,6 +46955,3089 @@ typedef $$HeatingNetworkPhotosLocalTableProcessedTableManager =
         >,
       ),
       HeatingNetworkPhotoDb,
+      PrefetchHooks Function()
+    >;
+typedef $$PipeInspectionsLocalTableCreateCompanionBuilder =
+    PipeInspectionsLocalCompanion Function({
+      required String localUuid,
+      Value<int?> backendId,
+      Value<int?> pipeSegmentId,
+      Value<String> pipeSegmentLocalUuid,
+      required String inspectionType,
+      required String inspectedAt,
+      Value<double?> testPressureMpa,
+      Value<String> result,
+      Value<double?> residualWallMm,
+      Value<double?> residualWallPercent,
+      Value<String?> corrosionState,
+      Value<String?> insulationState,
+      Value<String?> notes,
+      Value<int?> createdBy,
+      Value<String> syncStatus,
+      Value<String?> createdAt,
+      Value<String?> updatedAt,
+      Value<bool> isDeleted,
+      Value<int> rowid,
+    });
+typedef $$PipeInspectionsLocalTableUpdateCompanionBuilder =
+    PipeInspectionsLocalCompanion Function({
+      Value<String> localUuid,
+      Value<int?> backendId,
+      Value<int?> pipeSegmentId,
+      Value<String> pipeSegmentLocalUuid,
+      Value<String> inspectionType,
+      Value<String> inspectedAt,
+      Value<double?> testPressureMpa,
+      Value<String> result,
+      Value<double?> residualWallMm,
+      Value<double?> residualWallPercent,
+      Value<String?> corrosionState,
+      Value<String?> insulationState,
+      Value<String?> notes,
+      Value<int?> createdBy,
+      Value<String> syncStatus,
+      Value<String?> createdAt,
+      Value<String?> updatedAt,
+      Value<bool> isDeleted,
+      Value<int> rowid,
+    });
+
+class $$PipeInspectionsLocalTableFilterComposer
+    extends Composer<_$AppDatabase, $PipeInspectionsLocalTable> {
+  $$PipeInspectionsLocalTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get localUuid => $composableBuilder(
+    column: $table.localUuid,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get backendId => $composableBuilder(
+    column: $table.backendId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get pipeSegmentId => $composableBuilder(
+    column: $table.pipeSegmentId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get pipeSegmentLocalUuid => $composableBuilder(
+    column: $table.pipeSegmentLocalUuid,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get inspectionType => $composableBuilder(
+    column: $table.inspectionType,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get inspectedAt => $composableBuilder(
+    column: $table.inspectedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get testPressureMpa => $composableBuilder(
+    column: $table.testPressureMpa,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get result => $composableBuilder(
+    column: $table.result,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get residualWallMm => $composableBuilder(
+    column: $table.residualWallMm,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get residualWallPercent => $composableBuilder(
+    column: $table.residualWallPercent,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get corrosionState => $composableBuilder(
+    column: $table.corrosionState,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get insulationState => $composableBuilder(
+    column: $table.insulationState,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get notes => $composableBuilder(
+    column: $table.notes,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get createdBy => $composableBuilder(
+    column: $table.createdBy,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get syncStatus => $composableBuilder(
+    column: $table.syncStatus,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get isDeleted => $composableBuilder(
+    column: $table.isDeleted,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$PipeInspectionsLocalTableOrderingComposer
+    extends Composer<_$AppDatabase, $PipeInspectionsLocalTable> {
+  $$PipeInspectionsLocalTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get localUuid => $composableBuilder(
+    column: $table.localUuid,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get backendId => $composableBuilder(
+    column: $table.backendId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get pipeSegmentId => $composableBuilder(
+    column: $table.pipeSegmentId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get pipeSegmentLocalUuid => $composableBuilder(
+    column: $table.pipeSegmentLocalUuid,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get inspectionType => $composableBuilder(
+    column: $table.inspectionType,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get inspectedAt => $composableBuilder(
+    column: $table.inspectedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get testPressureMpa => $composableBuilder(
+    column: $table.testPressureMpa,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get result => $composableBuilder(
+    column: $table.result,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get residualWallMm => $composableBuilder(
+    column: $table.residualWallMm,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get residualWallPercent => $composableBuilder(
+    column: $table.residualWallPercent,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get corrosionState => $composableBuilder(
+    column: $table.corrosionState,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get insulationState => $composableBuilder(
+    column: $table.insulationState,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get notes => $composableBuilder(
+    column: $table.notes,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get createdBy => $composableBuilder(
+    column: $table.createdBy,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get syncStatus => $composableBuilder(
+    column: $table.syncStatus,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get isDeleted => $composableBuilder(
+    column: $table.isDeleted,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$PipeInspectionsLocalTableAnnotationComposer
+    extends Composer<_$AppDatabase, $PipeInspectionsLocalTable> {
+  $$PipeInspectionsLocalTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get localUuid =>
+      $composableBuilder(column: $table.localUuid, builder: (column) => column);
+
+  GeneratedColumn<int> get backendId =>
+      $composableBuilder(column: $table.backendId, builder: (column) => column);
+
+  GeneratedColumn<int> get pipeSegmentId => $composableBuilder(
+    column: $table.pipeSegmentId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get pipeSegmentLocalUuid => $composableBuilder(
+    column: $table.pipeSegmentLocalUuid,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get inspectionType => $composableBuilder(
+    column: $table.inspectionType,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get inspectedAt => $composableBuilder(
+    column: $table.inspectedAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get testPressureMpa => $composableBuilder(
+    column: $table.testPressureMpa,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get result =>
+      $composableBuilder(column: $table.result, builder: (column) => column);
+
+  GeneratedColumn<double> get residualWallMm => $composableBuilder(
+    column: $table.residualWallMm,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get residualWallPercent => $composableBuilder(
+    column: $table.residualWallPercent,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get corrosionState => $composableBuilder(
+    column: $table.corrosionState,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get insulationState => $composableBuilder(
+    column: $table.insulationState,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get notes =>
+      $composableBuilder(column: $table.notes, builder: (column) => column);
+
+  GeneratedColumn<int> get createdBy =>
+      $composableBuilder(column: $table.createdBy, builder: (column) => column);
+
+  GeneratedColumn<String> get syncStatus => $composableBuilder(
+    column: $table.syncStatus,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get createdAt =>
+      $composableBuilder(column: $table.createdAt, builder: (column) => column);
+
+  GeneratedColumn<String> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+
+  GeneratedColumn<bool> get isDeleted =>
+      $composableBuilder(column: $table.isDeleted, builder: (column) => column);
+}
+
+class $$PipeInspectionsLocalTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $PipeInspectionsLocalTable,
+          PipeInspectionDb,
+          $$PipeInspectionsLocalTableFilterComposer,
+          $$PipeInspectionsLocalTableOrderingComposer,
+          $$PipeInspectionsLocalTableAnnotationComposer,
+          $$PipeInspectionsLocalTableCreateCompanionBuilder,
+          $$PipeInspectionsLocalTableUpdateCompanionBuilder,
+          (
+            PipeInspectionDb,
+            BaseReferences<
+              _$AppDatabase,
+              $PipeInspectionsLocalTable,
+              PipeInspectionDb
+            >,
+          ),
+          PipeInspectionDb,
+          PrefetchHooks Function()
+        > {
+  $$PipeInspectionsLocalTableTableManager(
+    _$AppDatabase db,
+    $PipeInspectionsLocalTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$PipeInspectionsLocalTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$PipeInspectionsLocalTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$PipeInspectionsLocalTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> localUuid = const Value.absent(),
+                Value<int?> backendId = const Value.absent(),
+                Value<int?> pipeSegmentId = const Value.absent(),
+                Value<String> pipeSegmentLocalUuid = const Value.absent(),
+                Value<String> inspectionType = const Value.absent(),
+                Value<String> inspectedAt = const Value.absent(),
+                Value<double?> testPressureMpa = const Value.absent(),
+                Value<String> result = const Value.absent(),
+                Value<double?> residualWallMm = const Value.absent(),
+                Value<double?> residualWallPercent = const Value.absent(),
+                Value<String?> corrosionState = const Value.absent(),
+                Value<String?> insulationState = const Value.absent(),
+                Value<String?> notes = const Value.absent(),
+                Value<int?> createdBy = const Value.absent(),
+                Value<String> syncStatus = const Value.absent(),
+                Value<String?> createdAt = const Value.absent(),
+                Value<String?> updatedAt = const Value.absent(),
+                Value<bool> isDeleted = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => PipeInspectionsLocalCompanion(
+                localUuid: localUuid,
+                backendId: backendId,
+                pipeSegmentId: pipeSegmentId,
+                pipeSegmentLocalUuid: pipeSegmentLocalUuid,
+                inspectionType: inspectionType,
+                inspectedAt: inspectedAt,
+                testPressureMpa: testPressureMpa,
+                result: result,
+                residualWallMm: residualWallMm,
+                residualWallPercent: residualWallPercent,
+                corrosionState: corrosionState,
+                insulationState: insulationState,
+                notes: notes,
+                createdBy: createdBy,
+                syncStatus: syncStatus,
+                createdAt: createdAt,
+                updatedAt: updatedAt,
+                isDeleted: isDeleted,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String localUuid,
+                Value<int?> backendId = const Value.absent(),
+                Value<int?> pipeSegmentId = const Value.absent(),
+                Value<String> pipeSegmentLocalUuid = const Value.absent(),
+                required String inspectionType,
+                required String inspectedAt,
+                Value<double?> testPressureMpa = const Value.absent(),
+                Value<String> result = const Value.absent(),
+                Value<double?> residualWallMm = const Value.absent(),
+                Value<double?> residualWallPercent = const Value.absent(),
+                Value<String?> corrosionState = const Value.absent(),
+                Value<String?> insulationState = const Value.absent(),
+                Value<String?> notes = const Value.absent(),
+                Value<int?> createdBy = const Value.absent(),
+                Value<String> syncStatus = const Value.absent(),
+                Value<String?> createdAt = const Value.absent(),
+                Value<String?> updatedAt = const Value.absent(),
+                Value<bool> isDeleted = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => PipeInspectionsLocalCompanion.insert(
+                localUuid: localUuid,
+                backendId: backendId,
+                pipeSegmentId: pipeSegmentId,
+                pipeSegmentLocalUuid: pipeSegmentLocalUuid,
+                inspectionType: inspectionType,
+                inspectedAt: inspectedAt,
+                testPressureMpa: testPressureMpa,
+                result: result,
+                residualWallMm: residualWallMm,
+                residualWallPercent: residualWallPercent,
+                corrosionState: corrosionState,
+                insulationState: insulationState,
+                notes: notes,
+                createdBy: createdBy,
+                syncStatus: syncStatus,
+                createdAt: createdAt,
+                updatedAt: updatedAt,
+                isDeleted: isDeleted,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$PipeInspectionsLocalTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $PipeInspectionsLocalTable,
+      PipeInspectionDb,
+      $$PipeInspectionsLocalTableFilterComposer,
+      $$PipeInspectionsLocalTableOrderingComposer,
+      $$PipeInspectionsLocalTableAnnotationComposer,
+      $$PipeInspectionsLocalTableCreateCompanionBuilder,
+      $$PipeInspectionsLocalTableUpdateCompanionBuilder,
+      (
+        PipeInspectionDb,
+        BaseReferences<
+          _$AppDatabase,
+          $PipeInspectionsLocalTable,
+          PipeInspectionDb
+        >,
+      ),
+      PipeInspectionDb,
+      PrefetchHooks Function()
+    >;
+typedef $$BoilerEquipmentUnitsLocalTableCreateCompanionBuilder =
+    BoilerEquipmentUnitsLocalCompanion Function({
+      required String localUuid,
+      Value<int?> backendId,
+      required int boilerHouseId,
+      Value<String> unitType,
+      Value<int?> boilerNumber,
+      required String name,
+      Value<String?> manufacturer,
+      Value<String?> model,
+      Value<String?> serialNumber,
+      Value<int?> manufactureYear,
+      Value<int?> commissionedYear,
+      Value<String> status,
+      Value<String?> statusBeforeFault,
+      Value<String?> fuelType,
+      Value<double?> ratedThermalPowerMw,
+      Value<double?> ratedThermalPowerGcalH,
+      Value<double?> actualThermalPowerMw,
+      Value<double?> actualThermalPowerGcalH,
+      Value<double?> actualElectricPowerKw,
+      Value<double?> efficiencyPercent,
+      Value<double?> workingPressureMpa,
+      Value<int?> sectionsCount,
+      Value<int?> operatingHours,
+      Value<String?> nextInspectionAt,
+      Value<String> specsJson,
+      Value<String?> notes,
+      Value<int> componentsCount,
+      Value<int> faultyComponentsCount,
+      Value<int> documentsCount,
+      Value<int?> primarySchematicId,
+      Value<String?> primarySchematicUrl,
+      Value<String> syncStatus,
+      Value<String?> createdAt,
+      Value<String?> updatedAt,
+      Value<bool> isDeleted,
+      Value<int> rowid,
+    });
+typedef $$BoilerEquipmentUnitsLocalTableUpdateCompanionBuilder =
+    BoilerEquipmentUnitsLocalCompanion Function({
+      Value<String> localUuid,
+      Value<int?> backendId,
+      Value<int> boilerHouseId,
+      Value<String> unitType,
+      Value<int?> boilerNumber,
+      Value<String> name,
+      Value<String?> manufacturer,
+      Value<String?> model,
+      Value<String?> serialNumber,
+      Value<int?> manufactureYear,
+      Value<int?> commissionedYear,
+      Value<String> status,
+      Value<String?> statusBeforeFault,
+      Value<String?> fuelType,
+      Value<double?> ratedThermalPowerMw,
+      Value<double?> ratedThermalPowerGcalH,
+      Value<double?> actualThermalPowerMw,
+      Value<double?> actualThermalPowerGcalH,
+      Value<double?> actualElectricPowerKw,
+      Value<double?> efficiencyPercent,
+      Value<double?> workingPressureMpa,
+      Value<int?> sectionsCount,
+      Value<int?> operatingHours,
+      Value<String?> nextInspectionAt,
+      Value<String> specsJson,
+      Value<String?> notes,
+      Value<int> componentsCount,
+      Value<int> faultyComponentsCount,
+      Value<int> documentsCount,
+      Value<int?> primarySchematicId,
+      Value<String?> primarySchematicUrl,
+      Value<String> syncStatus,
+      Value<String?> createdAt,
+      Value<String?> updatedAt,
+      Value<bool> isDeleted,
+      Value<int> rowid,
+    });
+
+class $$BoilerEquipmentUnitsLocalTableFilterComposer
+    extends Composer<_$AppDatabase, $BoilerEquipmentUnitsLocalTable> {
+  $$BoilerEquipmentUnitsLocalTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get localUuid => $composableBuilder(
+    column: $table.localUuid,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get backendId => $composableBuilder(
+    column: $table.backendId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get boilerHouseId => $composableBuilder(
+    column: $table.boilerHouseId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get unitType => $composableBuilder(
+    column: $table.unitType,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get boilerNumber => $composableBuilder(
+    column: $table.boilerNumber,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get name => $composableBuilder(
+    column: $table.name,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get manufacturer => $composableBuilder(
+    column: $table.manufacturer,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get model => $composableBuilder(
+    column: $table.model,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get serialNumber => $composableBuilder(
+    column: $table.serialNumber,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get manufactureYear => $composableBuilder(
+    column: $table.manufactureYear,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get commissionedYear => $composableBuilder(
+    column: $table.commissionedYear,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get statusBeforeFault => $composableBuilder(
+    column: $table.statusBeforeFault,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get fuelType => $composableBuilder(
+    column: $table.fuelType,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get ratedThermalPowerMw => $composableBuilder(
+    column: $table.ratedThermalPowerMw,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get ratedThermalPowerGcalH => $composableBuilder(
+    column: $table.ratedThermalPowerGcalH,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get actualThermalPowerMw => $composableBuilder(
+    column: $table.actualThermalPowerMw,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get actualThermalPowerGcalH => $composableBuilder(
+    column: $table.actualThermalPowerGcalH,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get actualElectricPowerKw => $composableBuilder(
+    column: $table.actualElectricPowerKw,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get efficiencyPercent => $composableBuilder(
+    column: $table.efficiencyPercent,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get workingPressureMpa => $composableBuilder(
+    column: $table.workingPressureMpa,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get sectionsCount => $composableBuilder(
+    column: $table.sectionsCount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get operatingHours => $composableBuilder(
+    column: $table.operatingHours,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get nextInspectionAt => $composableBuilder(
+    column: $table.nextInspectionAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get specsJson => $composableBuilder(
+    column: $table.specsJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get notes => $composableBuilder(
+    column: $table.notes,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get componentsCount => $composableBuilder(
+    column: $table.componentsCount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get faultyComponentsCount => $composableBuilder(
+    column: $table.faultyComponentsCount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get documentsCount => $composableBuilder(
+    column: $table.documentsCount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get primarySchematicId => $composableBuilder(
+    column: $table.primarySchematicId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get primarySchematicUrl => $composableBuilder(
+    column: $table.primarySchematicUrl,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get syncStatus => $composableBuilder(
+    column: $table.syncStatus,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get isDeleted => $composableBuilder(
+    column: $table.isDeleted,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$BoilerEquipmentUnitsLocalTableOrderingComposer
+    extends Composer<_$AppDatabase, $BoilerEquipmentUnitsLocalTable> {
+  $$BoilerEquipmentUnitsLocalTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get localUuid => $composableBuilder(
+    column: $table.localUuid,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get backendId => $composableBuilder(
+    column: $table.backendId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get boilerHouseId => $composableBuilder(
+    column: $table.boilerHouseId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get unitType => $composableBuilder(
+    column: $table.unitType,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get boilerNumber => $composableBuilder(
+    column: $table.boilerNumber,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get name => $composableBuilder(
+    column: $table.name,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get manufacturer => $composableBuilder(
+    column: $table.manufacturer,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get model => $composableBuilder(
+    column: $table.model,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get serialNumber => $composableBuilder(
+    column: $table.serialNumber,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get manufactureYear => $composableBuilder(
+    column: $table.manufactureYear,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get commissionedYear => $composableBuilder(
+    column: $table.commissionedYear,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get statusBeforeFault => $composableBuilder(
+    column: $table.statusBeforeFault,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get fuelType => $composableBuilder(
+    column: $table.fuelType,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get ratedThermalPowerMw => $composableBuilder(
+    column: $table.ratedThermalPowerMw,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get ratedThermalPowerGcalH => $composableBuilder(
+    column: $table.ratedThermalPowerGcalH,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get actualThermalPowerMw => $composableBuilder(
+    column: $table.actualThermalPowerMw,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get actualThermalPowerGcalH => $composableBuilder(
+    column: $table.actualThermalPowerGcalH,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get actualElectricPowerKw => $composableBuilder(
+    column: $table.actualElectricPowerKw,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get efficiencyPercent => $composableBuilder(
+    column: $table.efficiencyPercent,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get workingPressureMpa => $composableBuilder(
+    column: $table.workingPressureMpa,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get sectionsCount => $composableBuilder(
+    column: $table.sectionsCount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get operatingHours => $composableBuilder(
+    column: $table.operatingHours,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get nextInspectionAt => $composableBuilder(
+    column: $table.nextInspectionAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get specsJson => $composableBuilder(
+    column: $table.specsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get notes => $composableBuilder(
+    column: $table.notes,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get componentsCount => $composableBuilder(
+    column: $table.componentsCount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get faultyComponentsCount => $composableBuilder(
+    column: $table.faultyComponentsCount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get documentsCount => $composableBuilder(
+    column: $table.documentsCount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get primarySchematicId => $composableBuilder(
+    column: $table.primarySchematicId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get primarySchematicUrl => $composableBuilder(
+    column: $table.primarySchematicUrl,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get syncStatus => $composableBuilder(
+    column: $table.syncStatus,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get isDeleted => $composableBuilder(
+    column: $table.isDeleted,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$BoilerEquipmentUnitsLocalTableAnnotationComposer
+    extends Composer<_$AppDatabase, $BoilerEquipmentUnitsLocalTable> {
+  $$BoilerEquipmentUnitsLocalTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get localUuid =>
+      $composableBuilder(column: $table.localUuid, builder: (column) => column);
+
+  GeneratedColumn<int> get backendId =>
+      $composableBuilder(column: $table.backendId, builder: (column) => column);
+
+  GeneratedColumn<int> get boilerHouseId => $composableBuilder(
+    column: $table.boilerHouseId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get unitType =>
+      $composableBuilder(column: $table.unitType, builder: (column) => column);
+
+  GeneratedColumn<int> get boilerNumber => $composableBuilder(
+    column: $table.boilerNumber,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get name =>
+      $composableBuilder(column: $table.name, builder: (column) => column);
+
+  GeneratedColumn<String> get manufacturer => $composableBuilder(
+    column: $table.manufacturer,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get model =>
+      $composableBuilder(column: $table.model, builder: (column) => column);
+
+  GeneratedColumn<String> get serialNumber => $composableBuilder(
+    column: $table.serialNumber,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get manufactureYear => $composableBuilder(
+    column: $table.manufactureYear,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get commissionedYear => $composableBuilder(
+    column: $table.commissionedYear,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get status =>
+      $composableBuilder(column: $table.status, builder: (column) => column);
+
+  GeneratedColumn<String> get statusBeforeFault => $composableBuilder(
+    column: $table.statusBeforeFault,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get fuelType =>
+      $composableBuilder(column: $table.fuelType, builder: (column) => column);
+
+  GeneratedColumn<double> get ratedThermalPowerMw => $composableBuilder(
+    column: $table.ratedThermalPowerMw,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get ratedThermalPowerGcalH => $composableBuilder(
+    column: $table.ratedThermalPowerGcalH,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get actualThermalPowerMw => $composableBuilder(
+    column: $table.actualThermalPowerMw,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get actualThermalPowerGcalH => $composableBuilder(
+    column: $table.actualThermalPowerGcalH,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get actualElectricPowerKw => $composableBuilder(
+    column: $table.actualElectricPowerKw,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get efficiencyPercent => $composableBuilder(
+    column: $table.efficiencyPercent,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get workingPressureMpa => $composableBuilder(
+    column: $table.workingPressureMpa,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get sectionsCount => $composableBuilder(
+    column: $table.sectionsCount,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get operatingHours => $composableBuilder(
+    column: $table.operatingHours,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get nextInspectionAt => $composableBuilder(
+    column: $table.nextInspectionAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get specsJson =>
+      $composableBuilder(column: $table.specsJson, builder: (column) => column);
+
+  GeneratedColumn<String> get notes =>
+      $composableBuilder(column: $table.notes, builder: (column) => column);
+
+  GeneratedColumn<int> get componentsCount => $composableBuilder(
+    column: $table.componentsCount,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get faultyComponentsCount => $composableBuilder(
+    column: $table.faultyComponentsCount,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get documentsCount => $composableBuilder(
+    column: $table.documentsCount,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get primarySchematicId => $composableBuilder(
+    column: $table.primarySchematicId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get primarySchematicUrl => $composableBuilder(
+    column: $table.primarySchematicUrl,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get syncStatus => $composableBuilder(
+    column: $table.syncStatus,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get createdAt =>
+      $composableBuilder(column: $table.createdAt, builder: (column) => column);
+
+  GeneratedColumn<String> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+
+  GeneratedColumn<bool> get isDeleted =>
+      $composableBuilder(column: $table.isDeleted, builder: (column) => column);
+}
+
+class $$BoilerEquipmentUnitsLocalTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $BoilerEquipmentUnitsLocalTable,
+          BoilerEquipmentUnitDb,
+          $$BoilerEquipmentUnitsLocalTableFilterComposer,
+          $$BoilerEquipmentUnitsLocalTableOrderingComposer,
+          $$BoilerEquipmentUnitsLocalTableAnnotationComposer,
+          $$BoilerEquipmentUnitsLocalTableCreateCompanionBuilder,
+          $$BoilerEquipmentUnitsLocalTableUpdateCompanionBuilder,
+          (
+            BoilerEquipmentUnitDb,
+            BaseReferences<
+              _$AppDatabase,
+              $BoilerEquipmentUnitsLocalTable,
+              BoilerEquipmentUnitDb
+            >,
+          ),
+          BoilerEquipmentUnitDb,
+          PrefetchHooks Function()
+        > {
+  $$BoilerEquipmentUnitsLocalTableTableManager(
+    _$AppDatabase db,
+    $BoilerEquipmentUnitsLocalTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$BoilerEquipmentUnitsLocalTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              $$BoilerEquipmentUnitsLocalTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$BoilerEquipmentUnitsLocalTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> localUuid = const Value.absent(),
+                Value<int?> backendId = const Value.absent(),
+                Value<int> boilerHouseId = const Value.absent(),
+                Value<String> unitType = const Value.absent(),
+                Value<int?> boilerNumber = const Value.absent(),
+                Value<String> name = const Value.absent(),
+                Value<String?> manufacturer = const Value.absent(),
+                Value<String?> model = const Value.absent(),
+                Value<String?> serialNumber = const Value.absent(),
+                Value<int?> manufactureYear = const Value.absent(),
+                Value<int?> commissionedYear = const Value.absent(),
+                Value<String> status = const Value.absent(),
+                Value<String?> statusBeforeFault = const Value.absent(),
+                Value<String?> fuelType = const Value.absent(),
+                Value<double?> ratedThermalPowerMw = const Value.absent(),
+                Value<double?> ratedThermalPowerGcalH = const Value.absent(),
+                Value<double?> actualThermalPowerMw = const Value.absent(),
+                Value<double?> actualThermalPowerGcalH = const Value.absent(),
+                Value<double?> actualElectricPowerKw = const Value.absent(),
+                Value<double?> efficiencyPercent = const Value.absent(),
+                Value<double?> workingPressureMpa = const Value.absent(),
+                Value<int?> sectionsCount = const Value.absent(),
+                Value<int?> operatingHours = const Value.absent(),
+                Value<String?> nextInspectionAt = const Value.absent(),
+                Value<String> specsJson = const Value.absent(),
+                Value<String?> notes = const Value.absent(),
+                Value<int> componentsCount = const Value.absent(),
+                Value<int> faultyComponentsCount = const Value.absent(),
+                Value<int> documentsCount = const Value.absent(),
+                Value<int?> primarySchematicId = const Value.absent(),
+                Value<String?> primarySchematicUrl = const Value.absent(),
+                Value<String> syncStatus = const Value.absent(),
+                Value<String?> createdAt = const Value.absent(),
+                Value<String?> updatedAt = const Value.absent(),
+                Value<bool> isDeleted = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => BoilerEquipmentUnitsLocalCompanion(
+                localUuid: localUuid,
+                backendId: backendId,
+                boilerHouseId: boilerHouseId,
+                unitType: unitType,
+                boilerNumber: boilerNumber,
+                name: name,
+                manufacturer: manufacturer,
+                model: model,
+                serialNumber: serialNumber,
+                manufactureYear: manufactureYear,
+                commissionedYear: commissionedYear,
+                status: status,
+                statusBeforeFault: statusBeforeFault,
+                fuelType: fuelType,
+                ratedThermalPowerMw: ratedThermalPowerMw,
+                ratedThermalPowerGcalH: ratedThermalPowerGcalH,
+                actualThermalPowerMw: actualThermalPowerMw,
+                actualThermalPowerGcalH: actualThermalPowerGcalH,
+                actualElectricPowerKw: actualElectricPowerKw,
+                efficiencyPercent: efficiencyPercent,
+                workingPressureMpa: workingPressureMpa,
+                sectionsCount: sectionsCount,
+                operatingHours: operatingHours,
+                nextInspectionAt: nextInspectionAt,
+                specsJson: specsJson,
+                notes: notes,
+                componentsCount: componentsCount,
+                faultyComponentsCount: faultyComponentsCount,
+                documentsCount: documentsCount,
+                primarySchematicId: primarySchematicId,
+                primarySchematicUrl: primarySchematicUrl,
+                syncStatus: syncStatus,
+                createdAt: createdAt,
+                updatedAt: updatedAt,
+                isDeleted: isDeleted,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String localUuid,
+                Value<int?> backendId = const Value.absent(),
+                required int boilerHouseId,
+                Value<String> unitType = const Value.absent(),
+                Value<int?> boilerNumber = const Value.absent(),
+                required String name,
+                Value<String?> manufacturer = const Value.absent(),
+                Value<String?> model = const Value.absent(),
+                Value<String?> serialNumber = const Value.absent(),
+                Value<int?> manufactureYear = const Value.absent(),
+                Value<int?> commissionedYear = const Value.absent(),
+                Value<String> status = const Value.absent(),
+                Value<String?> statusBeforeFault = const Value.absent(),
+                Value<String?> fuelType = const Value.absent(),
+                Value<double?> ratedThermalPowerMw = const Value.absent(),
+                Value<double?> ratedThermalPowerGcalH = const Value.absent(),
+                Value<double?> actualThermalPowerMw = const Value.absent(),
+                Value<double?> actualThermalPowerGcalH = const Value.absent(),
+                Value<double?> actualElectricPowerKw = const Value.absent(),
+                Value<double?> efficiencyPercent = const Value.absent(),
+                Value<double?> workingPressureMpa = const Value.absent(),
+                Value<int?> sectionsCount = const Value.absent(),
+                Value<int?> operatingHours = const Value.absent(),
+                Value<String?> nextInspectionAt = const Value.absent(),
+                Value<String> specsJson = const Value.absent(),
+                Value<String?> notes = const Value.absent(),
+                Value<int> componentsCount = const Value.absent(),
+                Value<int> faultyComponentsCount = const Value.absent(),
+                Value<int> documentsCount = const Value.absent(),
+                Value<int?> primarySchematicId = const Value.absent(),
+                Value<String?> primarySchematicUrl = const Value.absent(),
+                Value<String> syncStatus = const Value.absent(),
+                Value<String?> createdAt = const Value.absent(),
+                Value<String?> updatedAt = const Value.absent(),
+                Value<bool> isDeleted = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => BoilerEquipmentUnitsLocalCompanion.insert(
+                localUuid: localUuid,
+                backendId: backendId,
+                boilerHouseId: boilerHouseId,
+                unitType: unitType,
+                boilerNumber: boilerNumber,
+                name: name,
+                manufacturer: manufacturer,
+                model: model,
+                serialNumber: serialNumber,
+                manufactureYear: manufactureYear,
+                commissionedYear: commissionedYear,
+                status: status,
+                statusBeforeFault: statusBeforeFault,
+                fuelType: fuelType,
+                ratedThermalPowerMw: ratedThermalPowerMw,
+                ratedThermalPowerGcalH: ratedThermalPowerGcalH,
+                actualThermalPowerMw: actualThermalPowerMw,
+                actualThermalPowerGcalH: actualThermalPowerGcalH,
+                actualElectricPowerKw: actualElectricPowerKw,
+                efficiencyPercent: efficiencyPercent,
+                workingPressureMpa: workingPressureMpa,
+                sectionsCount: sectionsCount,
+                operatingHours: operatingHours,
+                nextInspectionAt: nextInspectionAt,
+                specsJson: specsJson,
+                notes: notes,
+                componentsCount: componentsCount,
+                faultyComponentsCount: faultyComponentsCount,
+                documentsCount: documentsCount,
+                primarySchematicId: primarySchematicId,
+                primarySchematicUrl: primarySchematicUrl,
+                syncStatus: syncStatus,
+                createdAt: createdAt,
+                updatedAt: updatedAt,
+                isDeleted: isDeleted,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$BoilerEquipmentUnitsLocalTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $BoilerEquipmentUnitsLocalTable,
+      BoilerEquipmentUnitDb,
+      $$BoilerEquipmentUnitsLocalTableFilterComposer,
+      $$BoilerEquipmentUnitsLocalTableOrderingComposer,
+      $$BoilerEquipmentUnitsLocalTableAnnotationComposer,
+      $$BoilerEquipmentUnitsLocalTableCreateCompanionBuilder,
+      $$BoilerEquipmentUnitsLocalTableUpdateCompanionBuilder,
+      (
+        BoilerEquipmentUnitDb,
+        BaseReferences<
+          _$AppDatabase,
+          $BoilerEquipmentUnitsLocalTable,
+          BoilerEquipmentUnitDb
+        >,
+      ),
+      BoilerEquipmentUnitDb,
+      PrefetchHooks Function()
+    >;
+typedef $$EquipmentComponentsLocalTableCreateCompanionBuilder =
+    EquipmentComponentsLocalCompanion Function({
+      required String localUuid,
+      Value<int?> backendId,
+      required int boilerHouseId,
+      Value<int?> equipmentUnitId,
+      Value<String?> equipmentUnitLocalUuid,
+      required String slotName,
+      Value<String> category,
+      Value<String?> manufacturer,
+      Value<String?> model,
+      Value<String?> articleSku,
+      Value<String?> serialNumber,
+      Value<String> status,
+      Value<int> quantity,
+      Value<double?> thermalPowerKw,
+      Value<double?> electricPowerKw,
+      Value<double?> flowRateM3H,
+      Value<double?> headM,
+      Value<int?> dnMm,
+      Value<double?> pressureMpa,
+      Value<String> specsJson,
+      Value<String?> installedAt,
+      Value<String?> dismantledAt,
+      Value<String?> lastMaintenanceAt,
+      Value<String?> nextVerificationAt,
+      Value<int?> replacedByComponentId,
+      Value<int?> schematicDocumentId,
+      Value<double?> schematicX,
+      Value<double?> schematicY,
+      Value<String?> notes,
+      Value<int> failuresCount1y,
+      Value<String> syncStatus,
+      Value<String?> createdAt,
+      Value<String?> updatedAt,
+      Value<bool> isDeleted,
+      Value<int> rowid,
+    });
+typedef $$EquipmentComponentsLocalTableUpdateCompanionBuilder =
+    EquipmentComponentsLocalCompanion Function({
+      Value<String> localUuid,
+      Value<int?> backendId,
+      Value<int> boilerHouseId,
+      Value<int?> equipmentUnitId,
+      Value<String?> equipmentUnitLocalUuid,
+      Value<String> slotName,
+      Value<String> category,
+      Value<String?> manufacturer,
+      Value<String?> model,
+      Value<String?> articleSku,
+      Value<String?> serialNumber,
+      Value<String> status,
+      Value<int> quantity,
+      Value<double?> thermalPowerKw,
+      Value<double?> electricPowerKw,
+      Value<double?> flowRateM3H,
+      Value<double?> headM,
+      Value<int?> dnMm,
+      Value<double?> pressureMpa,
+      Value<String> specsJson,
+      Value<String?> installedAt,
+      Value<String?> dismantledAt,
+      Value<String?> lastMaintenanceAt,
+      Value<String?> nextVerificationAt,
+      Value<int?> replacedByComponentId,
+      Value<int?> schematicDocumentId,
+      Value<double?> schematicX,
+      Value<double?> schematicY,
+      Value<String?> notes,
+      Value<int> failuresCount1y,
+      Value<String> syncStatus,
+      Value<String?> createdAt,
+      Value<String?> updatedAt,
+      Value<bool> isDeleted,
+      Value<int> rowid,
+    });
+
+class $$EquipmentComponentsLocalTableFilterComposer
+    extends Composer<_$AppDatabase, $EquipmentComponentsLocalTable> {
+  $$EquipmentComponentsLocalTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get localUuid => $composableBuilder(
+    column: $table.localUuid,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get backendId => $composableBuilder(
+    column: $table.backendId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get boilerHouseId => $composableBuilder(
+    column: $table.boilerHouseId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get equipmentUnitId => $composableBuilder(
+    column: $table.equipmentUnitId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get equipmentUnitLocalUuid => $composableBuilder(
+    column: $table.equipmentUnitLocalUuid,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get slotName => $composableBuilder(
+    column: $table.slotName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get category => $composableBuilder(
+    column: $table.category,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get manufacturer => $composableBuilder(
+    column: $table.manufacturer,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get model => $composableBuilder(
+    column: $table.model,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get articleSku => $composableBuilder(
+    column: $table.articleSku,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get serialNumber => $composableBuilder(
+    column: $table.serialNumber,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get quantity => $composableBuilder(
+    column: $table.quantity,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get thermalPowerKw => $composableBuilder(
+    column: $table.thermalPowerKw,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get electricPowerKw => $composableBuilder(
+    column: $table.electricPowerKw,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get flowRateM3H => $composableBuilder(
+    column: $table.flowRateM3H,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get headM => $composableBuilder(
+    column: $table.headM,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get dnMm => $composableBuilder(
+    column: $table.dnMm,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get pressureMpa => $composableBuilder(
+    column: $table.pressureMpa,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get specsJson => $composableBuilder(
+    column: $table.specsJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get installedAt => $composableBuilder(
+    column: $table.installedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get dismantledAt => $composableBuilder(
+    column: $table.dismantledAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get lastMaintenanceAt => $composableBuilder(
+    column: $table.lastMaintenanceAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get nextVerificationAt => $composableBuilder(
+    column: $table.nextVerificationAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get replacedByComponentId => $composableBuilder(
+    column: $table.replacedByComponentId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get schematicDocumentId => $composableBuilder(
+    column: $table.schematicDocumentId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get schematicX => $composableBuilder(
+    column: $table.schematicX,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get schematicY => $composableBuilder(
+    column: $table.schematicY,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get notes => $composableBuilder(
+    column: $table.notes,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get failuresCount1y => $composableBuilder(
+    column: $table.failuresCount1y,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get syncStatus => $composableBuilder(
+    column: $table.syncStatus,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get isDeleted => $composableBuilder(
+    column: $table.isDeleted,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$EquipmentComponentsLocalTableOrderingComposer
+    extends Composer<_$AppDatabase, $EquipmentComponentsLocalTable> {
+  $$EquipmentComponentsLocalTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get localUuid => $composableBuilder(
+    column: $table.localUuid,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get backendId => $composableBuilder(
+    column: $table.backendId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get boilerHouseId => $composableBuilder(
+    column: $table.boilerHouseId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get equipmentUnitId => $composableBuilder(
+    column: $table.equipmentUnitId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get equipmentUnitLocalUuid => $composableBuilder(
+    column: $table.equipmentUnitLocalUuid,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get slotName => $composableBuilder(
+    column: $table.slotName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get category => $composableBuilder(
+    column: $table.category,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get manufacturer => $composableBuilder(
+    column: $table.manufacturer,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get model => $composableBuilder(
+    column: $table.model,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get articleSku => $composableBuilder(
+    column: $table.articleSku,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get serialNumber => $composableBuilder(
+    column: $table.serialNumber,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get quantity => $composableBuilder(
+    column: $table.quantity,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get thermalPowerKw => $composableBuilder(
+    column: $table.thermalPowerKw,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get electricPowerKw => $composableBuilder(
+    column: $table.electricPowerKw,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get flowRateM3H => $composableBuilder(
+    column: $table.flowRateM3H,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get headM => $composableBuilder(
+    column: $table.headM,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get dnMm => $composableBuilder(
+    column: $table.dnMm,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get pressureMpa => $composableBuilder(
+    column: $table.pressureMpa,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get specsJson => $composableBuilder(
+    column: $table.specsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get installedAt => $composableBuilder(
+    column: $table.installedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get dismantledAt => $composableBuilder(
+    column: $table.dismantledAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get lastMaintenanceAt => $composableBuilder(
+    column: $table.lastMaintenanceAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get nextVerificationAt => $composableBuilder(
+    column: $table.nextVerificationAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get replacedByComponentId => $composableBuilder(
+    column: $table.replacedByComponentId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get schematicDocumentId => $composableBuilder(
+    column: $table.schematicDocumentId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get schematicX => $composableBuilder(
+    column: $table.schematicX,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get schematicY => $composableBuilder(
+    column: $table.schematicY,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get notes => $composableBuilder(
+    column: $table.notes,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get failuresCount1y => $composableBuilder(
+    column: $table.failuresCount1y,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get syncStatus => $composableBuilder(
+    column: $table.syncStatus,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get isDeleted => $composableBuilder(
+    column: $table.isDeleted,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$EquipmentComponentsLocalTableAnnotationComposer
+    extends Composer<_$AppDatabase, $EquipmentComponentsLocalTable> {
+  $$EquipmentComponentsLocalTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get localUuid =>
+      $composableBuilder(column: $table.localUuid, builder: (column) => column);
+
+  GeneratedColumn<int> get backendId =>
+      $composableBuilder(column: $table.backendId, builder: (column) => column);
+
+  GeneratedColumn<int> get boilerHouseId => $composableBuilder(
+    column: $table.boilerHouseId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get equipmentUnitId => $composableBuilder(
+    column: $table.equipmentUnitId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get equipmentUnitLocalUuid => $composableBuilder(
+    column: $table.equipmentUnitLocalUuid,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get slotName =>
+      $composableBuilder(column: $table.slotName, builder: (column) => column);
+
+  GeneratedColumn<String> get category =>
+      $composableBuilder(column: $table.category, builder: (column) => column);
+
+  GeneratedColumn<String> get manufacturer => $composableBuilder(
+    column: $table.manufacturer,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get model =>
+      $composableBuilder(column: $table.model, builder: (column) => column);
+
+  GeneratedColumn<String> get articleSku => $composableBuilder(
+    column: $table.articleSku,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get serialNumber => $composableBuilder(
+    column: $table.serialNumber,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get status =>
+      $composableBuilder(column: $table.status, builder: (column) => column);
+
+  GeneratedColumn<int> get quantity =>
+      $composableBuilder(column: $table.quantity, builder: (column) => column);
+
+  GeneratedColumn<double> get thermalPowerKw => $composableBuilder(
+    column: $table.thermalPowerKw,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get electricPowerKw => $composableBuilder(
+    column: $table.electricPowerKw,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get flowRateM3H => $composableBuilder(
+    column: $table.flowRateM3H,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get headM =>
+      $composableBuilder(column: $table.headM, builder: (column) => column);
+
+  GeneratedColumn<int> get dnMm =>
+      $composableBuilder(column: $table.dnMm, builder: (column) => column);
+
+  GeneratedColumn<double> get pressureMpa => $composableBuilder(
+    column: $table.pressureMpa,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get specsJson =>
+      $composableBuilder(column: $table.specsJson, builder: (column) => column);
+
+  GeneratedColumn<String> get installedAt => $composableBuilder(
+    column: $table.installedAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get dismantledAt => $composableBuilder(
+    column: $table.dismantledAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get lastMaintenanceAt => $composableBuilder(
+    column: $table.lastMaintenanceAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get nextVerificationAt => $composableBuilder(
+    column: $table.nextVerificationAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get replacedByComponentId => $composableBuilder(
+    column: $table.replacedByComponentId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get schematicDocumentId => $composableBuilder(
+    column: $table.schematicDocumentId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get schematicX => $composableBuilder(
+    column: $table.schematicX,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get schematicY => $composableBuilder(
+    column: $table.schematicY,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get notes =>
+      $composableBuilder(column: $table.notes, builder: (column) => column);
+
+  GeneratedColumn<int> get failuresCount1y => $composableBuilder(
+    column: $table.failuresCount1y,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get syncStatus => $composableBuilder(
+    column: $table.syncStatus,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get createdAt =>
+      $composableBuilder(column: $table.createdAt, builder: (column) => column);
+
+  GeneratedColumn<String> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+
+  GeneratedColumn<bool> get isDeleted =>
+      $composableBuilder(column: $table.isDeleted, builder: (column) => column);
+}
+
+class $$EquipmentComponentsLocalTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $EquipmentComponentsLocalTable,
+          EquipmentComponentDb,
+          $$EquipmentComponentsLocalTableFilterComposer,
+          $$EquipmentComponentsLocalTableOrderingComposer,
+          $$EquipmentComponentsLocalTableAnnotationComposer,
+          $$EquipmentComponentsLocalTableCreateCompanionBuilder,
+          $$EquipmentComponentsLocalTableUpdateCompanionBuilder,
+          (
+            EquipmentComponentDb,
+            BaseReferences<
+              _$AppDatabase,
+              $EquipmentComponentsLocalTable,
+              EquipmentComponentDb
+            >,
+          ),
+          EquipmentComponentDb,
+          PrefetchHooks Function()
+        > {
+  $$EquipmentComponentsLocalTableTableManager(
+    _$AppDatabase db,
+    $EquipmentComponentsLocalTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$EquipmentComponentsLocalTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              $$EquipmentComponentsLocalTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$EquipmentComponentsLocalTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> localUuid = const Value.absent(),
+                Value<int?> backendId = const Value.absent(),
+                Value<int> boilerHouseId = const Value.absent(),
+                Value<int?> equipmentUnitId = const Value.absent(),
+                Value<String?> equipmentUnitLocalUuid = const Value.absent(),
+                Value<String> slotName = const Value.absent(),
+                Value<String> category = const Value.absent(),
+                Value<String?> manufacturer = const Value.absent(),
+                Value<String?> model = const Value.absent(),
+                Value<String?> articleSku = const Value.absent(),
+                Value<String?> serialNumber = const Value.absent(),
+                Value<String> status = const Value.absent(),
+                Value<int> quantity = const Value.absent(),
+                Value<double?> thermalPowerKw = const Value.absent(),
+                Value<double?> electricPowerKw = const Value.absent(),
+                Value<double?> flowRateM3H = const Value.absent(),
+                Value<double?> headM = const Value.absent(),
+                Value<int?> dnMm = const Value.absent(),
+                Value<double?> pressureMpa = const Value.absent(),
+                Value<String> specsJson = const Value.absent(),
+                Value<String?> installedAt = const Value.absent(),
+                Value<String?> dismantledAt = const Value.absent(),
+                Value<String?> lastMaintenanceAt = const Value.absent(),
+                Value<String?> nextVerificationAt = const Value.absent(),
+                Value<int?> replacedByComponentId = const Value.absent(),
+                Value<int?> schematicDocumentId = const Value.absent(),
+                Value<double?> schematicX = const Value.absent(),
+                Value<double?> schematicY = const Value.absent(),
+                Value<String?> notes = const Value.absent(),
+                Value<int> failuresCount1y = const Value.absent(),
+                Value<String> syncStatus = const Value.absent(),
+                Value<String?> createdAt = const Value.absent(),
+                Value<String?> updatedAt = const Value.absent(),
+                Value<bool> isDeleted = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => EquipmentComponentsLocalCompanion(
+                localUuid: localUuid,
+                backendId: backendId,
+                boilerHouseId: boilerHouseId,
+                equipmentUnitId: equipmentUnitId,
+                equipmentUnitLocalUuid: equipmentUnitLocalUuid,
+                slotName: slotName,
+                category: category,
+                manufacturer: manufacturer,
+                model: model,
+                articleSku: articleSku,
+                serialNumber: serialNumber,
+                status: status,
+                quantity: quantity,
+                thermalPowerKw: thermalPowerKw,
+                electricPowerKw: electricPowerKw,
+                flowRateM3H: flowRateM3H,
+                headM: headM,
+                dnMm: dnMm,
+                pressureMpa: pressureMpa,
+                specsJson: specsJson,
+                installedAt: installedAt,
+                dismantledAt: dismantledAt,
+                lastMaintenanceAt: lastMaintenanceAt,
+                nextVerificationAt: nextVerificationAt,
+                replacedByComponentId: replacedByComponentId,
+                schematicDocumentId: schematicDocumentId,
+                schematicX: schematicX,
+                schematicY: schematicY,
+                notes: notes,
+                failuresCount1y: failuresCount1y,
+                syncStatus: syncStatus,
+                createdAt: createdAt,
+                updatedAt: updatedAt,
+                isDeleted: isDeleted,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String localUuid,
+                Value<int?> backendId = const Value.absent(),
+                required int boilerHouseId,
+                Value<int?> equipmentUnitId = const Value.absent(),
+                Value<String?> equipmentUnitLocalUuid = const Value.absent(),
+                required String slotName,
+                Value<String> category = const Value.absent(),
+                Value<String?> manufacturer = const Value.absent(),
+                Value<String?> model = const Value.absent(),
+                Value<String?> articleSku = const Value.absent(),
+                Value<String?> serialNumber = const Value.absent(),
+                Value<String> status = const Value.absent(),
+                Value<int> quantity = const Value.absent(),
+                Value<double?> thermalPowerKw = const Value.absent(),
+                Value<double?> electricPowerKw = const Value.absent(),
+                Value<double?> flowRateM3H = const Value.absent(),
+                Value<double?> headM = const Value.absent(),
+                Value<int?> dnMm = const Value.absent(),
+                Value<double?> pressureMpa = const Value.absent(),
+                Value<String> specsJson = const Value.absent(),
+                Value<String?> installedAt = const Value.absent(),
+                Value<String?> dismantledAt = const Value.absent(),
+                Value<String?> lastMaintenanceAt = const Value.absent(),
+                Value<String?> nextVerificationAt = const Value.absent(),
+                Value<int?> replacedByComponentId = const Value.absent(),
+                Value<int?> schematicDocumentId = const Value.absent(),
+                Value<double?> schematicX = const Value.absent(),
+                Value<double?> schematicY = const Value.absent(),
+                Value<String?> notes = const Value.absent(),
+                Value<int> failuresCount1y = const Value.absent(),
+                Value<String> syncStatus = const Value.absent(),
+                Value<String?> createdAt = const Value.absent(),
+                Value<String?> updatedAt = const Value.absent(),
+                Value<bool> isDeleted = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => EquipmentComponentsLocalCompanion.insert(
+                localUuid: localUuid,
+                backendId: backendId,
+                boilerHouseId: boilerHouseId,
+                equipmentUnitId: equipmentUnitId,
+                equipmentUnitLocalUuid: equipmentUnitLocalUuid,
+                slotName: slotName,
+                category: category,
+                manufacturer: manufacturer,
+                model: model,
+                articleSku: articleSku,
+                serialNumber: serialNumber,
+                status: status,
+                quantity: quantity,
+                thermalPowerKw: thermalPowerKw,
+                electricPowerKw: electricPowerKw,
+                flowRateM3H: flowRateM3H,
+                headM: headM,
+                dnMm: dnMm,
+                pressureMpa: pressureMpa,
+                specsJson: specsJson,
+                installedAt: installedAt,
+                dismantledAt: dismantledAt,
+                lastMaintenanceAt: lastMaintenanceAt,
+                nextVerificationAt: nextVerificationAt,
+                replacedByComponentId: replacedByComponentId,
+                schematicDocumentId: schematicDocumentId,
+                schematicX: schematicX,
+                schematicY: schematicY,
+                notes: notes,
+                failuresCount1y: failuresCount1y,
+                syncStatus: syncStatus,
+                createdAt: createdAt,
+                updatedAt: updatedAt,
+                isDeleted: isDeleted,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$EquipmentComponentsLocalTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $EquipmentComponentsLocalTable,
+      EquipmentComponentDb,
+      $$EquipmentComponentsLocalTableFilterComposer,
+      $$EquipmentComponentsLocalTableOrderingComposer,
+      $$EquipmentComponentsLocalTableAnnotationComposer,
+      $$EquipmentComponentsLocalTableCreateCompanionBuilder,
+      $$EquipmentComponentsLocalTableUpdateCompanionBuilder,
+      (
+        EquipmentComponentDb,
+        BaseReferences<
+          _$AppDatabase,
+          $EquipmentComponentsLocalTable,
+          EquipmentComponentDb
+        >,
+      ),
+      EquipmentComponentDb,
+      PrefetchHooks Function()
+    >;
+typedef $$EquipmentChangeLogsLocalTableCreateCompanionBuilder =
+    EquipmentChangeLogsLocalCompanion Function({
+      required String localUuid,
+      Value<int?> backendId,
+      required int boilerHouseId,
+      Value<int?> equipmentUnitId,
+      Value<String?> equipmentUnitName,
+      Value<int?> oldComponentId,
+      Value<int?> newComponentId,
+      Value<String?> componentSlotName,
+      Value<int?> incidentId,
+      required String eventType,
+      Value<String?> reason,
+      Value<String?> oldPartDisposition,
+      Value<String> changesDiffJson,
+      Value<String?> powerImpactSummary,
+      Value<String?> notes,
+      Value<int?> performedBy,
+      Value<String?> performedByName,
+      required String performedAt,
+      Value<String?> createdAt,
+      Value<int> rowid,
+    });
+typedef $$EquipmentChangeLogsLocalTableUpdateCompanionBuilder =
+    EquipmentChangeLogsLocalCompanion Function({
+      Value<String> localUuid,
+      Value<int?> backendId,
+      Value<int> boilerHouseId,
+      Value<int?> equipmentUnitId,
+      Value<String?> equipmentUnitName,
+      Value<int?> oldComponentId,
+      Value<int?> newComponentId,
+      Value<String?> componentSlotName,
+      Value<int?> incidentId,
+      Value<String> eventType,
+      Value<String?> reason,
+      Value<String?> oldPartDisposition,
+      Value<String> changesDiffJson,
+      Value<String?> powerImpactSummary,
+      Value<String?> notes,
+      Value<int?> performedBy,
+      Value<String?> performedByName,
+      Value<String> performedAt,
+      Value<String?> createdAt,
+      Value<int> rowid,
+    });
+
+class $$EquipmentChangeLogsLocalTableFilterComposer
+    extends Composer<_$AppDatabase, $EquipmentChangeLogsLocalTable> {
+  $$EquipmentChangeLogsLocalTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get localUuid => $composableBuilder(
+    column: $table.localUuid,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get backendId => $composableBuilder(
+    column: $table.backendId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get boilerHouseId => $composableBuilder(
+    column: $table.boilerHouseId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get equipmentUnitId => $composableBuilder(
+    column: $table.equipmentUnitId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get equipmentUnitName => $composableBuilder(
+    column: $table.equipmentUnitName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get oldComponentId => $composableBuilder(
+    column: $table.oldComponentId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get newComponentId => $composableBuilder(
+    column: $table.newComponentId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get componentSlotName => $composableBuilder(
+    column: $table.componentSlotName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get incidentId => $composableBuilder(
+    column: $table.incidentId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get eventType => $composableBuilder(
+    column: $table.eventType,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get reason => $composableBuilder(
+    column: $table.reason,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get oldPartDisposition => $composableBuilder(
+    column: $table.oldPartDisposition,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get changesDiffJson => $composableBuilder(
+    column: $table.changesDiffJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get powerImpactSummary => $composableBuilder(
+    column: $table.powerImpactSummary,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get notes => $composableBuilder(
+    column: $table.notes,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get performedBy => $composableBuilder(
+    column: $table.performedBy,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get performedByName => $composableBuilder(
+    column: $table.performedByName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get performedAt => $composableBuilder(
+    column: $table.performedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$EquipmentChangeLogsLocalTableOrderingComposer
+    extends Composer<_$AppDatabase, $EquipmentChangeLogsLocalTable> {
+  $$EquipmentChangeLogsLocalTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get localUuid => $composableBuilder(
+    column: $table.localUuid,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get backendId => $composableBuilder(
+    column: $table.backendId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get boilerHouseId => $composableBuilder(
+    column: $table.boilerHouseId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get equipmentUnitId => $composableBuilder(
+    column: $table.equipmentUnitId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get equipmentUnitName => $composableBuilder(
+    column: $table.equipmentUnitName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get oldComponentId => $composableBuilder(
+    column: $table.oldComponentId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get newComponentId => $composableBuilder(
+    column: $table.newComponentId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get componentSlotName => $composableBuilder(
+    column: $table.componentSlotName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get incidentId => $composableBuilder(
+    column: $table.incidentId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get eventType => $composableBuilder(
+    column: $table.eventType,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get reason => $composableBuilder(
+    column: $table.reason,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get oldPartDisposition => $composableBuilder(
+    column: $table.oldPartDisposition,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get changesDiffJson => $composableBuilder(
+    column: $table.changesDiffJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get powerImpactSummary => $composableBuilder(
+    column: $table.powerImpactSummary,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get notes => $composableBuilder(
+    column: $table.notes,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get performedBy => $composableBuilder(
+    column: $table.performedBy,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get performedByName => $composableBuilder(
+    column: $table.performedByName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get performedAt => $composableBuilder(
+    column: $table.performedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$EquipmentChangeLogsLocalTableAnnotationComposer
+    extends Composer<_$AppDatabase, $EquipmentChangeLogsLocalTable> {
+  $$EquipmentChangeLogsLocalTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get localUuid =>
+      $composableBuilder(column: $table.localUuid, builder: (column) => column);
+
+  GeneratedColumn<int> get backendId =>
+      $composableBuilder(column: $table.backendId, builder: (column) => column);
+
+  GeneratedColumn<int> get boilerHouseId => $composableBuilder(
+    column: $table.boilerHouseId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get equipmentUnitId => $composableBuilder(
+    column: $table.equipmentUnitId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get equipmentUnitName => $composableBuilder(
+    column: $table.equipmentUnitName,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get oldComponentId => $composableBuilder(
+    column: $table.oldComponentId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get newComponentId => $composableBuilder(
+    column: $table.newComponentId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get componentSlotName => $composableBuilder(
+    column: $table.componentSlotName,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get incidentId => $composableBuilder(
+    column: $table.incidentId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get eventType =>
+      $composableBuilder(column: $table.eventType, builder: (column) => column);
+
+  GeneratedColumn<String> get reason =>
+      $composableBuilder(column: $table.reason, builder: (column) => column);
+
+  GeneratedColumn<String> get oldPartDisposition => $composableBuilder(
+    column: $table.oldPartDisposition,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get changesDiffJson => $composableBuilder(
+    column: $table.changesDiffJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get powerImpactSummary => $composableBuilder(
+    column: $table.powerImpactSummary,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get notes =>
+      $composableBuilder(column: $table.notes, builder: (column) => column);
+
+  GeneratedColumn<int> get performedBy => $composableBuilder(
+    column: $table.performedBy,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get performedByName => $composableBuilder(
+    column: $table.performedByName,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get performedAt => $composableBuilder(
+    column: $table.performedAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get createdAt =>
+      $composableBuilder(column: $table.createdAt, builder: (column) => column);
+}
+
+class $$EquipmentChangeLogsLocalTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $EquipmentChangeLogsLocalTable,
+          EquipmentChangeLogDb,
+          $$EquipmentChangeLogsLocalTableFilterComposer,
+          $$EquipmentChangeLogsLocalTableOrderingComposer,
+          $$EquipmentChangeLogsLocalTableAnnotationComposer,
+          $$EquipmentChangeLogsLocalTableCreateCompanionBuilder,
+          $$EquipmentChangeLogsLocalTableUpdateCompanionBuilder,
+          (
+            EquipmentChangeLogDb,
+            BaseReferences<
+              _$AppDatabase,
+              $EquipmentChangeLogsLocalTable,
+              EquipmentChangeLogDb
+            >,
+          ),
+          EquipmentChangeLogDb,
+          PrefetchHooks Function()
+        > {
+  $$EquipmentChangeLogsLocalTableTableManager(
+    _$AppDatabase db,
+    $EquipmentChangeLogsLocalTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$EquipmentChangeLogsLocalTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              $$EquipmentChangeLogsLocalTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$EquipmentChangeLogsLocalTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> localUuid = const Value.absent(),
+                Value<int?> backendId = const Value.absent(),
+                Value<int> boilerHouseId = const Value.absent(),
+                Value<int?> equipmentUnitId = const Value.absent(),
+                Value<String?> equipmentUnitName = const Value.absent(),
+                Value<int?> oldComponentId = const Value.absent(),
+                Value<int?> newComponentId = const Value.absent(),
+                Value<String?> componentSlotName = const Value.absent(),
+                Value<int?> incidentId = const Value.absent(),
+                Value<String> eventType = const Value.absent(),
+                Value<String?> reason = const Value.absent(),
+                Value<String?> oldPartDisposition = const Value.absent(),
+                Value<String> changesDiffJson = const Value.absent(),
+                Value<String?> powerImpactSummary = const Value.absent(),
+                Value<String?> notes = const Value.absent(),
+                Value<int?> performedBy = const Value.absent(),
+                Value<String?> performedByName = const Value.absent(),
+                Value<String> performedAt = const Value.absent(),
+                Value<String?> createdAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => EquipmentChangeLogsLocalCompanion(
+                localUuid: localUuid,
+                backendId: backendId,
+                boilerHouseId: boilerHouseId,
+                equipmentUnitId: equipmentUnitId,
+                equipmentUnitName: equipmentUnitName,
+                oldComponentId: oldComponentId,
+                newComponentId: newComponentId,
+                componentSlotName: componentSlotName,
+                incidentId: incidentId,
+                eventType: eventType,
+                reason: reason,
+                oldPartDisposition: oldPartDisposition,
+                changesDiffJson: changesDiffJson,
+                powerImpactSummary: powerImpactSummary,
+                notes: notes,
+                performedBy: performedBy,
+                performedByName: performedByName,
+                performedAt: performedAt,
+                createdAt: createdAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String localUuid,
+                Value<int?> backendId = const Value.absent(),
+                required int boilerHouseId,
+                Value<int?> equipmentUnitId = const Value.absent(),
+                Value<String?> equipmentUnitName = const Value.absent(),
+                Value<int?> oldComponentId = const Value.absent(),
+                Value<int?> newComponentId = const Value.absent(),
+                Value<String?> componentSlotName = const Value.absent(),
+                Value<int?> incidentId = const Value.absent(),
+                required String eventType,
+                Value<String?> reason = const Value.absent(),
+                Value<String?> oldPartDisposition = const Value.absent(),
+                Value<String> changesDiffJson = const Value.absent(),
+                Value<String?> powerImpactSummary = const Value.absent(),
+                Value<String?> notes = const Value.absent(),
+                Value<int?> performedBy = const Value.absent(),
+                Value<String?> performedByName = const Value.absent(),
+                required String performedAt,
+                Value<String?> createdAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => EquipmentChangeLogsLocalCompanion.insert(
+                localUuid: localUuid,
+                backendId: backendId,
+                boilerHouseId: boilerHouseId,
+                equipmentUnitId: equipmentUnitId,
+                equipmentUnitName: equipmentUnitName,
+                oldComponentId: oldComponentId,
+                newComponentId: newComponentId,
+                componentSlotName: componentSlotName,
+                incidentId: incidentId,
+                eventType: eventType,
+                reason: reason,
+                oldPartDisposition: oldPartDisposition,
+                changesDiffJson: changesDiffJson,
+                powerImpactSummary: powerImpactSummary,
+                notes: notes,
+                performedBy: performedBy,
+                performedByName: performedByName,
+                performedAt: performedAt,
+                createdAt: createdAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$EquipmentChangeLogsLocalTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $EquipmentChangeLogsLocalTable,
+      EquipmentChangeLogDb,
+      $$EquipmentChangeLogsLocalTableFilterComposer,
+      $$EquipmentChangeLogsLocalTableOrderingComposer,
+      $$EquipmentChangeLogsLocalTableAnnotationComposer,
+      $$EquipmentChangeLogsLocalTableCreateCompanionBuilder,
+      $$EquipmentChangeLogsLocalTableUpdateCompanionBuilder,
+      (
+        EquipmentChangeLogDb,
+        BaseReferences<
+          _$AppDatabase,
+          $EquipmentChangeLogsLocalTable,
+          EquipmentChangeLogDb
+        >,
+      ),
+      EquipmentChangeLogDb,
+      PrefetchHooks Function()
+    >;
+typedef $$EquipmentDocumentsLocalTableCreateCompanionBuilder =
+    EquipmentDocumentsLocalCompanion Function({
+      required String localUuid,
+      Value<int?> backendId,
+      required int boilerHouseId,
+      Value<int?> equipmentUnitId,
+      Value<int?> componentId,
+      Value<int?> changeLogId,
+      Value<String> documentType,
+      Value<String?> title,
+      required String url,
+      Value<String?> thumbnailUrl,
+      Value<String?> fileName,
+      Value<String?> contentType,
+      Value<bool> isPrimarySchematic,
+      Value<int?> createdBy,
+      Value<String?> createdAt,
+      Value<bool> isDeleted,
+      Value<int> rowid,
+    });
+typedef $$EquipmentDocumentsLocalTableUpdateCompanionBuilder =
+    EquipmentDocumentsLocalCompanion Function({
+      Value<String> localUuid,
+      Value<int?> backendId,
+      Value<int> boilerHouseId,
+      Value<int?> equipmentUnitId,
+      Value<int?> componentId,
+      Value<int?> changeLogId,
+      Value<String> documentType,
+      Value<String?> title,
+      Value<String> url,
+      Value<String?> thumbnailUrl,
+      Value<String?> fileName,
+      Value<String?> contentType,
+      Value<bool> isPrimarySchematic,
+      Value<int?> createdBy,
+      Value<String?> createdAt,
+      Value<bool> isDeleted,
+      Value<int> rowid,
+    });
+
+class $$EquipmentDocumentsLocalTableFilterComposer
+    extends Composer<_$AppDatabase, $EquipmentDocumentsLocalTable> {
+  $$EquipmentDocumentsLocalTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get localUuid => $composableBuilder(
+    column: $table.localUuid,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get backendId => $composableBuilder(
+    column: $table.backendId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get boilerHouseId => $composableBuilder(
+    column: $table.boilerHouseId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get equipmentUnitId => $composableBuilder(
+    column: $table.equipmentUnitId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get componentId => $composableBuilder(
+    column: $table.componentId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get changeLogId => $composableBuilder(
+    column: $table.changeLogId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get documentType => $composableBuilder(
+    column: $table.documentType,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get url => $composableBuilder(
+    column: $table.url,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get thumbnailUrl => $composableBuilder(
+    column: $table.thumbnailUrl,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get fileName => $composableBuilder(
+    column: $table.fileName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get contentType => $composableBuilder(
+    column: $table.contentType,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get isPrimarySchematic => $composableBuilder(
+    column: $table.isPrimarySchematic,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get createdBy => $composableBuilder(
+    column: $table.createdBy,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get isDeleted => $composableBuilder(
+    column: $table.isDeleted,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$EquipmentDocumentsLocalTableOrderingComposer
+    extends Composer<_$AppDatabase, $EquipmentDocumentsLocalTable> {
+  $$EquipmentDocumentsLocalTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get localUuid => $composableBuilder(
+    column: $table.localUuid,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get backendId => $composableBuilder(
+    column: $table.backendId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get boilerHouseId => $composableBuilder(
+    column: $table.boilerHouseId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get equipmentUnitId => $composableBuilder(
+    column: $table.equipmentUnitId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get componentId => $composableBuilder(
+    column: $table.componentId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get changeLogId => $composableBuilder(
+    column: $table.changeLogId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get documentType => $composableBuilder(
+    column: $table.documentType,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get url => $composableBuilder(
+    column: $table.url,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get thumbnailUrl => $composableBuilder(
+    column: $table.thumbnailUrl,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get fileName => $composableBuilder(
+    column: $table.fileName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get contentType => $composableBuilder(
+    column: $table.contentType,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get isPrimarySchematic => $composableBuilder(
+    column: $table.isPrimarySchematic,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get createdBy => $composableBuilder(
+    column: $table.createdBy,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get isDeleted => $composableBuilder(
+    column: $table.isDeleted,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$EquipmentDocumentsLocalTableAnnotationComposer
+    extends Composer<_$AppDatabase, $EquipmentDocumentsLocalTable> {
+  $$EquipmentDocumentsLocalTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get localUuid =>
+      $composableBuilder(column: $table.localUuid, builder: (column) => column);
+
+  GeneratedColumn<int> get backendId =>
+      $composableBuilder(column: $table.backendId, builder: (column) => column);
+
+  GeneratedColumn<int> get boilerHouseId => $composableBuilder(
+    column: $table.boilerHouseId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get equipmentUnitId => $composableBuilder(
+    column: $table.equipmentUnitId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get componentId => $composableBuilder(
+    column: $table.componentId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get changeLogId => $composableBuilder(
+    column: $table.changeLogId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get documentType => $composableBuilder(
+    column: $table.documentType,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get title =>
+      $composableBuilder(column: $table.title, builder: (column) => column);
+
+  GeneratedColumn<String> get url =>
+      $composableBuilder(column: $table.url, builder: (column) => column);
+
+  GeneratedColumn<String> get thumbnailUrl => $composableBuilder(
+    column: $table.thumbnailUrl,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get fileName =>
+      $composableBuilder(column: $table.fileName, builder: (column) => column);
+
+  GeneratedColumn<String> get contentType => $composableBuilder(
+    column: $table.contentType,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get isPrimarySchematic => $composableBuilder(
+    column: $table.isPrimarySchematic,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get createdBy =>
+      $composableBuilder(column: $table.createdBy, builder: (column) => column);
+
+  GeneratedColumn<String> get createdAt =>
+      $composableBuilder(column: $table.createdAt, builder: (column) => column);
+
+  GeneratedColumn<bool> get isDeleted =>
+      $composableBuilder(column: $table.isDeleted, builder: (column) => column);
+}
+
+class $$EquipmentDocumentsLocalTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $EquipmentDocumentsLocalTable,
+          EquipmentDocumentDb,
+          $$EquipmentDocumentsLocalTableFilterComposer,
+          $$EquipmentDocumentsLocalTableOrderingComposer,
+          $$EquipmentDocumentsLocalTableAnnotationComposer,
+          $$EquipmentDocumentsLocalTableCreateCompanionBuilder,
+          $$EquipmentDocumentsLocalTableUpdateCompanionBuilder,
+          (
+            EquipmentDocumentDb,
+            BaseReferences<
+              _$AppDatabase,
+              $EquipmentDocumentsLocalTable,
+              EquipmentDocumentDb
+            >,
+          ),
+          EquipmentDocumentDb,
+          PrefetchHooks Function()
+        > {
+  $$EquipmentDocumentsLocalTableTableManager(
+    _$AppDatabase db,
+    $EquipmentDocumentsLocalTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$EquipmentDocumentsLocalTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              $$EquipmentDocumentsLocalTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$EquipmentDocumentsLocalTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> localUuid = const Value.absent(),
+                Value<int?> backendId = const Value.absent(),
+                Value<int> boilerHouseId = const Value.absent(),
+                Value<int?> equipmentUnitId = const Value.absent(),
+                Value<int?> componentId = const Value.absent(),
+                Value<int?> changeLogId = const Value.absent(),
+                Value<String> documentType = const Value.absent(),
+                Value<String?> title = const Value.absent(),
+                Value<String> url = const Value.absent(),
+                Value<String?> thumbnailUrl = const Value.absent(),
+                Value<String?> fileName = const Value.absent(),
+                Value<String?> contentType = const Value.absent(),
+                Value<bool> isPrimarySchematic = const Value.absent(),
+                Value<int?> createdBy = const Value.absent(),
+                Value<String?> createdAt = const Value.absent(),
+                Value<bool> isDeleted = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => EquipmentDocumentsLocalCompanion(
+                localUuid: localUuid,
+                backendId: backendId,
+                boilerHouseId: boilerHouseId,
+                equipmentUnitId: equipmentUnitId,
+                componentId: componentId,
+                changeLogId: changeLogId,
+                documentType: documentType,
+                title: title,
+                url: url,
+                thumbnailUrl: thumbnailUrl,
+                fileName: fileName,
+                contentType: contentType,
+                isPrimarySchematic: isPrimarySchematic,
+                createdBy: createdBy,
+                createdAt: createdAt,
+                isDeleted: isDeleted,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String localUuid,
+                Value<int?> backendId = const Value.absent(),
+                required int boilerHouseId,
+                Value<int?> equipmentUnitId = const Value.absent(),
+                Value<int?> componentId = const Value.absent(),
+                Value<int?> changeLogId = const Value.absent(),
+                Value<String> documentType = const Value.absent(),
+                Value<String?> title = const Value.absent(),
+                required String url,
+                Value<String?> thumbnailUrl = const Value.absent(),
+                Value<String?> fileName = const Value.absent(),
+                Value<String?> contentType = const Value.absent(),
+                Value<bool> isPrimarySchematic = const Value.absent(),
+                Value<int?> createdBy = const Value.absent(),
+                Value<String?> createdAt = const Value.absent(),
+                Value<bool> isDeleted = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => EquipmentDocumentsLocalCompanion.insert(
+                localUuid: localUuid,
+                backendId: backendId,
+                boilerHouseId: boilerHouseId,
+                equipmentUnitId: equipmentUnitId,
+                componentId: componentId,
+                changeLogId: changeLogId,
+                documentType: documentType,
+                title: title,
+                url: url,
+                thumbnailUrl: thumbnailUrl,
+                fileName: fileName,
+                contentType: contentType,
+                isPrimarySchematic: isPrimarySchematic,
+                createdBy: createdBy,
+                createdAt: createdAt,
+                isDeleted: isDeleted,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$EquipmentDocumentsLocalTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $EquipmentDocumentsLocalTable,
+      EquipmentDocumentDb,
+      $$EquipmentDocumentsLocalTableFilterComposer,
+      $$EquipmentDocumentsLocalTableOrderingComposer,
+      $$EquipmentDocumentsLocalTableAnnotationComposer,
+      $$EquipmentDocumentsLocalTableCreateCompanionBuilder,
+      $$EquipmentDocumentsLocalTableUpdateCompanionBuilder,
+      (
+        EquipmentDocumentDb,
+        BaseReferences<
+          _$AppDatabase,
+          $EquipmentDocumentsLocalTable,
+          EquipmentDocumentDb
+        >,
+      ),
+      EquipmentDocumentDb,
       PrefetchHooks Function()
     >;
 
@@ -37899,5 +50088,27 @@ class $AppDatabaseManager {
       $$HeatingNetworkPhotosLocalTableTableManager(
         _db,
         _db.heatingNetworkPhotosLocal,
+      );
+  $$PipeInspectionsLocalTableTableManager get pipeInspectionsLocal =>
+      $$PipeInspectionsLocalTableTableManager(_db, _db.pipeInspectionsLocal);
+  $$BoilerEquipmentUnitsLocalTableTableManager get boilerEquipmentUnitsLocal =>
+      $$BoilerEquipmentUnitsLocalTableTableManager(
+        _db,
+        _db.boilerEquipmentUnitsLocal,
+      );
+  $$EquipmentComponentsLocalTableTableManager get equipmentComponentsLocal =>
+      $$EquipmentComponentsLocalTableTableManager(
+        _db,
+        _db.equipmentComponentsLocal,
+      );
+  $$EquipmentChangeLogsLocalTableTableManager get equipmentChangeLogsLocal =>
+      $$EquipmentChangeLogsLocalTableTableManager(
+        _db,
+        _db.equipmentChangeLogsLocal,
+      );
+  $$EquipmentDocumentsLocalTableTableManager get equipmentDocumentsLocal =>
+      $$EquipmentDocumentsLocalTableTableManager(
+        _db,
+        _db.equipmentDocumentsLocal,
       );
 }

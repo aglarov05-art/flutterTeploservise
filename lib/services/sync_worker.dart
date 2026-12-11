@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'package:dio/dio.dart';
@@ -8,11 +9,13 @@ import '../database/database.dart';
 import '../repositories/sync_repository.dart';
 import '../main.dart';
 import '../models/boiler_house_models.dart';
+import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
 import '../models/management_company_models.dart';
 import 'base_api_service.dart';
 import 'boiler_house_service.dart';
 import 'comment_service.dart';
+import 'equipment_service.dart';
 import 'heating_network_service.dart';
 import 'incident_service.dart';
 import 'location_service.dart';
@@ -35,6 +38,7 @@ final syncWorkerProvider = Provider<SyncWorker>((ref) {
     mcService: ref.watch(managementCompanyServiceProvider),
     commentService: ref.watch(commentServiceProvider),
     heatingNetworkService: ref.watch(heatingNetworkServiceProvider),
+    equipmentService: ref.watch(equipmentServiceProvider),
     cacheStore: ref.watch(offlineCacheStoreProvider),
     dio: ref.watch(dioProvider),
     isServerUnreachable: () => ref.read(isOfflineProvider),
@@ -80,6 +84,7 @@ class SyncWorker {
   final ManagementCompanyService _mcService;
   final CommentService _commentService;
   final HeatingNetworkService? _heatingNetworkService;
+  final EquipmentService? _equipmentService;
   final OfflineCacheStore _cacheStore;
   final Dio _dio;
   final bool Function() _isServerUnreachable;
@@ -108,6 +113,7 @@ class SyncWorker {
     required ManagementCompanyService mcService,
     required CommentService commentService,
     HeatingNetworkService? heatingNetworkService,
+    EquipmentService? equipmentService,
     required OfflineCacheStore cacheStore,
     required Dio dio,
     required bool Function() isServerUnreachable,
@@ -119,6 +125,7 @@ class SyncWorker {
         _mcService = mcService,
         _commentService = commentService,
         _heatingNetworkService = heatingNetworkService,
+        _equipmentService = equipmentService,
         _cacheStore = cacheStore,
         _dio = dio,
         _isServerUnreachable = isServerUnreachable;
@@ -238,6 +245,7 @@ class SyncWorker {
       case 'saved_location':
         return 2;
       case 'heating_network_batch':
+      case 'equipment_batch':
         return 3;
       case 'account':
         return 3;
@@ -320,6 +328,9 @@ class SyncWorker {
           break;
         case 'heating_network_batch':
           await _processHeatingNetworkBatch();
+          break;
+        case 'equipment_batch':
+          await _processEquipmentBatch();
           break;
         default:
           throw UnsupportedError('Unsupported entity type: ${change.entityType}');
@@ -408,6 +419,7 @@ class SyncWorker {
       'management_company': 'УК',
       'account': 'Лицевой счёт',
       'heating_network_batch': 'Тепловая сеть',
+      'equipment_batch': 'Оборудование котельных',
     };
     final name = names[c.entityType] ?? c.entityType;
     final id = c.entityId;
@@ -503,6 +515,85 @@ class SyncWorker {
         payload['network_node_id'] = resolved;
       } else if (await _repository.hasPendingHeatingNetworkBatch()) {
         throw const _DependencyNotReady();
+      }
+    }
+    await resolveIncidentEquipmentRefs(
+      payload,
+      resolveUnitId: _repository.getEquipmentUnitBackendIdByUuid,
+      resolveComponentId: _repository.getEquipmentComponentBackendIdByUuid,
+      hasPendingEquipmentBatch: _repository.hasPendingEquipmentBatch,
+    );
+  }
+
+  /// Резолвит `equipment_unit_local_uuid` и `component_local_uuid` из Drift
+  /// КАК в корне инцидента, ТАК И внутри каждого элемента массива `equipment_defects`
+  /// (в т.ч. декодируя `equipmentDefectsJson` при необходимости) до отправки POST/PUT `/incidents/`.
+  static Future<void> resolveIncidentEquipmentRefs(
+    Map<String, dynamic> payload, {
+    required Future<int?> Function(String localUuid) resolveUnitId,
+    required Future<int?> Function(String localUuid) resolveComponentId,
+    required Future<bool> Function() hasPendingEquipmentBatch,
+  }) async {
+    final rootUnitUuid = payload['equipment_unit_local_uuid']?.toString();
+    if (payload['equipment_unit_id'] == null &&
+        rootUnitUuid != null &&
+        rootUnitUuid.isNotEmpty) {
+      final resolved = await resolveUnitId(rootUnitUuid);
+      if (resolved != null && resolved > 0) {
+        payload['equipment_unit_id'] = resolved;
+      } else if (await hasPendingEquipmentBatch()) {
+        throw const _DependencyNotReady();
+      }
+    }
+
+    // Поддержка и List в `equipment_defects`, и JSON-строки в `equipment_defects` / `equipmentDefectsJson`
+    dynamic rawDefects = payload['equipment_defects'];
+    bool fromJsonField = false;
+    if (rawDefects == null && payload['equipmentDefectsJson'] is String) {
+      rawDefects = payload['equipmentDefectsJson'];
+      fromJsonField = true;
+    }
+    List<dynamic>? defectsList;
+    if (rawDefects is List) {
+      defectsList = rawDefects;
+    } else if (rawDefects is String && rawDefects.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawDefects);
+        if (decoded is List) defectsList = decoded;
+      } catch (_) {}
+    }
+
+    if (defectsList != null) {
+      final resolvedDefects = <dynamic>[];
+      for (final item in defectsList) {
+        if (item is! Map) {
+          resolvedDefects.add(item);
+          continue;
+        }
+        final m = Map<String, dynamic>.from(item);
+        final du = m['equipment_unit_local_uuid']?.toString();
+        if (m['equipment_unit_id'] == null && du != null && du.isNotEmpty) {
+          final resolved = await resolveUnitId(du);
+          if (resolved != null && resolved > 0) {
+            m['equipment_unit_id'] = resolved;
+          } else if (await hasPendingEquipmentBatch()) {
+            throw const _DependencyNotReady();
+          }
+        }
+        final dc = m['component_local_uuid']?.toString();
+        if (m['component_id'] == null && dc != null && dc.isNotEmpty) {
+          final resolved = await resolveComponentId(dc);
+          if (resolved != null && resolved > 0) {
+            m['component_id'] = resolved;
+          } else if (await hasPendingEquipmentBatch()) {
+            throw const _DependencyNotReady();
+          }
+        }
+        resolvedDefects.add(m);
+      }
+      payload['equipment_defects'] = resolvedDefects;
+      if (fromJsonField) {
+        payload['equipmentDefectsJson'] = jsonEncode(resolvedDefects);
       }
     }
   }
@@ -783,6 +874,7 @@ class SyncWorker {
               bytes: bytes,
               filename: p.fileName ?? 'node_${p.id}.jpg',
               caption: p.caption,
+              documentType: NetworkDocumentType.fromWire(p.documentType),
             )
           : await service.uploadSegmentPhotoBytes(
               segmentId: targetId,
@@ -792,6 +884,27 @@ class SyncWorker {
             );
       await _repository.markNetworkPhotoSynced(p.id, uploaded);
     }
+  }
+
+  /// Атомарная пакетная выгрузка всех pending агрегатов и запчастей котельных.
+  Future<void> _processEquipmentBatch() async {
+    final service = _equipmentService;
+    if (service == null) return;
+
+    final pending = await _repository.getPendingEquipmentChanges();
+    final hasChanges = pending.pendingUnits.isNotEmpty ||
+        pending.pendingComponents.isNotEmpty ||
+        pending.deletedUnitUuids.isNotEmpty ||
+        pending.deletedComponentUuids.isNotEmpty;
+    if (!hasChanges) return;
+
+    await service.batchSync(
+      units: pending.pendingUnits,
+      components: pending.pendingComponents,
+      deletedUnitUuids: pending.deletedUnitUuids,
+      deletedComponentUuids: pending.deletedComponentUuids,
+      idempotencyKey: _idemKey,
+    );
   }
 }
 

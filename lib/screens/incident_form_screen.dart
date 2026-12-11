@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/heating_network_models.dart';
 import '../models/incident_models.dart';
+import '../models/location_models.dart';
 import '../providers/incident_form_controller.dart';
 import '../providers/map_providers.dart';
 import '../widgets/base_card.dart';
+import '../widgets/equipment/incident_equipment_defect_picker.dart';
 import '../widgets/heating_network/network_map_layers.dart';
 import '../widgets/incident_type_picker.dart';
 import '../widgets/ios_ui.dart';
@@ -424,25 +426,56 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                   onPick: () => _pickType(state, controller),
                 ),
                 const SizedBox(height: 14),
-                DropdownButtonFormField<int>(
+                DropdownButtonFormField<int?>(
+                  key: ValueKey('incident_bh_dropdown_${state.boilerHouseId}'),
                   initialValue: mapData.boilerHouses.any((bh) => bh.id == state.boilerHouseId)
                       ? state.boilerHouseId
                       : null,
                   isExpanded: true,
                   dropdownColor: Theme.of(context).colorScheme.surface,
-                  decoration: _inputDecoration('Котельная'),
-                  items: mapData.boilerHouses.map((bh) {
-                    return DropdownMenuItem(
-                      value: bh.id,
-                      child: Text(bh.address, overflow: TextOverflow.ellipsis, style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 14)),
-                    );
-                  }).toList(),
+                  decoration: _inputDecoration('Котельная (необязательно для УК)'),
+                  items: [
+                    DropdownMenuItem<int?>(
+                      value: null,
+                      child: Text(
+                        'Без котельной (УК / общедомовой)',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurface.withAlpha(185),
+                          fontSize: 14,
+                          fontStyle: FontStyle.italic,
+                        ),
+                      ),
+                    ),
+                    ...mapData.boilerHouses.map((bh) {
+                      return DropdownMenuItem<int?>(
+                        value: bh.id,
+                        child: Text(
+                          bh.address,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.onSurface,
+                            fontSize: 14,
+                          ),
+                        ),
+                      );
+                    }),
+                  ],
                   onChanged: (v) {
                     controller.updateBoilerHouse(v);
                     setState(() => _localBoilerCount = 1);
                   },
-                  validator: (v) => v == null ? 'Выберите котельную' : null,
                 ),
+                if (state.boilerHouseId == null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'Для жалоб по УК (уборка, кровля, свет, лифт) котельную можно не выбирать.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.onSurface.withAlpha(145),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 Text(
                   'Статус',
@@ -776,8 +809,12 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                   value: state.stopHeating,
                   onChanged: controller.updateStopHeating,
                 ),
-                Divider(color: AppTheme.glassBorder(context)),
-                _buildHeatingNetworkLinkBlock(context, state, controller, mapData),
+                if (state.boilerHouseId != null) ...[
+                  Divider(color: AppTheme.glassBorder(context)),
+                  _buildHeatingNetworkLinkBlock(context, state, controller, mapData),
+                  _buildTemporaryRepairBlock(context, state, controller),
+                ] else
+                  Divider(color: AppTheme.glassBorder(context)),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const IosSquircleIcon(icon: Icons.apartment_rounded, color: AppTheme.systemIndigo, size: 32),
@@ -801,7 +838,9 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
             ),
           );
 
-          final boilersSection = _buildBoilerSection(context, state, controller, mapData);
+          final boilersSection = state.boilerHouseId == null
+              ? const SizedBox.shrink()
+              : _buildBoilerSection(context, state, controller, mapData);
 
           final currentAudience = state.notificationConfig?.type ?? AudienceType.broadcast;
           final notificationsSection = _buildSection(
@@ -897,8 +936,10 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                               mainInfoSection,
                               const SizedBox(height: 16),
                               resourcesSection,
-                              const SizedBox(height: 16),
-                              boilersSection,
+                              if (state.boilerHouseId != null) ...[
+                                const SizedBox(height: 16),
+                                boilersSection,
+                              ],
                             ],
                           ),
                         ),
@@ -924,8 +965,10 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                     assigneeAndTimeSection,
                     const SizedBox(height: 16),
                     resourcesSection,
-                    const SizedBox(height: 16),
-                    boilersSection,
+                    if (state.boilerHouseId != null) ...[
+                      const SizedBox(height: 16),
+                      boilersSection,
+                    ],
                     const SizedBox(height: 16),
                     notificationsSection,
                     const SizedBox(height: 16),
@@ -1174,6 +1217,68 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     );
   }
 
+  /// Блок отметки временного ремонта (хомут / латка / времянка ОЗП) на инциденте.
+  Widget _buildTemporaryRepairBlock(
+    BuildContext context,
+    IncidentFormState state,
+    IncidentFormController controller,
+  ) {
+    final cs = Theme.of(context).colorScheme;
+    final selectedType = TemporaryRepairType.fromWire(state.temporaryRepairType);
+    const amber = Color(0xFFF59E0B);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SwitchListTile(
+          key: const ValueKey('incident_temp_repair_switch'),
+          contentPadding: EdgeInsets.zero,
+          secondary: const IosSquircleIcon(
+            icon: Icons.build_rounded,
+            color: amber,
+            size: 28,
+          ),
+          title: Text(
+            'Временный ремонт (хомут / латка)',
+            style: TextStyle(
+              color: cs.onSurface,
+              fontWeight: FontWeight.w500,
+              fontSize: 14,
+            ),
+          ),
+          subtitle: Text(
+            state.isTemporaryRepair
+                ? 'Будет отмечен янтарным значком на карте в плане ОЗП'
+                : 'Отметить, если поставлен хомут или времянка до перекладки',
+            style: TextStyle(color: cs.onSurface.withAlpha(135), fontSize: 12),
+          ),
+          value: state.isTemporaryRepair,
+          onChanged: controller.updateTemporaryRepair,
+        ),
+        if (state.isTemporaryRepair) ...[
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: TemporaryRepairType.values.map((t) {
+                return ChoiceChip(
+                  key: ValueKey('incident_temp_repair_type_${t.wire}'),
+                  label: Text(t.title),
+                  selected: selectedType == t,
+                  selectedColor: amber.withValues(alpha: 0.25),
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) => controller.updateTemporaryRepairType(t.wire),
+                );
+              }).toList(),
+            ),
+          ),
+        ],
+        Divider(color: AppTheme.glassBorder(context)),
+      ],
+    );
+  }
+
   Widget _buildSection({required String title, required Widget child}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1365,6 +1470,24 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
           // узнаёт об этом только по ошибке при сохранении.
           const SizedBox(height: 8),
           _buildBoilerStatusIndicator(context, state, totalBoilers),
+          if (state.boilerHouseId != null)
+            IncidentEquipmentDefectPicker(
+              boilerHouseId: state.boilerHouseId!,
+              selectedUnitId: state.equipmentUnitId,
+              selectedUnitLocalUuid: state.equipmentUnitLocalUuid,
+              boilerStopped: state.boilerStopped,
+              defects: state.equipmentDefects,
+              onUnitChanged: (unitId, {localUuid}) =>
+                  controller.updateEquipmentUnit(unitId, localUuid: localUuid),
+              onBoilerStoppedChanged: (stopped, {boilerNumber}) =>
+                  controller.updateBoilerStopped(
+                stopped,
+                boilerNumber: boilerNumber,
+              ),
+              onAddDefect: controller.addEquipmentDefect,
+              onUpdateDefect: controller.updateEquipmentDefect,
+              onRemoveDefect: controller.removeEquipmentDefect,
+            ),
         ],
       ),
     );
@@ -1517,16 +1640,36 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     IncidentFormState state,
     IncidentFormController controller,
   ) {
-    if (state.boilerHouseId == null) {
+    final mapData = ref.read(mapDataProvider);
+    final baseHouses = state.boilerHouseId != null
+        ? mapData.locations
+            .where((loc) => loc.boilerHouseId == state.boilerHouseId)
+            .toList()
+        : List<SavedLocationResponse>.from(mapData.locations);
+
+    if (baseHouses.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Сначала выберите котельную')),
+        SnackBar(
+          content: Text(
+            state.boilerHouseId != null
+                ? 'У выбранной котельной нет привязанных домов'
+                : 'Список домов пуст',
+          ),
+        ),
       );
       return;
     }
 
-    final mapData = ref.read(mapDataProvider);
-    // Filter locations by boiler house ID if available in data
-    final relevantHouses = mapData.locations.where((loc) => loc.boilerHouseId == state.boilerHouseId).toList();
+    final mcNames = <String>{
+      for (final h in baseHouses)
+        if ((h.managementCompanyName ?? '').trim().isNotEmpty)
+          h.managementCompanyName!.trim(),
+    }.toList()
+      ..sort();
+
+    final searchCtrl = TextEditingController();
+    var searchQuery = '';
+    String? selectedMc;
 
     showModalBottomSheet(
       context: context,
@@ -1536,55 +1679,165 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
       ),
       builder: (context) {
-        return Consumer(
-          builder: (context, modalRef, child) {
-            final modalState = modalRef.watch(incidentFormControllerProvider(widget.initialIncident));
-            final allSelected = relevantHouses.isNotEmpty &&
-                relevantHouses.every((h) => modalState.affectedHouseIds.contains(h.id));
-            return DraggableScrollableSheet(
-              expand: false,
-              initialChildSize: 0.7,
-              builder: (context, scrollController) {
-                return Column(
-                  children: [
-                    IosSheetHeader(
-                      title: 'Выбор домов',
-                      subtitle: 'Выбрано ${modalState.affectedHouseIds.length} из ${relevantHouses.length}',
-                      icon: Icons.apartment_rounded,
-                      iconColor: AppTheme.accent(context),
-                      actions: [
-                        TextButton(
-                          onPressed: () {
-                            final allIds = relevantHouses.map((h) => h.id).toList();
-                            controller.toggleAllHouses(allIds);
-                          },
-                          child: Text(allSelected ? 'Снять все' : 'Выбрать все'),
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            return Consumer(
+              builder: (context, modalRef, child) {
+                final modalState = modalRef.watch(incidentFormControllerProvider(widget.initialIncident));
+                final q = searchQuery.trim().toLowerCase();
+                final filteredHouses = baseHouses.where((h) {
+                  if (selectedMc != null &&
+                      (h.managementCompanyName ?? '').trim() != selectedMc) {
+                    return false;
+                  }
+                  if (q.isEmpty) return true;
+                  final nameMatch = h.name.toLowerCase().contains(q);
+                  final mcMatch = (h.managementCompanyName ?? '')
+                      .toLowerCase()
+                      .contains(q);
+                  return nameMatch || mcMatch;
+                }).toList();
+                final allSelected = filteredHouses.isNotEmpty &&
+                    filteredHouses.every((h) => modalState.affectedHouseIds.contains(h.id));
+                return DraggableScrollableSheet(
+                  expand: false,
+                  initialChildSize: 0.75,
+                  builder: (context, scrollController) {
+                    return Column(
+                      children: [
+                        IosSheetHeader(
+                          title: state.boilerHouseId == null
+                              ? 'Выбор домов (УК / все дома)'
+                              : 'Выбор домов',
+                          subtitle:
+                              'Выбрано ${modalState.affectedHouseIds.length} · показано ${filteredHouses.length}',
+                          icon: Icons.apartment_rounded,
+                          iconColor: AppTheme.accent(context),
+                          actions: [
+                            TextButton(
+                              onPressed: filteredHouses.isEmpty
+                                  ? null
+                                  : () {
+                                      final visibleIds =
+                                          filteredHouses.map((h) => h.id).toList();
+                                      controller.toggleAllHouses(visibleIds);
+                                    },
+                              child: Text(allSelected ? 'Снять все' : 'Выбрать все'),
+                            ),
+                          ],
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                          child: TextField(
+                            controller: searchCtrl,
+                            decoration: InputDecoration(
+                              hintText: 'Поиск по адресу или УК...',
+                              prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                              suffixIcon: searchQuery.isNotEmpty
+                                  ? IconButton(
+                                      icon: const Icon(Icons.close_rounded, size: 18),
+                                      onPressed: () {
+                                        searchCtrl.clear();
+                                        setSheetState(() => searchQuery = '');
+                                      },
+                                    )
+                                  : null,
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                            ),
+                            onChanged: (v) => setSheetState(() => searchQuery = v),
+                          ),
+                        ),
+                        if (mcNames.isNotEmpty)
+                          SizedBox(
+                            height: 40,
+                            child: ListView(
+                              scrollDirection: Axis.horizontal,
+                              padding: const EdgeInsets.symmetric(horizontal: 16),
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: ChoiceChip(
+                                    label: const Text('Все УК'),
+                                    selected: selectedMc == null,
+                                    onSelected: (_) =>
+                                        setSheetState(() => selectedMc = null),
+                                  ),
+                                ),
+                                for (final mc in mcNames)
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: ChoiceChip(
+                                      label: Text(mc),
+                                      selected: selectedMc == mc,
+                                      onSelected: (_) => setSheetState(
+                                        () => selectedMc = selectedMc == mc ? null : mc,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        Expanded(
+                          child: filteredHouses.isEmpty
+                              ? Center(
+                                  child: Text(
+                                    'Дома не найдены',
+                                    style: TextStyle(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurface
+                                          .withAlpha(140),
+                                    ),
+                                  ),
+                                )
+                              : ListView.builder(
+                                  controller: scrollController,
+                                  itemCount: filteredHouses.length,
+                                  itemBuilder: (context, index) {
+                                    final house = filteredHouses[index];
+                                    final isSelected =
+                                        modalState.affectedHouseIds.contains(house.id);
+                                    final mc =
+                                        (house.managementCompanyName ?? '').trim();
+                                    return SwitchListTile.adaptive(
+                                      title: Text(
+                                        house.name,
+                                        style: TextStyle(
+                                          color: Theme.of(context).colorScheme.onSurface,
+                                        ),
+                                      ),
+                                      subtitle: mc.isNotEmpty
+                                          ? Text(
+                                              'УК: $mc',
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                color: Theme.of(context)
+                                                    .colorScheme
+                                                    .onSurface
+                                                    .withAlpha(140),
+                                              ),
+                                            )
+                                          : null,
+                                      value: isSelected,
+                                      onChanged: (_) => controller.toggleHouse(house.id),
+                                    );
+                                  },
+                                ),
                         ),
                       ],
-                    ),
-                    Expanded(
-                      child: ListView.builder(
-                        controller: scrollController,
-                        itemCount: relevantHouses.length,
-                        itemBuilder: (context, index) {
-                          final house = relevantHouses[index];
-                          final isSelected = modalState.affectedHouseIds.contains(house.id);
-                          return SwitchListTile.adaptive(
-                            title: Text(house.name, style: TextStyle(color: Theme.of(context).colorScheme.onSurface)),
-                            value: isSelected,
-                            onChanged: (_) => controller.toggleHouse(house.id),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
+                    );
+                  },
                 );
               },
             );
           },
         );
       },
-    );
+    ).whenComplete(searchCtrl.dispose);
   }
 
   void _showUserSelector(

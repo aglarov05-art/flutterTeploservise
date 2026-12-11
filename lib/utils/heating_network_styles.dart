@@ -52,6 +52,9 @@ class HeatingNetworkPalette {
   static const Color selectionGlowLight = Color(0xFFFACC15); // Золотой на светлой карте
   static const Color selectionGlowDark = Color(0xFFFFFFFF);  // Белый на тёмной карте
 
+  // Временный ремонт (хомут / латка / времянка ОЗП) — строго янтарно-жёлтый (НЕ красный!)
+  static const Color temporaryRepairClamp = Color(0xFFF59E0B);
+
   // Зарезервированы ИСКЛЮЧИТЕЛЬНО под активные инциденты / порывы (Фаза 6)
   static const Color emergencyFull = Color(0xFFDC2626);
   static const Color emergencyPartial = Color(0xFFEA580C);

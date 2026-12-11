@@ -23,6 +23,7 @@ class _FakeHeatingNetworkService implements HeatingNetworkService {
     int? pipeSegmentId,
     int? networkNodeId,
     bool respectClosedValves = true,
+    PipeContour? contour,
   }) async {
     downstreamCalls++;
     return nextImpact ??
@@ -30,6 +31,7 @@ class _FakeHeatingNetworkService implements HeatingNetworkService {
           sourceBoilerHouseId: 10,
           pipeSegmentId: pipeSegmentId,
           networkNodeId: networkNodeId,
+          contour: contour,
           affectedHouseIds: const [101, 102],
           totalResidents: 310,
         );
@@ -334,6 +336,9 @@ void main() {
         ProviderScope(
           overrides: [
             shiftsProvider.overrideWith((ref) async => const <ShiftInfo>[]),
+            activeTemporaryRepairsProvider.overrideWith(
+              (ref) async => const <TemporaryRepairItemModel>[],
+            ),
             emergencySegmentsAnalyticsProvider(3).overrideWith(
               (ref) async => const [
                 EmergencySegmentAnalyticsModel(

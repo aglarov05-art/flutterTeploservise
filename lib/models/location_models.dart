@@ -22,6 +22,8 @@ class SavedLocationResponse {
   final String? locationUUID;
   final bool? providesHeating;
   final bool? providesHotWater;
+  final double? heatLoadHeatingGcalH;
+  final double? heatLoadDhwGcalH;
   final String? cadastralNumber;
   final String? commissioningDate;
   final String? managementCompanyName;
@@ -73,6 +75,8 @@ class SavedLocationResponse {
     this.locationUUID,
     this.providesHeating,
     this.providesHotWater,
+    this.heatLoadHeatingGcalH,
+    this.heatLoadDhwGcalH,
     this.cadastralNumber,
     this.commissioningDate,
     this.managementCompanyName,
@@ -125,6 +129,8 @@ class SavedLocationCreate {
   final String? locationUUID;
   final bool? providesHeating;
   final bool? providesHotWater;
+  final double? heatLoadHeatingGcalH;
+  final double? heatLoadDhwGcalH;
   final String? cadastralNumber;
   final String? commissioningDate;
   final String? stoveType;
@@ -166,6 +172,8 @@ class SavedLocationCreate {
     this.locationUUID,
     this.providesHeating,
     this.providesHotWater,
+    this.heatLoadHeatingGcalH,
+    this.heatLoadDhwGcalH,
     this.cadastralNumber,
     this.commissioningDate,
     this.stoveType,
@@ -212,6 +220,8 @@ class SavedLocationUpdate {
   final String? locationUUID;
   final bool? providesHeating;
   final bool? providesHotWater;
+  final double? heatLoadHeatingGcalH;
+  final double? heatLoadDhwGcalH;
   final String? cadastralNumber;
   final String? commissioningDate;
   final String? stoveType;
@@ -253,6 +263,8 @@ class SavedLocationUpdate {
     this.locationUUID,
     this.providesHeating,
     this.providesHotWater,
+    this.heatLoadHeatingGcalH,
+    this.heatLoadDhwGcalH,
     this.cadastralNumber,
     this.commissioningDate,
     this.stoveType,

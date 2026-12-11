@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../models/boiler_house_models.dart';
+import '../../models/equipment_models.dart';
 import '../../models/heating_network_models.dart';
 import '../../models/incident_models.dart';
 import '../../models/location_models.dart';
@@ -171,19 +172,23 @@ class BoilerHouseMetrics {
 class BoilerHouseMiniCard extends StatelessWidget {
   final BoilerHouseResponse boilerHouse;
   final BoilerHouseMetrics metrics;
+  final BoilerHouseEquipmentSummaryModel? equipmentSummary;
   final VoidCallback onOpenFullCard;
   final VoidCallback onClose;
   final bool isFilteredToThisBoiler;
   final VoidCallback? onToggleFilterNetwork;
+  final VoidCallback? onShowHouses;
 
   const BoilerHouseMiniCard({
     super.key,
     required this.boilerHouse,
     required this.metrics,
+    this.equipmentSummary,
     required this.onOpenFullCard,
     required this.onClose,
     this.isFilteredToThisBoiler = false,
     this.onToggleFilterNetwork,
+    this.onShowHouses,
   });
 
   @override
@@ -192,7 +197,7 @@ class BoilerHouseMiniCard extends StatelessWidget {
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final screenWidth = MediaQuery.sizeOf(context).width;
-    final cardWidth = math.min(screenWidth - 32.0, 276.0);
+    final cardWidth = math.min(screenWidth - 32.0, screenWidth < 600 ? 312.0 : 320.0);
 
     final statusColor = switch (metrics.colorStatus) {
       'full' => AppTheme.red(context),
@@ -394,6 +399,14 @@ class BoilerHouseMiniCard extends StatelessWidget {
                       ],
                     ),
 
+                    // Сводка по котлам и мощности (живая / из Drift)
+                    if (equipmentSummary != null &&
+                        (equipmentSummary!.boilersTotal > 0 ||
+                            equipmentSummary!.groupsCount > 0)) ...[
+                      const SizedBox(height: 7),
+                      _MiniBoilerEquipmentStrip(summary: equipmentSummary!),
+                    ],
+
                     // Сводка по теплосети (если трассы уже нанесены)
                     if (metrics.segmentsCount > 0) ...[
                       const SizedBox(height: 7),
@@ -424,6 +437,40 @@ class BoilerHouseMiniCard extends StatelessWidget {
                               ),
                             ),
                           ],
+                        ),
+                      ),
+                    ],
+
+                    if (onShowHouses != null) ...[
+                      const SizedBox(height: 9),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.tonalIcon(
+                          key: const ValueKey('boiler_mini_card_show_houses_btn'),
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            minimumSize: const Size(0, 36),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(11),
+                            ),
+                            backgroundColor:
+                                accent.withValues(alpha: isDark ? 0.22 : 0.12),
+                            foregroundColor: accent,
+                          ),
+                          onPressed: onShowHouses,
+                          icon: const Icon(Icons.home_work_rounded, size: 16),
+                          label: Text(
+                            'Показать дома (${metrics.housesCount})',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ),
                       ),
                     ],
@@ -524,6 +571,102 @@ class _MiniMetricTile extends StatelessWidget {
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MiniBoilerEquipmentStrip extends StatelessWidget {
+  final BoilerHouseEquipmentSummaryModel summary;
+
+  const _MiniBoilerEquipmentStrip({required this.summary});
+
+  @override
+  Widget build(BuildContext context) {
+    final active = summary.boilersByStatus['active'] ?? 0;
+    final standby = summary.boilersByStatus['standby'] ?? 0;
+    final maint = summary.boilersByStatus['maintenance'] ?? 0;
+    final faulty = summary.boilersByStatus['faulty'] ?? 0;
+
+    final hasAlarm = faulty > 0 || summary.hasPowerDeficit;
+    final stripColor = hasAlarm
+        ? const Color(0xFFDC2626)
+        : summary.needsStandbyStart
+            ? const Color(0xFFD97706)
+            : const Color(0xFF0D9488);
+
+    final parts = <String>[
+      if (active > 0) '$active раб.',
+      if (standby > 0) '$standby рез.',
+      if (maint > 0) '$maint рем.',
+      if (faulty > 0) '$faulty авар.',
+    ];
+    final boilersLine =
+        'Котлы (${summary.boilersTotal}): ${parts.isEmpty ? 'нет данных' : parts.join(' / ')}';
+
+    final hasPower = summary.availableThermalPowerMw > 0 ||
+        summary.installedThermalPowerMw > 0;
+    final hasLoad = summary.housesTotalHeatLoadGcalH > 0;
+
+    return Container(
+      key: const ValueKey('boiler_mini_card_equipment_strip'),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+      decoration: BoxDecoration(
+        color: stripColor.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(10),
+        border: hasAlarm
+            ? Border.all(color: stripColor.withValues(alpha: 0.45), width: 0.9)
+            : null,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.local_fire_department_rounded,
+                size: 14,
+                color: stripColor,
+              ),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  boilersLine,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: stripColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (hasPower || hasLoad) ...[
+            const SizedBox(height: 2),
+            Text(
+              [
+                if (hasPower)
+                  'Распол.: ${summary.availableThermalPowerMw.toStringAsFixed(2)} МВт (${summary.availableThermalPowerGcalH.toStringAsFixed(2)} Гкал/ч)',
+                if (hasLoad)
+                  'Нагр.: ${summary.housesTotalHeatLoadGcalH.toStringAsFixed(2)} Гкал/ч',
+                if (summary.hasPowerDeficit) 'ДЕФИЦИТ',
+                if (!summary.hasPowerDeficit && summary.needsStandbyStart)
+                  'Нужен резерв',
+              ].join(' • '),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: hasAlarm ? FontWeight.w700 : FontWeight.w500,
+                color: hasAlarm
+                    ? const Color(0xFFDC2626)
+                    : Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
         ],
       ),
     );

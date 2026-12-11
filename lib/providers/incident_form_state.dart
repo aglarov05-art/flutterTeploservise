@@ -1,4 +1,5 @@
 import 'package:freezed_annotation/freezed_annotation.dart';
+import '../models/equipment_models.dart';
 import '../models/incident_models.dart';
 
 part 'incident_form_state.freezed.dart';
@@ -54,6 +55,15 @@ abstract class IncidentFormState with _$IncidentFormState {
     String? downstreamSummary,
     int? downstreamHousesCount,
     int? downstreamResidentsCount,
+    /// Временный ремонт (хомут / латка / времянка для плана ОЗП)
+    @Default(false) bool isTemporaryRepair,
+    String? temporaryRepairType,
+    String? temporaryRepairResolvedAt,
+    /// Привязка к котлу / общекотельной группе и дефектным запчастям
+    int? equipmentUnitId,
+    String? equipmentUnitLocalUuid,
+    @Default(false) bool boilerStopped,
+    @Default([]) List<IncidentEquipmentDefectDraft> equipmentDefects,
   }) = _IncidentFormState;
 }
 

@@ -76,6 +76,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   // Нежилые помещения: в поле «Квартир» они не входят.
   late final TextEditingController _nonlivingCountController;
   late final TextEditingController _nonlivingAreaController;
+  late final TextEditingController _heatLoadHeatingController;
+  late final TextEditingController _heatLoadDhwController;
   String? _stoveType;
   String? _housingType;
 
@@ -145,6 +147,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         TextEditingController(text: initial?.nonlivingCount?.toString() ?? '');
     _nonlivingAreaController =
         TextEditingController(text: initial?.nonlivingArea?.toString() ?? '');
+    _heatLoadHeatingController =
+        TextEditingController(text: initial?.heatLoadHeatingGcalH?.toString() ?? '');
+    _heatLoadDhwController =
+        TextEditingController(text: initial?.heatLoadDhwGcalH?.toString() ?? '');
     _gisOktmoController = TextEditingController(text: initial?.gisOktmo ?? '');
     _gisStateController = TextEditingController(text: initial?.gisState ?? '');
     _gisLifecycleController = TextEditingController(text: initial?.gisLifecycleStage ?? '');
@@ -183,6 +189,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       _entrancesController,
       _nonlivingCountController,
       _nonlivingAreaController,
+      _heatLoadHeatingController,
+      _heatLoadDhwController,
       _gisOktmoController,
       _gisStateController,
       _gisLifecycleController,
@@ -258,6 +266,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         'entrances_count': int.tryParse(_entrancesController.text),
         'nonliving_count': int.tryParse(_nonlivingCountController.text),
         'nonliving_area': double.tryParse(_nonlivingAreaController.text.replaceAll(',', '.')),
+        'heat_load_heating_gcal_h':
+            double.tryParse(_heatLoadHeatingController.text.replaceAll(',', '.')),
+        'heat_load_dhw_gcal_h':
+            double.tryParse(_heatLoadDhwController.text.replaceAll(',', '.')),
         'gis_oktmo': _textOrNull(_gisOktmoController),
         'gis_state': _textOrNull(_gisStateController),
         'gis_lifecycle_stage': _textOrNull(_gisLifecycleController),
@@ -349,6 +361,12 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           break;
         case 'nonliving_area':
           setText(_nonlivingAreaController, val);
+          break;
+        case 'heat_load_heating_gcal_h':
+          setText(_heatLoadHeatingController, val);
+          break;
+        case 'heat_load_dhw_gcal_h':
+          setText(_heatLoadDhwController, val);
           break;
         case 'gis_oktmo':
           setText(_gisOktmoController, val);
@@ -735,6 +753,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     _entrancesController.dispose();
     _nonlivingCountController.dispose();
     _nonlivingAreaController.dispose();
+    _heatLoadHeatingController.dispose();
+    _heatLoadDhwController.dispose();
     super.dispose();
   }
 
@@ -814,6 +834,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           rooms: int.tryParse(_roomsController.text),
           providesHeating: _providesHeating,
           providesHotWater: _providesHotWater,
+          heatLoadHeatingGcalH:
+              double.tryParse(_heatLoadHeatingController.text.replaceAll(',', '.')),
+          heatLoadDhwGcalH:
+              double.tryParse(_heatLoadDhwController.text.replaceAll(',', '.')),
           fiasHouseGuid: _fiasHouseController.text.isNotEmpty ? _fiasHouseController.text : null,
           fiasAOGuid: _fiasAOController.text.isNotEmpty ? _fiasAOController.text : null,
           managementCompanyId: _selectedManagementCompanyId,
@@ -874,6 +898,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           rooms: int.tryParse(_roomsController.text),
           providesHeating: _providesHeating,
           providesHotWater: _providesHotWater,
+          heatLoadHeatingGcalH:
+              double.tryParse(_heatLoadHeatingController.text.replaceAll(',', '.')),
+          heatLoadDhwGcalH:
+              double.tryParse(_heatLoadDhwController.text.replaceAll(',', '.')),
           fiasHouseGuid: _fiasHouseController.text.isNotEmpty ? _fiasHouseController.text : null,
           fiasAOGuid: _fiasAOController.text.isNotEmpty ? _fiasAOController.text : null,
           managementCompanyId: _selectedManagementCompanyId,
@@ -932,6 +960,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           rooms: int.tryParse(_roomsController.text),
           providesHeating: _providesHeating,
           providesHotWater: _providesHotWater,
+          heatLoadHeatingGcalH:
+              double.tryParse(_heatLoadHeatingController.text.replaceAll(',', '.')),
+          heatLoadDhwGcalH:
+              double.tryParse(_heatLoadDhwController.text.replaceAll(',', '.')),
           fiasHouseGuid: _fiasHouseController.text.isNotEmpty ? _fiasHouseController.text : null,
           fiasAOGuid: _fiasAOController.text.isNotEmpty ? _fiasAOController.text : null,
           managementCompanyId: _selectedManagementCompanyId,
@@ -970,6 +1002,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           rooms: int.tryParse(_roomsController.text),
           providesHeating: _providesHeating,
           providesHotWater: _providesHotWater,
+          heatLoadHeatingGcalH:
+              double.tryParse(_heatLoadHeatingController.text.replaceAll(',', '.')),
+          heatLoadDhwGcalH:
+              double.tryParse(_heatLoadDhwController.text.replaceAll(',', '.')),
           fiasHouseGuid: _fiasHouseController.text.isNotEmpty ? _fiasHouseController.text : null,
           fiasAOGuid: _fiasAOController.text.isNotEmpty ? _fiasAOController.text : null,
           managementCompanyId: _selectedManagementCompanyId,
@@ -1090,6 +1126,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       _entrancesController.text = result.entrancesCount?.toString() ?? '';
       _nonlivingCountController.text = result.nonlivingCount?.toString() ?? '';
       _nonlivingAreaController.text = result.nonlivingArea?.toString() ?? '';
+      _heatLoadHeatingController.text = result.heatLoadHeatingGcalH?.toString() ?? '';
+      _heatLoadDhwController.text = result.heatLoadDhwGcalH?.toString() ?? '';
       _stoveType = result.stoveType;
       _housingType = result.housingType;
       _commissioningDateController.text = result.commissioningDate ?? '';
@@ -1165,6 +1203,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         _entrancesController.text,
         _nonlivingCountController.text,
         _nonlivingAreaController.text,
+        _heatLoadHeatingController.text,
+        _heatLoadDhwController.text,
         _gisOktmoController.text,
         _gisStateController.text,
         _gisLifecycleController.text,
@@ -1324,6 +1364,24 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                           _buildSwitchRow(Icons.water_drop_rounded, accent, 'Поставляется ГВС', _providesHotWater, (v) => setState(() => _providesHotWater = v)),
                           _buildDivider(),
                           _buildSwitchRow(Icons.local_fire_department_rounded, orange, 'Поставляется отопление', _providesHeating, (v) => setState(() => _providesHeating = v)),
+                          _buildDivider(),
+                          _buildInputRow(
+                            Icons.whatshot_rounded,
+                            orange,
+                            'Нагрузка отопления, Гкал/ч',
+                            _heatLoadHeatingController,
+                            hint: '0.420',
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          ),
+                          _buildDivider(),
+                          _buildInputRow(
+                            Icons.hot_tub_rounded,
+                            accent,
+                            'Нагрузка ГВС, Гкал/ч',
+                            _heatLoadDhwController,
+                            hint: '0.180',
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          ),
                           _buildDivider(),
                           _buildSwitchRow(
                             Icons.domain_disabled_rounded,

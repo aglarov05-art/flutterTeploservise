@@ -10,6 +10,7 @@ import '../models/incident_models.dart';
 import '../models/boiler_house_models.dart';
 import '../models/location_models.dart';
 import '../models/heating_network_models.dart';
+import '../models/equipment_models.dart';
 import '../utils/heating_network_geometry.dart';
 import 'package:latlong2/latlong.dart';
 import '../utils/constants.dart';
@@ -555,6 +556,19 @@ class SyncRepository {
           networkNodeId: Value(create.networkNodeId),
           defectLatitude: Value(create.defectLatitude),
           defectLongitude: Value(create.defectLongitude),
+          isTemporaryRepair: Value(create.isTemporaryRepair ?? false),
+          temporaryRepairType: Value(
+            create.temporaryRepairType ??
+                ((create.isTemporaryRepair ?? false) ? 'clamp' : null),
+          ),
+          temporaryRepairResolvedAt: Value(create.temporaryRepairResolvedAt),
+          equipmentUnitId: Value(create.equipmentUnitId),
+          boilerStopped: Value(create.boilerStopped ?? false),
+          equipmentDefectsJson: Value(
+            create.equipmentDefects != null
+                ? jsonEncode(create.equipmentDefects!.map((d) => d.toJson()).toList())
+                : null,
+          ),
           localPendingAck: const Value(true),
         ),
         mode: InsertMode.insertOrReplace,
@@ -615,7 +629,9 @@ class SyncRepository {
     await _db.transaction(() async {
       await (_db.update(_db.incidents)..where((t) => t.backendId.equals(id)))
           .write(IncidentsCompanion(
-        boilerHouseId: Value.absentIfNull(update.boilerHouseId),
+        boilerHouseId: update.clearBoilerHouse
+            ? const Value(null)
+            : Value.absentIfNull(update.boilerHouseId),
         type: Value.absentIfNull(update.title),
         details: Value.absentIfNull(update.description),
         status: Value.absentIfNull(update.status?.name),
@@ -641,6 +657,18 @@ class SyncRepository {
         networkNodeId: Value.absentIfNull(update.networkNodeId),
         defectLatitude: Value.absentIfNull(update.defectLatitude),
         defectLongitude: Value.absentIfNull(update.defectLongitude),
+        isTemporaryRepair: Value.absentIfNull(update.isTemporaryRepair),
+        temporaryRepairType: Value.absentIfNull(update.temporaryRepairType),
+        temporaryRepairResolvedAt: Value.absentIfNull(update.temporaryRepairResolvedAt),
+        equipmentUnitId: update.clearBoilerHouse
+            ? const Value(null)
+            : Value.absentIfNull(update.equipmentUnitId),
+        boilerStopped: update.clearBoilerHouse
+            ? const Value(false)
+            : Value.absentIfNull(update.boilerStopped),
+        equipmentDefectsJson: update.equipmentDefects != null
+            ? Value(jsonEncode(update.equipmentDefects!.map((d) => d.toJson()).toList()))
+            : const Value.absent(),
         lastLocalEditAt: Value(now),
         localPendingAck: const Value(true),
       ));
@@ -1023,6 +1051,8 @@ class SyncRepository {
             accounts: Value(loc.accountsCount),
             providesHeating: Value(loc.providesHeating ?? false),
             providesHotWater: Value(loc.providesHotWater ?? false),
+            heatLoadHeatingGcalH: Value(loc.heatLoadHeatingGcalH),
+            heatLoadDhwGcalH: Value(loc.heatLoadDhwGcalH),
             updatedAt: Value(
                 loc.updatedAt != null ? DateTime.tryParse(loc.updatedAt!) : null),
             // Характеристики и ГИС: без них кэш терял введённое вручную.
@@ -1832,7 +1862,41 @@ class SyncRepository {
       networkNodeId: incident.networkNodeId,
       defectLatitude: incident.defectLatitude,
       defectLongitude: incident.defectLongitude,
+      isTemporaryRepair: incident.isTemporaryRepair,
+      temporaryRepairType: incident.temporaryRepairType,
+      temporaryRepairResolvedAt: incident.temporaryRepairResolvedAt,
+      equipmentUnitId: incident.equipmentUnitId,
+      boilerStopped: incident.boilerStopped,
+      equipmentUnit: _decodeEquipmentUnitBrief(incident.equipmentUnitJson),
+      equipmentDefects: _decodeIncidentEquipmentDefects(incident.equipmentDefectsJson),
     );
+  }
+
+  EquipmentUnitBrief? _decodeEquipmentUnitBrief(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return EquipmentUnitBrief.fromJson(Map<String, dynamic>.from(decoded));
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  List<IncidentEquipmentDefectModel> _decodeIncidentEquipmentDefects(String? raw) {
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded
+            .whereType<Map>()
+            .map((m) => IncidentEquipmentDefectModel.fromJson(
+                  Map<String, dynamic>.from(m),
+                ))
+            .toList();
+      }
+    } catch (_) {}
+    return const [];
   }
 
 
@@ -1903,6 +1967,8 @@ class SyncRepository {
       accountsCount: loc.accounts,
       providesHeating: loc.providesHeating,
       providesHotWater: loc.providesHotWater,
+      heatLoadHeatingGcalH: loc.heatLoadHeatingGcalH,
+      heatLoadDhwGcalH: loc.heatLoadDhwGcalH,
       createdAt: loc.updatedAt?.toIso8601String() ?? DateTime.now().toIso8601String(),
       updatedAt: loc.updatedAt?.toIso8601String(),
       // Характеристики и поля ГИС — без них карточка дома открывалась
@@ -2417,8 +2483,53 @@ class SyncRepository {
       );
     }
 
+    // Перепривязываем задвижки в startNode и endNode на первый / последний дочерний сегмент
+    final reboundEndpointNodes = <NetworkNodeModel>[];
+    if (createdSegments.isNotEmpty) {
+      Future<void> rebindEndpoint(String nodeUuid, PipeSegmentModel newChild) async {
+        if (nodeUuid.isEmpty) return;
+        final row = await (_db.select(_db.networkNodes)
+              ..where((t) => t.localUuid.equals(nodeUuid)))
+            .getSingleOrNull();
+        if (row == null) return;
+        final node = _mapNetworkNodeDb(row);
+        var changed = false;
+        final updatedValves = <ValveItem>[];
+        for (final v in node.valves) {
+          final matches = (v.pipeSegmentLocalUuid != null &&
+                  v.pipeSegmentLocalUuid == segment.localUuid) ||
+              (segment.backendId != null && v.pipeSegmentId == segment.backendId);
+          if (matches) {
+            changed = true;
+            updatedValves.add(
+              v.copyWith(
+                pipeSegmentId: newChild.backendId,
+                pipeSegmentLocalUuid: newChild.localUuid,
+              ),
+            );
+          } else {
+            updatedValves.add(v);
+          }
+        }
+        if (changed) {
+          reboundEndpointNodes.add(
+            node.copyWith(
+              valves: updatedValves,
+              syncStatus: 'pending',
+              updatedAt: nowIso,
+            ),
+          );
+        }
+      }
+
+      await rebindEndpoint(segment.startNodeLocalUuid, createdSegments.first);
+      if (segment.endNodeLocalUuid != segment.startNodeLocalUuid) {
+        await rebindEndpoint(segment.endNodeLocalUuid, createdSegments.last);
+      }
+    }
+
     await saveLocalNetworkMutation(
-      upsertNodes: createdNodes,
+      upsertNodes: [...createdNodes, ...reboundEndpointNodes],
       upsertSegments: createdSegments,
       deleteSegmentUuids: [segment.localUuid],
     );
@@ -2449,6 +2560,7 @@ class SyncRepository {
     required int deletedSegmentId,
     required List<NetworkNodeModel> createdNodes,
     required List<PipeSegmentModel> createdSegments,
+    List<NetworkNodeModel> updatedEndpointNodes = const [],
   }) async {
     await _db.transaction(() async {
       final deletedRow = await (_db.select(_db.pipeSegments)
@@ -2458,7 +2570,7 @@ class SyncRepository {
             ..where((t) => t.backendId.equals(deletedSegmentId)))
           .go();
       await _db.batch((batch) {
-        for (final node in createdNodes) {
+        for (final node in [...createdNodes, ...updatedEndpointNodes]) {
           batch.insert(
             _db.networkNodes,
             _networkNodeCompanion(node.copyWith(syncStatus: 'synced')),
@@ -2621,7 +2733,7 @@ class SyncRepository {
     });
   }
 
-  /// Постановка фото шурфа/ТК в офлайн-очередь (дожидается получения серверного ID).
+  /// Постановка фото шурфа/ТК или Акта БП/ЭО в офлайн-очередь.
   Future<int> queueNetworkPhotoUpload({
     required String targetType,
     required String targetLocalUuid,
@@ -2629,6 +2741,8 @@ class SyncRepository {
     required Uint8List bytes,
     required String fileName,
     String? caption,
+    NetworkDocumentType documentType = NetworkDocumentType.photo,
+    String? contentType,
   }) async {
     return _db.into(_db.heatingNetworkPhotosLocal).insert(
           HeatingNetworkPhotosLocalCompanion.insert(
@@ -2637,11 +2751,151 @@ class SyncRepository {
             targetBackendId: Value(targetBackendId),
             fileName: Value(fileName),
             caption: Value(caption),
+            documentType: Value(documentType.wire),
+            contentType: Value(contentType),
             localBytes: Value(bytes),
             syncStatus: const Value('pending'),
             createdAt: Value(DateTime.now().toUtc().toIso8601String()),
           ),
         );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Журнал опрессовок и шурфовок участков (Drift cache)
+  // ---------------------------------------------------------------------------
+
+  Future<List<PipeInspectionModel>> getPipeInspectionsLocal({
+    int? pipeSegmentId,
+    String? pipeSegmentLocalUuid,
+  }) async {
+    final rows = await (_db.select(_db.pipeInspectionsLocal)
+          ..where((t) {
+            Expression<bool> pred = t.isDeleted.equals(false);
+            if (pipeSegmentId != null && pipeSegmentId > 0 &&
+                pipeSegmentLocalUuid != null && pipeSegmentLocalUuid.isNotEmpty) {
+              pred = pred &
+                  (t.pipeSegmentId.equals(pipeSegmentId) |
+                      t.pipeSegmentLocalUuid.equals(pipeSegmentLocalUuid));
+            } else if (pipeSegmentId != null && pipeSegmentId > 0) {
+              pred = pred & t.pipeSegmentId.equals(pipeSegmentId);
+            } else if (pipeSegmentLocalUuid != null && pipeSegmentLocalUuid.isNotEmpty) {
+              pred = pred & t.pipeSegmentLocalUuid.equals(pipeSegmentLocalUuid);
+            }
+            return pred;
+          })
+          ..orderBy([(t) => OrderingTerm.desc(t.inspectedAt)]))
+        .get();
+    return rows.map(_mapPipeInspectionDb).toList();
+  }
+
+  Future<void> upsertServerPipeInspections(
+    int segmentId,
+    List<PipeInspectionModel> items, {
+    String segmentLocalUuid = '',
+  }) async {
+    await _db.transaction(() async {
+      await (_db.delete(_db.pipeInspectionsLocal)
+            ..where((t) =>
+                t.pipeSegmentId.equals(segmentId) & t.syncStatus.equals('synced')))
+          .go();
+      await _db.batch((batch) {
+        for (final item in items) {
+          batch.insert(
+            _db.pipeInspectionsLocal,
+            _pipeInspectionCompanion(
+              PipeInspectionModel(
+                backendId: item.backendId,
+                localUuid: item.localUuid,
+                pipeSegmentId: item.pipeSegmentId ?? segmentId,
+                pipeSegmentLocalUuid: item.pipeSegmentLocalUuid.isNotEmpty
+                    ? item.pipeSegmentLocalUuid
+                    : segmentLocalUuid,
+                inspectionType: item.inspectionType,
+                inspectedAt: item.inspectedAt,
+                testPressureMpa: item.testPressureMpa,
+                result: item.result,
+                residualWallMm: item.residualWallMm,
+                residualWallPercent: item.residualWallPercent,
+                corrosionState: item.corrosionState,
+                insulationState: item.insulationState,
+                notes: item.notes,
+                createdBy: item.createdBy,
+                createdAt: item.createdAt,
+                updatedAt: item.updatedAt,
+                syncStatus: 'synced',
+                isDeleted: item.isDeleted,
+              ),
+            ),
+            mode: InsertMode.insertOrReplace,
+          );
+        }
+      });
+    });
+  }
+
+  Future<void> upsertSinglePipeInspection(PipeInspectionModel item) async {
+    await _db.into(_db.pipeInspectionsLocal).insert(
+          _pipeInspectionCompanion(item),
+          mode: InsertMode.insertOrReplace,
+        );
+  }
+
+  Future<void> deletePipeInspectionByBackendId(int backendId) async {
+    await (_db.delete(_db.pipeInspectionsLocal)
+          ..where((t) => t.backendId.equals(backendId)))
+        .go();
+  }
+
+  Future<void> deletePipeInspectionByLocalUuid(String localUuid) async {
+    await (_db.delete(_db.pipeInspectionsLocal)
+          ..where((t) => t.localUuid.equals(localUuid)))
+        .go();
+  }
+
+  PipeInspectionsLocalCompanion _pipeInspectionCompanion(PipeInspectionModel item) {
+    return PipeInspectionsLocalCompanion.insert(
+      localUuid: item.localUuid,
+      backendId: Value(item.backendId),
+      pipeSegmentId: Value(item.pipeSegmentId),
+      pipeSegmentLocalUuid: Value(item.pipeSegmentLocalUuid),
+      inspectionType: item.inspectionType.wire,
+      inspectedAt: item.inspectedAt,
+      testPressureMpa: Value(item.testPressureMpa),
+      result: Value(item.result.wire),
+      residualWallMm: Value(item.residualWallMm),
+      residualWallPercent: Value(item.residualWallPercent),
+      corrosionState: Value(item.corrosionState?.wire),
+      insulationState: Value(item.insulationState),
+      notes: Value(item.notes),
+      createdBy: Value(item.createdBy),
+      syncStatus: Value(item.syncStatus),
+      createdAt: Value(item.createdAt),
+      updatedAt: Value(item.updatedAt),
+      isDeleted: Value(item.isDeleted),
+    );
+  }
+
+  PipeInspectionModel _mapPipeInspectionDb(PipeInspectionDb row) {
+    return PipeInspectionModel(
+      backendId: row.backendId,
+      localUuid: row.localUuid,
+      pipeSegmentId: row.pipeSegmentId,
+      pipeSegmentLocalUuid: row.pipeSegmentLocalUuid,
+      inspectionType: PipeInspectionType.fromWire(row.inspectionType),
+      inspectedAt: row.inspectedAt,
+      testPressureMpa: row.testPressureMpa,
+      result: PipeInspectionResult.fromWire(row.result),
+      residualWallMm: row.residualWallMm,
+      residualWallPercent: row.residualWallPercent,
+      corrosionState: CorrosionState.fromWire(row.corrosionState),
+      insulationState: row.insulationState,
+      notes: row.notes,
+      createdBy: row.createdBy,
+      syncStatus: row.syncStatus,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      isDeleted: row.isDeleted,
+    );
   }
 
   Future<int?> getPipeSegmentBackendIdByUuid(String localUuid) async {
@@ -2700,9 +2954,13 @@ class SyncRepository {
       longitude: node.longitude,
       valvesJson: Value(jsonEncode(node.valves.map((v) => v.toJson()).toList())),
       equipmentJson: Value(jsonEncode(node.equipment.toJson())),
+      abrisJson: Value(jsonEncode(node.abris.map((a) => a.toJson()).toList())),
+      abrisNotes: Value(node.abrisNotes),
+      balanceBoundaryPoint: Value(node.balanceBoundaryPoint),
       condition: Value(node.condition?.wire),
       notes: Value(node.notes),
       photosCount: Value(node.photosCount),
+      balanceActsCount: Value(node.balanceActsCount),
       syncStatus: Value(node.syncStatus),
       createdAt: Value(node.createdAt),
       updatedAt: Value(node.updatedAt),
@@ -2728,9 +2986,14 @@ class SyncRepository {
       calculatedLengthM: Value(seg.calculatedLengthM),
       manualLengthM: Value(seg.manualLengthM),
       networkRole: Value(seg.networkRole.wire),
+      contour: Value(seg.contour.wire),
       pipeCount: Value(seg.pipeCount),
       dnSupplyMm: Value(seg.dnSupplyMm),
       dnReturnMm: Value(seg.dnReturnMm),
+      dhwDnSupplyMm: Value(seg.dhwDnSupplyMm),
+      dhwDnReturnMm: Value(seg.dhwDnReturnMm),
+      dhwMaterial: Value(seg.dhwMaterial?.wire),
+      dhwInsulationType: Value(seg.dhwInsulationType?.wire),
       wallThicknessMm: Value(seg.wallThicknessMm),
       material: Value(seg.material?.wire),
       insulationType: Value(seg.insulationType?.wire),
@@ -2745,10 +3008,16 @@ class SyncRepository {
       pressureClass: Value(seg.pressureClass?.wire),
       tempSchedule: Value(seg.tempSchedule?.wire),
       ownerBalance: Value(seg.ownerBalance?.wire),
+      hasCasing: Value(seg.hasCasing),
+      casingLengthM: Value(seg.casingLengthM),
+      casingDiameterMm: Value(seg.casingDiameterMm),
+      casingMaterial: Value(seg.casingMaterial?.wire),
+      crossingsJson: Value(jsonEncode(seg.crossings.map((c) => c.toJson()).toList())),
       isDraft: Value(seg.isDraft),
       notes: Value(seg.notes),
       photosCount: Value(seg.photosCount),
       incidentsCount3y: Value(seg.incidentsCount3y),
+      inspectionsCount: Value(seg.inspectionsCount),
       syncStatus: Value(seg.syncStatus),
       createdAt: Value(seg.createdAt),
       updatedAt: Value(seg.updatedAt),
@@ -2776,6 +3045,17 @@ class SyncRepository {
       }
     } catch (_) {}
 
+    List<AbrisItem> abris = const [];
+    try {
+      final decoded = jsonDecode(row.abrisJson);
+      if (decoded is List) {
+        abris = decoded
+            .whereType<Map>()
+            .map((m) => AbrisItem.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+      }
+    } catch (_) {}
+
     return NetworkNodeModel(
       backendId: row.backendId,
       localUuid: row.localUuid,
@@ -2787,9 +3067,13 @@ class SyncRepository {
       longitude: row.longitude,
       valves: valves,
       equipment: equip,
+      abris: abris,
+      abrisNotes: row.abrisNotes,
+      balanceBoundaryPoint: row.balanceBoundaryPoint,
       condition: NetworkNodeCondition.fromWire(row.condition),
       notes: row.notes,
       photosCount: row.photosCount,
+      balanceActsCount: row.balanceActsCount,
       syncStatus: row.syncStatus,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
@@ -2810,6 +3094,17 @@ class SyncRepository {
       }
     } catch (_) {}
 
+    List<CrossingItem> crossings = const [];
+    try {
+      final decoded = jsonDecode(row.crossingsJson);
+      if (decoded is List) {
+        crossings = decoded
+            .whereType<Map>()
+            .map((m) => CrossingItem.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+      }
+    } catch (_) {}
+
     return PipeSegmentModel(
       backendId: row.backendId,
       localUuid: row.localUuid,
@@ -2825,9 +3120,14 @@ class SyncRepository {
       calculatedLengthM: row.calculatedLengthM,
       manualLengthM: row.manualLengthM,
       networkRole: NetworkRole.fromWire(row.networkRole),
+      contour: PipeContour.fromWire(row.contour),
       pipeCount: row.pipeCount,
       dnSupplyMm: row.dnSupplyMm,
       dnReturnMm: row.dnReturnMm,
+      dhwDnSupplyMm: row.dhwDnSupplyMm,
+      dhwDnReturnMm: row.dhwDnReturnMm,
+      dhwMaterial: PipeMaterial.fromWire(row.dhwMaterial),
+      dhwInsulationType: InsulationType.fromWire(row.dhwInsulationType),
       wallThicknessMm: row.wallThicknessMm,
       material: PipeMaterial.fromWire(row.material),
       insulationType: InsulationType.fromWire(row.insulationType),
@@ -2842,10 +3142,16 @@ class SyncRepository {
       pressureClass: PressureClass.fromWire(row.pressureClass),
       tempSchedule: TempSchedule.fromWire(row.tempSchedule),
       ownerBalance: OwnerBalance.fromWire(row.ownerBalance),
+      hasCasing: row.hasCasing,
+      casingLengthM: row.casingLengthM,
+      casingDiameterMm: row.casingDiameterMm,
+      casingMaterial: CasingMaterial.fromWire(row.casingMaterial),
+      crossings: crossings,
       isDraft: row.isDraft,
       notes: row.notes,
       photosCount: row.photosCount,
       incidentsCount3y: row.incidentsCount3y,
+      inspectionsCount: row.inspectionsCount,
       syncStatus: row.syncStatus,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
@@ -2908,6 +3214,697 @@ extension IncidentsCompanionExtension on $IncidentsTable {
       networkNodeId: Value(incident.networkNodeId),
       defectLatitude: Value(incident.defectLatitude),
       defectLongitude: Value(incident.defectLongitude),
+      isTemporaryRepair: Value(incident.isTemporaryRepair),
+      temporaryRepairType: Value(incident.temporaryRepairType),
+      temporaryRepairResolvedAt: Value(incident.temporaryRepairResolvedAt),
+      equipmentUnitId: Value(incident.equipmentUnitId),
+      boilerStopped: Value(incident.boilerStopped),
+      equipmentUnitJson: Value(
+        incident.equipmentUnit != null
+            ? jsonEncode(incident.equipmentUnit!.toJson())
+            : null,
+      ),
+      equipmentDefectsJson: Value(
+        incident.equipmentDefects.isNotEmpty
+            ? jsonEncode(incident.equipmentDefects.map((d) => d.toJson()).toList())
+            : null,
+      ),
+    );
+  }
+}
+
+/// Методы Drift v29 для паспорта оборудования котельных, запчастей, замен и схем.
+extension SyncRepositoryEquipmentExtension on SyncRepository {
+  // ----------------------------------------------------------------------
+  // Паспорт оборудования котельных, запчасти, замены и схемы (Drift v29)
+  // ----------------------------------------------------------------------
+
+  Future<List<BoilerEquipmentUnitModel>> getUnitsForBoilerHouse(
+    int boilerHouseId,
+  ) async {
+    final rows = await (_db.select(_db.boilerEquipmentUnitsLocal)
+          ..where((t) =>
+              t.boilerHouseId.equals(boilerHouseId) & t.isDeleted.equals(false))
+          ..orderBy([
+            (t) => OrderingTerm(expression: t.unitType),
+            (t) => OrderingTerm(expression: t.boilerNumber),
+            (t) => OrderingTerm(expression: t.backendId),
+          ]))
+        .get();
+    return rows.map(_mapEquipmentUnitRow).toList();
+  }
+
+  Future<List<EquipmentComponentModel>> getComponentsForBoilerHouse(
+    int boilerHouseId, {
+    bool includeArchived = false,
+  }) async {
+    final rows = await (_db.select(_db.equipmentComponentsLocal)
+          ..where((t) {
+            Expression<bool> pred =
+                t.boilerHouseId.equals(boilerHouseId) & t.isDeleted.equals(false);
+            if (!includeArchived) {
+              pred = pred & t.status.equals('replaced').not();
+            }
+            return pred;
+          }))
+        .get();
+    return rows.map(_mapEquipmentComponentRow).toList();
+  }
+
+  Future<BoilerHouseEquipmentSummaryModel> computeOfflineBoilerHouseSummary(
+    int boilerHouseId,
+  ) async {
+    final units = await getUnitsForBoilerHouse(boilerHouseId);
+    final comps = await getComponentsForBoilerHouse(boilerHouseId);
+    final locs = await (_db.select(_db.savedLocations)
+          ..where((t) =>
+              t.boilerHouseId.equals(boilerHouseId) &
+              t.isOffBalance.equals(false)))
+        .get();
+    double heatSum = 0;
+    double dhwSum = 0;
+    for (final loc in locs) {
+      heatSum += loc.heatLoadHeatingGcalH ?? 0.0;
+      dhwSum += loc.heatLoadDhwGcalH ?? 0.0;
+    }
+    return BoilerHouseEquipmentSummaryModel.computeOffline(
+      boilerHouseId: boilerHouseId,
+      units: units,
+      components: comps,
+      connectedHousesCount: locs.length,
+      housesHeatLoadHeatingGcalH: heatSum,
+      housesHeatLoadDhwGcalH: dhwSum,
+    );
+  }
+
+  Future<EquipmentUnitDetailModel?> getOfflineUnitDetail(
+    int unitId, {
+    bool includeArchived = false,
+  }) async {
+    final uRow = await (_db.select(_db.boilerEquipmentUnitsLocal)
+          ..where((t) => t.backendId.equals(unitId) & t.isDeleted.equals(false)))
+        .getSingleOrNull();
+    if (uRow == null) return null;
+
+    final compRows = await (_db.select(_db.equipmentComponentsLocal)
+          ..where((t) {
+            Expression<bool> pred =
+                (t.equipmentUnitId.equals(unitId) |
+                    t.equipmentUnitLocalUuid.equals(uRow.localUuid)) &
+                t.isDeleted.equals(false);
+            if (!includeArchived) {
+              pred = pred & t.status.equals('replaced').not();
+            }
+            return pred;
+          }))
+        .get();
+    final docRows = await (_db.select(_db.equipmentDocumentsLocal)
+          ..where((t) =>
+              t.equipmentUnitId.equals(unitId) & t.isDeleted.equals(false)))
+        .get();
+    final logRows = await (_db.select(_db.equipmentChangeLogsLocal)
+          ..where((t) => t.equipmentUnitId.equals(unitId))
+          ..orderBy([(t) => OrderingTerm.desc(t.performedAt)]))
+        .get();
+
+    return EquipmentUnitDetailModel(
+      unit: _mapEquipmentUnitRow(uRow),
+      components: compRows.map(_mapEquipmentComponentRow).toList(),
+      documents: docRows.map(_mapEquipmentDocumentRow).toList(),
+      changeLogs: logRows.map(_mapEquipmentChangeLogRow).toList(),
+    );
+  }
+
+  Future<void> upsertBoilerHouseEquipmentSummary(
+    BoilerHouseEquipmentSummaryModel summary,
+  ) async {
+    await _db.transaction(() async {
+      final serverUnitUuids = summary.units.map((u) => u.localUuid).toSet();
+      for (final u in summary.units) {
+        await _db.into(_db.boilerEquipmentUnitsLocal).insert(
+              _equipmentUnitCompanion(u),
+              mode: InsertMode.insertOrReplace,
+            );
+      }
+      // Удаляем исчезнувшие с сервера synced-агрегаты этой котельной, не трогая pending
+      final existing = await (_db.select(_db.boilerEquipmentUnitsLocal)
+            ..where((t) =>
+                t.boilerHouseId.equals(summary.boilerHouseId) &
+                t.syncStatus.equals('synced')))
+          .get();
+      for (final row in existing) {
+        if (!serverUnitUuids.contains(row.localUuid)) {
+          await (_db.delete(_db.boilerEquipmentUnitsLocal)
+                ..where((t) => t.localUuid.equals(row.localUuid)))
+              .go();
+        }
+      }
+      for (final c in summary.boilerHouseComponents) {
+        await _db.into(_db.equipmentComponentsLocal).insert(
+              _equipmentComponentCompanion(c),
+              mode: InsertMode.insertOrReplace,
+            );
+      }
+    });
+  }
+
+  Future<void> upsertUnitDetail(EquipmentUnitDetailModel detail) async {
+    await _db.transaction(() async {
+      await _db.into(_db.boilerEquipmentUnitsLocal).insert(
+            _equipmentUnitCompanion(detail.unit),
+            mode: InsertMode.insertOrReplace,
+          );
+      for (final c in detail.components) {
+        await _db.into(_db.equipmentComponentsLocal).insert(
+              _equipmentComponentCompanion(c),
+              mode: InsertMode.insertOrReplace,
+            );
+      }
+      for (final d in detail.documents) {
+        await _db.into(_db.equipmentDocumentsLocal).insert(
+              _equipmentDocumentCompanion(d),
+              mode: InsertMode.insertOrReplace,
+            );
+      }
+      for (final l in detail.changeLogs) {
+        await _db.into(_db.equipmentChangeLogsLocal).insert(
+              _equipmentChangeLogCompanion(l),
+              mode: InsertMode.insertOrReplace,
+            );
+      }
+    });
+  }
+
+  Future<void> upsertSingleEquipmentUnit(BoilerEquipmentUnitModel unit) async {
+    await _db.into(_db.boilerEquipmentUnitsLocal).insert(
+          _equipmentUnitCompanion(unit),
+          mode: InsertMode.insertOrReplace,
+        );
+  }
+
+  Future<void> deleteEquipmentUnitByBackendId(int backendId) async {
+    await (_db.delete(_db.boilerEquipmentUnitsLocal)
+          ..where((t) => t.backendId.equals(backendId)))
+        .go();
+  }
+
+  Future<void> upsertSingleEquipmentComponent(EquipmentComponentModel comp) async {
+    await _db.into(_db.equipmentComponentsLocal).insert(
+          _equipmentComponentCompanion(comp),
+          mode: InsertMode.insertOrReplace,
+        );
+  }
+
+  Future<void> deleteEquipmentComponentByBackendId(int backendId) async {
+    await (_db.delete(_db.equipmentComponentsLocal)
+          ..where((t) => t.backendId.equals(backendId)))
+        .go();
+  }
+
+  Future<void> upsertSingleEquipmentDocument(EquipmentDocumentModel doc) async {
+    await _db.into(_db.equipmentDocumentsLocal).insert(
+          _equipmentDocumentCompanion(doc),
+          mode: InsertMode.insertOrReplace,
+        );
+  }
+
+  Future<void> deleteEquipmentDocumentByBackendId(int backendId) async {
+    await (_db.delete(_db.equipmentDocumentsLocal)
+          ..where((t) => t.backendId.equals(backendId)))
+        .go();
+  }
+
+  Future<void> upsertSingleEquipmentChangeLog(EquipmentChangeLogModel log) async {
+    await _db.into(_db.equipmentChangeLogsLocal).insert(
+          _equipmentChangeLogCompanion(log),
+          mode: InsertMode.insertOrReplace,
+        );
+  }
+
+  Future<void> saveEquipmentUnitOffline(BoilerEquipmentUnitModel unit) async {
+    await _db.into(_db.boilerEquipmentUnitsLocal).insert(
+          _equipmentUnitCompanion(unit, syncStatusOverride: 'pending'),
+          mode: InsertMode.insertOrReplace,
+        );
+    await _ensureEquipmentBatchPending();
+  }
+
+  Future<void> saveEquipmentComponentOffline(EquipmentComponentModel comp) async {
+    await _db.into(_db.equipmentComponentsLocal).insert(
+          _equipmentComponentCompanion(comp, syncStatusOverride: 'pending'),
+          mode: InsertMode.insertOrReplace,
+        );
+    await _ensureEquipmentBatchPending();
+  }
+
+  Future<void> _ensureEquipmentBatchPending() async {
+    final existing = await (_db.select(_db.pendingChanges)
+          ..where((t) =>
+              t.entityType.equals('equipment_batch') &
+              t.syncStatus.equals('pending'))
+          ..limit(1))
+        .getSingleOrNull();
+    if (existing == null) {
+      await enqueueChange(
+        entityType: 'equipment_batch',
+        entityId: null,
+        actionType: 'batch',
+        payload: {'kind': 'equipment_batch'},
+      );
+    }
+  }
+
+  Future<({
+    List<BoilerEquipmentUnitModel> pendingUnits,
+    List<EquipmentComponentModel> pendingComponents,
+    List<String> deletedUnitUuids,
+    List<String> deletedComponentUuids,
+  })> getPendingEquipmentChanges() async {
+    final uRows = await (_db.select(_db.boilerEquipmentUnitsLocal)
+          ..where((t) => t.syncStatus.equals('pending')))
+        .get();
+    final cRows = await (_db.select(_db.equipmentComponentsLocal)
+          ..where((t) => t.syncStatus.equals('pending')))
+        .get();
+    return (
+      pendingUnits: uRows
+          .where((r) => !r.isDeleted)
+          .map(_mapEquipmentUnitRow)
+          .toList(),
+      pendingComponents: cRows
+          .where((r) => !r.isDeleted)
+          .map(_mapEquipmentComponentRow)
+          .toList(),
+      deletedUnitUuids: uRows
+          .where((r) => r.isDeleted)
+          .map((r) => r.localUuid)
+          .toList(),
+      deletedComponentUuids: cRows
+          .where((r) => r.isDeleted)
+          .map((r) => r.localUuid)
+          .toList(),
+    );
+  }
+
+  Future<void> applyEquipmentBatchSyncResult(
+    EquipmentBatchSyncResult result,
+  ) async {
+    await _db.transaction(() async {
+      for (final u in result.units) {
+        await _db.into(_db.boilerEquipmentUnitsLocal).insert(
+              _equipmentUnitCompanion(u, syncStatusOverride: 'synced'),
+              mode: InsertMode.insertOrReplace,
+            );
+      }
+      for (final c in result.components) {
+        await _db.into(_db.equipmentComponentsLocal).insert(
+              _equipmentComponentCompanion(c, syncStatusOverride: 'synced'),
+              mode: InsertMode.insertOrReplace,
+            );
+      }
+      for (final delUid in result.deletedUnitIds) {
+        await (_db.delete(_db.boilerEquipmentUnitsLocal)
+              ..where((t) => t.backendId.equals(delUid)))
+            .go();
+      }
+      for (final delCid in result.deletedComponentIds) {
+        await (_db.delete(_db.equipmentComponentsLocal)
+              ..where((t) => t.backendId.equals(delCid)))
+            .go();
+      }
+
+      // Проставляем реальные equipment_unit_id / component_id в отложенных инцидентах
+      // (как в корне payload, так и внутри каждого элемента массива equipment_defects!)
+      if (result.unitIdMap.isNotEmpty || result.componentIdMap.isNotEmpty) {
+        final pendingIncs = await (_db.select(_db.pendingChanges)
+              ..where((t) =>
+                  t.entityType.equals('incident') &
+                  t.syncStatus.isIn(['pending', 'failed'])))
+            .get();
+        for (final pc in pendingIncs) {
+          final p = SyncRepository.decodePayload(pc);
+          var changed = false;
+
+          final rootUnitUuid = p['equipment_unit_local_uuid']?.toString();
+          if (p['equipment_unit_id'] == null &&
+              rootUnitUuid != null &&
+              result.unitIdMap.containsKey(rootUnitUuid)) {
+            p['equipment_unit_id'] = result.unitIdMap[rootUnitUuid];
+            changed = true;
+          }
+
+          final rawDefects = p['equipment_defects'];
+          if (rawDefects is List) {
+            final updatedList = <dynamic>[];
+            for (final item in rawDefects) {
+              if (item is Map) {
+                final m = Map<String, dynamic>.from(item);
+                final du = m['equipment_unit_local_uuid']?.toString();
+                if (m['equipment_unit_id'] == null &&
+                    du != null &&
+                    result.unitIdMap.containsKey(du)) {
+                  m['equipment_unit_id'] = result.unitIdMap[du];
+                  changed = true;
+                }
+                final dc = m['component_local_uuid']?.toString();
+                if (m['component_id'] == null &&
+                    dc != null &&
+                    result.componentIdMap.containsKey(dc)) {
+                  m['component_id'] = result.componentIdMap[dc];
+                  changed = true;
+                }
+                updatedList.add(m);
+              } else {
+                updatedList.add(item);
+              }
+            }
+            if (changed) {
+              p['equipment_defects'] = updatedList;
+            }
+          }
+
+          if (changed) {
+            await (_db.update(_db.pendingChanges)
+                  ..where((t) => t.id.equals(pc.id)))
+                .write(PendingChangesCompanion(
+                    payload: Value(SyncRepository.encodePayload(p))));
+            if (pc.entityId != null) {
+              await (_db.update(_db.incidents)
+                    ..where((t) => t.backendId.equals(pc.entityId!)))
+                  .write(IncidentsCompanion(
+                equipmentUnitId: p['equipment_unit_id'] is int
+                    ? Value(p['equipment_unit_id'] as int)
+                    : const Value.absent(),
+                equipmentDefectsJson: p['equipment_defects'] is List
+                    ? Value(jsonEncode(p['equipment_defects']))
+                    : const Value.absent(),
+              ));
+            }
+          }
+        }
+      }
+    });
+  }
+
+  Future<int?> getEquipmentUnitBackendIdByUuid(String localUuid) async {
+    final row = await (_db.select(_db.boilerEquipmentUnitsLocal)
+          ..where((t) => t.localUuid.equals(localUuid)))
+        .getSingleOrNull();
+    return row?.backendId;
+  }
+
+  Future<int?> getEquipmentComponentBackendIdByUuid(String localUuid) async {
+    final row = await (_db.select(_db.equipmentComponentsLocal)
+          ..where((t) => t.localUuid.equals(localUuid)))
+        .getSingleOrNull();
+    return row?.backendId;
+  }
+
+  Future<bool> hasPendingEquipmentBatch() async {
+    final row = await (_db.select(_db.pendingChanges)
+          ..where((t) =>
+              t.entityType.equals('equipment_batch') &
+              t.syncStatus.equals('pending'))
+          ..limit(1))
+        .getSingleOrNull();
+    return row != null;
+  }
+
+  BoilerEquipmentUnitsLocalCompanion _equipmentUnitCompanion(
+    BoilerEquipmentUnitModel u, {
+    String? syncStatusOverride,
+  }) {
+    return BoilerEquipmentUnitsLocalCompanion.insert(
+      localUuid: u.localUuid,
+      backendId: Value(u.id),
+      boilerHouseId: u.boilerHouseId,
+      unitType: Value(u.unitType),
+      boilerNumber: Value(u.boilerNumber),
+      name: u.name,
+      manufacturer: Value(u.manufacturer),
+      model: Value(u.model),
+      serialNumber: Value(u.serialNumber),
+      manufactureYear: Value(u.manufactureYear),
+      commissionedYear: Value(u.commissionedYear),
+      status: Value(u.status),
+      statusBeforeFault: Value(u.statusBeforeFault),
+      fuelType: Value(u.fuelType),
+      ratedThermalPowerMw: Value(u.ratedThermalPowerMw),
+      ratedThermalPowerGcalH: Value(u.ratedThermalPowerGcalH),
+      actualThermalPowerMw: Value(u.actualThermalPowerMw),
+      actualThermalPowerGcalH: Value(u.actualThermalPowerGcalH),
+      actualElectricPowerKw: Value(u.actualElectricPowerKw),
+      efficiencyPercent: Value(u.efficiencyPercent),
+      workingPressureMpa: Value(u.workingPressureMpa),
+      sectionsCount: Value(u.sectionsCount),
+      operatingHours: Value(u.operatingHours),
+      nextInspectionAt: Value(u.nextInspectionAt),
+      specsJson: Value(jsonEncode(u.specs)),
+      notes: Value(u.notes),
+      componentsCount: Value(u.componentsCount),
+      faultyComponentsCount: Value(u.faultyComponentsCount),
+      documentsCount: Value(u.documentsCount),
+      primarySchematicId: Value(u.primarySchematicId),
+      primarySchematicUrl: Value(u.primarySchematicUrl),
+      syncStatus: Value(syncStatusOverride ?? u.syncStatus),
+      createdAt: Value(u.createdAt),
+      updatedAt: Value(u.updatedAt),
+      isDeleted: const Value(false),
+    );
+  }
+
+  EquipmentComponentsLocalCompanion _equipmentComponentCompanion(
+    EquipmentComponentModel c, {
+    String? syncStatusOverride,
+  }) {
+    return EquipmentComponentsLocalCompanion.insert(
+      localUuid: c.localUuid,
+      backendId: Value(c.id),
+      boilerHouseId: c.boilerHouseId,
+      equipmentUnitId: Value(c.equipmentUnitId),
+      equipmentUnitLocalUuid: Value(c.equipmentUnitLocalUuid),
+      slotName: c.slotName,
+      category: Value(c.category),
+      manufacturer: Value(c.manufacturer),
+      model: Value(c.model),
+      articleSku: Value(c.articleSku),
+      serialNumber: Value(c.serialNumber),
+      status: Value(c.status),
+      quantity: Value(c.quantity),
+      thermalPowerKw: Value(c.thermalPowerKw),
+      electricPowerKw: Value(c.electricPowerKw),
+      flowRateM3H: Value(c.flowRateM3H),
+      headM: Value(c.headM),
+      dnMm: Value(c.dnMm),
+      pressureMpa: Value(c.pressureMpa),
+      specsJson: Value(jsonEncode(c.specs)),
+      installedAt: Value(c.installedAt),
+      dismantledAt: Value(c.dismantledAt),
+      lastMaintenanceAt: Value(c.lastMaintenanceAt),
+      nextVerificationAt: Value(c.nextVerificationAt),
+      replacedByComponentId: Value(c.replacedByComponentId),
+      schematicDocumentId: Value(c.schematicDocumentId),
+      schematicX: Value(c.schematicX),
+      schematicY: Value(c.schematicY),
+      notes: Value(c.notes),
+      failuresCount1y: Value(c.failuresCount1y),
+      syncStatus: Value(syncStatusOverride ?? c.syncStatus),
+      createdAt: Value(c.createdAt),
+      updatedAt: Value(c.updatedAt),
+      isDeleted: const Value(false),
+    );
+  }
+
+  EquipmentDocumentsLocalCompanion _equipmentDocumentCompanion(
+    EquipmentDocumentModel d,
+  ) {
+    return EquipmentDocumentsLocalCompanion.insert(
+      localUuid: d.localUuid,
+      backendId: Value(d.id),
+      boilerHouseId: d.boilerHouseId,
+      equipmentUnitId: Value(d.equipmentUnitId),
+      componentId: Value(d.componentId),
+      changeLogId: Value(d.changeLogId),
+      documentType: Value(d.documentType),
+      title: Value(d.title),
+      url: d.url,
+      thumbnailUrl: Value(d.thumbnailUrl),
+      fileName: Value(d.fileName),
+      contentType: Value(d.contentType),
+      isPrimarySchematic: Value(d.isPrimarySchematic),
+      createdBy: Value(d.createdBy),
+      createdAt: Value(d.createdAt),
+      isDeleted: const Value(false),
+    );
+  }
+
+  EquipmentChangeLogsLocalCompanion _equipmentChangeLogCompanion(
+    EquipmentChangeLogModel l,
+  ) {
+    return EquipmentChangeLogsLocalCompanion.insert(
+      localUuid: l.localUuid,
+      backendId: Value(l.id),
+      boilerHouseId: l.boilerHouseId,
+      equipmentUnitId: Value(l.equipmentUnitId),
+      equipmentUnitName: Value(l.equipmentUnitName),
+      oldComponentId: Value(l.oldComponentId),
+      newComponentId: Value(l.newComponentId),
+      componentSlotName: Value(l.componentSlotName),
+      incidentId: Value(l.incidentId),
+      eventType: l.eventType,
+      reason: Value(l.reason),
+      oldPartDisposition: Value(l.oldPartDisposition),
+      changesDiffJson: Value(
+        jsonEncode(l.changesDiff.map((e) => e.toJson()).toList()),
+      ),
+      powerImpactSummary: Value(l.powerImpactSummary),
+      notes: Value(l.notes),
+      performedBy: Value(l.performedBy),
+      performedByName: Value(l.performedByName),
+      performedAt: l.performedAt,
+      createdAt: Value(l.createdAt),
+    );
+  }
+
+  BoilerEquipmentUnitModel _mapEquipmentUnitRow(BoilerEquipmentUnitDb r) {
+    Map<String, dynamic> specs = {};
+    try {
+      final d = jsonDecode(r.specsJson);
+      if (d is Map) specs = Map<String, dynamic>.from(d);
+    } catch (_) {}
+    return BoilerEquipmentUnitModel(
+      id: r.backendId,
+      localUuid: r.localUuid,
+      boilerHouseId: r.boilerHouseId,
+      unitType: r.unitType,
+      boilerNumber: r.boilerNumber,
+      name: r.name,
+      manufacturer: r.manufacturer,
+      model: r.model,
+      serialNumber: r.serialNumber,
+      manufactureYear: r.manufactureYear,
+      commissionedYear: r.commissionedYear,
+      status: r.status,
+      statusBeforeFault: r.statusBeforeFault,
+      fuelType: r.fuelType,
+      ratedThermalPowerMw: r.ratedThermalPowerMw,
+      ratedThermalPowerGcalH: r.ratedThermalPowerGcalH,
+      actualThermalPowerMw: r.actualThermalPowerMw,
+      actualThermalPowerGcalH: r.actualThermalPowerGcalH,
+      actualElectricPowerKw: r.actualElectricPowerKw,
+      efficiencyPercent: r.efficiencyPercent,
+      workingPressureMpa: r.workingPressureMpa,
+      sectionsCount: r.sectionsCount,
+      operatingHours: r.operatingHours,
+      nextInspectionAt: r.nextInspectionAt,
+      specs: specs,
+      notes: r.notes,
+      componentsCount: r.componentsCount,
+      faultyComponentsCount: r.faultyComponentsCount,
+      documentsCount: r.documentsCount,
+      primarySchematicId: r.primarySchematicId,
+      primarySchematicUrl: r.primarySchematicUrl,
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
+      syncStatus: r.syncStatus,
+    );
+  }
+
+  EquipmentComponentModel _mapEquipmentComponentRow(EquipmentComponentDb r) {
+    Map<String, dynamic> specs = {};
+    try {
+      final d = jsonDecode(r.specsJson);
+      if (d is Map) specs = Map<String, dynamic>.from(d);
+    } catch (_) {}
+    return EquipmentComponentModel(
+      id: r.backendId,
+      localUuid: r.localUuid,
+      boilerHouseId: r.boilerHouseId,
+      equipmentUnitId: r.equipmentUnitId,
+      equipmentUnitLocalUuid: r.equipmentUnitLocalUuid,
+      slotName: r.slotName,
+      category: r.category,
+      manufacturer: r.manufacturer,
+      model: r.model,
+      articleSku: r.articleSku,
+      serialNumber: r.serialNumber,
+      status: r.status,
+      quantity: r.quantity,
+      thermalPowerKw: r.thermalPowerKw,
+      electricPowerKw: r.electricPowerKw,
+      flowRateM3H: r.flowRateM3H,
+      headM: r.headM,
+      dnMm: r.dnMm,
+      pressureMpa: r.pressureMpa,
+      specs: specs,
+      installedAt: r.installedAt,
+      dismantledAt: r.dismantledAt,
+      lastMaintenanceAt: r.lastMaintenanceAt,
+      nextVerificationAt: r.nextVerificationAt,
+      replacedByComponentId: r.replacedByComponentId,
+      schematicDocumentId: r.schematicDocumentId,
+      schematicX: r.schematicX,
+      schematicY: r.schematicY,
+      notes: r.notes,
+      failuresCount1y: r.failuresCount1y,
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
+      syncStatus: r.syncStatus,
+    );
+  }
+
+  EquipmentDocumentModel _mapEquipmentDocumentRow(EquipmentDocumentDb r) {
+    return EquipmentDocumentModel(
+      id: r.backendId ?? 0,
+      localUuid: r.localUuid,
+      boilerHouseId: r.boilerHouseId,
+      equipmentUnitId: r.equipmentUnitId,
+      componentId: r.componentId,
+      changeLogId: r.changeLogId,
+      documentType: r.documentType,
+      title: r.title,
+      url: r.url,
+      thumbnailUrl: r.thumbnailUrl,
+      fileName: r.fileName,
+      contentType: r.contentType,
+      isPrimarySchematic: r.isPrimarySchematic,
+      createdBy: r.createdBy,
+      createdAt: r.createdAt,
+    );
+  }
+
+  EquipmentChangeLogModel _mapEquipmentChangeLogRow(EquipmentChangeLogDb r) {
+    var diffList = <EquipmentChangeDiffItem>[];
+    try {
+      final d = jsonDecode(r.changesDiffJson);
+      if (d is List) {
+        diffList = d
+            .whereType<Map>()
+            .map((e) =>
+                EquipmentChangeDiffItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      }
+    } catch (_) {}
+    return EquipmentChangeLogModel(
+      id: r.backendId ?? 0,
+      localUuid: r.localUuid,
+      boilerHouseId: r.boilerHouseId,
+      equipmentUnitId: r.equipmentUnitId,
+      equipmentUnitName: r.equipmentUnitName,
+      oldComponentId: r.oldComponentId,
+      newComponentId: r.newComponentId,
+      componentSlotName: r.componentSlotName,
+      incidentId: r.incidentId,
+      eventType: r.eventType,
+      reason: r.reason,
+      oldPartDisposition: r.oldPartDisposition,
+      changesDiff: diffList,
+      powerImpactSummary: r.powerImpactSummary,
+      notes: r.notes,
+      performedBy: r.performedBy,
+      performedByName: r.performedByName,
+      performedAt: r.performedAt,
+      createdAt: r.createdAt,
     );
   }
 }

@@ -2,9 +2,12 @@
 /// и раскрываемая мини-легенда цветов, толщин и паттернов прокладки.
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../models/heating_network_models.dart';
 import '../../utils/heating_network_styles.dart';
 import '../ios_ui.dart';
 
@@ -14,6 +17,13 @@ class NetworkLegendPill extends StatefulWidget {
   final int segmentsCount;
   final bool showEditorButton;
   final VoidCallback? onOpenEditor;
+  final PipeContour? contourFilter;
+  final ValueChanged<PipeContour?>? onContourFilterChanged;
+  final bool showTemporaryRepairs;
+  final VoidCallback? onToggleTemporaryRepairs;
+  final int activeTemporaryRepairsCount;
+  final bool showProtectionZone;
+  final VoidCallback? onToggleProtectionZone;
 
   const NetworkLegendPill({
     super.key,
@@ -22,6 +32,13 @@ class NetworkLegendPill extends StatefulWidget {
     required this.segmentsCount,
     this.showEditorButton = false,
     this.onOpenEditor,
+    this.contourFilter,
+    this.onContourFilterChanged,
+    this.showTemporaryRepairs = true,
+    this.onToggleTemporaryRepairs,
+    this.activeTemporaryRepairsCount = 0,
+    this.showProtectionZone = false,
+    this.onToggleProtectionZone,
   });
 
   @override
@@ -96,7 +113,9 @@ class _NetworkLegendPillState extends State<NetworkLegendPill> {
                         Icon(widget.mode.icon, size: 16, color: HeatingNetworkPalette.steelPpuPe),
                         const SizedBox(width: 5),
                         Text(
-                          widget.mode.title,
+                          widget.contourFilter != null
+                              ? '${widget.mode.title} · ${widget.contourFilter!.shortTitle}'
+                              : widget.mode.title,
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -120,13 +139,17 @@ class _NetworkLegendPillState extends State<NetworkLegendPill> {
           const SizedBox(height: 8),
           IosMapLiquidGlass(
             borderRadius: BorderRadius.circular(16),
-            child: Container(
-              width: 248,
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: 256,
+                maxHeight: math.min(MediaQuery.sizeOf(context).height * 0.56, 420.0),
+              ),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                   Text(
                     'Режим раскраски трасс',
                     style: TextStyle(
@@ -154,6 +177,115 @@ class _NetworkLegendPillState extends State<NetworkLegendPill> {
                       );
                     }).toList(),
                   ),
+                  if (widget.onContourFilterChanged != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      'Контур теплосети',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: onSurface.withValues(alpha: 0.7),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        ChoiceChip(
+                          key: const ValueKey('legend_contour_all'),
+                          label: const Text('Все', style: TextStyle(fontSize: 11.5)),
+                          selected: widget.contourFilter == null,
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          selectedColor: HeatingNetworkPalette.steelPpuPe.withValues(alpha: 0.22),
+                          onSelected: (_) {
+                            HapticFeedback.selectionClick();
+                            widget.onContourFilterChanged!(null);
+                          },
+                        ),
+                        ChoiceChip(
+                          key: const ValueKey('legend_contour_heating'),
+                          label: const Text('Отопление', style: TextStyle(fontSize: 11.5)),
+                          selected: widget.contourFilter == PipeContour.heating,
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          selectedColor: HeatingNetworkPalette.steelPpuPe.withValues(alpha: 0.22),
+                          onSelected: (_) {
+                            HapticFeedback.selectionClick();
+                            widget.onContourFilterChanged!(PipeContour.heating);
+                          },
+                        ),
+                        ChoiceChip(
+                          key: const ValueKey('legend_contour_dhw'),
+                          label: const Text('ГВС', style: TextStyle(fontSize: 11.5)),
+                          selected: widget.contourFilter == PipeContour.dhw,
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          selectedColor: HeatingNetworkPalette.steelPpuOc.withValues(alpha: 0.24),
+                          onSelected: (_) {
+                            HapticFeedback.selectionClick();
+                            widget.onContourFilterChanged!(PipeContour.dhw);
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (widget.onToggleTemporaryRepairs != null ||
+                      widget.onToggleProtectionZone != null) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        if (widget.onToggleTemporaryRepairs != null)
+                          FilterChip(
+                            key: const ValueKey('legend_toggle_temp_repairs'),
+                            avatar: const Icon(
+                              Icons.build_rounded,
+                              size: 14,
+                              color: HeatingNetworkPalette.temporaryRepairClamp,
+                            ),
+                            label: Text(
+                              widget.activeTemporaryRepairsCount > 0
+                                  ? 'Хомуты ОЗП (${widget.activeTemporaryRepairsCount})'
+                                  : 'Слой хомутов (ОЗП)',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            selected: widget.showTemporaryRepairs,
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            selectedColor:
+                                HeatingNetworkPalette.temporaryRepairClamp.withValues(alpha: 0.22),
+                            onSelected: (_) {
+                              HapticFeedback.selectionClick();
+                              widget.onToggleTemporaryRepairs!();
+                            },
+                          ),
+                        if (widget.onToggleProtectionZone != null)
+                          FilterChip(
+                            key: const ValueKey('legend_toggle_protection_zone'),
+                            avatar: const Icon(
+                              Icons.shield_outlined,
+                              size: 14,
+                              color: Color(0xFF0F766E),
+                            ),
+                            label: const Text(
+                              'Охранная зона 3 м',
+                              style: TextStyle(fontSize: 11.5),
+                            ),
+                            selected: widget.showProtectionZone,
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            selectedColor: const Color(0xFF0F766E).withValues(alpha: 0.22),
+                            onSelected: (_) {
+                              HapticFeedback.selectionClick();
+                              widget.onToggleProtectionZone!();
+                            },
+                          ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   ...swatches.map(
                     (s) => Padding(
@@ -194,6 +326,7 @@ class _NetworkLegendPillState extends State<NetworkLegendPill> {
                     ),
                   ),
                 ],
+                ),
               ),
             ),
           ),

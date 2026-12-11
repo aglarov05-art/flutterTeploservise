@@ -6,9 +6,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/api_models.dart';
 import '../models/heating_network_models.dart';
+import '../models/permission_key.dart';
 import '../services/file_export_helper.dart';
 import '../services/heating_network_service.dart';
 import '../services/incident_report_service.dart';
+import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
 import '../services/user_service.dart';
@@ -30,6 +32,48 @@ final emergencySegmentsAnalyticsProvider =
   return ref
       .watch(heatingNetworkServiceProvider)
       .getEmergencySegmentsAnalytics(years: years);
+});
+
+final activeTemporaryRepairsProvider =
+    FutureProvider<List<TemporaryRepairItemModel>>((ref) async {
+  ref.watch(currentOrganizationProvider);
+  final bus = ref.read(realtimeEventBusProvider);
+  final sub = bus
+      .onEntitiesCoalesced(
+        {'incident', 'pipe_segment'},
+        window: const Duration(milliseconds: 250),
+      )
+      .listen((_) => ref.invalidateSelf());
+  ref.onDispose(sub.cancel);
+  return ref
+      .watch(heatingNetworkServiceProvider)
+      .listTemporaryRepairs(activeOnly: true);
+});
+
+final summary1TepProvider = FutureProvider<Summary1TepModel>((ref) async {
+  ref.watch(currentOrganizationProvider);
+  final bus = ref.read(realtimeEventBusProvider);
+  final sub = bus
+      .onEntitiesCoalesced(
+        {'pipe_segment', 'network_node', 'incident', 'saved_location'},
+        window: const Duration(milliseconds: 300),
+      )
+      .listen((_) => ref.invalidateSelf());
+  ref.onDispose(sub.cancel);
+  return ref.watch(heatingNetworkServiceProvider).getSummary1Tep();
+});
+
+final networkHeatLoadsProvider = FutureProvider<NetworkLoadsAnalyticsModel>((ref) async {
+  ref.watch(currentOrganizationProvider);
+  final bus = ref.read(realtimeEventBusProvider);
+  final sub = bus
+      .onEntitiesCoalesced(
+        {'pipe_segment', 'network_node', 'saved_location'},
+        window: const Duration(milliseconds: 300),
+      )
+      .listen((_) => ref.invalidateSelf());
+  ref.onDispose(sub.cancel);
+  return ref.watch(heatingNetworkServiceProvider).getNetworkHeatLoads();
 });
 
 final shiftsProvider = FutureProvider<List<ShiftInfo>>((ref) async {
@@ -72,6 +116,9 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
   DateTimeRange? _range;
   String? _statusFilter;
   int _analyticsYears = 3;
+  int _networkAnalyticsTab = 0; // 0 = порывы, 1 = хомуты ОЗП, 2 = 1-ТЕП, 3 = нагрузки
+  int? _resolvingClampIncidentId;
+  String? _exportingNetworkFormat;
 
   /// Кто подписывает отчёт. Выбирается из списка сотрудников: выгрузить
   /// может один человек, а подписывают дежурный и инженер.
@@ -727,6 +774,9 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
     final analyticsAsync =
         ref.watch(emergencySegmentsAnalyticsProvider(_analyticsYears));
 
+    final clampsAsync = ref.watch(activeTemporaryRepairsProvider);
+    final clampsCount = clampsAsync.asData?.value.length ?? 0;
+
     return IosGlassCard(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -734,9 +784,19 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
         children: [
           Row(
             children: [
-              const IosSquircleIcon(
-                icon: Icons.analytics_outlined,
-                color: HeatingNetworkPalette.ageDilapidated,
+              IosSquircleIcon(
+                icon: switch (_networkAnalyticsTab) {
+                  0 => Icons.analytics_outlined,
+                  1 => Icons.build_rounded,
+                  2 => Icons.table_chart_outlined,
+                  _ => Icons.whatshot_rounded,
+                },
+                color: switch (_networkAnalyticsTab) {
+                  0 => HeatingNetworkPalette.ageDilapidated,
+                  1 => HeatingNetworkPalette.temporaryRepairClamp,
+                  2 => HeatingNetworkPalette.steelPpm,
+                  _ => HeatingNetworkPalette.steelPpuPe,
+                },
                 size: 30,
               ),
               const SizedBox(width: 12),
@@ -745,7 +805,12 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Рейтинг аварийных участков (план перекладок)',
+                      switch (_networkAnalyticsTab) {
+                        0 => 'Рейтинг аварийных участков (план перекладок)',
+                        1 => 'Активные хомуты (план ОЗП)',
+                        2 => 'Ведомость 1-ТЕП и экспорт ГИС',
+                        _ => 'Тепловые нагрузки и узкие места (Гкал/ч)',
+                      },
                       style: TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w700,
@@ -754,7 +819,12 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Сортировка по числу порывов и удельной аварийности на 100 м трассы',
+                      switch (_networkAnalyticsTab) {
+                        0 => 'Сортировка по числу порывов и удельной аварийности на 100 м трассы',
+                        1 => 'Временные ремонты (хомуты, латки, времянки), ожидающие перекладки',
+                        2 => 'Протяжённость по Ду, прокладке, изоляции, ветхость и выгрузка Excel / GeoJSON / KML',
+                        _ => 'Накопление нагрузок домов вниз по графу и проверка пропускной способности Ду',
+                      },
                       style: TextStyle(
                         fontSize: 11.5,
                         color: cs.onSurface.withAlpha(155),
@@ -767,66 +837,722 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
           ),
           const SizedBox(height: 12),
           IosSegmentedControl<int>(
-            segments: const {
-              1: '1 год',
-              3: '3 года',
-              5: '5 лет',
+            segments: {
+              0: 'Порывы',
+              1: clampsCount > 0 ? 'Хомуты ($clampsCount)' : 'Хомуты',
+              2: '1-ТЕП',
+              3: 'Нагрузки',
             },
-            selected: _analyticsYears,
-            onChanged: (y) => setState(() => _analyticsYears = y),
+            selected: _networkAnalyticsTab,
+            onChanged: (tab) => setState(() => _networkAnalyticsTab = tab),
           ),
-          const SizedBox(height: 12),
-          analyticsAsync.when(
-            loading: () => const Padding(
-              padding: EdgeInsets.symmetric(vertical: 20),
-              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+          const SizedBox(height: 10),
+          if (_networkAnalyticsTab == 0) ...[
+            IosSegmentedControl<int>(
+              segments: const {
+                1: '1 год',
+                3: '3 года',
+                5: '5 лет',
+              },
+              selected: _analyticsYears,
+              onChanged: (y) => setState(() => _analyticsYears = y),
             ),
-            error: (e, _) => Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Row(
-                children: [
-                  Expanded(
+            const SizedBox(height: 12),
+            analyticsAsync.when(
+              loading: () => const Padding(
+                padding: EdgeInsets.symmetric(vertical: 20),
+                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+              ),
+              error: (e, _) => Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Не удалось загрузить аналитику: ${_errorText(e)}',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: cs.onSurface.withAlpha(165),
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => ref.invalidate(
+                        emergencySegmentsAnalyticsProvider(_analyticsYears),
+                      ),
+                      child: const Text('Повторить'),
+                    ),
+                  ],
+                ),
+              ),
+              data: (items) {
+                if (items.isEmpty) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
                     child: Text(
-                      'Не удалось загрузить аналитику: ${_errorText(e)}',
+                      'За последние $_analyticsYears г. зафиксированных порывов на участках теплосети нет.',
                       style: TextStyle(
                         fontSize: 12.5,
-                        color: cs.onSurface.withAlpha(165),
+                        color: cs.onSurface.withAlpha(155),
+                      ),
+                    ),
+                  );
+                }
+                return Column(
+                  children: [
+                    for (int i = 0; i < items.length; i++) ...[
+                      if (i > 0) const Divider(height: 14),
+                      _emergencySegmentRow(items[i], i + 1, cs),
+                    ],
+                  ],
+                );
+              },
+            ),
+          ] else if (_networkAnalyticsTab == 1) ...[
+            clampsAsync.when(
+              loading: () => const Padding(
+                padding: EdgeInsets.symmetric(vertical: 20),
+                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+              ),
+              error: (e, _) => Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Не удалось загрузить хомуты: ${_errorText(e)}',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: cs.onSurface.withAlpha(165),
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => ref.invalidate(activeTemporaryRepairsProvider),
+                      child: const Text('Повторить'),
+                    ),
+                  ],
+                ),
+              ),
+              data: (clamps) {
+                if (clamps.isEmpty) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    child: Text(
+                      'Активных временных ремонтов (хомутов / латок) нет.',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: cs.onSurface.withAlpha(155),
+                      ),
+                    ),
+                  );
+                }
+                final perms = ref.watch(permissionStateProvider);
+                final canResolveClamp =
+                    perms.hasPermission(PermissionKey.heatingNetworkWrite) ||
+                        perms.hasPermission(PermissionKey.incidentUpdate);
+                return Column(
+                  children: [
+                    for (int i = 0; i < clamps.length; i++) ...[
+                      if (i > 0) const Divider(height: 14),
+                      _temporaryRepairRow(clamps[i], cs, canResolve: canResolveClamp),
+                    ],
+                  ],
+                );
+              },
+            ),
+          ] else if (_networkAnalyticsTab == 2) ...[
+            _summary1TepTabBody(cs),
+          ] else ...[
+            _networkLoadsTabBody(cs),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _exportNetworkFile(String format) async {
+    if (_exportingNetworkFormat != null) return;
+    setState(() => _exportingNetworkFormat = format);
+    try {
+      final svc = ref.read(heatingNetworkServiceProvider);
+      final Uint8List bytes;
+      final String fileName;
+      final String mimeType;
+      final String subject;
+      switch (format) {
+        case 'xlsx':
+          bytes = await svc.downloadSummary1TepXlsxBytes();
+          fileName = 'summary_1tep.xlsx';
+          mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+          subject = 'Ведомость 1-ТЕП (Excel)';
+          break;
+        case 'geojson':
+          bytes = await svc.downloadGeoJsonBytes();
+          fileName = 'heating_network.geojson';
+          mimeType = 'application/geo+json';
+          subject = 'Тепловые сети (GeoJSON)';
+          break;
+        default:
+          bytes = await svc.downloadKmlBytes();
+          fileName = 'heating_network.kml';
+          mimeType = 'application/vnd.google-earth.kml+xml';
+          subject = 'Тепловые сети (KML)';
+          break;
+      }
+      await FileExportHelper.exportBytes(
+        bytes: bytes,
+        fileName: fileName,
+        mimeType: mimeType,
+        subject: subject,
+      );
+      if (mounted) _toast('Файл $fileName готов', AppTheme.green(context));
+    } catch (e) {
+      if (mounted) _toast('Ошибка экспорта: ${_errorText(e)}', AppTheme.red(context));
+    } finally {
+      if (mounted) setState(() => _exportingNetworkFormat = null);
+    }
+  }
+
+  Widget _summary1TepTabBody(ColorScheme cs) {
+    final summaryAsync = ref.watch(summary1TepProvider);
+    final isExporting = _exportingNetworkFormat != null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilledButton.icon(
+              key: const ValueKey('export_1tep_xlsx_btn'),
+              style: FilledButton.styleFrom(
+                backgroundColor: HeatingNetworkPalette.steelPpm,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: isExporting ? null : () => _exportNetworkFile('xlsx'),
+              icon: _exportingNetworkFormat == 'xlsx'
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Icon(Icons.table_view_rounded, size: 17),
+              label: const Text('Excel 1-ТЕП'),
+            ),
+            OutlinedButton.icon(
+              key: const ValueKey('export_geojson_btn'),
+              onPressed: isExporting ? null : () => _exportNetworkFile('geojson'),
+              icon: _exportingNetworkFormat == 'geojson'
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.public_rounded, size: 17),
+              label: const Text('GeoJSON'),
+            ),
+            OutlinedButton.icon(
+              key: const ValueKey('export_kml_btn'),
+              onPressed: isExporting ? null : () => _exportNetworkFile('kml'),
+              icon: _exportingNetworkFormat == 'kml'
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.layers_outlined, size: 17),
+              label: const Text('KML'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        summaryAsync.when(
+          loading: () => const Padding(
+            padding: EdgeInsets.symmetric(vertical: 20),
+            child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+          ),
+          error: (e, _) => Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Не удалось загрузить 1-ТЕП: ${_errorText(e)}',
+                  style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(165)),
+                ),
+              ),
+              TextButton(
+                onPressed: () => ref.invalidate(summary1TepProvider),
+                child: const Text('Повторить'),
+              ),
+            ],
+          ),
+          data: (s) {
+            return Column(
+              key: const ValueKey('summary_1tep_content'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    _kpiPill(
+                      cs,
+                      'По трассе',
+                      '${(s.totalRouteLengthM / 1000).toStringAsFixed(2)} км',
+                      '${s.totalRouteLengthM.toStringAsFixed(0)} м • ${s.segmentsCount} уч.',
+                      HeatingNetworkPalette.steelPpuPe,
+                    ),
+                    _kpiPill(
+                      cs,
+                      'В 1-тр. исчисл.',
+                      '${(s.totalSinglePipeLengthM / 1000).toStringAsFixed(2)} км',
+                      '${s.totalSinglePipeLengthM.toStringAsFixed(0)} м',
+                      HeatingNetworkPalette.steelPpm,
+                    ),
+                    _kpiPill(
+                      cs,
+                      'Ветхие (1-ТЕП)',
+                      '${s.dilapidatedSharePercent.toStringAsFixed(1)}%',
+                      '${s.dilapidatedRouteLengthM.toStringAsFixed(0)} м по трассе',
+                      HeatingNetworkPalette.ageDilapidated,
+                    ),
+                    _kpiPill(
+                      cs,
+                      'Нагрузка домов',
+                      '${s.totalHeatLoadGcalH.toStringAsFixed(2)} Гкал/ч',
+                      'Отопл. ${s.totalHeatLoadHeatingGcalH.toStringAsFixed(2)} + ГВС ${s.totalHeatLoadDhwGcalH.toStringAsFixed(2)}',
+                      HeatingNetworkPalette.temporaryRepairClamp,
+                    ),
+                  ],
+                ),
+                if (s.byDnBand.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  _breakdownBlock(cs, 'По группам диаметров (1-ТЕП)', s.byDnBand),
+                ],
+                if (s.byLayingMethod.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  _breakdownBlock(cs, 'По способу прокладки', s.byLayingMethod),
+                ],
+                if (s.byInsulation.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  _breakdownBlock(cs, 'По типу изоляции', s.byInsulation),
+                ],
+                if (s.byBoilerHouse.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    'По котельным',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  ...s.byBoilerHouse.map(
+                    (bh) => Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              bh.boilerHouseName,
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '${bh.routeLengthM.toStringAsFixed(0)} м • ветх. ${bh.dilapidatedSharePercent.toStringAsFixed(0)}%',
+                            style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(170)),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                  TextButton(
-                    onPressed: () => ref.invalidate(
-                      emergencySegmentsAnalyticsProvider(_analyticsYears),
-                    ),
-                    child: const Text('Повторить'),
+                ],
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _kpiPill(
+    ColorScheme cs,
+    String title,
+    String mainValue,
+    String sub,
+    Color accent,
+  ) {
+    return Container(
+      constraints: const BoxConstraints(minWidth: 140),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: accent.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            title,
+            style: TextStyle(fontSize: 10.8, color: cs.onSurface.withAlpha(170)),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            mainValue,
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: accent),
+          ),
+          Text(
+            sub,
+            style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(150)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _breakdownBlock(
+    ColorScheme cs,
+    String title,
+    List<Summary1TepBreakdownRow> rows,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: cs.onSurface),
+        ),
+        const SizedBox(height: 4),
+        ...rows.map(
+          (r) => Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2.5),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    r.label,
+                    style: const TextStyle(fontSize: 12),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '${r.routeLengthM.toStringAsFixed(0)} м (1-тр: ${r.singlePipeLengthM.toStringAsFixed(0)} м)',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurface.withAlpha(190),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _networkLoadsTabBody(ColorScheme cs) {
+    final loadsAsync = ref.watch(networkHeatLoadsProvider);
+    return loadsAsync.when(
+      loading: () => const Padding(
+        padding: EdgeInsets.symmetric(vertical: 20),
+        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      ),
+      error: (e, _) => Row(
+        children: [
+          Expanded(
+            child: Text(
+              'Не удалось рассчитать нагрузки: ${_errorText(e)}',
+              style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(165)),
+            ),
+          ),
+          TextButton(
+            onPressed: () => ref.invalidate(networkHeatLoadsProvider),
+            child: const Text('Повторить'),
+          ),
+        ],
+      ),
+      data: (data) {
+        if (data.segments.isEmpty) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            child: Text(
+              'Нет участков с подключёнными домами. Укажите тепловую нагрузку (Гкал/ч) в карточках домов.',
+              style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(155)),
+            ),
+          );
+        }
+        return Column(
+          key: const ValueKey('network_loads_content'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _kpiPill(
+                  cs,
+                  'Суммарная нагрузка',
+                  '${data.totalLoadGcalH.toStringAsFixed(2)} Гкал/ч',
+                  'Отопл. ${data.totalHeatingLoadGcalH.toStringAsFixed(2)} + ГВС ${data.totalDhwLoadGcalH.toStringAsFixed(2)}',
+                  HeatingNetworkPalette.steelPpuPe,
+                ),
+                _kpiPill(
+                  cs,
+                  'Узкие места (>100%)',
+                  '${data.bottlenecksCount}',
+                  'из ${data.totalSegments} участков',
+                  data.bottlenecksCount > 0
+                      ? HeatingNetworkPalette.ageDilapidated
+                      : HeatingNetworkPalette.ageNew,
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            for (int i = 0; i < data.segments.take(25).length; i++) ...[
+              if (i > 0) const Divider(height: 12),
+              _heatLoadSegmentRow(data.segments[i], cs),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _heatLoadSegmentRow(SegmentHeatLoadModel item, ColorScheme cs) {
+    final accent = item.isBottleneck
+        ? HeatingNetworkPalette.ageDilapidated
+        : HeatingNetworkPalette.ageNew;
+    final title = (item.name != null && item.name!.isNotEmpty)
+        ? item.name!
+        : 'Участок #${item.segmentId}';
+    final ratioText = item.loadRatioPercent != null
+        ? '${item.loadRatioPercent!.toStringAsFixed(0)}%'
+        : '—';
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: widget.onFocusSegment == null
+          ? null
+          : () {
+              Navigator.of(context).pop();
+              widget.onFocusSegment!(item.segmentId);
+            },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          title,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: cs.onSurface,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (item.isBottleneck)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            'Узкое место $ratioText',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: accent,
+                            ),
+                          ),
+                        )
+                      else if (item.loadRatioPercent != null)
+                        Text(
+                          ratioText,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: accent,
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Нагрузка: ${item.totalLoadGcalH.toStringAsFixed(3)} Гкал/ч'
+                    '${item.maxCapacityGcalH != null ? ' / макс. ${item.maxCapacityGcalH!.toStringAsFixed(2)} Гкал/ч' : ''}'
+                    ' • Ду${item.dnSupplyMm ?? '?'} • домов: ${item.downstreamHousesCount}',
+                    style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(160)),
                   ),
                 ],
               ),
             ),
-            data: (items) {
-              if (items.isEmpty) {
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  child: Text(
-                    'За последние $_analyticsYears г. зафиксированных порывов на участках теплосети нет.',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: cs.onSurface.withAlpha(155),
+            if (widget.onFocusSegment != null) ...[
+              const SizedBox(width: 6),
+              Icon(Icons.map_outlined, size: 17, color: cs.onSurface.withAlpha(120)),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _resolveClampFromReport(TemporaryRepairItemModel item) async {
+    if (_resolvingClampIncidentId != null) return;
+    setState(() => _resolvingClampIncidentId = item.incidentId);
+    try {
+      await ref.read(heatingNetworkServiceProvider).resolveTemporaryRepair(item.incidentId);
+      ref.invalidate(activeTemporaryRepairsProvider);
+      ref.invalidate(emergencySegmentsAnalyticsProvider(_analyticsYears));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Перекладка отмечена — хомут снят')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка снятия хомута: ${_errorText(e)}')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _resolvingClampIncidentId = null);
+    }
+  }
+
+  Widget _temporaryRepairRow(
+    TemporaryRepairItemModel item,
+    ColorScheme cs, {
+    required bool canResolve,
+  }) {
+    const amber = HeatingNetworkPalette.temporaryRepairClamp;
+    const amberText = Color(0xFFB45309);
+    final dt = item.installedAt != null ? DateTime.tryParse(item.installedAt!)?.toLocal() : null;
+    final dateStr = dt != null ? _fmt(dt) : '—';
+    final segInfo = <String>[
+      if (item.pipeSegmentName != null && item.pipeSegmentName!.isNotEmpty) item.pipeSegmentName!,
+      if (item.dnSupplyMm != null) 'Ду${item.dnSupplyMm}',
+      if (item.contour != null) item.contour!.shortTitle,
+    ];
+    final isBusy = _resolvingClampIncidentId == item.incidentId;
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: (widget.onFocusSegment != null && item.pipeSegmentId != null)
+          ? () {
+              Navigator.of(context).pop();
+              widget.onFocusSegment!(item.pipeSegmentId!);
+            }
+          : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 28,
+              height: 28,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: amber.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: amber.withValues(alpha: 0.6)),
+              ),
+              child: const Icon(Icons.build_rounded, size: 15, color: amberText),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          item.title,
+                          style: TextStyle(
+                            fontSize: 13.2,
+                            fontWeight: FontWeight.w700,
+                            color: cs.onSurface,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: amber.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          item.temporaryRepairType.title,
+                          style: const TextStyle(
+                            fontSize: 10.8,
+                            fontWeight: FontWeight.w700,
+                            color: amberText,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (item.boilerHouseAddress != null && item.boilerHouseAddress!.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        item.boilerHouseAddress!,
+                        style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(165)),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Text(
+                      [
+                        'Установлен: $dateStr',
+                        if (segInfo.isNotEmpty) segInfo.join(' • '),
+                      ].join('  |  '),
+                      style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(150)),
                     ),
                   ),
-                );
-              }
-              return Column(
-                children: [
-                  for (int i = 0; i < items.length; i++) ...[
-                    if (i > 0) const Divider(height: 14),
-                    _emergencySegmentRow(items[i], i + 1, cs),
-                  ],
                 ],
-              );
-            },
-          ),
-        ],
+              ),
+            ),
+            if (canResolve) ...[
+              const SizedBox(width: 6),
+              TextButton(
+                onPressed: isBusy ? null : () => _resolveClampFromReport(item),
+                child: isBusy
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Снять', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -952,16 +1678,32 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                       ),
                     ),
                   ),
-                  if (isCandidate)
+                  if (isCandidate || item.activeTemporaryRepairsCount > 0)
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
-                      child: Text(
-                        'Кандидат на перекладку',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: accent,
-                        ),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          if (isCandidate)
+                            Text(
+                              'Кандидат на перекладку',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: accent,
+                              ),
+                            ),
+                          if (item.activeTemporaryRepairsCount > 0)
+                            Text(
+                              'Активных хомутов: ${item.activeTemporaryRepairsCount}',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFFB45309),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                 ],

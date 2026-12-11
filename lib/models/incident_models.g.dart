@@ -186,6 +186,25 @@ IncidentResponse _$IncidentResponseFromJson(
   networkNodeId: (json['network_node_id'] as num?)?.toInt(),
   defectLatitude: (json['defect_latitude'] as num?)?.toDouble(),
   defectLongitude: (json['defect_longitude'] as num?)?.toDouble(),
+  isTemporaryRepair: json['is_temporary_repair'] as bool? ?? false,
+  temporaryRepairType: json['temporary_repair_type'] as String?,
+  temporaryRepairResolvedAt: json['temporary_repair_resolved_at'] as String?,
+  equipmentUnitId: (json['equipment_unit_id'] as num?)?.toInt(),
+  boilerStopped: json['boiler_stopped'] as bool? ?? false,
+  equipmentUnit: json['equipment_unit'] == null
+      ? null
+      : EquipmentUnitBrief.fromJson(
+          json['equipment_unit'] as Map<String, dynamic>,
+        ),
+  equipmentDefects:
+      (json['equipment_defects'] as List<dynamic>?)
+          ?.map(
+            (e) => IncidentEquipmentDefectModel.fromJson(
+              e as Map<String, dynamic>,
+            ),
+          )
+          .toList() ??
+      [],
 );
 
 Map<String, dynamic> _$IncidentResponseToJson(IncidentResponse instance) =>
@@ -245,6 +264,13 @@ Map<String, dynamic> _$IncidentResponseToJson(IncidentResponse instance) =>
       'network_node_id': instance.networkNodeId,
       'defect_latitude': instance.defectLatitude,
       'defect_longitude': instance.defectLongitude,
+      'is_temporary_repair': instance.isTemporaryRepair,
+      'temporary_repair_type': instance.temporaryRepairType,
+      'temporary_repair_resolved_at': instance.temporaryRepairResolvedAt,
+      'equipment_unit_id': instance.equipmentUnitId,
+      'boiler_stopped': instance.boilerStopped,
+      'equipment_unit': instance.equipmentUnit,
+      'equipment_defects': instance.equipmentDefects,
     };
 
 const _$IncidentStatusEnumMap = {
@@ -287,44 +313,55 @@ Map<String, dynamic> _$AffectedHouseCreateToJson(
   'notes': instance.notes,
 };
 
-IncidentCreate _$IncidentCreateFromJson(Map<String, dynamic> json) =>
-    IncidentCreate(
-      boilerHouseId: (json['boiler_house_id'] as num).toInt(),
-      title: json['title'] as String,
-      description: json['description'] as String?,
-      status: $enumDecodeNullable(_$IncidentStatusEnumMap, json['status']),
-      severity: json['severity'] as String?,
-      resourceHotWaterStopped: (json['resource_hot_water_stopped'] as num?)
-          ?.toInt(),
-      resourceHeatingStopped: (json['resource_heating_stopped'] as num?)
-          ?.toInt(),
-      assignedTo: (json['assigned_to'] as num?)?.toInt(),
-      affectedHouseIds: (json['affected_house_ids'] as List<dynamic>?)
-          ?.map((e) => (e as num).toInt())
-          .toList(),
-      affectedHouseDetails: (json['affected_house_details'] as List<dynamic>?)
-          ?.map((e) => AffectedHouseCreate.fromJson(e as Map<String, dynamic>))
-          .toList(),
-      notificationConfig: json['notification_config'] == null
-          ? null
-          : NotificationConfig.fromJson(
-              json['notification_config'] as Map<String, dynamic>,
-            ),
-      createdAt: json['created_at'] as String?,
-      inactiveBoilerNumbers: (json['inactive_boiler_numbers'] as List<dynamic>?)
-          ?.map((e) => (e as num).toInt())
-          .toList(),
-      supplyFullyStopped: json['supply_fully_stopped'] as bool?,
-      startedAt: json['started_at'] as String?,
-      finishedAt: json['finished_at'] as String?,
-      autoResolveOnFinish: json['auto_resolve_on_finish'] as bool?,
-      pipeSegmentId: (json['pipe_segment_id'] as num?)?.toInt(),
-      networkNodeId: (json['network_node_id'] as num?)?.toInt(),
-      pipeSegmentLocalUuid: json['pipe_segment_local_uuid'] as String?,
-      networkNodeLocalUuid: json['network_node_local_uuid'] as String?,
-      defectLatitude: (json['defect_latitude'] as num?)?.toDouble(),
-      defectLongitude: (json['defect_longitude'] as num?)?.toDouble(),
-    );
+IncidentCreate _$IncidentCreateFromJson(
+  Map<String, dynamic> json,
+) => IncidentCreate(
+  boilerHouseId: (json['boiler_house_id'] as num?)?.toInt(),
+  title: json['title'] as String,
+  description: json['description'] as String?,
+  status: $enumDecodeNullable(_$IncidentStatusEnumMap, json['status']),
+  severity: json['severity'] as String?,
+  resourceHotWaterStopped: (json['resource_hot_water_stopped'] as num?)
+      ?.toInt(),
+  resourceHeatingStopped: (json['resource_heating_stopped'] as num?)?.toInt(),
+  assignedTo: (json['assigned_to'] as num?)?.toInt(),
+  affectedHouseIds: (json['affected_house_ids'] as List<dynamic>?)
+      ?.map((e) => (e as num).toInt())
+      .toList(),
+  affectedHouseDetails: (json['affected_house_details'] as List<dynamic>?)
+      ?.map((e) => AffectedHouseCreate.fromJson(e as Map<String, dynamic>))
+      .toList(),
+  notificationConfig: json['notification_config'] == null
+      ? null
+      : NotificationConfig.fromJson(
+          json['notification_config'] as Map<String, dynamic>,
+        ),
+  createdAt: json['created_at'] as String?,
+  inactiveBoilerNumbers: (json['inactive_boiler_numbers'] as List<dynamic>?)
+      ?.map((e) => (e as num).toInt())
+      .toList(),
+  supplyFullyStopped: json['supply_fully_stopped'] as bool?,
+  startedAt: json['started_at'] as String?,
+  finishedAt: json['finished_at'] as String?,
+  autoResolveOnFinish: json['auto_resolve_on_finish'] as bool?,
+  pipeSegmentId: (json['pipe_segment_id'] as num?)?.toInt(),
+  networkNodeId: (json['network_node_id'] as num?)?.toInt(),
+  pipeSegmentLocalUuid: json['pipe_segment_local_uuid'] as String?,
+  networkNodeLocalUuid: json['network_node_local_uuid'] as String?,
+  defectLatitude: (json['defect_latitude'] as num?)?.toDouble(),
+  defectLongitude: (json['defect_longitude'] as num?)?.toDouble(),
+  isTemporaryRepair: json['is_temporary_repair'] as bool?,
+  temporaryRepairType: json['temporary_repair_type'] as String?,
+  temporaryRepairResolvedAt: json['temporary_repair_resolved_at'] as String?,
+  equipmentUnitId: (json['equipment_unit_id'] as num?)?.toInt(),
+  equipmentUnitLocalUuid: json['equipment_unit_local_uuid'] as String?,
+  boilerStopped: json['boiler_stopped'] as bool?,
+  equipmentDefects: (json['equipment_defects'] as List<dynamic>?)
+      ?.map(
+        (e) => IncidentEquipmentDefectDraft.fromJson(e as Map<String, dynamic>),
+      )
+      .toList(),
+);
 
 Map<String, dynamic> _$IncidentCreateToJson(IncidentCreate instance) =>
     <String, dynamic>{
@@ -351,53 +388,71 @@ Map<String, dynamic> _$IncidentCreateToJson(IncidentCreate instance) =>
       'network_node_local_uuid': instance.networkNodeLocalUuid,
       'defect_latitude': instance.defectLatitude,
       'defect_longitude': instance.defectLongitude,
+      'is_temporary_repair': instance.isTemporaryRepair,
+      'temporary_repair_type': instance.temporaryRepairType,
+      'temporary_repair_resolved_at': instance.temporaryRepairResolvedAt,
+      'equipment_unit_id': instance.equipmentUnitId,
+      'equipment_unit_local_uuid': instance.equipmentUnitLocalUuid,
+      'boiler_stopped': instance.boilerStopped,
+      'equipment_defects': instance.equipmentDefects,
     };
 
-IncidentUpdate _$IncidentUpdateFromJson(Map<String, dynamic> json) =>
-    IncidentUpdate(
-      id: (json['id'] as num?)?.toInt(),
-      boilerHouseId: (json['boiler_house_id'] as num?)?.toInt(),
-      title: json['title'] as String?,
-      description: json['description'] as String?,
-      status: $enumDecodeNullable(_$IncidentStatusEnumMap, json['status']),
-      severity: json['severity'] as String?,
-      resourceHotWaterStopped: (json['resource_hot_water_stopped'] as num?)
-          ?.toInt(),
-      resourceHeatingStopped: (json['resource_heating_stopped'] as num?)
-          ?.toInt(),
-      assignedTo: (json['assigned_to'] as num?)?.toInt(),
-      affectedHouseIds: (json['affected_house_ids'] as List<dynamic>?)
-          ?.map((e) => (e as num).toInt())
-          .toList(),
-      affectedHouseDetails: (json['affected_house_details'] as List<dynamic>?)
-          ?.map((e) => AffectedHouseCreate.fromJson(e as Map<String, dynamic>))
-          .toList(),
-      notificationConfig: json['notification_config'] == null
-          ? null
-          : NotificationConfig.fromJson(
-              json['notification_config'] as Map<String, dynamic>,
-            ),
-      createdAt: json['created_at'] as String?,
-      resolvedAt: json['resolved_at'] as String?,
-      inactiveBoilerNumbers: (json['inactive_boiler_numbers'] as List<dynamic>?)
-          ?.map((e) => (e as num).toInt())
-          .toList(),
-      supplyFullyStopped: json['supply_fully_stopped'] as bool?,
-      startedAt: json['started_at'] as String?,
-      finishedAt: json['finished_at'] as String?,
-      autoResolveOnFinish: json['auto_resolve_on_finish'] as bool?,
-      gisAnswerText: json['gis_answer_text'] as String?,
-      gisAnswerExecutorGuid: json['gis_answer_executor_guid'] as String?,
-      gisAnswerExecutorName: json['gis_answer_executor_name'] as String?,
-      gisAnswerMarkDone: json['gis_answer_mark_done'] as bool?,
-      gisAnswerAutoSend: json['gis_answer_auto_send'] as bool?,
-      pipeSegmentId: (json['pipe_segment_id'] as num?)?.toInt(),
-      networkNodeId: (json['network_node_id'] as num?)?.toInt(),
-      pipeSegmentLocalUuid: json['pipe_segment_local_uuid'] as String?,
-      networkNodeLocalUuid: json['network_node_local_uuid'] as String?,
-      defectLatitude: (json['defect_latitude'] as num?)?.toDouble(),
-      defectLongitude: (json['defect_longitude'] as num?)?.toDouble(),
-    );
+IncidentUpdate _$IncidentUpdateFromJson(
+  Map<String, dynamic> json,
+) => IncidentUpdate(
+  id: (json['id'] as num?)?.toInt(),
+  boilerHouseId: (json['boiler_house_id'] as num?)?.toInt(),
+  title: json['title'] as String?,
+  description: json['description'] as String?,
+  status: $enumDecodeNullable(_$IncidentStatusEnumMap, json['status']),
+  severity: json['severity'] as String?,
+  resourceHotWaterStopped: (json['resource_hot_water_stopped'] as num?)
+      ?.toInt(),
+  resourceHeatingStopped: (json['resource_heating_stopped'] as num?)?.toInt(),
+  assignedTo: (json['assigned_to'] as num?)?.toInt(),
+  affectedHouseIds: (json['affected_house_ids'] as List<dynamic>?)
+      ?.map((e) => (e as num).toInt())
+      .toList(),
+  affectedHouseDetails: (json['affected_house_details'] as List<dynamic>?)
+      ?.map((e) => AffectedHouseCreate.fromJson(e as Map<String, dynamic>))
+      .toList(),
+  notificationConfig: json['notification_config'] == null
+      ? null
+      : NotificationConfig.fromJson(
+          json['notification_config'] as Map<String, dynamic>,
+        ),
+  createdAt: json['created_at'] as String?,
+  resolvedAt: json['resolved_at'] as String?,
+  inactiveBoilerNumbers: (json['inactive_boiler_numbers'] as List<dynamic>?)
+      ?.map((e) => (e as num).toInt())
+      .toList(),
+  supplyFullyStopped: json['supply_fully_stopped'] as bool?,
+  startedAt: json['started_at'] as String?,
+  finishedAt: json['finished_at'] as String?,
+  autoResolveOnFinish: json['auto_resolve_on_finish'] as bool?,
+  gisAnswerText: json['gis_answer_text'] as String?,
+  gisAnswerExecutorGuid: json['gis_answer_executor_guid'] as String?,
+  gisAnswerExecutorName: json['gis_answer_executor_name'] as String?,
+  gisAnswerMarkDone: json['gis_answer_mark_done'] as bool?,
+  gisAnswerAutoSend: json['gis_answer_auto_send'] as bool?,
+  pipeSegmentId: (json['pipe_segment_id'] as num?)?.toInt(),
+  networkNodeId: (json['network_node_id'] as num?)?.toInt(),
+  pipeSegmentLocalUuid: json['pipe_segment_local_uuid'] as String?,
+  networkNodeLocalUuid: json['network_node_local_uuid'] as String?,
+  defectLatitude: (json['defect_latitude'] as num?)?.toDouble(),
+  defectLongitude: (json['defect_longitude'] as num?)?.toDouble(),
+  isTemporaryRepair: json['is_temporary_repair'] as bool?,
+  temporaryRepairType: json['temporary_repair_type'] as String?,
+  temporaryRepairResolvedAt: json['temporary_repair_resolved_at'] as String?,
+  equipmentUnitId: (json['equipment_unit_id'] as num?)?.toInt(),
+  equipmentUnitLocalUuid: json['equipment_unit_local_uuid'] as String?,
+  boilerStopped: json['boiler_stopped'] as bool?,
+  equipmentDefects: (json['equipment_defects'] as List<dynamic>?)
+      ?.map(
+        (e) => IncidentEquipmentDefectDraft.fromJson(e as Map<String, dynamic>),
+      )
+      .toList(),
+);
 
 Map<String, dynamic> _$IncidentUpdateToJson(IncidentUpdate instance) =>
     <String, dynamic>{
@@ -431,6 +486,13 @@ Map<String, dynamic> _$IncidentUpdateToJson(IncidentUpdate instance) =>
       'network_node_local_uuid': ?instance.networkNodeLocalUuid,
       'defect_latitude': ?instance.defectLatitude,
       'defect_longitude': ?instance.defectLongitude,
+      'is_temporary_repair': ?instance.isTemporaryRepair,
+      'temporary_repair_type': ?instance.temporaryRepairType,
+      'temporary_repair_resolved_at': ?instance.temporaryRepairResolvedAt,
+      'equipment_unit_id': ?instance.equipmentUnitId,
+      'equipment_unit_local_uuid': ?instance.equipmentUnitLocalUuid,
+      'boiler_stopped': ?instance.boilerStopped,
+      'equipment_defects': ?instance.equipmentDefects,
     };
 
 IncidentCommentAuthor _$IncidentCommentAuthorFromJson(

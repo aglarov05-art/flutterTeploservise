@@ -5,10 +5,12 @@
 ///   `+ Продолжить / ответвить трассу от узла`.
 library;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../models/heating_network_models.dart';
@@ -32,6 +34,8 @@ class NetworkNodeSheetResult {
 class NetworkNodeSheet extends ConsumerStatefulWidget {
   final NetworkNodeModel node;
   final bool canWrite;
+  final List<PipeSegmentModel> adjacentSegments;
+  final List<NetworkNodeModel> allNodes;
   final VoidCallback? onDelete;
   final VoidCallback? onCreateIncidentHere;
 
@@ -39,6 +43,8 @@ class NetworkNodeSheet extends ConsumerStatefulWidget {
     super.key,
     required this.node,
     required this.canWrite,
+    this.adjacentSegments = const [],
+    this.allNodes = const [],
     this.onDelete,
     this.onCreateIncidentHere,
   });
@@ -52,14 +58,20 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
 
   late TextEditingController _nameCtrl;
   late TextEditingController _notesCtrl;
+  late TextEditingController _abrisNotesCtrl;
+  late TextEditingController _balanceBoundaryCtrl;
+  late TextEditingController _lastServiceDateCtrl;
   late NetworkNodeType _nodeType;
   NetworkNodeCondition? _condition;
   late List<ValveItem> _valves;
   late NodeEquipment _equipment;
+  late List<AbrisItem> _abris;
 
   bool _loadingPhotos = false;
   bool _uploadingPhoto = false;
+  bool _uploadingAct = false;
   List<HeatingNetworkPhotoModel> _photos = const [];
+  List<HeatingNetworkPhotoModel> _balanceActs = const [];
   LiveConflictController? _conflictCtrl;
 
   @override
@@ -67,6 +79,9 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
     super.initState();
     _nameCtrl = TextEditingController(text: widget.node.name ?? '');
     _notesCtrl = TextEditingController(text: widget.node.notes ?? '');
+    _abrisNotesCtrl = TextEditingController(text: widget.node.abrisNotes ?? '');
+    _balanceBoundaryCtrl = TextEditingController(text: widget.node.balanceBoundaryPoint ?? '');
+    _lastServiceDateCtrl = TextEditingController(text: widget.node.equipment.lastServiceDate ?? '');
     _applyModelFields(widget.node);
 
     if (widget.canWrite && widget.node.backendId != null && widget.node.backendId! > 0) {
@@ -89,10 +104,14 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
   void _applyModelFields(NetworkNodeModel n) {
     _nameCtrl.text = n.name ?? '';
     _notesCtrl.text = n.notes ?? '';
+    _abrisNotesCtrl.text = n.abrisNotes ?? '';
+    _balanceBoundaryCtrl.text = n.balanceBoundaryPoint ?? '';
+    _lastServiceDateCtrl.text = n.equipment.lastServiceDate ?? '';
     _nodeType = n.nodeType;
     _condition = n.condition;
     _valves = List<ValveItem>.from(n.valves);
     _equipment = n.equipment;
+    _abris = List<AbrisItem>.from(n.abris);
   }
 
   @override
@@ -100,6 +119,9 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
     _conflictCtrl?.dispose();
     _nameCtrl.dispose();
     _notesCtrl.dispose();
+    _abrisNotesCtrl.dispose();
+    _balanceBoundaryCtrl.dispose();
+    _lastServiceDateCtrl.dispose();
     super.dispose();
   }
 
@@ -109,10 +131,189 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
     setState(() => _loadingPhotos = true);
     try {
       final list = await ref.read(heatingNetworkServiceProvider).listNodePhotos(nid);
-      if (mounted) setState(() => _photos = list);
+      if (mounted) {
+        setState(() {
+          _photos = list.where((p) => p.documentType != NetworkDocumentType.balanceAct).toList();
+          _balanceActs = list.where((p) => p.documentType == NetworkDocumentType.balanceAct).toList();
+        });
+      }
     } catch (_) {
     } finally {
       if (mounted) setState(() => _loadingPhotos = false);
+    }
+  }
+
+  Future<void> _pickAndUploadBalanceAct() async {
+    final result = await FilePicker.pickFiles(
+      withData: true,
+      type: FileType.custom,
+      allowedExtensions: const ['pdf', 'jpg', 'jpeg', 'png', 'webp'],
+    );
+    if (result == null || result.files.isEmpty || !mounted) return;
+    final picked = result.files.first;
+    final bytes = picked.bytes;
+    if (bytes == null || bytes.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Не удалось прочитать содержимое файла')),
+      );
+      return;
+    }
+
+    final fileName = picked.name.isNotEmpty ? picked.name : 'balance_act.pdf';
+    final isPdf = fileName.toLowerCase().endsWith('.pdf');
+    final contentType = isPdf ? 'application/pdf' : 'image/jpeg';
+
+    setState(() => _uploadingAct = true);
+    try {
+      final isOffline = ref.read(isOfflineProvider);
+      final nid = widget.node.backendId;
+      if (!isOffline && nid != null && nid > 0) {
+        final uploaded = await ref.read(heatingNetworkServiceProvider).uploadNodePhotoBytes(
+              nodeId: nid,
+              bytes: bytes,
+              filename: fileName,
+              caption: 'Акт БП/ЭО: $fileName',
+              documentType: NetworkDocumentType.balanceAct,
+            );
+        if (mounted) setState(() => _balanceActs = [uploaded, ..._balanceActs]);
+      } else {
+        await ref.read(syncRepositoryProvider).queueNetworkPhotoUpload(
+              targetType: 'network_node',
+              targetLocalUuid: widget.node.localUuid,
+              targetBackendId: nid,
+              bytes: bytes,
+              fileName: fileName,
+              caption: 'Акт БП/ЭО: $fileName',
+              documentType: NetworkDocumentType.balanceAct,
+              contentType: contentType,
+            );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Акт БП/ЭО добавлен в очередь синхронизации')),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка загрузки Акта БП/ЭО: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _uploadingAct = false);
+    }
+  }
+
+  Future<void> _deleteBalanceAct(HeatingNetworkPhotoModel doc) async {
+    try {
+      await ref.read(heatingNetworkServiceProvider).deletePhoto(doc.id);
+      if (mounted) {
+        setState(() => _balanceActs = _balanceActs.where((p) => p.id != doc.id).toList());
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Не удалось удалить документ: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _openDocumentUrl(HeatingNetworkPhotoModel doc) async {
+    final uri = Uri.tryParse(doc.url);
+    if (uri == null) return;
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
+  Future<void> _showAbrisDialog({AbrisItem? existing, int? editIndex}) async {
+    String refText = existing?.reference ?? '';
+    String distText = existing != null ? existing.distanceM.toStringAsFixed(1) : '';
+    String noteText = existing?.note ?? '';
+
+    final saved = await showDialog<AbrisItem>(
+      context: context,
+      builder: (ctx) {
+        String? errorText;
+        return StatefulBuilder(
+          builder: (ctx, setDlgState) {
+            return AlertDialog(
+              title: Text(existing == null ? 'Добавить ориентир (абрис)' : 'Редактировать ориентир'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextFormField(
+                      key: const ValueKey('abris_reference_input'),
+                      initialValue: refText,
+                      onChanged: (v) => refText = v,
+                      decoration: const InputDecoration(
+                        labelText: 'Ориентир (напр. Угол дома ул. Ленина, 12)',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      key: const ValueKey('abris_distance_input'),
+                      initialValue: distText,
+                      onChanged: (v) => distText = v,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: InputDecoration(
+                        labelText: 'Расстояние (м)',
+                        hintText: '4.5',
+                        errorText: errorText,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      key: const ValueKey('abris_note_input'),
+                      initialValue: noteText,
+                      onChanged: (v) => noteText = v,
+                      decoration: const InputDecoration(
+                        labelText: 'Примечание (напр. от южного угла)',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Отмена'),
+                ),
+                FilledButton(
+                  key: const ValueKey('abris_save_btn'),
+                  onPressed: () {
+                    final cleanedRef = refText.trim();
+                    final dist = double.tryParse(distText.replaceAll(',', '.').trim());
+                    if (cleanedRef.isEmpty || dist == null || dist < 0) {
+                      setDlgState(() => errorText = 'Укажите ориентир и расстояние ≥ 0 м');
+                      return;
+                    }
+                    Navigator.pop(
+                      ctx,
+                      AbrisItem(
+                        reference: cleanedRef,
+                        distanceM: dist,
+                        note: noteText.trim().isEmpty ? null : noteText.trim(),
+                      ),
+                    );
+                  },
+                  child: Text(existing == null ? 'Добавить' : 'Сохранить'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (saved != null && mounted) {
+      setState(() {
+        if (editIndex != null && editIndex >= 0 && editIndex < _abris.length) {
+          _abris[editIndex] = saved;
+        } else {
+          _abris.add(saved);
+        }
+      });
     }
   }
 
@@ -152,25 +353,118 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
     }
   }
 
-  Future<void> _showAddValveDialog() async {
-    ValveType type = ValveType.gateValve;
-    int dnMm = 150;
-    ValveState valveState = ValveState.holds;
-    bool isOpen = true;
-    final labelCtrl = TextEditingController();
+  String _adjacentBranchLabel(PipeSegmentModel seg) {
+    final otherNodeUuid = seg.startNodeLocalUuid == widget.node.localUuid
+        ? seg.endNodeLocalUuid
+        : seg.startNodeLocalUuid;
+    String? otherNodeName;
+    for (final n in widget.allNodes) {
+      if (n.localUuid == otherNodeUuid) {
+        otherNodeName = n.displayName;
+        break;
+      }
+    }
+    final dn = seg.dnSupplyMm != null ? ', Ду${seg.dnSupplyMm}' : '';
+    if (otherNodeName != null && otherNodeName.isNotEmpty) {
+      return '→ в сторону $otherNodeName$dn';
+    }
+    final segName = (seg.name ?? '').trim();
+    if (segName.isNotEmpty) {
+      return '→ $segName$dn';
+    }
+    return '→ Участок${seg.backendId != null ? ' #${seg.backendId}' : ''}$dn';
+  }
 
-    final created = await showDialog<ValveItem>(
+  String? _resolveValveBranchLabel(ValveItem v) {
+    if (!v.hasSegmentBinding) return null;
+    for (final s in widget.adjacentSegments) {
+      if ((v.pipeSegmentLocalUuid != null && s.localUuid == v.pipeSegmentLocalUuid) ||
+          (v.pipeSegmentId != null && s.backendId == v.pipeSegmentId)) {
+        return _adjacentBranchLabel(s);
+      }
+    }
+    if (v.pipeSegmentId != null) return '→ Участок #${v.pipeSegmentId}';
+    return '→ Привязанная ветка';
+  }
+
+  Future<void> _showValveDialog({ValveItem? existing, int? editIndex}) async {
+    ValveType type = existing?.type ?? ValveType.gateValve;
+    int dnMm = existing?.dnMm ?? 150;
+    ValveState valveState = existing?.state ?? ValveState.holds;
+    bool isOpen = existing?.isOpen ?? true;
+    ValveLineRole lineRole = existing?.lineRole ?? ValveLineRole.both;
+    PipeContour? contour = existing?.contour;
+    String? selectedSegUuid = existing?.pipeSegmentLocalUuid;
+    if (selectedSegUuid == null && existing?.pipeSegmentId != null) {
+      for (final s in widget.adjacentSegments) {
+        if (s.backendId == existing!.pipeSegmentId) {
+          selectedSegUuid = s.localUuid;
+          break;
+        }
+      }
+    }
+    final validUuids = widget.adjacentSegments.map((s) => s.localUuid).toSet();
+    if (selectedSegUuid != null && !validUuids.contains(selectedSegUuid)) {
+      selectedSegUuid = null;
+    }
+    final labelCtrl = TextEditingController(text: existing?.label ?? '');
+
+    final saved = await showDialog<ValveItem>(
       context: context,
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setDlgState) {
             return AlertDialog(
-              title: const Text('Добавить запорную арматуру'),
+              title: Text(existing == null ? 'Добавить запорную арматуру' : 'Редактировать задвижку'),
               content: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (widget.adjacentSegments.isNotEmpty) ...[
+                      DropdownButtonFormField<String?>(
+                        key: const ValueKey('valve_branch_dropdown'),
+                        initialValue: selectedSegUuid,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Ветка (привязка к сегменту)',
+                        ),
+                        items: [
+                          const DropdownMenuItem<String?>(
+                            value: null,
+                            child: Text('Вся камера (без привязки к ветке)'),
+                          ),
+                          ...widget.adjacentSegments.map(
+                            (seg) => DropdownMenuItem<String?>(
+                              value: seg.localUuid,
+                              child: Text(
+                                _adjacentBranchLabel(seg),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                        ],
+                        onChanged: (v) {
+                          setDlgState(() {
+                            selectedSegUuid = v;
+                            if (v != null) {
+                              for (final s in widget.adjacentSegments) {
+                                if (s.localUuid == v) {
+                                  if (s.dnSupplyMm != null && kAllowedDnMm.contains(s.dnSupplyMm)) {
+                                    dnMm = s.dnSupplyMm!;
+                                  }
+                                  if (contour == null && s.contour != PipeContour.combined) {
+                                    contour = s.contour;
+                                  }
+                                  break;
+                                }
+                              }
+                            }
+                          });
+                        },
+                      ),
+                      const SizedBox(height: 10),
+                    ],
                     DropdownButtonFormField<ValveType>(
                       initialValue: type,
                       decoration: const InputDecoration(labelText: 'Тип арматуры'),
@@ -191,6 +485,50 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
                       onChanged: (v) {
                         if (v != null) setDlgState(() => dnMm = v);
                       },
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Труба (подача / обратка)',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: ValveLineRole.values.map((role) {
+                        return ChoiceChip(
+                          label: Text(role.shortTitle, style: const TextStyle(fontSize: 12)),
+                          selected: lineRole == role,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => setDlgState(() => lineRole = role),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Контур (опционально)',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('Любой', style: TextStyle(fontSize: 12)),
+                          selected: contour == null,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => setDlgState(() => contour = null),
+                        ),
+                        ...PipeContour.values.map((c) {
+                          return ChoiceChip(
+                            label: Text(c.shortTitle, style: const TextStyle(fontSize: 12)),
+                            selected: contour == c,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) => setDlgState(() => contour = c),
+                          );
+                        }),
+                      ],
                     ),
                     const SizedBox(height: 10),
                     DropdownButtonFormField<ValveState>(
@@ -226,19 +564,32 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
                 ),
                 FilledButton(
                   onPressed: () {
+                    int? matchedSegId;
+                    if (selectedSegUuid != null) {
+                      for (final s in widget.adjacentSegments) {
+                        if (s.localUuid == selectedSegUuid) {
+                          matchedSegId = s.backendId;
+                          break;
+                        }
+                      }
+                    }
                     Navigator.pop(
                       ctx,
                       ValveItem(
-                        id: _uuid.v4(),
+                        id: existing?.id ?? _uuid.v4(),
                         type: type,
                         dnMm: dnMm,
                         state: valveState,
                         isOpen: isOpen,
                         label: labelCtrl.text.trim().isEmpty ? null : labelCtrl.text.trim(),
+                        pipeSegmentId: matchedSegId,
+                        pipeSegmentLocalUuid: selectedSegUuid,
+                        lineRole: lineRole,
+                        contour: contour,
                       ),
                     );
                   },
-                  child: const Text('Добавить'),
+                  child: Text(existing == null ? 'Добавить' : 'Сохранить'),
                 ),
               ],
             );
@@ -247,18 +598,37 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
       },
     );
     labelCtrl.dispose();
-    if (created != null && mounted) {
-      setState(() => _valves.add(created));
+    if (saved != null && mounted) {
+      setState(() {
+        if (editIndex != null && editIndex >= 0 && editIndex < _valves.length) {
+          _valves[editIndex] = saved;
+        } else {
+          _valves.add(saved);
+        }
+      });
     }
   }
 
   NetworkNodeModel _buildResultModel() {
+    final lastService = _lastServiceDateCtrl.text.trim();
+    final equip = _equipment.copyWith(
+      lastServiceDate: lastService.isEmpty ? null : lastService,
+      clearLastServiceDate: lastService.isEmpty,
+    );
+    final abrisNotes = _abrisNotesCtrl.text.trim();
+    final balanceBoundary = _balanceBoundaryCtrl.text.trim();
+
     return widget.node.copyWith(
       nodeType: _nodeType,
       name: _nameCtrl.text.trim().isEmpty ? widget.node.name : _nameCtrl.text.trim(),
       condition: _condition,
       valves: _valves,
-      equipment: _equipment,
+      equipment: equip,
+      abris: _abris,
+      abrisNotes: abrisNotes.isEmpty ? null : abrisNotes,
+      clearAbrisNotes: abrisNotes.isEmpty,
+      balanceBoundaryPoint: balanceBoundary.isEmpty ? null : balanceBoundary,
+      clearBalanceBoundaryPoint: balanceBoundary.isEmpty,
       notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
     );
   }
@@ -309,10 +679,8 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
                 child: Row(
                   children: [
                     Icon(
-                      _nodeType == NetworkNodeType.heatChamber
-                          ? Icons.crop_square_rounded
-                          : Icons.change_history_rounded,
-                      color: HeatingNetworkPalette.steelPpuPe,
+                      _nodeHeaderIcon(_nodeType),
+                      color: _nodeHeaderColor(_nodeType),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
@@ -396,6 +764,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
                       runSpacing: 6,
                       children: NetworkNodeType.values.map((t) {
                         return ChoiceChip(
+                          key: ValueKey('node_type_chip_${t.wire}'),
                           label: Text(t.shortTitle),
                           selected: _nodeType == t,
                           visualDensity: VisualDensity.compact,
@@ -403,6 +772,79 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
                         );
                       }).toList(),
                     ),
+                    if (_nodeType == NetworkNodeType.compensator) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        key: const ValueKey('node_compensator_section'),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: HeatingNetworkPalette.steelPpuOc.withValues(alpha: 0.09),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: HeatingNetworkPalette.steelPpuOc.withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Параметры компенсатора',
+                              style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: CompensatorType.values.map((ct) {
+                                return ChoiceChip(
+                                  key: ValueKey('compensator_type_${ct.wire}'),
+                                  label: Text(ct.title),
+                                  selected: _equipment.compensatorType == ct,
+                                  visualDensity: VisualDensity.compact,
+                                  onSelected: readOnly
+                                      ? null
+                                      : (_) => setState(
+                                            () => _equipment = _equipment.copyWith(compensatorType: ct),
+                                          ),
+                                );
+                              }).toList(),
+                            ),
+                            const SizedBox(height: 8),
+                            TextField(
+                              key: const ValueKey('compensator_last_service_field'),
+                              controller: _lastServiceDateCtrl,
+                              readOnly: readOnly,
+                              decoration: InputDecoration(
+                                labelText: 'Дата последней набивки / ревизии (ГГГГ-ММ-ДД)',
+                                hintText: '2026-09-15',
+                                isDense: true,
+                                border: const OutlineInputBorder(),
+                                suffixIcon: readOnly
+                                    ? null
+                                    : IconButton(
+                                        tooltip: 'Выбрать дату',
+                                        icon: const Icon(Icons.calendar_today_rounded, size: 18),
+                                        onPressed: () async {
+                                          final picked = await showDatePicker(
+                                            context: context,
+                                            initialDate: DateTime.now(),
+                                            firstDate: DateTime(1970),
+                                            lastDate: DateTime(2100),
+                                          );
+                                          if (picked != null && mounted) {
+                                            final y = picked.year.toString().padLeft(4, '0');
+                                            final m = picked.month.toString().padLeft(2, '0');
+                                            final d = picked.day.toString().padLeft(2, '0');
+                                            setState(() => _lastServiceDateCtrl.text = '$y-$m-$d');
+                                          }
+                                        },
+                                      ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 12),
 
                     // ─── Запорная арматура (список задвижек) ───
@@ -415,7 +857,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
                         ),
                         if (widget.canWrite)
                           TextButton.icon(
-                            onPressed: _showAddValveDialog,
+                            onPressed: () => _showValveDialog(),
                             icon: const Icon(Icons.add_rounded, size: 17),
                             label: const Text('Задвижка'),
                           ),
@@ -433,10 +875,20 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
                       ..._valves.asMap().entries.map((entry) {
                         final idx = entry.key;
                         final v = entry.value;
+                        final branchLabel = _resolveValveBranchLabel(v);
+                        final subParts = <String>[
+                          v.isOpen ? 'Открыта' : 'Закрыта',
+                          v.state.title,
+                          v.lineRole.shortTitle,
+                          if (v.contour != null) v.contour!.shortTitle,
+                        ];
                         return Card(
                           margin: const EdgeInsets.only(bottom: 8),
                           child: ListTile(
                             dense: true,
+                            onTap: widget.canWrite
+                                ? () => _showValveDialog(existing: v, editIndex: idx)
+                                : null,
                             leading: Icon(
                               v.isOpen ? Icons.lock_open_rounded : Icons.lock_rounded,
                               color: v.isOpen
@@ -447,9 +899,24 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
                               '${v.type.title} Ду${v.dnMm}${v.label != null ? ' • ${v.label}' : ''}',
                               style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                             ),
-                            subtitle: Text(
-                              '${v.isOpen ? 'Открыта' : 'Закрыта'} • Состояние: ${v.state.title}',
-                              style: const TextStyle(fontSize: 12),
+                            subtitle: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (branchLabel != null)
+                                  Text(
+                                    branchLabel,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: HeatingNetworkPalette.steelPpuPe,
+                                    ),
+                                  ),
+                                Text(
+                                  subParts.join(' • '),
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              ],
                             ),
                             trailing: widget.canWrite
                                 ? Row(
@@ -552,6 +1019,202 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
                         border: OutlineInputBorder(),
                       ),
                     ),
+                    const SizedBox(height: 14),
+
+                    // ─── Абрис (привязка к ориентирам для поиска люка зимой) ───
+                    Container(
+                      key: const ValueKey('node_abris_section'),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.32),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Абрис — привязка к ориентирам (${_abris.length})',
+                                  style: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                              if (widget.canWrite)
+                                TextButton.icon(
+                                  key: const ValueKey('add_abris_btn'),
+                                  onPressed: () => _showAbrisDialog(),
+                                  icon: const Icon(Icons.straighten_rounded, size: 17),
+                                  label: const Text('+ Ориентир'),
+                                ),
+                            ],
+                          ),
+                          if (_abris.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Text(
+                                'Привязки к углам зданий не заданы',
+                                style: theme.textTheme.bodySmall,
+                              ),
+                            )
+                          else
+                            ..._abris.asMap().entries.map((entry) {
+                              final idx = entry.key;
+                              final item = entry.value;
+                              return Card(
+                                margin: const EdgeInsets.only(bottom: 6),
+                                child: ListTile(
+                                  dense: true,
+                                  onTap: widget.canWrite
+                                      ? () => _showAbrisDialog(existing: item, editIndex: idx)
+                                      : null,
+                                  leading: Icon(
+                                    Icons.straighten_rounded,
+                                    size: 18,
+                                    color: HeatingNetworkPalette.steelPpm,
+                                  ),
+                                  title: Text(
+                                    '${item.reference} — ${item.distanceM.toStringAsFixed(1)} м',
+                                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                                  ),
+                                  subtitle: item.note != null && item.note!.isNotEmpty
+                                      ? Text(item.note!, style: const TextStyle(fontSize: 11.5))
+                                      : null,
+                                  trailing: widget.canWrite
+                                      ? IconButton(
+                                          icon: const Icon(Icons.close_rounded, size: 18),
+                                          onPressed: () => setState(() => _abris.removeAt(idx)),
+                                        )
+                                      : null,
+                                ),
+                              );
+                            }),
+                          const SizedBox(height: 6),
+                          TextField(
+                            key: const ValueKey('node_abris_notes_field'),
+                            controller: _abrisNotesCtrl,
+                            readOnly: readOnly,
+                            maxLines: 2,
+                            decoration: const InputDecoration(
+                              labelText: 'Примечания к поиску люка (зимой под снегом)',
+                              hintText: 'Напр. люк под бордюром, 2 м от колодца Водоканала',
+                              isDense: true,
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+
+                    // ─── Граница балансовой принадлежности (БП/ЭО) и Акт разграничения ───
+                    Container(
+                      key: const ValueKey('node_balance_boundary_section'),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: HeatingNetworkPalette.steelPpm.withValues(alpha: 0.06),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: HeatingNetworkPalette.steelPpm.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.gavel_rounded,
+                                size: 17,
+                                color: HeatingNetworkPalette.steelPpm,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  'Граница БП / ЭО и Акт разграничения (${_balanceActs.length})',
+                                  style: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          TextField(
+                            key: const ValueKey('node_balance_boundary_field'),
+                            controller: _balanceBoundaryCtrl,
+                            readOnly: readOnly,
+                            decoration: const InputDecoration(
+                              labelText: 'Точка разграничения БП / ЭО',
+                              hintText: 'Напр. наружная стена МКД / фланец вводной задвижки',
+                              isDense: true,
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          if (widget.canWrite)
+                            OutlinedButton.icon(
+                              key: const ValueKey('upload_balance_act_btn'),
+                              onPressed: _uploadingAct ? null : _pickAndUploadBalanceAct,
+                              icon: _uploadingAct
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.upload_file_rounded, size: 17),
+                              label: const Text('Загрузить Акт БП/ЭО (PDF / фото)'),
+                            ),
+                          if (_balanceActs.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            ..._balanceActs.map((doc) {
+                              final title = (doc.fileName != null && doc.fileName!.isNotEmpty)
+                                  ? doc.fileName!
+                                  : (doc.caption?.isNotEmpty == true ? doc.caption! : 'Акт БП/ЭО #${doc.id}');
+                              return Card(
+                                margin: const EdgeInsets.only(bottom: 6),
+                                child: ListTile(
+                                  dense: true,
+                                  onTap: () => _openDocumentUrl(doc),
+                                  leading: Icon(
+                                    doc.isPdf ? Icons.picture_as_pdf_rounded : Icons.description_outlined,
+                                    color: HeatingNetworkPalette.steelPpm,
+                                  ),
+                                  title: Text(
+                                    title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                  ),
+                                  subtitle: Text(
+                                    doc.isPdf ? 'PDF-документ • Нажмите для открытия' : 'Скан / фото • Нажмите для открытия',
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      IconButton(
+                                        tooltip: 'Открыть',
+                                        icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                                        onPressed: () => _openDocumentUrl(doc),
+                                      ),
+                                      if (widget.canWrite)
+                                        IconButton(
+                                          tooltip: 'Удалить акт',
+                                          icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                                          onPressed: () => _deleteBalanceAct(doc),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            }),
+                          ],
+                        ],
+                      ),
+                    ),
                     const SizedBox(height: 12),
 
                     Row(
@@ -646,5 +1309,43 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
         );
       },
     );
+  }
+}
+
+IconData _nodeHeaderIcon(NetworkNodeType type) {
+  switch (type) {
+    case NetworkNodeType.ctp:
+      return Icons.hub_rounded;
+    case NetworkNodeType.pns:
+      return Icons.settings_rounded;
+    case NetworkNodeType.fixedSupport:
+      return Icons.anchor_rounded;
+    case NetworkNodeType.compensator:
+      return Icons.u_turn_left_rounded;
+    case NetworkNodeType.heatChamber:
+    case NetworkNodeType.pavilion:
+      return Icons.crop_square_rounded;
+    case NetworkNodeType.boilerHouse:
+      return Icons.local_fire_department_rounded;
+    case NetworkNodeType.buildingEntry:
+      return Icons.home_rounded;
+    case NetworkNodeType.junction:
+    case NetworkNodeType.tee:
+      return Icons.change_history_rounded;
+  }
+}
+
+Color _nodeHeaderColor(NetworkNodeType type) {
+  switch (type) {
+    case NetworkNodeType.ctp:
+      return HeatingNetworkPalette.steelPpm;
+    case NetworkNodeType.pns:
+      return HeatingNetworkPalette.stainlessOrPp;
+    case NetworkNodeType.fixedSupport:
+      return HeatingNetworkPalette.steelBare;
+    case NetworkNodeType.compensator:
+      return HeatingNetworkPalette.steelPpuOc;
+    default:
+      return HeatingNetworkPalette.steelPpuPe;
   }
 }

@@ -207,6 +207,17 @@ class Incidents extends Table {
   RealColumn get defectLatitude => real().nullable()();
   RealColumn get defectLongitude => real().nullable()();
 
+  // ─── Временный ремонт (хомуты / латки / времянки для плана ОЗП) ───
+  BoolColumn get isTemporaryRepair => boolean().withDefault(const Constant(false))();
+  TextColumn get temporaryRepairType => text().nullable()();
+  TextColumn get temporaryRepairResolvedAt => text().nullable()();
+
+  // ─── Оборудование котельной: котёл и дефектные узлы/запчасти ───
+  IntColumn get equipmentUnitId => integer().nullable()();
+  BoolColumn get boilerStopped => boolean().withDefault(const Constant(false))();
+  TextColumn get equipmentUnitJson => text().nullable()();
+  TextColumn get equipmentDefectsJson => text().nullable()();
+
   // Relationship
   IntColumn get boilerHouseId => integer().nullable().references(BoilerHouses, #backendId)();
 
@@ -422,6 +433,8 @@ class SavedLocations extends Table {
   TextColumn get name => text().nullable()();
   BoolColumn get providesHeating => boolean().nullable()();
   BoolColumn get providesHotWater => boolean().nullable()();
+  RealColumn get heatLoadHeatingGcalH => real().nullable()();
+  RealColumn get heatLoadDhwGcalH => real().nullable()();
   IntColumn get residentsCount => integer().nullable().withDefault(const Constant(0))();
   IntColumn get rooms => integer().nullable().withDefault(const Constant(0))();
   RealColumn get totalArea => real().nullable().withDefault(const Constant(0.0))();
@@ -610,9 +623,13 @@ class NetworkNodes extends Table {
   RealColumn get longitude => real()();
   TextColumn get valvesJson => text().withDefault(const Constant('[]'))();
   TextColumn get equipmentJson => text().withDefault(const Constant('{}'))();
+  TextColumn get abrisJson => text().withDefault(const Constant('[]'))();
+  TextColumn get abrisNotes => text().nullable()();
+  TextColumn get balanceBoundaryPoint => text().nullable()();
   TextColumn get condition => text().nullable()();
   TextColumn get notes => text().nullable()();
   IntColumn get photosCount => integer().withDefault(const Constant(0))();
+  IntColumn get balanceActsCount => integer().withDefault(const Constant(0))();
   TextColumn get syncStatus => text().withDefault(const Constant('synced'))();
   TextColumn get createdAt => text().nullable()();
   TextColumn get updatedAt => text().nullable()();
@@ -641,9 +658,14 @@ class PipeSegments extends Table {
   RealColumn get calculatedLengthM => real().withDefault(const Constant(0.0))();
   RealColumn get manualLengthM => real().nullable()();
   TextColumn get networkRole => text().withDefault(const Constant('distribution'))();
+  TextColumn get contour => text().withDefault(const Constant('heating'))();
   IntColumn get pipeCount => integer().withDefault(const Constant(2))();
   IntColumn get dnSupplyMm => integer().nullable()();
   IntColumn get dnReturnMm => integer().nullable()();
+  IntColumn get dhwDnSupplyMm => integer().nullable()();
+  IntColumn get dhwDnReturnMm => integer().nullable()();
+  TextColumn get dhwMaterial => text().nullable()();
+  TextColumn get dhwInsulationType => text().nullable()();
   RealColumn get wallThicknessMm => real().nullable()();
   TextColumn get material => text().nullable()();
   TextColumn get insulationType => text().nullable()();
@@ -658,10 +680,16 @@ class PipeSegments extends Table {
   TextColumn get pressureClass => text().nullable()();
   TextColumn get tempSchedule => text().nullable()();
   TextColumn get ownerBalance => text().nullable()();
+  BoolColumn get hasCasing => boolean().withDefault(const Constant(false))();
+  RealColumn get casingLengthM => real().nullable()();
+  IntColumn get casingDiameterMm => integer().nullable()();
+  TextColumn get casingMaterial => text().nullable()();
+  TextColumn get crossingsJson => text().withDefault(const Constant('[]'))();
   BoolColumn get isDraft => boolean().withDefault(const Constant(false))();
   TextColumn get notes => text().nullable()();
   IntColumn get photosCount => integer().withDefault(const Constant(0))();
   IntColumn get incidentsCount3y => integer().withDefault(const Constant(0))();
+  IntColumn get inspectionsCount => integer().withDefault(const Constant(0))();
   TextColumn get syncStatus => text().withDefault(const Constant('synced'))();
   TextColumn get createdAt => text().nullable()();
   TextColumn get updatedAt => text().nullable()();
@@ -682,10 +710,180 @@ class HeatingNetworkPhotosLocal extends Table {
   TextColumn get url => text().nullable()();
   TextColumn get thumbnailUrl => text().nullable()();
   TextColumn get caption => text().nullable()();
+  TextColumn get documentType => text().withDefault(const Constant('photo'))();
   TextColumn get fileName => text().nullable()();
+  TextColumn get contentType => text().nullable()();
   BlobColumn get localBytes => blob().nullable()();
   TextColumn get syncStatus => text().withDefault(const Constant('synced'))();
   TextColumn get createdAt => text().nullable()();
+}
+
+@TableIndex(name: 'pipe_inspections_seg', columns: {#pipeSegmentId, #pipeSegmentLocalUuid, #isDeleted})
+@DataClassName('PipeInspectionDb')
+class PipeInspectionsLocal extends Table {
+  TextColumn get localUuid => text()();
+  IntColumn get backendId => integer().nullable()();
+  IntColumn get pipeSegmentId => integer().nullable()();
+  TextColumn get pipeSegmentLocalUuid => text().withDefault(const Constant(''))();
+  TextColumn get inspectionType => text()(); // 'pressure_test' | 'excavation'
+  TextColumn get inspectedAt => text()();
+  RealColumn get testPressureMpa => real().nullable()();
+  TextColumn get result => text().withDefault(const Constant('passed'))();
+  RealColumn get residualWallMm => real().nullable()();
+  RealColumn get residualWallPercent => real().nullable()();
+  TextColumn get corrosionState => text().nullable()();
+  TextColumn get insulationState => text().nullable()();
+  TextColumn get notes => text().nullable()();
+  IntColumn get createdBy => integer().nullable()();
+  TextColumn get syncStatus => text().withDefault(const Constant('synced'))();
+  TextColumn get createdAt => text().nullable()();
+  TextColumn get updatedAt => text().nullable()();
+  BoolColumn get isDeleted => boolean().withDefault(const Constant(false))();
+
+  @override
+  Set<Column> get primaryKey => {localUuid};
+}
+
+// ----------------------------------------------------------------------
+// Паспорт оборудования котельных, узлы/запчасти, замены и схемы (v29)
+// ----------------------------------------------------------------------
+
+@TableIndex(name: 'eq_units_bh_del', columns: {#boilerHouseId, #isDeleted})
+@TableIndex(name: 'eq_units_backend_id', columns: {#backendId})
+@DataClassName('BoilerEquipmentUnitDb')
+class BoilerEquipmentUnitsLocal extends Table {
+  TextColumn get localUuid => text()();
+  IntColumn get backendId => integer().nullable()();
+  IntColumn get boilerHouseId => integer()();
+  TextColumn get unitType => text().withDefault(const Constant('boiler'))();
+  IntColumn get boilerNumber => integer().nullable()();
+  TextColumn get name => text()();
+  TextColumn get manufacturer => text().nullable()();
+  TextColumn get model => text().nullable()();
+  TextColumn get serialNumber => text().nullable()();
+  IntColumn get manufactureYear => integer().nullable()();
+  IntColumn get commissionedYear => integer().nullable()();
+  TextColumn get status => text().withDefault(const Constant('active'))();
+  TextColumn get statusBeforeFault => text().nullable()();
+  TextColumn get fuelType => text().nullable()();
+  RealColumn get ratedThermalPowerMw => real().nullable()();
+  RealColumn get ratedThermalPowerGcalH => real().nullable()();
+  RealColumn get actualThermalPowerMw => real().nullable()();
+  RealColumn get actualThermalPowerGcalH => real().nullable()();
+  RealColumn get actualElectricPowerKw => real().nullable()();
+  RealColumn get efficiencyPercent => real().nullable()();
+  RealColumn get workingPressureMpa => real().nullable()();
+  IntColumn get sectionsCount => integer().nullable()();
+  IntColumn get operatingHours => integer().nullable()();
+  TextColumn get nextInspectionAt => text().nullable()();
+  TextColumn get specsJson => text().withDefault(const Constant('{}'))();
+  TextColumn get notes => text().nullable()();
+  IntColumn get componentsCount => integer().withDefault(const Constant(0))();
+  IntColumn get faultyComponentsCount => integer().withDefault(const Constant(0))();
+  IntColumn get documentsCount => integer().withDefault(const Constant(0))();
+  IntColumn get primarySchematicId => integer().nullable()();
+  TextColumn get primarySchematicUrl => text().nullable()();
+  TextColumn get syncStatus => text().withDefault(const Constant('synced'))();
+  TextColumn get createdAt => text().nullable()();
+  TextColumn get updatedAt => text().nullable()();
+  BoolColumn get isDeleted => boolean().withDefault(const Constant(false))();
+
+  @override
+  Set<Column> get primaryKey => {localUuid};
+}
+
+@TableIndex(name: 'eq_comps_bh_unit_del', columns: {#boilerHouseId, #equipmentUnitId, #isDeleted})
+@TableIndex(name: 'eq_comps_backend_id', columns: {#backendId})
+@DataClassName('EquipmentComponentDb')
+class EquipmentComponentsLocal extends Table {
+  TextColumn get localUuid => text()();
+  IntColumn get backendId => integer().nullable()();
+  IntColumn get boilerHouseId => integer()();
+  IntColumn get equipmentUnitId => integer().nullable()();
+  TextColumn get equipmentUnitLocalUuid => text().nullable()();
+  TextColumn get slotName => text()();
+  TextColumn get category => text().withDefault(const Constant('other'))();
+  TextColumn get manufacturer => text().nullable()();
+  TextColumn get model => text().nullable()();
+  TextColumn get articleSku => text().nullable()();
+  TextColumn get serialNumber => text().nullable()();
+  TextColumn get status => text().withDefault(const Constant('installed'))();
+  IntColumn get quantity => integer().withDefault(const Constant(1))();
+  RealColumn get thermalPowerKw => real().nullable()();
+  RealColumn get electricPowerKw => real().nullable()();
+  RealColumn get flowRateM3H => real().nullable()();
+  RealColumn get headM => real().nullable()();
+  IntColumn get dnMm => integer().nullable()();
+  RealColumn get pressureMpa => real().nullable()();
+  TextColumn get specsJson => text().withDefault(const Constant('{}'))();
+  TextColumn get installedAt => text().nullable()();
+  TextColumn get dismantledAt => text().nullable()();
+  TextColumn get lastMaintenanceAt => text().nullable()();
+  TextColumn get nextVerificationAt => text().nullable()();
+  IntColumn get replacedByComponentId => integer().nullable()();
+  IntColumn get schematicDocumentId => integer().nullable()();
+  RealColumn get schematicX => real().nullable()();
+  RealColumn get schematicY => real().nullable()();
+  TextColumn get notes => text().nullable()();
+  IntColumn get failuresCount1y => integer().withDefault(const Constant(0))();
+  TextColumn get syncStatus => text().withDefault(const Constant('synced'))();
+  TextColumn get createdAt => text().nullable()();
+  TextColumn get updatedAt => text().nullable()();
+  BoolColumn get isDeleted => boolean().withDefault(const Constant(false))();
+
+  @override
+  Set<Column> get primaryKey => {localUuid};
+}
+
+@TableIndex(name: 'eq_logs_bh_unit', columns: {#boilerHouseId, #equipmentUnitId})
+@DataClassName('EquipmentChangeLogDb')
+class EquipmentChangeLogsLocal extends Table {
+  TextColumn get localUuid => text()();
+  IntColumn get backendId => integer().nullable()();
+  IntColumn get boilerHouseId => integer()();
+  IntColumn get equipmentUnitId => integer().nullable()();
+  TextColumn get equipmentUnitName => text().nullable()();
+  IntColumn get oldComponentId => integer().nullable()();
+  IntColumn get newComponentId => integer().nullable()();
+  TextColumn get componentSlotName => text().nullable()();
+  IntColumn get incidentId => integer().nullable()();
+  TextColumn get eventType => text()();
+  TextColumn get reason => text().nullable()();
+  TextColumn get oldPartDisposition => text().nullable()();
+  TextColumn get changesDiffJson => text().withDefault(const Constant('[]'))();
+  TextColumn get powerImpactSummary => text().nullable()();
+  TextColumn get notes => text().nullable()();
+  IntColumn get performedBy => integer().nullable()();
+  TextColumn get performedByName => text().nullable()();
+  TextColumn get performedAt => text()();
+  TextColumn get createdAt => text().nullable()();
+
+  @override
+  Set<Column> get primaryKey => {localUuid};
+}
+
+@TableIndex(name: 'eq_docs_bh_unit_del', columns: {#boilerHouseId, #equipmentUnitId, #isDeleted})
+@DataClassName('EquipmentDocumentDb')
+class EquipmentDocumentsLocal extends Table {
+  TextColumn get localUuid => text()();
+  IntColumn get backendId => integer().nullable()();
+  IntColumn get boilerHouseId => integer()();
+  IntColumn get equipmentUnitId => integer().nullable()();
+  IntColumn get componentId => integer().nullable()();
+  IntColumn get changeLogId => integer().nullable()();
+  TextColumn get documentType => text().withDefault(const Constant('schematic'))();
+  TextColumn get title => text().nullable()();
+  TextColumn get url => text()();
+  TextColumn get thumbnailUrl => text().nullable()();
+  TextColumn get fileName => text().nullable()();
+  TextColumn get contentType => text().nullable()();
+  BoolColumn get isPrimarySchematic => boolean().withDefault(const Constant(false))();
+  IntColumn get createdBy => integer().nullable()();
+  TextColumn get createdAt => text().nullable()();
+  BoolColumn get isDeleted => boolean().withDefault(const Constant(false))();
+
+  @override
+  Set<Column> get primaryKey => {localUuid};
 }
 
 // ----------------------------------------------------------------------
@@ -713,6 +911,11 @@ class HeatingNetworkPhotosLocal extends Table {
   NetworkNodes,
   PipeSegments,
   HeatingNetworkPhotosLocal,
+  PipeInspectionsLocal,
+  BoilerEquipmentUnitsLocal,
+  EquipmentComponentsLocal,
+  EquipmentChangeLogsLocal,
+  EquipmentDocumentsLocal,
 ])
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(_openConnection());
@@ -739,22 +942,40 @@ class AppDatabase extends _$AppDatabase {
   // 23: REALTIME: уникальный индекс saved_locations_backend_id для атомарного upsert без DELETE+INSERT.
   // 24: OFF-BALANCE: поля is_off_balance, off_balance_reason, off_balance_manual, off_balance_since в saved_locations.
   // 25: HEATING NETWORK GIS: таблицы network_nodes, pipe_segments, heating_network_photos_local + привязка инцидентов.
-  int get schemaVersion => 25;
+  // 26: HEATING NETWORK RSO PHASE 1: контуры отопления/ГВС (4-трубная) в pipe_segments и временные ремонты (хомуты ОЗП) в incidents.
+  // 27: HEATING NETWORK RSO PHASE 2: абрисы/граница БП в network_nodes, футляры/пересечения в pipe_segments, documentType в фото, таблица pipe_inspections_local.
+  // 28: HEATING NETWORK RSO PHASE 3: тепловые нагрузки (Гкал/ч) в saved_locations.
+  // 29: BOILER EQUIPMENT & DEFECTS: таблицы boiler_equipment_units_local, equipment_components_local,
+  //     equipment_change_logs_local, equipment_documents_local + поля дефектов котла в incidents.
+  int get schemaVersion => 29;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (Migrator m) => m.createAll(),
     onUpgrade: (Migrator m, int from, int to) async {
-      // Инкрементальная неразрушающая миграция v24 -> v25:
+      // Инкрементальная неразрушающая миграция v24..v28 -> v29:
       // сохраняем весь локальный кэш пользователя (котельные, дома, инциденты,
-      // лицевые счета и очереди), создаём только таблицы ГИС-теплосети и
-      // добавляем новые колонки в incidents / pipe_segments.
-      if (from >= 24 && from < 25) {
-        await m.createTable(networkNodes);
-        await m.createTable(pipeSegments);
-        await m.createTable(heatingNetworkPhotosLocal);
-        await _upgradeTableColumns(m, incidents);
+      // теплосети, оборудование, лицевые счета и очереди).
+      if (from >= 24 && from < 29) {
+        if (from < 25) {
+          await m.createTable(networkNodes);
+          await m.createTable(pipeSegments);
+          await m.createTable(heatingNetworkPhotosLocal);
+        }
+        if (from < 27) {
+          await m.createTable(pipeInspectionsLocal);
+        }
+        if (from < 29) {
+          await m.createTable(boilerEquipmentUnitsLocal);
+          await m.createTable(equipmentComponentsLocal);
+          await m.createTable(equipmentChangeLogsLocal);
+          await m.createTable(equipmentDocumentsLocal);
+        }
+        await _upgradeTableColumns(m, savedLocations);
+        await _upgradeTableColumns(m, networkNodes);
         await _upgradeTableColumns(m, pipeSegments);
+        await _upgradeTableColumns(m, heatingNetworkPhotosLocal);
+        await _upgradeTableColumns(m, incidents);
         await _upgradeTableColumns(m, pendingChanges);
         await _upgradeTableColumns(m, offlineOutbox);
         return;
@@ -784,6 +1005,10 @@ class AppDatabase extends _$AppDatabase {
     final rows = await customSelect(
       'PRAGMA table_info(${table.actualTableName})',
     ).get();
+    if (rows.isEmpty) {
+      await m.createTable(table);
+      return;
+    }
     final existing = rows.map((r) => r.read<String>('name')).toSet();
     for (final column in table.$columns) {
       if (!existing.contains(column.name)) {

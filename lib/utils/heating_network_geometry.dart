@@ -401,11 +401,64 @@ SnapTarget? findSnapTargetAtScreenPoint({
   return null;
 }
 
+/// Проверяет, соответствует ли контур задвижки запрашиваемому контуру расчёта.
+bool _valveMatchesContour(PipeContour? valveContour, PipeContour? requestedContour) {
+  if (requestedContour == null || valveContour == null) return true;
+  if (valveContour == PipeContour.combined || requestedContour == PipeContour.combined) {
+    return true;
+  }
+  return valveContour == requestedContour;
+}
+
+/// Анализирует задвижки узла (ТК):
+/// - закрытая исправная задвижка (`!isOpen && state == holds`) с привязкой к сегменту
+///   блокирует ТОЛЬКО конкретное ребро (соседние ветки из ТК продолжают питаться);
+/// - непривязанные (legacy) задвижки без ссылки на сегмент сохраняют прежнее поведение:
+///   если они есть и все закрыты и держат — перекрывается весь узел.
+({bool nodeClosed, Set<String> blockedSegUuids}) _extractValveBlocksForNode(
+  NetworkNodeModel node, {
+  required Map<int, String> segUuidById,
+  PipeContour? requestedContour,
+}) {
+  if (node.valves.isEmpty) {
+    return (nodeClosed: false, blockedSegUuids: const <String>{});
+  }
+
+  final blockedSegs = <String>{};
+  final unscoped = <ValveItem>[];
+
+  for (final v in node.valves) {
+    if (!_valveMatchesContour(v.contour, requestedContour)) continue;
+    final isClosedAndHolds = !v.isOpen && v.state == ValveState.holds;
+    if (v.hasSegmentBinding) {
+      if (isClosedAndHolds) {
+        String? resolvedUuid =
+            (v.pipeSegmentLocalUuid != null && v.pipeSegmentLocalUuid!.isNotEmpty)
+                ? v.pipeSegmentLocalUuid
+                : null;
+        if (resolvedUuid == null && v.pipeSegmentId != null) {
+          resolvedUuid = segUuidById[v.pipeSegmentId!];
+        }
+        if (resolvedUuid != null) {
+          blockedSegs.add(resolvedUuid);
+        }
+      }
+    } else {
+      unscoped.add(v);
+    }
+  }
+
+  final nodeClosed = unscoped.isNotEmpty &&
+      unscoped.every((v) => !v.isOpen && v.state == ValveState.holds);
+  return (nodeClosed: nodeClosed, blockedSegUuids: blockedSegs);
+}
+
 /// Локальный офлайн-BFS расчёт затронутых домов вниз по потоку от аварии
 /// (метод разрыва связности `fed_before - fed_after` — корректно работает на
-/// деревьях, кольцевых сетях и резервных перемычках; fallback только если
+/// деревьях, кольцевых сетях, 3-лучевых ТК с задвижками на отдельных ветках
+/// и раздельными контурами Отопление / ГВС / 4-трубная; fallback только если
 /// `hasSource == false`).
-({List<int> houseIds, bool hasSource}) findDownstreamImpactLocal({
+({List<int> houseIds, bool hasSource, List<String> blockedSegmentUuids}) findDownstreamImpactLocal({
   required List<NetworkNodeModel> nodes,
   required List<PipeSegmentModel> segments,
   int? pipeSegmentId,
@@ -413,9 +466,11 @@ SnapTarget? findSnapTargetAtScreenPoint({
   int? networkNodeId,
   String? networkNodeLocalUuid,
   bool respectClosedValves = true,
+  PipeContour? contour,
 }) {
   final activeNodes = nodes.where((n) => !n.isDeleted).toList();
-  final activeSegs = segments.where((s) => !s.isDeleted).toList();
+  final allActiveSegs = segments.where((s) => !s.isDeleted).toList();
+  final effectiveContour = contour == PipeContour.combined ? null : contour;
 
   final nodeByUuid = <String, NetworkNodeModel>{
     for (final n in activeNodes) n.localUuid: n,
@@ -443,7 +498,7 @@ SnapTarget? findSnapTargetAtScreenPoint({
 
   PipeSegmentModel? targetSeg;
   NetworkNodeModel? targetNode;
-  for (final s in activeSegs) {
+  for (final s in allActiveSegs) {
     if ((pipeSegmentLocalUuid != null && s.localUuid == pipeSegmentLocalUuid) ||
         (pipeSegmentId != null && s.backendId == pipeSegmentId)) {
       targetSeg = s;
@@ -460,8 +515,22 @@ SnapTarget? findSnapTargetAtScreenPoint({
     }
   }
   if (targetSeg == null && targetNode == null) {
-    return (houseIds: const [], hasSource: false);
+    return (houseIds: const [], hasSource: false, blockedSegmentUuids: const []);
   }
+
+  // Фильтрация по контуру (если авария на сегменте не касается выбранного контура — 0 домов)
+  if (targetSeg != null && !targetSeg.contour.matchesFilter(effectiveContour)) {
+    return (houseIds: const [], hasSource: true, blockedSegmentUuids: const []);
+  }
+
+  final activeSegs = effectiveContour == null
+      ? allActiveSegs
+      : allActiveSegs.where((s) => s.contour.matchesFilter(effectiveContour)).toList();
+
+  final segUuidById = <int, String>{
+    for (final s in activeSegs)
+      if (s.backendId != null) s.backendId!: s.localUuid,
+  };
 
   final undirected = <String, List<(String, String)>>{};
   final directed = <String, List<(String, String)>>{};
@@ -498,9 +567,24 @@ SnapTarget? findSnapTargetAtScreenPoint({
       .where((u) => nodeByUuid[u]?.nodeType == NetworkNodeType.boilerHouse)
       .toSet();
   final hasSource = sources.isNotEmpty;
-  final closedValves = respectClosedValves
-      ? component.where((u) => nodeByUuid[u]?.isFullyClosedByValves == true).toSet()
-      : <String>{};
+
+  final closedNodes = <String>{};
+  final blockedSegs = <String>{};
+  if (respectClosedValves) {
+    for (final u in component) {
+      final node = nodeByUuid[u];
+      if (node == null) continue;
+      final res = _extractValveBlocksForNode(
+        node,
+        segUuidById: segUuidById,
+        requestedContour: effectiveContour,
+      );
+      if (res.nodeClosed) {
+        closedNodes.add(u);
+      }
+      blockedSegs.addAll(res.blockedSegUuids);
+    }
+  }
 
   Set<String> bfsFromSources({String? skipSegUuid, String? skipNodeUuid}) {
     final visited = <String>{};
@@ -511,9 +595,10 @@ SnapTarget? findSnapTargetAtScreenPoint({
     }
     while (q.isNotEmpty) {
       final cur = q.removeFirst();
-      if (closedValves.contains(cur) && !sources.contains(cur)) continue;
+      if (closedNodes.contains(cur) && !sources.contains(cur)) continue;
       for (final (nxt, segUuid) in undirected[cur] ?? const <(String, String)>[]) {
         if (segUuid == skipSegUuid || nxt == skipNodeUuid) continue;
+        if (blockedSegs.contains(segUuid)) continue;
         if (visited.add(nxt)) q.add(nxt);
       }
     }
@@ -542,9 +627,10 @@ SnapTarget? findSnapTargetAtScreenPoint({
     final q = Queue<String>.from(startDir);
     while (q.isNotEmpty) {
       final cur = q.removeFirst();
-      if (closedValves.contains(cur) && !startDir.contains(cur)) continue;
+      if (closedNodes.contains(cur) && !startDir.contains(cur)) continue;
       for (final (nxt, segUuid) in directed[cur] ?? const <(String, String)>[]) {
         if (targetSeg != null && segUuid == targetSeg.localUuid) continue;
+        if (blockedSegs.contains(segUuid)) continue;
         if (nxt == skipBack) continue;
         if (visited.add(nxt)) q.add(nxt);
       }
@@ -558,7 +644,8 @@ SnapTarget? findSnapTargetAtScreenPoint({
     if (locId != null) houseIds.add(locId);
   }
   final sorted = houseIds.toList()..sort();
-  return (houseIds: sorted, hasSource: hasSource);
+  final sortedBlockedSegs = blockedSegs.toList()..sort();
+  return (houseIds: sorted, hasSource: hasSource, blockedSegmentUuids: sortedBlockedSegs);
 }
 
 /// Упрощённая обёртка, возвращающая только отсортированный список ID затронутых домов.
@@ -570,6 +657,7 @@ List<int> findDownstreamHouseIdsLocal({
   int? networkNodeId,
   String? networkNodeLocalUuid,
   bool respectClosedValves = true,
+  PipeContour? contour,
 }) {
   return findDownstreamImpactLocal(
     nodes: nodes,
@@ -579,6 +667,7 @@ List<int> findDownstreamHouseIdsLocal({
     networkNodeId: networkNodeId,
     networkNodeLocalUuid: networkNodeLocalUuid,
     respectClosedValves: respectClosedValves,
+    contour: contour,
   ).houseIds;
 }
 
@@ -686,4 +775,23 @@ OrthoSnapResult snapScreenPointToOrthoAngles({
     ),
     snappedAngleDeg: deg,
   );
+}
+
+/// Пересчитывает физическую ширину на местности (в метрах) в экранные логические пиксели (pt)
+/// для проекции Web Mercator (EPSG:3857) по широте `latitudeDeg` и текущему `zoom`.
+///
+/// Формула разрешения карты: `metersPerPixel = 156543.03392 * cos(lat) / 2^zoom`.
+/// Для охранной зоны 3 м в обе стороны от оси трубы передаётся `meters = 6.0`.
+double metersToScreenPixels({
+  required double meters,
+  required double latitudeDeg,
+  required double zoom,
+}) {
+  if (meters <= 0) return 0.0;
+  final clampedLat = latitudeDeg.clamp(-85.05112878, 85.05112878);
+  final cosLat = math.cos(clampedLat * math.pi / 180.0).abs();
+  if (cosLat <= 1e-6) return 0.0;
+  final metersPerPixel = 156543.03392 * cosLat / math.pow(2.0, zoom);
+  if (metersPerPixel <= 1e-9) return 0.0;
+  return meters / metersPerPixel;
 }

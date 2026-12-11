@@ -9,7 +9,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
+import 'package:latlong2/latlong.dart' hide Path;
 
 import '../../models/heating_network_models.dart';
 import '../../models/incident_models.dart';
@@ -22,6 +22,7 @@ List<Polyline> buildHeatingNetworkPolylines({
   required NetworkColorMode colorMode,
   required Brightness brightness,
   int? filterBoilerHouseId,
+  PipeContour? contourFilter,
   String? selectedSegmentLocalUuid,
   String? hoveredSegmentLocalUuid,
   Set<int> emergencySegmentIds = const {},
@@ -37,6 +38,7 @@ List<Polyline> buildHeatingNetworkPolylines({
 
   for (final seg in segments) {
     if (seg.isDeleted || seg.coordinates.length < 2) continue;
+    if (!seg.contour.matchesFilter(contourFilter)) continue;
     if (filterBoilerHouseId != null &&
         seg.boilerHouseId != null &&
         seg.boilerHouseId != filterBoilerHouseId) {
@@ -147,22 +149,31 @@ List<Marker> buildHeatingNetworkNodeMarkers({
     }
 
     if (!forceShow) {
+      if ((node.nodeType == NetworkNodeType.ctp || node.nodeType == NetworkNodeType.pns) &&
+          currentZoom < 12.5) {
+        continue;
+      }
       if ((node.nodeType == NetworkNodeType.heatChamber ||
               node.nodeType == NetworkNodeType.pavilion) &&
           currentZoom < 13.0) {
         continue;
       }
       if ((node.nodeType == NetworkNodeType.junction ||
-              node.nodeType == NetworkNodeType.tee) &&
+              node.nodeType == NetworkNodeType.tee ||
+              node.nodeType == NetworkNodeType.fixedSupport ||
+              node.nodeType == NetworkNodeType.compensator) &&
           currentZoom < 14.0) {
         continue;
       }
     }
 
-    final showChamberLabel = (node.nodeType == NetworkNodeType.heatChamber ||
-            node.nodeType == NetworkNodeType.pavilion) &&
-        (currentZoom >= 15.0 || isSelected || isEndpointHighlight) &&
-        (node.name ?? '').trim().isNotEmpty;
+    final showChamberLabel = ((node.nodeType == NetworkNodeType.heatChamber ||
+                node.nodeType == NetworkNodeType.pavilion) &&
+            (currentZoom >= 15.0 || isSelected || isEndpointHighlight) &&
+            (node.name ?? '').trim().isNotEmpty) ||
+        ((node.nodeType == NetworkNodeType.ctp || node.nodeType == NetworkNodeType.pns) &&
+            (currentZoom >= 14.5 || isSelected || isEndpointHighlight) &&
+            (node.name ?? '').trim().isNotEmpty);
 
     final double scale = (isSelected || isEndpointHighlight) ? 1.35 : 1.0;
 
@@ -220,6 +231,90 @@ Widget _buildNodeGlyph({
 
   Widget shape;
   switch (node.nodeType) {
+    case NetworkNodeType.ctp:
+      // ЦТП — бирюзовый скруглённый квадрат с буквой «Ц» (строго без красного)
+      final size = 19.0 * scale;
+      shape = Container(
+        width: size,
+        height: size,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: HeatingNetworkPalette.steelPpm,
+          borderRadius: BorderRadius.circular(5),
+          border: Border.all(color: Colors.white, width: isSelected ? 2.4 : 1.8),
+          boxShadow: [BoxShadow(color: glowColor, blurRadius: isSelected ? 8 : 3)],
+        ),
+        child: Text(
+          'Ц',
+          style: TextStyle(
+            fontSize: 10.5 * scale,
+            fontWeight: FontWeight.w800,
+            color: Colors.white,
+            height: 1.0,
+          ),
+        ),
+      );
+      break;
+
+    case NetworkNodeType.pns:
+      // ПНС — индиго-круг с насосом (строго без красного)
+      final size = 19.0 * scale;
+      shape = Container(
+        width: size,
+        height: size,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: HeatingNetworkPalette.stainlessOrPp,
+          border: Border.all(color: Colors.white, width: isSelected ? 2.4 : 1.8),
+          boxShadow: [BoxShadow(color: glowColor, blurRadius: isSelected ? 8 : 3)],
+        ),
+        child: Icon(Icons.settings_rounded, size: 11.5 * scale, color: Colors.white),
+      );
+      break;
+
+    case NetworkNodeType.fixedSupport:
+      // Неподвижная опора (НО) — тёмно-графитовый квадрат с диагональным крестом / «НО»
+      final size = 14.0 * scale;
+      shape = Container(
+        width: size,
+        height: size,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: HeatingNetworkPalette.steelBare,
+          borderRadius: BorderRadius.circular(2),
+          border: Border.all(color: Colors.white, width: isSelected ? 2.2 : 1.5),
+          boxShadow: [BoxShadow(color: glowColor, blurRadius: isSelected ? 8 : 2)],
+        ),
+        child: Icon(Icons.anchor_rounded, size: 9.0 * scale, color: Colors.white),
+      );
+      break;
+
+    case NetworkNodeType.compensator:
+      // Компенсатор — циановый значок «П» (строго без красного)
+      final size = 16.0 * scale;
+      shape = Container(
+        width: size,
+        height: size,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: HeatingNetworkPalette.steelPpuOc,
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(color: Colors.white, width: isSelected ? 2.2 : 1.6),
+          boxShadow: [BoxShadow(color: glowColor, blurRadius: isSelected ? 8 : 2)],
+        ),
+        child: Text(
+          'П',
+          style: TextStyle(
+            fontSize: 9.5 * scale,
+            fontWeight: FontWeight.w800,
+            color: Colors.white,
+            height: 1.0,
+          ),
+        ),
+      );
+      break;
+
     case NetworkNodeType.heatChamber:
     case NetworkNodeType.pavilion:
       final size = 16.0 * scale;
@@ -333,6 +428,7 @@ Widget _buildNodeGlyph({
 class PipeSegmentLabelsLayer extends StatelessWidget {
   final List<PipeSegmentModel> segments;
   final int? filterBoilerHouseId;
+  final PipeContour? contourFilter;
   final String? selectedSegmentLocalUuid;
   final double minZoom;
 
@@ -340,6 +436,7 @@ class PipeSegmentLabelsLayer extends StatelessWidget {
     super.key,
     required this.segments,
     this.filterBoilerHouseId,
+    this.contourFilter,
     this.selectedSegmentLocalUuid,
     this.minZoom = 16.0,
   });
@@ -357,6 +454,7 @@ class PipeSegmentLabelsLayer extends StatelessWidget {
           camera: camera,
           segments: segments,
           filterBoilerHouseId: filterBoilerHouseId,
+          contourFilter: contourFilter,
           selectedSegmentLocalUuid: selectedSegmentLocalUuid,
           isDark: isDark,
         ),
@@ -370,6 +468,7 @@ class _PipeSegmentLabelsPainter extends CustomPainter {
   final MapCamera camera;
   final List<PipeSegmentModel> segments;
   final int? filterBoilerHouseId;
+  final PipeContour? contourFilter;
   final String? selectedSegmentLocalUuid;
   final bool isDark;
 
@@ -377,6 +476,7 @@ class _PipeSegmentLabelsPainter extends CustomPainter {
     required this.camera,
     required this.segments,
     required this.filterBoilerHouseId,
+    required this.contourFilter,
     required this.selectedSegmentLocalUuid,
     required this.isDark,
   });
@@ -396,6 +496,7 @@ class _PipeSegmentLabelsPainter extends CustomPainter {
 
     for (final seg in segments) {
       if (seg.isDeleted || seg.coordinates.length < 2) continue;
+      if (!seg.contour.matchesFilter(contourFilter)) continue;
       if (filterBoilerHouseId != null &&
           seg.boilerHouseId != null &&
           seg.boilerHouseId != filterBoilerHouseId) {
@@ -482,6 +583,7 @@ class EmergencyPipePulseLayer extends StatefulWidget {
   final Set<int> emergencySegmentIds;
   final Map<int, String> emergencyColorStatuses;
   final int? filterBoilerHouseId;
+  final PipeContour? contourFilter;
 
   const EmergencyPipePulseLayer({
     super.key,
@@ -489,6 +591,7 @@ class EmergencyPipePulseLayer extends StatefulWidget {
     required this.emergencySegmentIds,
     this.emergencyColorStatuses = const {},
     this.filterBoilerHouseId,
+    this.contourFilter,
   });
 
   @override
@@ -520,6 +623,7 @@ class _EmergencyPipePulseLayerState extends State<EmergencyPipePulseLayer>
 
     final emergencySegs = widget.segments.where((s) {
       if (s.isDeleted || s.coordinates.length < 2 || s.backendId == null) return false;
+      if (!s.contour.matchesFilter(widget.contourFilter)) return false;
       if (!widget.emergencySegmentIds.contains(s.backendId)) return false;
       if (widget.filterBoilerHouseId != null &&
           s.boilerHouseId != null &&
@@ -695,4 +799,187 @@ List<Marker> buildEmergencyDefectMarkers({
     );
   }
   return markers;
+}
+
+/// Строит компактные янтарно-жёлтые маркеры временных ремонтов (хомуты / латки / времянки ОЗП).
+/// Строго НЕ красного цвета (`HeatingNetworkPalette.temporaryRepairClamp` = `#F59E0B`),
+/// чтобы визуально не смешиваться с активными авариями (`#DC2626`).
+/// Показывается на `zoom >= 13` при включённом слое `visible`.
+List<Marker> buildTemporaryRepairMarkers({
+  required List<IncidentResponse> incidents,
+  required List<PipeSegmentModel> segments,
+  required List<NetworkNodeModel> nodes,
+  required double currentZoom,
+  required void Function(IncidentResponse incident) onTapClamp,
+  bool visible = true,
+  int? filterBoilerHouseId,
+  PipeContour? contourFilter,
+}) {
+  if (!visible || currentZoom < 13.0) return const [];
+
+  final segById = <int, PipeSegmentModel>{
+    for (final s in segments)
+      if (!s.isDeleted && s.backendId != null) s.backendId!: s,
+  };
+
+  final markers = <Marker>[];
+  for (final inc in incidents) {
+    if (!inc.hasActiveTemporaryRepair) continue;
+    if (filterBoilerHouseId != null && inc.boilerHouseId != filterBoilerHouseId) {
+      continue;
+    }
+    if (contourFilter != null && inc.pipeSegmentId != null) {
+      final seg = segById[inc.pipeSegmentId!];
+      if (seg != null && !seg.contour.matchesFilter(contourFilter)) {
+        continue;
+      }
+    }
+
+    final pt = resolveIncidentDefectPoint(inc, segments, nodes);
+    if (pt == null) continue;
+
+    final repairType = TemporaryRepairType.fromWire(inc.temporaryRepairType);
+    const clampColor = HeatingNetworkPalette.temporaryRepairClamp;
+
+    markers.add(
+      Marker(
+        key: ValueKey('temp_repair_pin_${inc.id}'),
+        point: pt,
+        width: 30,
+        height: 30,
+        child: Tooltip(
+          message: '${repairType.title} (ОЗП): ${inc.title ?? "Инцидент #${inc.id}"}',
+          child: GestureDetector(
+            onTap: () => onTapClamp(inc),
+            child: Container(
+              key: ValueKey('temp_repair_badge_${inc.id}'),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: clampColor,
+                border: Border.all(color: const Color(0xFF0F172A), width: 1.8),
+                boxShadow: [
+                  BoxShadow(
+                    color: clampColor.withValues(alpha: 0.45),
+                    blurRadius: 6,
+                    spreadRadius: 0.5,
+                  ),
+                ],
+              ),
+              child: const Icon(
+                Icons.build_rounded,
+                size: 15,
+                color: Color(0xFF0F172A),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+  return markers;
+}
+
+/// Слой «Охранная зона 3 м» (по 3 м в каждую сторону от оси трассы = 6 м реальной ширины).
+/// Включается вручную из легенды карты (по умолчанию выключен), рисуется на `zoom >= 15`
+/// с BBox-отсечением `segmentIntersectsBounds` и точным пересчётом метров в экранные пиксели
+/// по текущему зуму и `cos(lat)` (`metersToScreenPixels`).
+class ProtectionZoneLayer extends StatelessWidget {
+  final List<PipeSegmentModel> segments;
+  final int? filterBoilerHouseId;
+  final PipeContour? contourFilter;
+  final double minZoom;
+
+  const ProtectionZoneLayer({
+    super.key,
+    required this.segments,
+    this.filterBoilerHouseId,
+    this.contourFilter,
+    this.minZoom = 15.0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final camera = MapCamera.maybeOf(context);
+    if (camera == null || camera.zoom < minZoom || segments.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return IgnorePointer(
+      child: CustomPaint(
+        painter: _ProtectionZonePainter(
+          camera: camera,
+          segments: segments,
+          filterBoilerHouseId: filterBoilerHouseId,
+          contourFilter: contourFilter,
+        ),
+        size: Size(camera.size.x, camera.size.y),
+      ),
+    );
+  }
+}
+
+class _ProtectionZonePainter extends CustomPainter {
+  final MapCamera camera;
+  final List<PipeSegmentModel> segments;
+  final int? filterBoilerHouseId;
+  final PipeContour? contourFilter;
+
+  _ProtectionZonePainter({
+    required this.camera,
+    required this.segments,
+    this.filterBoilerHouseId,
+    this.contourFilter,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final visibleBounds = camera.visibleBounds;
+    final zoneWidthPx = metersToScreenPixels(
+      meters: 6.0, // 3 м влево + 3 м вправо от оси трассы
+      latitudeDeg: camera.center.latitude,
+      zoom: camera.zoom,
+    );
+    if (zoneWidthPx < 2.0) return;
+
+    // Нейтральный бирюзово-серый полупрозрачный буфер (~0.18 opacity), строго БЕЗ красного
+    final fillPaint = Paint()
+      ..color = const Color(0xFF0F766E).withValues(alpha: 0.18)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = zoneWidthPx
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final edgePaint = Paint()
+      ..color = const Color(0xFF0F766E).withValues(alpha: 0.34)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0;
+
+    for (final seg in segments) {
+      if (seg.isDeleted || seg.coordinates.length < 2) continue;
+      if (!seg.contour.matchesFilter(contourFilter)) continue;
+      if (filterBoilerHouseId != null &&
+          seg.boilerHouseId != null &&
+          seg.boilerHouseId != filterBoilerHouseId) {
+        continue;
+      }
+      if (!segmentIntersectsBounds(seg.coordinates, visibleBounds)) continue;
+
+      final path = Path();
+      for (int i = 0; i < seg.coordinates.length; i++) {
+        final sp = camera.latLngToScreenPoint(seg.coordinates[i]);
+        if (i == 0) {
+          path.moveTo(sp.x, sp.y);
+        } else {
+          path.lineTo(sp.x, sp.y);
+        }
+      }
+      canvas.drawPath(path, fillPaint);
+      // Тонкая ось охранной зоны помогает глазу оценить границы при высоком зуме
+      if (camera.zoom >= 17.0) {
+        canvas.drawPath(path, edgePaint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ProtectionZonePainter oldDelegate) => true;
 }

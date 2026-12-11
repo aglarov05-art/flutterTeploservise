@@ -7,6 +7,7 @@ import '../models/api_models.dart';
 import '../models/incident_models.dart';
 import '../models/boiler_house_models.dart';
 import '../models/heating_network_models.dart';
+import '../models/equipment_models.dart';
 import '../models/location_models.dart';
 import 'avatar_cache_service.dart';
 import 'boiler_house_service.dart';
@@ -293,8 +294,23 @@ class DataSyncService {
         case 'pipe_segment':
           await _handlePipeSegment(actionType, entityIdRaw, entityData);
           break;
+        case 'pipe_inspection':
+          await _handlePipeInspection(actionType, entityIdRaw, entityData);
+          break;
         case 'heating_network_photo':
           await _invalidateHttp('/heating-network');
+          break;
+        case 'boiler_equipment_unit':
+          await _handleEquipmentUnit(actionType, entityIdRaw, entityData);
+          break;
+        case 'equipment_component':
+          await _handleEquipmentComponent(actionType, entityIdRaw, entityData);
+          break;
+        case 'equipment_document':
+          await _handleEquipmentDocument(actionType, entityIdRaw, entityData);
+          break;
+        case 'equipment_change_log':
+          await _handleEquipmentChangeLog(actionType, entityIdRaw, entityData);
           break;
         case 'incident_photo':
         case 'saved_location_photo':
@@ -1360,6 +1376,129 @@ class DataSyncService {
       }
     }
     await _invalidateHttp('/heating-network');
+  }
+
+  Future<void> _handlePipeInspection(
+    String actionType,
+    dynamic entityIdRaw,
+    Map<String, dynamic>? entityData,
+  ) async {
+    final id = _parseInt(entityIdRaw) ?? _parseInt(entityData?['id']);
+    if (actionType == 'delete' || entityData?['deleted_at'] != null) {
+      if (id != null && id > 0) {
+        await _syncRepo.deletePipeInspectionByBackendId(id);
+      }
+      await _invalidateHttp('/heating-network');
+      return;
+    }
+    if (entityData != null && (entityData['local_uuid'] ?? '').toString().isNotEmpty) {
+      try {
+        final insp = PipeInspectionModel.fromJson(entityData);
+        await _syncRepo.upsertSinglePipeInspection(insp);
+      } catch (e) {
+        dev.log('[DataSync] Failed to upsert pipe_inspection: $e', name: 'SYNC');
+      }
+    }
+    await _invalidateHttp('/heating-network');
+  }
+
+  Future<void> _handleEquipmentUnit(
+    String actionType,
+    dynamic entityIdRaw,
+    Map<String, dynamic>? entityData,
+  ) async {
+    final id = _parseInt(entityIdRaw) ?? _parseInt(entityData?['id']);
+    if (actionType == 'delete' || entityData?['deleted_at'] != null) {
+      if (id != null && id > 0) {
+        await _syncRepo.deleteEquipmentUnitByBackendId(id);
+      }
+      await _invalidateHttp('/equipment');
+      _notifyReload('boiler_equipment_unit', entityIdRaw);
+      return;
+    }
+    if (entityData != null &&
+        (entityData['local_uuid'] ?? '').toString().isNotEmpty) {
+      try {
+        final unit = BoilerEquipmentUnitModel.fromJson(entityData);
+        await _syncRepo.upsertSingleEquipmentUnit(unit);
+      } catch (e) {
+        dev.log('[DataSync] Failed to upsert boiler_equipment_unit: $e', name: 'SYNC');
+      }
+    }
+    await _invalidateHttp('/equipment');
+    _notifyReload('boiler_equipment_unit', entityIdRaw);
+  }
+
+  Future<void> _handleEquipmentComponent(
+    String actionType,
+    dynamic entityIdRaw,
+    Map<String, dynamic>? entityData,
+  ) async {
+    final id = _parseInt(entityIdRaw) ?? _parseInt(entityData?['id']);
+    if (actionType == 'delete' || entityData?['deleted_at'] != null) {
+      if (id != null && id > 0) {
+        await _syncRepo.deleteEquipmentComponentByBackendId(id);
+      }
+      await _invalidateHttp('/equipment');
+      _notifyReload('equipment_component', entityIdRaw);
+      return;
+    }
+    if (entityData != null &&
+        (entityData['local_uuid'] ?? '').toString().isNotEmpty) {
+      try {
+        final comp = EquipmentComponentModel.fromJson(entityData);
+        await _syncRepo.upsertSingleEquipmentComponent(comp);
+      } catch (e) {
+        dev.log('[DataSync] Failed to upsert equipment_component: $e', name: 'SYNC');
+      }
+    }
+    await _invalidateHttp('/equipment');
+    _notifyReload('equipment_component', entityIdRaw);
+  }
+
+  Future<void> _handleEquipmentDocument(
+    String actionType,
+    dynamic entityIdRaw,
+    Map<String, dynamic>? entityData,
+  ) async {
+    final id = _parseInt(entityIdRaw) ?? _parseInt(entityData?['id']);
+    if (actionType == 'delete' || entityData?['deleted_at'] != null) {
+      if (id != null && id > 0) {
+        await _syncRepo.deleteEquipmentDocumentByBackendId(id);
+      }
+      await _invalidateHttp('/equipment');
+      _notifyReload('equipment_document', entityIdRaw);
+      return;
+    }
+    if (entityData != null &&
+        (entityData['local_uuid'] ?? '').toString().isNotEmpty) {
+      try {
+        final doc = EquipmentDocumentModel.fromJson(entityData);
+        await _syncRepo.upsertSingleEquipmentDocument(doc);
+      } catch (e) {
+        dev.log('[DataSync] Failed to upsert equipment_document: $e', name: 'SYNC');
+      }
+    }
+    await _invalidateHttp('/equipment');
+    _notifyReload('equipment_document', entityIdRaw);
+  }
+
+  Future<void> _handleEquipmentChangeLog(
+    String actionType,
+    dynamic entityIdRaw,
+    Map<String, dynamic>? entityData,
+  ) async {
+    if (entityData != null &&
+        (entityData['local_uuid'] ?? '').toString().isNotEmpty) {
+      try {
+        final log = EquipmentChangeLogModel.fromJson(entityData);
+        await _syncRepo.upsertSingleEquipmentChangeLog(log);
+      } catch (e) {
+        dev.log('[DataSync] Failed to upsert equipment_change_log: $e', name: 'SYNC');
+      }
+    }
+    await _invalidateHttp('/equipment');
+    _notifyReload('equipment_change_log', entityIdRaw);
   }
 
   // ---------------------------------------------------------------------------

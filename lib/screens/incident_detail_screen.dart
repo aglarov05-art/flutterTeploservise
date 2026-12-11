@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/heating_network_models.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
@@ -9,6 +10,7 @@ import '../providers/incident_providers.dart';
 import '../providers/offline_edit_permission.dart';
 import '../repositories/sync_repository.dart';
 import '../services/chat_read_service.dart';
+import '../services/heating_network_service.dart';
 import '../services/incident_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
@@ -16,6 +18,7 @@ import '../utils/app_theme.dart';
 import '../utils/offline_write.dart';
 import '../widgets/incident_detail/affected_houses_card.dart';
 import '../widgets/incident_detail/boiler_house_info_card.dart';
+import '../widgets/equipment/incident_equipment_defects_card.dart';
 import '../widgets/incident_detail/gis_appeal_card.dart';
 import '../widgets/incident_detail/incident_activity_card.dart';
 import '../widgets/incident_detail/incident_attachments_card.dart';
@@ -46,6 +49,7 @@ class IncidentDetailScreen extends ConsumerStatefulWidget {
 class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   bool _refreshing = false;
   bool _togglingStatus = false;
+  bool _resolvingTempRepair = false;
   bool _hadIncident = false;
   bool _closedOnDelete = false;
   late final UnreadCountsNotifier _unreadNotifier;
@@ -444,7 +448,9 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                   ),
                 ),
                 Text(
-                  'Нажмите, чтобы указать дома по котельной',
+                  incident.boilerHouseId != null
+                      ? 'Нажмите, чтобы указать дома по котельной'
+                      : 'Нажмите, чтобы указать затронутые дома',
                   style: TextStyle(
                     fontSize: 12.5,
                     color: cs.onSurfaceVariant,
@@ -455,6 +461,127 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
           ),
           const SizedBox(width: 8),
           Icon(Icons.add_circle_outline_rounded, size: 20, color: accent),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _resolveTemporaryRepair(IncidentResponse incident) async {
+    if (_resolvingTempRepair) return;
+    setState(() => _resolvingTempRepair = true);
+    try {
+      final isOffline = ref.read(isOfflineProvider);
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+      if (!isOffline && incident.id > 0) {
+        await ref.read(heatingNetworkServiceProvider).resolveTemporaryRepair(incident.id);
+      } else {
+        await ref.read(syncRepositoryProvider).updateIncidentOffline(
+              IncidentUpdate(
+                id: incident.id,
+                temporaryRepairResolvedAt: nowIso,
+              ),
+            );
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Хомут снят / перекладка участка отмечена')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Не удалось снять хомут: $e'),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _resolvingTempRepair = false);
+    }
+  }
+
+  Widget _buildTemporaryRepairCard(
+    BuildContext context,
+    IncidentResponse incident, {
+    required bool canResolve,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final repairType = TemporaryRepairType.fromWire(incident.temporaryRepairType);
+    final isActive = incident.hasActiveTemporaryRepair;
+    const amber = Color(0xFFF59E0B);
+    const amberText = Color(0xFFB45309);
+
+    String fmtDate(String? raw) {
+      if (raw == null || raw.isEmpty) return '—';
+      final dt = DateTime.tryParse(raw)?.toLocal();
+      if (dt == null) return raw;
+      return '${dt.day.toString().padLeft(2, '0')}.${dt.month.toString().padLeft(2, '0')}.${dt.year}';
+    }
+
+    return IosGlassCard(
+      key: const ValueKey('incident_detail_temp_repair_card'),
+      tintColor: isActive ? amber : const Color(0xFF10B981),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              IosSquircleIcon(
+                icon: isActive ? Icons.build_rounded : Icons.check_circle_rounded,
+                color: isActive ? amber : const Color(0xFF10B981),
+                size: 30,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isActive
+                          ? 'Временный ремонт: ${repairType.title} (план ОЗП)'
+                          : 'Временный ремонт снят (${repairType.title})',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: isActive ? amberText : const Color(0xFF047857),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      isActive
+                          ? 'Установлен: ${fmtDate(incident.createdAt)} • требуется плановая перекладка'
+                          : 'Участок переложен / снят: ${fmtDate(incident.temporaryRepairResolvedAt)}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (isActive && canResolve) ...[
+            const SizedBox(height: 10),
+            FilledButton.icon(
+              key: const ValueKey('incident_detail_resolve_clamp_btn'),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF10B981),
+                foregroundColor: Colors.white,
+              ),
+              onPressed: _resolvingTempRepair ? null : () => _resolveTemporaryRepair(incident),
+              icon: _resolvingTempRepair
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Icon(Icons.check_circle_outline_rounded, size: 17),
+              label: const Text('Хомут снят / участок переложен'),
+            ),
+          ],
         ],
       ),
     );
@@ -610,8 +737,21 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                       isTogglingStatus: _togglingStatus,
                     );
 
+                    final canResolveClamp = canEdit ||
+                        ref
+                            .watch(permissionStateProvider)
+                            .hasPermission(PermissionKey.heatingNetworkWrite);
+
                     final leftCards = <Widget>[
                       headerCard,
+                      if (incident.isTemporaryRepair) ...[
+                        const SizedBox(height: 14),
+                        _buildTemporaryRepairCard(
+                          context,
+                          incident,
+                          canResolve: canResolveClamp,
+                        ),
+                      ],
                       if (incident.description != null &&
                           incident.description!.trim().isNotEmpty) ...[
                         const SizedBox(height: 14),
@@ -622,6 +762,64 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                       if (incident.boilerHouse != null) ...[
                         const SizedBox(height: 14),
                         BoilerHouseInfoCard(boilerHouse: incident.boilerHouse!),
+                      ] else if (incident.boilerHouseId == null) ...[
+                        const SizedBox(height: 14),
+                        IosGlassCard(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                          child: Row(
+                            children: [
+                              IosSquircleIcon(
+                                icon: Icons.apartment_rounded,
+                                color: AppTheme.accent(context),
+                                size: 32,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Без котельной (УК / общедомовой)',
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onSurface,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Инцидент не связан с котельной и теплосетью',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onSurface
+                                            .withAlpha(150),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (incident.equipmentUnit != null ||
+                          incident.equipmentDefects.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        IncidentEquipmentDefectsCard(
+                          incident: incident,
+                          canAct: canEdit ||
+                              ref
+                                  .watch(permissionStateProvider)
+                                  .hasPermission(PermissionKey.equipmentWrite),
+                          onUpdated: _refresh,
+                        ),
                       ],
                       if (hasAffectedHouses) ...[
                         const SizedBox(height: 14),
@@ -631,9 +829,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                           onEdit: canEdit ? () => _openEdit(incident) : null,
                           onShowAll: () => _showAllAffectedHouses(incident),
                         ),
-                      ] else if (canEdit &&
-                          (incident.boilerHouseId != null ||
-                              incident.boilerHouse != null)) ...[
+                      ] else if (canEdit) ...[
                         const SizedBox(height: 14),
                         _buildAddAffectedHousesCard(context, incident),
                       ],

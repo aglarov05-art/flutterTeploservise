@@ -1,4 +1,5 @@
 import 'package:json_annotation/json_annotation.dart';
+import 'equipment_models.dart';
 
 part 'incident_models.g.dart';
 
@@ -248,6 +249,25 @@ class IncidentResponse {
   final double? defectLatitude;
   final double? defectLongitude;
 
+  // ─── Временный ремонт (хомуты / латки / времянки для плана ОЗП) ───
+  @JsonKey(defaultValue: false)
+  final bool isTemporaryRepair;
+  final String? temporaryRepairType; // clamp | patch | bypass
+  final String? temporaryRepairResolvedAt;
+
+  // ─── Оборудование котельной: аварийный котёл и дефектные узлы/запчасти ───
+  final int? equipmentUnitId;
+  @JsonKey(defaultValue: false)
+  final bool boilerStopped;
+  final EquipmentUnitBrief? equipmentUnit;
+  @JsonKey(defaultValue: <IncidentEquipmentDefectModel>[])
+  final List<IncidentEquipmentDefectModel> equipmentDefects;
+
+  /// Установлен ли активный временный ремонт (хомут/латка ещё не снят).
+  bool get hasActiveTemporaryRepair =>
+      isTemporaryRepair &&
+      (temporaryRepairResolvedAt == null || temporaryRepairResolvedAt!.isEmpty);
+
   /// Инцидент пришёл из ГИС ЖКХ — только такие отвечаются и выгружаются.
   bool get isGisAppeal =>
       gisAppealGuid != null && gisAppealGuid!.isNotEmpty;
@@ -317,6 +337,13 @@ class IncidentResponse {
     this.networkNodeId,
     this.defectLatitude,
     this.defectLongitude,
+    this.isTemporaryRepair = false,
+    this.temporaryRepairType,
+    this.temporaryRepairResolvedAt,
+    this.equipmentUnitId,
+    this.boilerStopped = false,
+    this.equipmentUnit,
+    this.equipmentDefects = const [],
   });
 
   /// Проверяет локально, запланирован ли инцидент (startedAt в будущем).
@@ -385,7 +412,7 @@ class AffectedHouseCreate {
 
 @JsonSerializable(fieldRename: FieldRename.snake)
 class IncidentCreate {
-  final int boilerHouseId;
+  final int? boilerHouseId;
   final String title;
   final String? description;
   final IncidentStatus? status;
@@ -409,9 +436,16 @@ class IncidentCreate {
   final String? networkNodeLocalUuid;
   final double? defectLatitude;
   final double? defectLongitude;
+  final bool? isTemporaryRepair;
+  final String? temporaryRepairType;
+  final String? temporaryRepairResolvedAt;
+  final int? equipmentUnitId;
+  final String? equipmentUnitLocalUuid;
+  final bool? boilerStopped;
+  final List<IncidentEquipmentDefectDraft>? equipmentDefects;
 
   IncidentCreate({
-    required this.boilerHouseId,
+    this.boilerHouseId,
     required this.title,
     this.description,
     this.status,
@@ -434,6 +468,13 @@ class IncidentCreate {
     this.networkNodeLocalUuid,
     this.defectLatitude,
     this.defectLongitude,
+    this.isTemporaryRepair,
+    this.temporaryRepairType,
+    this.temporaryRepairResolvedAt,
+    this.equipmentUnitId,
+    this.equipmentUnitLocalUuid,
+    this.boilerStopped,
+    this.equipmentDefects,
   });
 
   factory IncidentCreate.fromJson(Map<String, dynamic> json) => _$IncidentCreateFromJson(json);
@@ -479,10 +520,20 @@ class IncidentUpdate {
   final String? networkNodeLocalUuid;
   final double? defectLatitude;
   final double? defectLongitude;
+  final bool? isTemporaryRepair;
+  final String? temporaryRepairType;
+  final String? temporaryRepairResolvedAt;
+  final int? equipmentUnitId;
+  final String? equipmentUnitLocalUuid;
+  final bool? boilerStopped;
+  final List<IncidentEquipmentDefectDraft>? equipmentDefects;
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final bool clearBoilerHouse;
 
   IncidentUpdate({
     this.id,
     this.boilerHouseId,
+    this.clearBoilerHouse = false,
     this.title,
     this.description,
     this.status,
@@ -511,10 +562,23 @@ class IncidentUpdate {
     this.networkNodeLocalUuid,
     this.defectLatitude,
     this.defectLongitude,
+    this.isTemporaryRepair,
+    this.temporaryRepairType,
+    this.temporaryRepairResolvedAt,
+    this.equipmentUnitId,
+    this.equipmentUnitLocalUuid,
+    this.boilerStopped,
+    this.equipmentDefects,
   });
 
   factory IncidentUpdate.fromJson(Map<String, dynamic> json) => _$IncidentUpdateFromJson(json);
-  Map<String, dynamic> toJson() => _$IncidentUpdateToJson(this);
+  Map<String, dynamic> toJson() {
+    final map = _$IncidentUpdateToJson(this);
+    if (clearBoilerHouse && boilerHouseId == null) {
+      map['boiler_house_id'] = null;
+    }
+    return map;
+  }
 }
 
 @JsonSerializable(fieldRename: FieldRename.snake)

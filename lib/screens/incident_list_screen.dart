@@ -803,7 +803,11 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       title: inc.title ?? 'Инцидент №${inc.id}',
       location: inc.boilerHouse?.address != null
           ? 'Котельная: ${inc.boilerHouse!.address}'
-          : 'Неизвестная локация',
+          : (inc.boilerHouseId == null
+              ? (vm.affectedHousesText != null && vm.affectedHousesText!.isNotEmpty
+                  ? 'УК · ${vm.affectedHousesText}'
+                  : 'Без котельной (УК)')
+              : 'Неизвестная локация'),
       timestamp: vm.formattedTimestamp,
       statusText: inc.isScheduledLocal
           ? 'Запланирован'

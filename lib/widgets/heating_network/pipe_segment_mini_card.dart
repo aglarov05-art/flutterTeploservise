@@ -17,6 +17,7 @@ class PipeSegmentMiniCard extends StatelessWidget {
   final NetworkColorMode colorMode;
   final bool isEmergency;
   final String emergencySeverity;
+  final int activeTemporaryRepairsCount;
   final VoidCallback onOpenFullCard;
   final VoidCallback onClose;
   final VoidCallback? onContinueFromEnd;
@@ -27,6 +28,7 @@ class PipeSegmentMiniCard extends StatelessWidget {
     this.colorMode = NetworkColorMode.material,
     this.isEmergency = false,
     this.emergencySeverity = 'full',
+    this.activeTemporaryRepairsCount = 0,
     required this.onOpenFullCard,
     required this.onClose,
     this.onContinueFromEnd,
@@ -134,7 +136,7 @@ class PipeSegmentMiniCard extends StatelessWidget {
                             const SizedBox(width: 7),
                             Expanded(
                               child: Text(
-                                segment.networkRole.title,
+                                '${segment.networkRole.title} · ${segment.contour.shortTitle}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -240,6 +242,45 @@ class PipeSegmentMiniCard extends StatelessWidget {
                             ),
                           ),
                         ],
+                        // Активные хомуты ОЗП (янтарно-жёлтый, НЕ красный!)
+                        if (activeTemporaryRepairsCount > 0) ...[
+                          const SizedBox(height: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: HeatingNetworkPalette.temporaryRepairClamp
+                                  .withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: HeatingNetworkPalette.temporaryRepairClamp
+                                    .withValues(alpha: 0.55),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.build_rounded,
+                                  size: 13.5,
+                                  color: Color(0xFFB45309),
+                                ),
+                                const SizedBox(width: 5),
+                                Flexible(
+                                  child: Text(
+                                    'Врем. ремонт (хомут): $activeTemporaryRepairsCount',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 11.2,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFFB45309),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 8),
 
                         // Главные свойства: Ду + Длина в компактном ряду
@@ -264,12 +305,27 @@ class PipeSegmentMiniCard extends StatelessWidget {
                         ),
                         const SizedBox(height: 6),
 
-                        // Материал/изоляция и способ прокладки
+                        // Материал/изоляция, ГВС (если 4-трубная) и способ прокладки
                         _InfoLine(
                           icon: Icons.layers_outlined,
                           text: matText,
                           color: cs.onSurface.withAlpha(205),
                         ),
+                        if (segment.contour == PipeContour.combined &&
+                            (segment.dhwDnSupplyMm != null || segment.dhwMaterial != null)) ...[
+                          const SizedBox(height: 3),
+                          _InfoLine(
+                            icon: Icons.water_drop_outlined,
+                            text: [
+                              'ГВС:',
+                              if (segment.dhwDnSupplyMm != null) 'Ду ${segment.dhwDnSupplyMm}',
+                              if (segment.dhwMaterial != null) segment.dhwMaterial!.shortTitle,
+                              if (segment.dhwInsulationType != null)
+                                segment.dhwInsulationType!.shortTitle,
+                            ].join(' '),
+                            color: HeatingNetworkPalette.steelPpuOc,
+                          ),
+                        ],
                         const SizedBox(height: 3),
                         _InfoLine(
                           icon: Icons.construction_outlined,
@@ -282,6 +338,28 @@ class PipeSegmentMiniCard extends StatelessWidget {
                             icon: Icons.schedule_rounded,
                             text: ageParts.join(' • '),
                             color: cs.onSurface.withAlpha(170),
+                          ),
+                        ],
+                        if (segment.hasCasing) ...[
+                          const SizedBox(height: 3),
+                          _InfoLine(
+                            icon: Icons.view_in_ar_outlined,
+                            text: [
+                              'В футляре',
+                              if (segment.casingMaterial != null) segment.casingMaterial!.title,
+                              if (segment.casingLengthM != null)
+                                '${segment.casingLengthM!.toStringAsFixed(1)} м',
+                            ].join(' • '),
+                            color: HeatingNetworkPalette.steelPpm,
+                          ),
+                        ],
+                        if (segment.hasHighRiskCrossings) ...[
+                          const SizedBox(height: 3),
+                          _InfoLine(
+                            icon: Icons.warning_amber_rounded,
+                            text:
+                                'Опасные пересечения: ${segment.crossings.where((c) => c.utilityType.isHighRisk).map((c) => c.utilityType.title).toSet().join(', ')}',
+                            color: const Color(0xFFB45309),
                           ),
                         ],
 

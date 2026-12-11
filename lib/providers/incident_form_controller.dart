@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:dio/dio.dart';
 import 'package:uuid/uuid.dart';
+import '../models/equipment_models.dart';
 import '../models/incident_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
@@ -61,6 +62,28 @@ class IncidentFormController extends _$IncidentFormController {
         networkNodeId: initialIncident.networkNodeId,
         defectLatitude: initialIncident.defectLatitude,
         defectLongitude: initialIncident.defectLongitude,
+        isTemporaryRepair: initialIncident.isTemporaryRepair,
+        temporaryRepairType: initialIncident.temporaryRepairType,
+        temporaryRepairResolvedAt: initialIncident.temporaryRepairResolvedAt,
+        equipmentUnitId: initialIncident.equipmentUnitId,
+        boilerStopped: initialIncident.boilerStopped,
+        equipmentDefects: initialIncident.equipmentDefects
+            .map(
+              (d) => IncidentEquipmentDefectDraft(
+                localUuid: d.localUuid.isNotEmpty ? d.localUuid : _uuid.v4(),
+                equipmentUnitId: d.equipmentUnitId,
+                componentId: d.componentId,
+                componentCategory: d.componentCategory,
+                customPartName: d.customPartName,
+                failureMode: d.failureMode,
+                requiredAction: d.requiredAction,
+                defectNotes: d.defectNotes,
+                displaySlotName: d.componentSlotName,
+                modelHint: d.model,
+                articleSkuHint: d.articleSku,
+              ),
+            )
+            .toList(),
       );
     }
     return IncidentFormState(
@@ -114,14 +137,88 @@ class IncidentFormController extends _$IncidentFormController {
   void updateStopHeating(bool value) {
     state = state.copyWith(stopHeating: value);
   }
-  void updateBoilerHouse(int? id) => state = state.copyWith(
-        boilerHouseId: id,
-        pipeSegmentId: state.boilerHouseId == id ? state.pipeSegmentId : null,
-        networkNodeId: state.boilerHouseId == id ? state.networkNodeId : null,
-        pipeSegmentLocalUuid: state.boilerHouseId == id ? state.pipeSegmentLocalUuid : null,
-        networkNodeLocalUuid: state.boilerHouseId == id ? state.networkNodeLocalUuid : null,
-        downstreamSummary: state.boilerHouseId == id ? state.downstreamSummary : null,
-      );
+
+  void updateTemporaryRepair(bool value) {
+    state = state.copyWith(
+      isTemporaryRepair: value,
+      temporaryRepairType: value ? (state.temporaryRepairType ?? TemporaryRepairType.clamp.wire) : null,
+    );
+  }
+
+  void updateTemporaryRepairType(String typeWire) {
+    state = state.copyWith(
+      isTemporaryRepair: true,
+      temporaryRepairType: typeWire,
+    );
+  }
+  void updateBoilerHouse(int? id) {
+    final changed = state.boilerHouseId != id;
+    state = state.copyWith(
+      boilerHouseId: id,
+      inactiveBoilers: changed ? const {} : state.inactiveBoilers,
+      supplyFullyStopped: changed ? false : state.supplyFullyStopped,
+      supplyFullyStoppedIsDerived:
+          changed ? false : state.supplyFullyStoppedIsDerived,
+      pipeSegmentId: changed ? null : state.pipeSegmentId,
+      networkNodeId: changed ? null : state.networkNodeId,
+      pipeSegmentLocalUuid: changed ? null : state.pipeSegmentLocalUuid,
+      networkNodeLocalUuid: changed ? null : state.networkNodeLocalUuid,
+      downstreamSummary: changed ? null : state.downstreamSummary,
+      downstreamHousesCount: changed ? null : state.downstreamHousesCount,
+      downstreamResidentsCount: changed ? null : state.downstreamResidentsCount,
+      equipmentUnitId: changed ? null : state.equipmentUnitId,
+      equipmentUnitLocalUuid: changed ? null : state.equipmentUnitLocalUuid,
+      boilerStopped: changed ? false : state.boilerStopped,
+      equipmentDefects: changed ? const [] : state.equipmentDefects,
+      errorMessage: null,
+    );
+  }
+
+  void updateEquipmentUnit(int? unitId, {String? localUuid}) {
+    state = state.copyWith(
+      equipmentUnitId: unitId,
+      equipmentUnitLocalUuid: localUuid,
+      boilerStopped:
+          (unitId == null && (localUuid == null || localUuid.isEmpty))
+              ? false
+              : state.boilerStopped,
+    );
+  }
+
+  void updateBoilerStopped(bool stopped, {int? boilerNumber}) {
+    final nextInactive = Set<int>.from(state.inactiveBoilers);
+    if (boilerNumber != null && boilerNumber > 0) {
+      if (stopped) {
+        nextInactive.add(boilerNumber);
+      } else {
+        nextInactive.remove(boilerNumber);
+      }
+    }
+    state = state.copyWith(
+      boilerStopped: stopped,
+      inactiveBoilers: nextInactive,
+    );
+  }
+
+  void addEquipmentDefect(IncidentEquipmentDefectDraft defect) {
+    state = state.copyWith(
+      equipmentDefects: [...state.equipmentDefects, defect],
+    );
+  }
+
+  void updateEquipmentDefect(int index, IncidentEquipmentDefectDraft defect) {
+    if (index < 0 || index >= state.equipmentDefects.length) return;
+    final list = List<IncidentEquipmentDefectDraft>.from(state.equipmentDefects);
+    list[index] = defect;
+    state = state.copyWith(equipmentDefects: list);
+  }
+
+  void removeEquipmentDefect(int index) {
+    if (index < 0 || index >= state.equipmentDefects.length) return;
+    final list = List<IncidentEquipmentDefectDraft>.from(state.equipmentDefects);
+    list.removeAt(index);
+    state = state.copyWith(equipmentDefects: list);
+  }
 
   void updatePipeSegment(
     int? segmentId, {
@@ -201,6 +298,7 @@ class IncidentFormController extends _$IncidentFormController {
     String? pipeSegmentLocalUuid,
     String? networkNodeLocalUuid,
     bool respectClosedValves = true,
+    PipeContour? contour,
   }) async {
     final segId = state.pipeSegmentId;
     final nodeId = state.networkNodeId;
@@ -208,6 +306,26 @@ class IncidentFormController extends _$IncidentFormController {
     final nodeUuid = networkNodeLocalUuid ?? state.networkNodeLocalUuid;
     if (segId == null && nodeId == null && segUuid == null && nodeUuid == null) {
       return null;
+    }
+
+    // Определяем контур расчёта: явный → по тумблерам услуг → по типу сегмента (если ГВС-only)
+    PipeContour? effectiveContour = contour;
+    if (effectiveContour == null) {
+      if (state.stopHotWater && !state.stopHeating) {
+        effectiveContour = PipeContour.dhw;
+      } else if (state.stopHeating && !state.stopHotWater) {
+        effectiveContour = PipeContour.heating;
+      } else {
+        for (final s in localSegments) {
+          if ((segUuid != null && s.localUuid == segUuid) ||
+              (segId != null && s.backendId == segId)) {
+            if (s.contour == PipeContour.dhw) {
+              effectiveContour = PipeContour.dhw;
+            }
+            break;
+          }
+        }
+      }
     }
 
     state = state.copyWith(isComputingDownstream: true);
@@ -222,6 +340,7 @@ class IncidentFormController extends _$IncidentFormController {
                 pipeSegmentId: segId != null && segId > 0 ? segId : null,
                 networkNodeId: nodeId != null && nodeId > 0 ? nodeId : null,
                 respectClosedValves: respectClosedValves,
+                contour: effectiveContour,
               );
         } catch (e) {
           logDebug('⚠️ [IncidentForm] downstream-impact online failed, fallback to local BFS: $e');
@@ -237,6 +356,7 @@ class IncidentFormController extends _$IncidentFormController {
           networkNodeId: nodeId,
           networkNodeLocalUuid: nodeUuid,
           respectClosedValves: respectClosedValves,
+          contour: effectiveContour,
         );
         final locById = {for (final l in localLocations) l.id: l};
         // Исключаем дома вне баланса (isOffBalance == true), как и на сервере
@@ -251,6 +371,7 @@ class IncidentFormController extends _$IncidentFormController {
           sourceBoilerHouseId: state.boilerHouseId,
           pipeSegmentId: segId,
           networkNodeId: nodeId,
+          contour: effectiveContour,
           affectedHouseIds: activeIds,
           totalResidents: residents,
         );
@@ -261,10 +382,15 @@ class IncidentFormController extends _$IncidentFormController {
       final noSourceNote = impact.hasSource
           ? ''
           : ' (в ветке нет привязанной котельной — резервный обход)';
+      final contourNote = switch (effectiveContour) {
+        PipeContour.dhw => ' · контур ГВС (отопление не отключается)',
+        PipeContour.heating => ' · контур отопления',
+        _ => '',
+      };
       final summary = housesCount > 0
           ? 'По графу теплотрассы ниже участка затронуто: $housesCount ${_pluralHouses(housesCount)}'
-              '${residentsCount > 0 ? ' ($residentsCount чел.)' : ''}$noSourceNote'
-          : 'По графу теплотрассы отключённых домов нет (есть резервное питание / кольцо или нет подключённых домов)$noSourceNote';
+              '${residentsCount > 0 ? ' ($residentsCount чел.)' : ''}$contourNote$noSourceNote'
+          : 'По графу теплотрассы отключённых домов нет (резервное питание / кольцо или нет подключённых домов)$contourNote$noSourceNote';
 
       state = state.copyWith(
         isComputingDownstream: false,
@@ -439,24 +565,17 @@ class IncidentFormController extends _$IncidentFormController {
     debugPrint('🔘 [save] ENTER id=${state.id} boilerHouseId=${state.boilerHouseId} title="${state.title}" '
         'affectedHouses=${state.affectedHouseIds.length} supplyFullyStopped=${state.supplyFullyStopped} '
         'inactiveBoilers=${state.inactiveBoilers}');
-    if (state.boilerHouseId == null || state.title.isEmpty) {
-      debugPrint('🔘 [save] FAIL: boilerHouseId=${state.boilerHouseId} title="${state.title}"');
-      state = state.copyWith(errorMessage: 'Заполните обязательные поля');
+    if (state.title.trim().isEmpty) {
+      debugPrint('🔘 [save] FAIL: title is empty');
+      state = state.copyWith(errorMessage: 'Укажите тип или название инцидента');
       return false;
     }
 
     // Инцидент БЕЗ остановки услуг — нормальный случай, а не ошибка.
-    //
-    // Раньше здесь стояла проверка «выберите хотя бы одну проблему», и
-    // сохранить инцидент с выключенными тумблерами было невозможно. Но в
-    // котельной может случиться происшествие (пожар, авария на кровле,
-    // повреждение оборудования), которое потушили вовремя: котёл работает,
-    // ГВС и отопление идут, услуги поступают — а зафиксировать инцидент
-    // нужно. Пин при этом остаётся оранжевым: происшествие есть, но
-    // снабжение не прервано.
-
-    if (state.affectedHouseIds.isEmpty) {
-      debugPrint('🔘 [save] FAIL: affectedHouseIds empty');
+    // Для инцидентов УК (без котельной) дома тоже можно не выбирать или
+    // выбрать произвольно из списка домов.
+    if (state.boilerHouseId != null && state.affectedHouseIds.isEmpty) {
+      debugPrint('🔘 [save] FAIL: affectedHouseIds empty for boiler house incident');
       state = state.copyWith(errorMessage: 'Выберите затронутые дома');
       return false;
     }
@@ -488,9 +607,12 @@ class IncidentFormController extends _$IncidentFormController {
       final service = ref.read(incidentServiceProvider);
       final syncRepo = ref.read(syncRepositoryProvider);
       final WriteOutcome outcome;
+      final hasBoilerHouse = state.boilerHouseId != null;
       if (state.id != null) {
         final update = IncidentUpdate(
           id: state.id,
+          boilerHouseId: state.boilerHouseId,
+          clearBoilerHouse: !hasBoilerHouse,
           title: state.title,
           description: state.description,
           status: state.status,
@@ -506,14 +628,23 @@ class IncidentFormController extends _$IncidentFormController {
           startedAt: (state.startedAt ?? state.createdAt).toUtc().toIso8601String(),
           finishedAt: state.finishedAt?.toUtc().toIso8601String(),
           autoResolveOnFinish: state.autoResolveOnFinish,
-          inactiveBoilerNumbers: state.inactiveBoilers.toList(),
-          supplyFullyStopped: state.supplyFullyStopped,
-          pipeSegmentId: state.pipeSegmentId,
-          networkNodeId: state.networkNodeId,
-          pipeSegmentLocalUuid: state.pipeSegmentLocalUuid,
-          networkNodeLocalUuid: state.networkNodeLocalUuid,
-          defectLatitude: state.defectLatitude,
-          defectLongitude: state.defectLongitude,
+          inactiveBoilerNumbers: hasBoilerHouse ? state.inactiveBoilers.toList() : const [],
+          supplyFullyStopped: hasBoilerHouse ? state.supplyFullyStopped : false,
+          pipeSegmentId: hasBoilerHouse ? state.pipeSegmentId : null,
+          networkNodeId: hasBoilerHouse ? state.networkNodeId : null,
+          pipeSegmentLocalUuid: hasBoilerHouse ? state.pipeSegmentLocalUuid : null,
+          networkNodeLocalUuid: hasBoilerHouse ? state.networkNodeLocalUuid : null,
+          defectLatitude: hasBoilerHouse ? state.defectLatitude : null,
+          defectLongitude: hasBoilerHouse ? state.defectLongitude : null,
+          isTemporaryRepair: hasBoilerHouse ? state.isTemporaryRepair : false,
+          temporaryRepairType: hasBoilerHouse && state.isTemporaryRepair
+              ? (state.temporaryRepairType ?? TemporaryRepairType.clamp.wire)
+              : null,
+          temporaryRepairResolvedAt: hasBoilerHouse ? state.temporaryRepairResolvedAt : null,
+          equipmentUnitId: hasBoilerHouse ? state.equipmentUnitId : null,
+          equipmentUnitLocalUuid: hasBoilerHouse ? state.equipmentUnitLocalUuid : null,
+          boilerStopped: hasBoilerHouse ? state.boilerStopped : false,
+          equipmentDefects: hasBoilerHouse ? state.equipmentDefects : const [],
         );
 
         // OFFLINE: без сети (или связь пропала в момент сохранения) правка
@@ -530,7 +661,7 @@ class IncidentFormController extends _$IncidentFormController {
         );
       } else {
         final create = IncidentCreate(
-          boilerHouseId: state.boilerHouseId!,
+          boilerHouseId: state.boilerHouseId,
           title: state.title,
           description: state.description,
           status: state.status,
@@ -545,14 +676,27 @@ class IncidentFormController extends _$IncidentFormController {
           startedAt: (state.startedAt ?? state.createdAt).toUtc().toIso8601String(),
           finishedAt: state.finishedAt?.toUtc().toIso8601String(),
           autoResolveOnFinish: state.autoResolveOnFinish,
-          inactiveBoilerNumbers: state.inactiveBoilers.isEmpty ? null : state.inactiveBoilers.toList(),
-          supplyFullyStopped: state.supplyFullyStopped,
-          pipeSegmentId: state.pipeSegmentId,
-          networkNodeId: state.networkNodeId,
-          pipeSegmentLocalUuid: state.pipeSegmentLocalUuid,
-          networkNodeLocalUuid: state.networkNodeLocalUuid,
-          defectLatitude: state.defectLatitude,
-          defectLongitude: state.defectLongitude,
+          inactiveBoilerNumbers: hasBoilerHouse && state.inactiveBoilers.isNotEmpty
+              ? state.inactiveBoilers.toList()
+              : null,
+          supplyFullyStopped: hasBoilerHouse ? state.supplyFullyStopped : false,
+          pipeSegmentId: hasBoilerHouse ? state.pipeSegmentId : null,
+          networkNodeId: hasBoilerHouse ? state.networkNodeId : null,
+          pipeSegmentLocalUuid: hasBoilerHouse ? state.pipeSegmentLocalUuid : null,
+          networkNodeLocalUuid: hasBoilerHouse ? state.networkNodeLocalUuid : null,
+          defectLatitude: hasBoilerHouse ? state.defectLatitude : null,
+          defectLongitude: hasBoilerHouse ? state.defectLongitude : null,
+          isTemporaryRepair: hasBoilerHouse ? state.isTemporaryRepair : false,
+          temporaryRepairType: hasBoilerHouse && state.isTemporaryRepair
+              ? (state.temporaryRepairType ?? TemporaryRepairType.clamp.wire)
+              : null,
+          temporaryRepairResolvedAt: hasBoilerHouse ? state.temporaryRepairResolvedAt : null,
+          equipmentUnitId: hasBoilerHouse ? state.equipmentUnitId : null,
+          equipmentUnitLocalUuid: hasBoilerHouse ? state.equipmentUnitLocalUuid : null,
+          boilerStopped: hasBoilerHouse ? state.boilerStopped : false,
+          equipmentDefects: hasBoilerHouse && state.equipmentDefects.isNotEmpty
+              ? state.equipmentDefects
+              : null,
         );
 
         IncidentResponse? createdIncident;

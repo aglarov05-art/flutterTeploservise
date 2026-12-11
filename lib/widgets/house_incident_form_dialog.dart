@@ -38,17 +38,15 @@ class _HouseIncidentFormDialogState
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final controller =
           ref.read(incidentFormControllerProvider(null).notifier);
+      controller.updateTitle('Инцидент по дому: ${widget.house.name}');
+      controller.toggleHouse(widget.house.id);
       if (widget.house.boilerHouseId != null) {
-        controller.updateTitle('Инцидент по дому: ${widget.house.name}');
         controller.updateBoilerHouse(widget.house.boilerHouseId!);
-        controller.toggleHouse(widget.house.id);
         controller.updateStopHeating(true);
         controller.updateStopHotWater(true);
       } else {
-        // This will immediately fail validation if they try to save without selecting one
-        controller.setError(
-          'Этот дом не привязан к котельной. Выберите котельную на основном экране инцидентов.',
-        );
+        // Общедомовой / УК инцидент без привязки к котельной
+        controller.updateBoilerHouse(null);
       }
     });
   }
@@ -1912,14 +1910,20 @@ class _HouseIncidentFormDialogState
     IncidentFormController controller,
   ) async {
     final mapData = ref.read(mapDataProvider);
-    final relevantHouses = mapData.locations
-        .where((loc) => loc.boilerHouseId == state.boilerHouseId)
-        .toList();
+    final relevantHouses = state.boilerHouseId != null
+        ? mapData.locations
+            .where((loc) => loc.boilerHouseId == state.boilerHouseId)
+            .toList()
+        : List<SavedLocationResponse>.from(mapData.locations);
 
     if (relevantHouses.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Нет домов привязанных к этой котельной'),
+        SnackBar(
+          content: Text(
+            state.boilerHouseId != null
+                ? 'Нет домов привязанных к этой котельной'
+                : 'Список домов пуст',
+          ),
         ),
       );
       return;

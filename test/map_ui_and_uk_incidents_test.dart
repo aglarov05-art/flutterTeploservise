@@ -1,0 +1,254 @@
+import 'dart:math' as math;
+
+import 'package:dio/dio.dart';
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/models/boiler_house_models.dart';
+import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/incident_form_controller.dart';
+import 'package:teploservice_flutter/providers/map_providers.dart';
+import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
+import 'package:teploservice_flutter/repositories/sync_repository.dart';
+import 'package:teploservice_flutter/services/device_id_service.dart';
+import 'package:teploservice_flutter/services/incident_service.dart';
+import 'package:teploservice_flutter/services/secure_storage_service.dart';
+import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
+
+void main() {
+  group('Optional boilerHouseId on UK / house-only incidents', () {
+    test('IncidentCreate and IncidentUpdate serialize null boiler_house_id properly', () {
+      final create = IncidentCreate(
+        boilerHouseId: null,
+        title: 'Уборка подъезда',
+        affectedHouseIds: const [101],
+      );
+      final createJson = create.toJson();
+      expect(createJson['title'], 'Уборка подъезда');
+      expect(createJson['boiler_house_id'], isNull);
+
+      final updateClear = IncidentUpdate(
+        id: 10,
+        boilerHouseId: null,
+        clearBoilerHouse: true,
+        title: 'Общедомовая жалоба',
+      );
+      final clearJson = updateClear.toJson();
+      expect(clearJson.containsKey('boiler_house_id'), isTrue);
+      expect(clearJson['boiler_house_id'], isNull);
+
+      final updatePartial = IncidentUpdate(
+        id: 10,
+        title: 'Правка заголовка',
+      );
+      expect(updatePartial.toJson().containsKey('boiler_house_id'), isFalse);
+    });
+
+    test('IncidentFormController saves UK incident without boilerHouseId offline', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = SyncRepository(db);
+
+      final container = ProviderContainer(
+        overrides: [
+          syncRepositoryProvider.overrideWithValue(repo),
+          incidentServiceProvider.overrideWithValue(
+            IncidentService(Dio(), repo, DeviceIdService(SecureStorageService())),
+          ),
+          isOfflineProvider.overrideWithValue(true),
+          writeAccessProvider.overrideWithValue(true),
+          canEditOfflineProvider.overrideWithValue(true),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(incidentFormControllerProvider(null).notifier);
+      // Сначала выбираем котельную и котёл, затем сбрасываем котельную в null
+      ctrl.updateBoilerHouse(7);
+      ctrl.toggleBoiler(1, totalBoilers: 2);
+      ctrl.updateBoilerHouse(null);
+
+      final afterClear = container.read(incidentFormControllerProvider(null));
+      expect(afterClear.boilerHouseId, isNull);
+      expect(afterClear.inactiveBoilers, isEmpty);
+      expect(afterClear.supplyFullyStopped, isFalse);
+
+      // Заполняем жалобу УК по дому без котельной
+      ctrl.updateTitle('Уборка двора и подъезда');
+      ctrl.toggleHouse(55);
+
+      final ok = await ctrl.save();
+      expect(ok, isTrue);
+
+      final savedIncidents = await db.select(db.incidents).get();
+      expect(savedIncidents.length, 1);
+      expect(savedIncidents.first.boilerHouseId, isNull);
+      expect(savedIncidents.first.type, 'Уборка двора и подъезда');
+
+      final pending = await db.select(db.pendingChanges).get();
+      expect(pending.length, 1);
+      expect(pending.first.entityType, 'incident');
+    });
+
+    test('IncidentFormController allows saving UK incident with 0 houses when boilerHouseId is null', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = SyncRepository(db);
+
+      final container = ProviderContainer(
+        overrides: [
+          syncRepositoryProvider.overrideWithValue(repo),
+          incidentServiceProvider.overrideWithValue(
+            IncidentService(Dio(), repo, DeviceIdService(SecureStorageService())),
+          ),
+          isOfflineProvider.overrideWithValue(true),
+          writeAccessProvider.overrideWithValue(true),
+          canEditOfflineProvider.overrideWithValue(true),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(incidentFormControllerProvider(null).notifier);
+      ctrl.updateTitle('Жалоба на работу УК (освещение двора)');
+
+      final ok = await ctrl.save();
+      expect(ok, isTrue);
+
+      final savedIncidents = await db.select(db.incidents).get();
+      expect(savedIncidents.length, 1);
+      expect(savedIncidents.first.boilerHouseId, isNull);
+    });
+  });
+
+  group('BoilerHouseMiniCard «Показать дома» & Centered Slot', () {
+    BoilerHouseResponse buildBh() => BoilerHouseResponse(
+          id: 42,
+          address: 'ул. Ленина, 10',
+          siteNumber: '3',
+          latitude: 42.98,
+          longitude: 47.50,
+          totalBoilersCount: 3,
+          createdAt: '2026-01-01T00:00:00Z',
+        );
+
+    MapDataState buildData(BoilerHouseResponse bh) => MapDataState(
+          boilerHouses: [bh],
+          locations: [
+            SavedLocationResponse(
+              id: 1,
+              name: 'ул. Ленина, 12',
+              latitude: 42.981,
+              longitude: 47.501,
+              boilerHouseId: bh.id,
+              residentsCount: 120,
+              createdAt: '2026-01-01T00:00:00Z',
+            ),
+            SavedLocationResponse(
+              id: 2,
+              name: 'ул. Ленина, 14',
+              latitude: 42.982,
+              longitude: 47.502,
+              boilerHouseId: bh.id,
+              residentsCount: 80,
+              createdAt: '2026-01-01T00:00:00Z',
+            ),
+          ],
+        );
+
+    testWidgets('BoilerHouseMiniCard renders Показать дома (2) and fires callback independently', (tester) async {
+      final bh = buildBh();
+      final metrics = BoilerHouseMetrics.fromMapData(bh, buildData(bh));
+      var openedFull = false;
+      var showedHouses = false;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: BoilerHouseMiniCard(
+                boilerHouse: bh,
+                metrics: metrics,
+                onOpenFullCard: () => openedFull = true,
+                onClose: () {},
+                onShowHouses: () => showedHouses = true,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final showBtn = find.byKey(const ValueKey('boiler_mini_card_show_houses_btn'));
+      expect(showBtn, findsOneWidget);
+      expect(find.text('Показать дома (2)'), findsOneWidget);
+
+      await tester.tap(showBtn);
+      await tester.pumpAndSettle();
+      expect(showedHouses, isTrue);
+      expect(openedFull, isFalse);
+
+      await tester.tap(find.text('Открыть карточку'));
+      await tester.pumpAndSettle();
+      expect(openedFull, isTrue);
+    });
+
+    testWidgets('Centered mini-card slot centers card on both mobile (375x812) and desktop (1280x800)', (tester) async {
+      final bh = buildBh();
+      final metrics = BoilerHouseMetrics.fromMapData(bh, buildData(bh));
+
+      for (final size in const [Size(375, 812), Size(1280, 800)]) {
+        await tester.binding.setSurfaceSize(size);
+        final isCompact = size.width < 600;
+        final maxW = isCompact
+            ? math.min(size.width - 32.0, 320.0)
+            : math.min(size.width - 48.0, 340.0);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Stack(
+                children: [
+                  Positioned.fill(
+                    child: SafeArea(
+                      child: Center(
+                        key: const ValueKey('map_centered_mini_card_slot'),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: maxW,
+                              maxHeight: size.height * (isCompact ? 0.65 : 0.72),
+                            ),
+                            child: SingleChildScrollView(
+                              child: BoilerHouseMiniCard(
+                                boilerHouse: bh,
+                                metrics: metrics,
+                                onOpenFullCard: () {},
+                                onClose: () {},
+                                onShowHouses: () {},
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        final rect = tester.getRect(find.byKey(const ValueKey('boiler_house_mini_card_surface')));
+        expect(rect.center.dx, closeTo(size.width / 2, 2.0));
+        expect(rect.center.dy, closeTo(size.height / 2, 2.0));
+        // Никогда не прижато к левому верхнему углу (кнопкам «Журнал»/«Инциденты»)
+        expect(rect.top, greaterThan(96.0));
+      }
+      await tester.binding.setSurfaceSize(null);
+    });
+  });
+}

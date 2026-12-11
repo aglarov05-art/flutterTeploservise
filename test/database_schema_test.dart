@@ -75,7 +75,126 @@ void main() {
         'affected_houses',
         'saved_locations',
         'pending_changes',
+        'boiler_equipment_units_local',
+        'equipment_components_local',
+        'equipment_change_logs_local',
+        'equipment_documents_local',
       ]),
     );
+  });
+
+  test('инкрементальная миграция Drift v28 → v29 сохраняет кэш и добавляет таблицы оборудования', () async {
+    // Эмулируем существующую БД версии 28 со старыми данными пользователя.
+    final v28Db = AppDatabase.forTesting(
+      NativeDatabase.memory(
+        setup: (rawDb) {
+          rawDb.execute('PRAGMA user_version = 28;');
+          rawDb.execute('''
+            CREATE TABLE saved_locations (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              backend_id INTEGER,
+              name TEXT,
+              latitude REAL,
+              longitude REAL
+            );
+          ''');
+          rawDb.execute('''
+            CREATE TABLE incidents (
+              backend_id INTEGER PRIMARY KEY,
+              type TEXT,
+              status TEXT,
+              local_pending_ack INTEGER NOT NULL DEFAULT 0
+            );
+          ''');
+          rawDb.execute('''
+            CREATE TABLE pending_changes (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              entity_type TEXT NOT NULL,
+              action_type TEXT NOT NULL,
+              sync_status TEXT NOT NULL DEFAULT 'pending',
+              created_at INTEGER NOT NULL DEFAULT 0
+            );
+          ''');
+          rawDb.execute('''
+            CREATE TABLE offline_outbox (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              idempotency_key TEXT NOT NULL UNIQUE,
+              scope TEXT NOT NULL DEFAULT '',
+              status TEXT NOT NULL DEFAULT 'pending',
+              created_at INTEGER NOT NULL DEFAULT 0
+            );
+          ''');
+          rawDb.execute(
+            "INSERT INTO incidents (backend_id, type, status) VALUES (777, 'Сохранившийся инцидент v28', 'open');",
+          );
+          rawDb.execute(
+            "INSERT INTO pending_changes (entity_type, action_type) VALUES ('incident', 'update');",
+          );
+        },
+      ),
+    );
+    try {
+      // Триггерим миграцию чтением
+      final tables = (await v28Db
+              .customSelect("SELECT name FROM sqlite_master WHERE type = 'table'")
+              .get())
+          .map((r) => r.read<String>('name'))
+          .toSet();
+      expect(
+        tables,
+        containsAll(<String>[
+          'boiler_equipment_units_local',
+          'equipment_components_local',
+          'equipment_change_logs_local',
+          'equipment_documents_local',
+        ]),
+      );
+
+      // Проверяем новые колонки в incidents
+      final cols = (await v28Db.customSelect('PRAGMA table_info(incidents)').get())
+          .map((r) => r.read<String>('name'))
+          .toSet();
+      expect(
+        cols,
+        containsAll(<String>[
+          'equipment_unit_id',
+          'boiler_stopped',
+          'equipment_unit_json',
+          'equipment_defects_json',
+        ]),
+      );
+
+      // Проверяем сохранность данных пользователя и очереди
+      final incRows = await v28Db
+          .customSelect('SELECT backend_id, type FROM incidents WHERE backend_id = 777')
+          .get();
+      expect(incRows.length, 1);
+      expect(incRows.first.read<String>('type'), 'Сохранившийся инцидент v28');
+
+      final pendingRows = await v28Db.customSelect('SELECT COUNT(*) AS cnt FROM pending_changes').get();
+      expect(pendingRows.first.read<int>('cnt'), 1);
+    } finally {
+      await v28Db.close();
+    }
+  });
+
+  test('Incidents accepts nullable boilerHouseId for UK/house-only incidents', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+
+    await db.into(db.incidents).insert(
+          IncidentsCompanion.insert(
+            backendId: const Value(9901),
+            boilerHouseId: const Value(null),
+            type: const Value('Уборка подъезда №2'),
+            status: const Value('open'),
+          ),
+        );
+
+    final row = await (db.select(db.incidents)
+          ..where((t) => t.backendId.equals(9901)))
+        .getSingle();
+    expect(row.boilerHouseId == null, isTrue);
+    expect(row.type, 'Уборка подъезда №2');
   });
 }

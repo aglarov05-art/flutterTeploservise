@@ -11,14 +11,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../models/boiler_house_models.dart';
+import '../../models/equipment_models.dart';
 import '../../models/incident_models.dart';
 import '../../models/location_models.dart';
 import '../../models/permission_key.dart';
 import '../../providers/map_providers.dart';
+import '../../services/equipment_service.dart';
+import '../../services/file_export_helper.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/heating_network_styles.dart';
 import '../base_card.dart';
+import '../equipment/equipment_unit_detail_sheet.dart';
 import '../fullscreen_image_viewer.dart';
 import '../ios_ui.dart';
 import 'boiler_house_mini_card.dart';
@@ -89,6 +93,37 @@ class _BoilerHouseDetailSheetState
     extends ConsumerState<BoilerHouseDetailSheet> {
   String _houseQuery = '';
   bool _showAllHouses = false;
+  bool _exportingPassport = false;
+
+  Future<void> _exportEquipmentPassportXlsx(int boilerHouseId) async {
+    if (_exportingPassport) return;
+    setState(() => _exportingPassport = true);
+    try {
+      final bytes = await ref
+          .read(equipmentServiceProvider)
+          .downloadBoilerHousePassportXlsx(boilerHouseId);
+      await FileExportHelper.exportBytes(
+        bytes: bytes,
+        fileName: 'boiler_house_${boilerHouseId}_equipment_passport.xlsx',
+        mimeType:
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        subject: 'Паспорт оборудования котельной #$boilerHouseId',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Excel-паспорт оборудования готов')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка выгрузки Excel-паспорта: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exportingPassport = false);
+    }
+  }
 
   static const Map<String, String> _additionalFieldLabels = {
     'fuel_type': 'Вид топлива',
@@ -172,6 +207,13 @@ class _BoilerHouseDetailSheetState
     final canCreateInc = perms.hasPermission(PermissionKey.incidentCreate);
     final canReadNetwork = perms.hasPermission(PermissionKey.heatingNetworkRead);
     final canWriteNetwork = perms.hasPermission(PermissionKey.heatingNetworkWrite);
+    final canReadEquipment = perms.hasPermission(PermissionKey.equipmentRead) ||
+        perms.hasPermission(PermissionKey.boilerHouseRead);
+    final canWriteEquipment = perms.hasPermission(PermissionKey.equipmentWrite);
+    final eqSummaryAsync = canReadEquipment
+        ? ref.watch(boilerHouseEquipmentSummaryProvider(bh.id))
+        : const AsyncValue<BoilerHouseEquipmentSummaryModel>.loading();
+    final eqSummary = eqSummaryAsync.asData?.value;
 
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
@@ -548,6 +590,44 @@ class _BoilerHouseDetailSheetState
                             ),
                           ],
                         ),
+                      ),
+                      const SizedBox(height: 14),
+                    ],
+
+                    // ── 2.5. Котлы, общекотельное оборудование и баланс мощности ──
+                    if (canReadEquipment) ...[
+                      _BoilerHouseEquipmentCard(
+                        boilerHouseId: bh.id,
+                        summary: eqSummary,
+                        isLoading: eqSummaryAsync.isLoading && eqSummary == null,
+                        canWrite: canWriteEquipment,
+                        exportingXlsx: _exportingPassport,
+                        onExportXlsx: () => _exportEquipmentPassportXlsx(bh.id),
+                        onRefresh: () => ref.invalidate(
+                          boilerHouseEquipmentSummaryProvider(bh.id),
+                        ),
+                        onCreateUnit: () async {
+                          final created = await showCreateEquipmentUnitDialog(
+                            context,
+                            boilerHouseId: bh.id,
+                          );
+                          if (created != null) {
+                            ref.invalidate(
+                              boilerHouseEquipmentSummaryProvider(bh.id),
+                            );
+                          }
+                        },
+                        onOpenUnit: (unit) {
+                          if (unit.id == null) return;
+                          showEquipmentUnitDetailSheet(
+                            context,
+                            unitId: unit.id!,
+                            boilerHouseId: bh.id,
+                            onChanged: () => ref.invalidate(
+                              boilerHouseEquipmentSummaryProvider(bh.id),
+                            ),
+                          );
+                        },
                       ),
                       const SizedBox(height: 14),
                     ],
@@ -1023,6 +1103,335 @@ class _NetworkStatCell extends StatelessWidget {
               color: cs.onSurface.withAlpha(160),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BoilerHouseEquipmentCard extends StatelessWidget {
+  final int boilerHouseId;
+  final BoilerHouseEquipmentSummaryModel? summary;
+  final bool isLoading;
+  final bool canWrite;
+  final bool exportingXlsx;
+  final VoidCallback onExportXlsx;
+  final VoidCallback onRefresh;
+  final VoidCallback onCreateUnit;
+  final void Function(BoilerEquipmentUnitModel unit) onOpenUnit;
+
+  const _BoilerHouseEquipmentCard({
+    required this.boilerHouseId,
+    required this.summary,
+    required this.isLoading,
+    required this.canWrite,
+    required this.exportingXlsx,
+    required this.onExportXlsx,
+    required this.onRefresh,
+    required this.onCreateUnit,
+    required this.onOpenUnit,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final s = summary;
+
+    return BaseCard(
+      key: const ValueKey('boiler_detail_equipment_card'),
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _CardHeaderRow(
+            icon: Icons.local_fire_department_rounded,
+            color: const Color(0xFF0D9488),
+            title: s == null
+                ? 'Котлы и оборудование'
+                : 'Котлы (${s.boilersTotal}) и группы (${s.groupsCount})',
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: 'Обновить сводку',
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  onPressed: onRefresh,
+                ),
+                IconButton(
+                  key: const ValueKey('boiler_detail_export_xlsx_btn'),
+                  tooltip: 'Паспорт оборудования Excel (.xlsx)',
+                  icon: exportingXlsx
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.table_view_rounded, size: 18),
+                  onPressed: exportingXlsx ? null : onExportXlsx,
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: AppTheme.glassBorder(context)),
+          if (isLoading)
+            const Padding(
+              padding: EdgeInsets.all(18),
+              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+            )
+          else if (s == null)
+            const Padding(
+              padding: EdgeInsets.all(14),
+              child: Text('Нет данных по оборудованию.'),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Разбивка статусов котлов
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final entry in const [
+                        ('active', 'В работе'),
+                        ('standby', 'В резерве'),
+                        ('maintenance', 'В ремонте'),
+                        ('faulty', 'Авария'),
+                        ('decommissioned', 'Выведены'),
+                      ])
+                        if ((s.boilersByStatus[entry.$1] ?? 0) > 0)
+                          IosStatusPill(
+                            label:
+                                '${entry.$2}: ${s.boilersByStatus[entry.$1]}',
+                            color: EquipmentCatalogs.unitStatusColor(entry.$1),
+                          ),
+                      if (s.faultyComponentsCount > 0)
+                        IosStatusPill(
+                          label: 'Неисправных деталей: ${s.faultyComponentsCount}',
+                          color: const Color(0xFFDC2626),
+                        ),
+                      if (s.verificationsOverdueCount > 0)
+                        IosStatusPill(
+                          label:
+                              'Поверок просрочено: ${s.verificationsOverdueCount}',
+                          color: const Color(0xFFDC2626),
+                        )
+                      else if (s.verificationsDue30dCount > 0)
+                        IosStatusPill(
+                          label: 'Поверок ≤30д: ${s.verificationsDue30dCount}',
+                          color: const Color(0xFFD97706),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+
+                  // Баланс мощности: установленная / располагаемая / нагрузка домов
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _NetworkStatCell(
+                          label: 'Установленная',
+                          value:
+                              '${s.installedThermalPowerMw.toStringAsFixed(2)} МВт (${s.installedThermalPowerGcalH.toStringAsFixed(2)} Гкал/ч)',
+                          color: const Color(0xFF2563EB),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _NetworkStatCell(
+                          label: 'Располагаемая',
+                          value:
+                              '${s.availableThermalPowerMw.toStringAsFixed(2)} МВт (${s.availableThermalPowerGcalH.toStringAsFixed(2)} Гкал/ч)',
+                          color: s.hasPowerDeficit
+                              ? const Color(0xFFDC2626)
+                              : const Color(0xFF0D9488),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (s.housesTotalHeatLoadGcalH > 0) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: (s.hasPowerDeficit
+                                ? const Color(0xFFDC2626)
+                                : s.needsStandbyStart
+                                    ? const Color(0xFFD97706)
+                                    : const Color(0xFF0D9488))
+                            .withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Нагрузка домов (${s.connectedHousesCount}): ${s.housesTotalHeatLoadGcalH.toStringAsFixed(2)} Гкал/ч',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                s.hasPowerDeficit
+                                    ? 'Дефицит ${s.powerMarginGcalH.toStringAsFixed(2)} Гкал/ч'
+                                    : s.needsStandbyStart
+                                        ? 'Нужно растопить резерв'
+                                        : 'Запас +${s.powerMarginGcalH.toStringAsFixed(2)} Гкал/ч',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: s.hasPowerDeficit
+                                      ? const Color(0xFFDC2626)
+                                      : s.needsStandbyStart
+                                          ? const Color(0xFFD97706)
+                                          : const Color(0xFF0D9488),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: LinearProgressIndicator(
+                              minHeight: 6,
+                              value: s.availableThermalPowerGcalH > 0
+                                  ? (s.housesTotalHeatLoadGcalH /
+                                          s.availableThermalPowerGcalH)
+                                      .clamp(0.0, 1.0)
+                                  : 1.0,
+                              color: s.hasPowerDeficit
+                                  ? const Color(0xFFDC2626)
+                                  : s.needsStandbyStart
+                                      ? const Color(0xFFD97706)
+                                      : const Color(0xFF0D9488),
+                              backgroundColor:
+                                  cs.surfaceContainerHighest.withValues(alpha: 0.7),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+
+                  const SizedBox(height: 10),
+                  // Список котлов и общекотельных групп (кликабельно → карточка котла)
+                  for (final u in s.units) ...[
+                    InkWell(
+                      key: ValueKey('boiler_detail_unit_tile_${u.id ?? u.localUuid}'),
+                      borderRadius: BorderRadius.circular(11),
+                      onTap: () => onOpenUnit(u),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 7,
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 32,
+                              height: 32,
+                              decoration: BoxDecoration(
+                                color: EquipmentCatalogs.unitStatusColor(u.status)
+                                    .withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                              child: Icon(
+                                EquipmentCatalogs.unitTypeIcon(u.unitType),
+                                size: 17,
+                                color: EquipmentCatalogs.unitStatusColor(u.status),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          u.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      IosStatusPill(
+                                        label: EquipmentCatalogs
+                                                .unitStatusLabels[u.status] ??
+                                            u.status,
+                                        color: EquipmentCatalogs.unitStatusColor(
+                                          u.status,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    [
+                                      if (u.model != null && u.model!.isNotEmpty)
+                                        u.model!,
+                                      if (u.effectivePowerMw > 0)
+                                        '${u.effectivePowerMw.toStringAsFixed(2)} МВт',
+                                      'Узлов: ${u.componentsCount}',
+                                      if (u.faultyComponentsCount > 0)
+                                        'Неиспр.: ${u.faultyComponentsCount}',
+                                    ].join(' • '),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: u.faultyComponentsCount > 0
+                                          ? const Color(0xFFDC2626)
+                                          : cs.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const Icon(Icons.chevron_right_rounded, size: 18),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Divider(height: 1, color: AppTheme.glassBorder(context)),
+                  ],
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (canWrite)
+                        FilledButton.tonalIcon(
+                          key: const ValueKey('boiler_detail_add_unit_btn'),
+                          onPressed: onCreateUnit,
+                          icon: const Icon(Icons.add_rounded, size: 17),
+                          label: const Text('Добавить котёл / группу'),
+                        ),
+                      OutlinedButton.icon(
+                        onPressed: exportingXlsx ? null : onExportXlsx,
+                        icon: const Icon(Icons.download_rounded, size: 17),
+                        label: const Text('Паспорт Excel'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
         ],
       ),
     );
